@@ -1,0 +1,560 @@
+import { Injectable } from "@nestjs/common";
+import type {
+  CrawlRequest,
+  EngineHealth,
+  EngineJob,
+  EngineJobResult,
+  EngineJobStatus,
+  EngineSessionStatus,
+  EngineSessionUpdateRequest,
+} from "@sios/engine-contracts";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { EngineClient } from "../../application/ports/engine-client.port";
+import type { EngineDefinition } from "../../domain/engine/engine-definition";
+import { EngineRequestError, EngineUnavailableError } from "../../domain/engine/engine.errors";
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function unwrap(payload: unknown): JsonRecord {
+  if (!isRecord(payload)) return {};
+  return isRecord(payload.data) ? payload.data : payload;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function responseMessage(payload: unknown): string | undefined {
+  const root = isRecord(payload) ? payload : {};
+  const data = unwrap(payload);
+  const rootError = isRecord(root.error) ? root.error : {};
+  const dataError = isRecord(data.error) ? data.error : {};
+
+  return (
+    text(root.message) ??
+    text(root.detail) ??
+    text(data.message) ??
+    text(data.detail) ??
+    text(rootError.message) ??
+    text(rootError.detail) ??
+    text(dataError.message) ??
+    text(dataError.detail)
+  );
+}
+
+function number(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function status(value: unknown): EngineJobStatus {
+  const candidate = text(value)?.toLowerCase();
+  const aliases: Record<string, EngineJobStatus> = {
+    pending: "queued",
+    success: "completed",
+  };
+  const supported: EngineJobStatus[] = [
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+    "expired",
+  ];
+
+  if (candidate && aliases[candidate]) return aliases[candidate];
+  return supported.includes(candidate as EngineJobStatus)
+    ? (candidate as EngineJobStatus)
+    : "unknown";
+}
+
+function toJob(definition: EngineDefinition, payload: unknown): EngineJob {
+  const data = unwrap(payload);
+  const progress = isRecord(data.progress) ? data.progress : {};
+  const timestamps = isRecord(data.timestamps) ? data.timestamps : {};
+  const error = isRecord(data.error) ? data.error : {};
+  const jobId = text(data.job_uid) ?? text(data.job_id) ?? text(data.jobId);
+
+  if (!jobId) {
+    throw new EngineRequestError(definition.platform, "upstream response did not contain a job ID");
+  }
+
+  const job: EngineJob = {
+    platform: definition.platform,
+    jobId,
+    status: status(data.status),
+    records: number(data.total_items ?? data.records ?? data.total ?? progress.current),
+  };
+
+  const optional = {
+    actor: text(data.actor ?? data.actor_id),
+    createdAt: text(data.created_at ?? data.createdAt ?? timestamps.created_at),
+    startedAt: text(data.started_at ?? data.startedAt ?? timestamps.started_at),
+    finishedAt: text(data.finished_at ?? data.finishedAt ?? timestamps.finished_at),
+    errorCode: text(data.error_code ?? data.errorCode ?? error.code),
+    errorMessage: text(data.error_message ?? data.errorMessage ?? error.message),
+  };
+
+  for (const [key, value] of Object.entries(optional)) {
+    if (value !== undefined) {
+      Object.assign(job, { [key]: value });
+    }
+  }
+
+  return job;
+}
+
+function toResult(definition: EngineDefinition, jobId: string, payload: unknown): EngineJobResult {
+  const data = unwrap(payload);
+  const embeddedResult = data.result;
+  const result =
+    embeddedResult !== undefined ? embeddedResult : data.items !== undefined ? data.items : data;
+  const items = Array.isArray(result)
+    ? result
+    : isRecord(result) && Array.isArray(result.items)
+      ? result.items
+      : [];
+  const resolvedJobId = text(data.job_uid) ?? text(data.job_id) ?? text(data.jobId) ?? jobId;
+  const resolvedStatus = status(data.status);
+  const response: EngineJobResult = {
+    platform: definition.platform,
+    jobId: resolvedJobId,
+    status: resolvedStatus === "unknown" ? "completed" : resolvedStatus,
+    records: number(data.total_items ?? data.records) || items.length,
+    result,
+    retrievedAt: new Date().toISOString(),
+  };
+  const actor = text(data.actor ?? data.actor_id);
+  if (actor) response.actor = actor;
+  return response;
+}
+
+function sessionKind(definition: EngineDefinition): EngineSessionStatus["kind"] {
+  if (
+    definition.platform === "instagram" ||
+    definition.platform === "facebook" ||
+    definition.platform === "linkedin" ||
+    definition.platform === "twitter" ||
+    definition.platform === "tiktok"
+  ) {
+    return "cookies";
+  }
+  if (definition.platform === "youtube" || definition.platform === "news") return "not-required";
+  return "unsupported";
+}
+
+function toSessionStatus(definition: EngineDefinition, payload: unknown): EngineSessionStatus {
+  const data = unwrap(payload);
+  const nested = isRecord(data.data) ? data.data : data;
+  const ready =
+    nested.session_active === true ||
+    nested.sessionConfigured === true ||
+    nested.ready === true ||
+    nested.valid === true ||
+    nested.session_file_valid === true;
+  const explicitStatus = text(nested.status);
+  const message =
+    text(data.message) ??
+    text(nested.message) ??
+    text(nested.error) ??
+    (ready ? "Engine session is ready" : "Engine session is not configured");
+  return {
+    platform: definition.platform,
+    supported: true,
+    required: definition.platform !== "youtube" && definition.platform !== "news",
+    kind: sessionKind(definition),
+    configured: ready,
+    status:
+      explicitStatus === "not-required"
+        ? "not-required"
+        : ready
+          ? "ready"
+          : text(nested.error)
+            ? "invalid"
+            : "missing",
+    message,
+    updatedAt: text(nested.updated_at ?? nested.saved_at ?? nested.updatedAt) ?? null,
+    details: isRecord(payload) ? payload : { data: payload },
+  };
+}
+
+function localSessionDirectory(): string {
+  return process.env.ENGINE_SESSION_STORE_DIR ?? join(process.cwd(), "data", "sessions");
+}
+
+function localSessionPath(definition: EngineDefinition): string {
+  return join(localSessionDirectory(), `${definition.platform}.cookies.json`);
+}
+
+function cookieNames(payload: unknown): string[] {
+  const data = unwrap(payload);
+  const cookies = Array.isArray(payload)
+    ? payload
+    : Array.isArray(data.cookies)
+      ? data.cookies
+      : [];
+  return cookies
+    .map((cookie) => (isRecord(cookie) && typeof cookie.name === "string" ? cookie.name : ""))
+    .filter(Boolean)
+    .sort();
+}
+
+function hasRequiredCookie(names: string[], required: string[]): boolean {
+  return required.every((name) => names.includes(name));
+}
+
+@Injectable()
+export class HttpEngineClient implements EngineClient {
+  async crawl(definition: EngineDefinition, request: CrawlRequest): Promise<EngineJob> {
+    const path =
+      definition.apiStyle === "actor-v1"
+        ? `/api/v1/public/${definition.platform}/actors/run`
+        : "/crawl";
+    const body =
+      definition.apiStyle === "actor-v1"
+        ? {
+            actor: request.actor,
+            mode: request.mode ?? "async",
+            params: request.params ?? {},
+            fields: request.fields ?? [],
+            requested_fields: request.fields ?? [],
+            ...(request.callbackUrl ? { callback_url: request.callbackUrl } : {}),
+          }
+        : request;
+
+    return toJob(definition, await this.request(definition, path, "POST", body));
+  }
+
+  async getStatus(definition: EngineDefinition, jobId: string): Promise<EngineJob> {
+    const path =
+      definition.apiStyle === "actor-v1"
+        ? `/api/v1/public/${definition.platform}/jobs/${encodeURIComponent(jobId)}`
+        : `/status/${encodeURIComponent(jobId)}`;
+    return toJob(definition, await this.request(definition, path, "GET"));
+  }
+
+  async getResult(definition: EngineDefinition, jobId: string): Promise<EngineJobResult> {
+    const path =
+      definition.apiStyle === "actor-v1"
+        ? `/api/v1/public/${definition.platform}/jobs/${encodeURIComponent(jobId)}/result`
+        : `/status/${encodeURIComponent(jobId)}`;
+    return toResult(definition, jobId, await this.request(definition, path, "GET"));
+  }
+
+  async getHealth(definition: EngineDefinition): Promise<EngineHealth> {
+    try {
+      const payload = await this.request(
+        definition,
+        definition.healthPath,
+        "GET",
+        undefined,
+        false,
+        true,
+      );
+      const data = unwrap(payload);
+      const explicitStatus = text(data.status);
+      const scraperReady =
+        data.ready !== false &&
+        data.session_valid !== false &&
+        (!isRecord(data.scraper) || data.scraper.ready !== false);
+      return {
+        platform: definition.platform,
+        status:
+          explicitStatus === "unavailable"
+            ? "unavailable"
+            : !scraperReady || explicitStatus === "degraded"
+              ? "degraded"
+              : "healthy",
+        configured: Boolean(definition.baseUrl && definition.apiKey),
+        checkedAt: new Date().toISOString(),
+        ...(isRecord(payload) ? { details: payload } : {}),
+      };
+    } catch (error) {
+      return {
+        platform: definition.platform,
+        status: "unavailable",
+        configured: Boolean(definition.baseUrl && definition.apiKey),
+        checkedAt: new Date().toISOString(),
+        details: {
+          error: error instanceof Error ? error.message : "Unknown health error",
+        },
+      };
+    }
+  }
+
+  async getSessionStatus(definition: EngineDefinition): Promise<EngineSessionStatus> {
+    if (definition.platform === "youtube" || definition.platform === "news") {
+      return {
+        platform: definition.platform,
+        supported: true,
+        required: false,
+        kind: "not-required",
+        configured: true,
+        status: "not-required",
+        message: `${definition.displayName} does not require a login session.`,
+      };
+    }
+    if (!definition.sessionPath) {
+      return {
+        platform: definition.platform,
+        supported: false,
+        required: true,
+        kind: "unsupported",
+        configured: false,
+        status: "unsupported",
+        message: "This engine does not expose a session manager endpoint yet.",
+      };
+    }
+    return toSessionStatus(
+      definition,
+      await this.sessionRequest(definition, definition.sessionPath, "GET"),
+    );
+  }
+
+  async updateSession(
+    definition: EngineDefinition,
+    request: EngineSessionUpdateRequest,
+  ): Promise<EngineSessionStatus> {
+    if (definition.platform === "youtube" || definition.platform === "news") {
+      return this.getSessionStatus(definition);
+    }
+    if (!definition.sessionPath) {
+      return {
+        platform: definition.platform,
+        supported: false,
+        required: true,
+        kind: "unsupported",
+        configured: false,
+        status: "unsupported",
+        message: "This engine does not expose a session manager endpoint yet.",
+      };
+    }
+    const path = definition.sessionUpdatePath ?? definition.sessionPath;
+    return toSessionStatus(
+      definition,
+      await this.sessionRequest(definition, path, "POST", request.payload),
+    );
+  }
+
+  async clearSession(definition: EngineDefinition): Promise<EngineSessionStatus> {
+    if (definition.platform === "youtube" || definition.platform === "news") {
+      return this.getSessionStatus(definition);
+    }
+    if (!definition.sessionPath) {
+      return {
+        platform: definition.platform,
+        supported: false,
+        required: true,
+        kind: "unsupported",
+        configured: false,
+        status: "unsupported",
+        message: "This engine does not expose a session manager endpoint yet.",
+      };
+    }
+    const path = definition.sessionClearPath ?? definition.sessionPath;
+    return toSessionStatus(definition, await this.sessionRequest(definition, path, "DELETE"));
+  }
+
+  async cancel(definition: EngineDefinition, jobId: string): Promise<EngineJob> {
+    const path =
+      definition.apiStyle === "actor-v1"
+        ? `/api/v1/public/${definition.platform}/jobs/${encodeURIComponent(jobId)}/cancel`
+        : `/cancel/${encodeURIComponent(jobId)}`;
+    return toJob(definition, await this.request(definition, path, "POST"));
+  }
+
+  private async request(
+    definition: EngineDefinition,
+    path: string,
+    method: "GET" | "POST",
+    body?: unknown,
+    requireAuthentication = true,
+    allowErrorResponse = false,
+  ): Promise<unknown> {
+    if (!definition.baseUrl) {
+      throw new EngineUnavailableError(definition.platform, "base URL is missing");
+    }
+
+    if (requireAuthentication && !definition.apiKey) {
+      throw new EngineUnavailableError(definition.platform, "API key is missing");
+    }
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (definition.apiKey) {
+      if (definition.auth === "bearer") {
+        headers.Authorization = `Bearer ${definition.apiKey}`;
+      } else {
+        headers[definition.apiKeyHeader ?? "X-API-Key"] = definition.apiKey;
+      }
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${definition.baseUrl}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw new EngineRequestError(
+        definition.platform,
+        error instanceof Error ? error.message : "network error",
+      );
+    }
+
+    const responseText = await response.text();
+    let payload: unknown = {};
+    if (responseText) {
+      try {
+        payload = JSON.parse(responseText);
+      } catch {
+        payload = { message: responseText.slice(0, 500) };
+      }
+    }
+
+    if (!response.ok && !allowErrorResponse) {
+      throw new EngineRequestError(
+        definition.platform,
+        responseMessage(payload) ?? `upstream returned HTTP ${response.status}`,
+        response.status,
+      );
+    }
+
+    return payload;
+  }
+
+  private async sessionRequest(
+    definition: EngineDefinition,
+    path: string,
+    method: "GET" | "POST" | "DELETE",
+    body?: unknown,
+  ): Promise<unknown> {
+    const key = definition.adminKey ?? definition.apiKey;
+    if (!definition.baseUrl) {
+      throw new EngineUnavailableError(definition.platform, "base URL is missing");
+    }
+    if (!key) {
+      throw new EngineUnavailableError(definition.platform, "admin key is missing");
+    }
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (definition.adminKeyHeader) {
+      headers[definition.adminKeyHeader] = key;
+    } else if (definition.auth === "bearer") {
+      headers.Authorization = `Bearer ${key}`;
+    } else {
+      headers[definition.apiKeyHeader ?? "X-API-Key"] = key;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${definition.baseUrl}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw new EngineRequestError(
+        definition.platform,
+        error instanceof Error ? error.message : "network error",
+      );
+    }
+
+    const responseText = await response.text();
+    let payload: unknown = {};
+    if (responseText) {
+      try {
+        payload = JSON.parse(responseText);
+      } catch {
+        payload = { message: responseText.slice(0, 500) };
+      }
+    }
+
+    if (!response.ok) {
+      throw new EngineRequestError(
+        definition.platform,
+        responseMessage(payload) ?? `upstream returned HTTP ${response.status}`,
+        response.status,
+      );
+    }
+
+    return payload;
+  }
+
+  private async getLocalCookieSessionStatus(
+    definition: EngineDefinition,
+  ): Promise<EngineSessionStatus> {
+    const path = localSessionPath(definition);
+    try {
+      const [metadata, raw] = await Promise.all([stat(path), readFile(path, "utf8")]);
+      const payload = JSON.parse(raw) as unknown;
+      const names = cookieNames(payload);
+      const ready = hasRequiredCookie(names, ["sessionid"]);
+      return {
+        platform: definition.platform,
+        supported: true,
+        required: true,
+        kind: "cookies",
+        configured: names.length > 0,
+        status: ready ? "ready" : "invalid",
+        message: ready
+          ? "TikTok cookie session is stored. It will be used when a TikTok actor API is configured."
+          : "TikTok cookie session is stored but missing sessionid.",
+        updatedAt: new Date(metadata.mtimeMs).toISOString(),
+        details: {
+          sessionFile: path,
+          cookieCount: names.length,
+          cookieNames: names,
+          integrationStatus: definition.integrationStatus,
+        },
+      };
+    } catch {
+      return {
+        platform: definition.platform,
+        supported: true,
+        required: true,
+        kind: "cookies",
+        configured: false,
+        status: "missing",
+        message: "TikTok cookie session is not configured.",
+        details: {
+          sessionFile: path,
+          integrationStatus: definition.integrationStatus,
+        },
+      };
+    }
+  }
+
+  private async updateLocalCookieSession(
+    definition: EngineDefinition,
+    payload: unknown,
+  ): Promise<EngineSessionStatus> {
+    const names = cookieNames(payload);
+    if (names.length === 0) {
+      throw new EngineRequestError(
+        definition.platform,
+        "Session payload must be Cookie-Editor JSON array or { cookies: [...] }",
+        400,
+      );
+    }
+    const path = localSessionPath(definition);
+    await mkdir(localSessionDirectory(), { recursive: true });
+    await writeFile(path, JSON.stringify(payload, null, 2), "utf8");
+    return this.getLocalCookieSessionStatus(definition);
+  }
+
+  private async clearLocalCookieSession(
+    definition: EngineDefinition,
+  ): Promise<EngineSessionStatus> {
+    await rm(localSessionPath(definition), { force: true });
+    return this.getLocalCookieSessionStatus(definition);
+  }
+}

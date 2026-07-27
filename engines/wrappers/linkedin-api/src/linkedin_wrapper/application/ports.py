@@ -1,0 +1,23 @@
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+from linkedin_wrapper.domain.job import JobRecord
+
+
+class LinkedInEngine(Protocol):
+    async def execute(self, actor: str, params: dict[str, Any]) -> Any: ...
+
+
+class JobRepository(Protocol):
+    async def recover_interrupted(self) -> None: ...
+
+    async def create(self, job: JobRecord) -> JobRecord: ...
+
+    async def get(self, job_id: str) -> JobRecord | None: ...
+
+    async def update(self, job_id: str, **changes: Any) -> JobRecord: ...
+
+    async def save_result(self, job_id: str, result: Any) -> str: ...
+
+    async def load_result(self, job: JobRecord) -> Any | None: ...

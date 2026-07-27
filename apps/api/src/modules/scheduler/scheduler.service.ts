@@ -1,0 +1,570 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import {
+  JobStatus,
+  QueuePriority,
+  ReportStatus,
+  SchedulerStatus,
+  SchedulerTriggerType,
+  type Prisma,
+} from "@prisma/client";
+import { getEngineActor, isSourcePlatform, type SourcePlatform } from "@sios/engine-contracts";
+import { CronExpressionParser } from "cron-parser";
+import { AuditService } from "../audit/audit.service";
+import { engineResultRecords } from "../engine/engine-result-normalizer";
+import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
+import { QueueInfrastructureService } from "./queue-infrastructure.service";
+import { SchedulerRepository } from "./scheduler.repository";
+
+const priorityValue: Record<QueuePriority, number> = {
+  LOWEST: 1,
+  LOW: 2,
+  NORMAL: 3,
+  HIGH: 4,
+  HIGHEST: 5,
+};
+
+interface EngineActorSchedule {
+  type: "engine_actor";
+  platform: SourcePlatform;
+  actor: string;
+  mode: "sync" | "async";
+  params: Record<string, unknown>;
+  priority?: number;
+  timezone: string;
+}
+
+interface EngineActorGroupSchedule {
+  type: "engine_actor_group";
+  searchType?: "keyword" | "hashtag";
+  query?: string;
+  queries?: string[];
+  lookbackDays: 7 | 14 | 30;
+  context?: string;
+  includeTopComments?: boolean;
+  commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+  tasks: EngineActorSchedule[];
+  timezone: string;
+}
+
+type SchedulerEngineConfiguration = EngineActorSchedule | EngineActorGroupSchedule;
+
+@Injectable()
+export class SchedulerService {
+  constructor(
+    private readonly repository: SchedulerRepository,
+    private readonly queueInfrastructure: QueueInfrastructureService,
+    private readonly audit: AuditService,
+  ) {}
+
+  list(workspaceId: string) {
+    return this.repository.list(workspaceId);
+  }
+
+  async detail(workspaceId: string, id: string) {
+    const scheduler = await this.repository.findById(workspaceId, id);
+    if (!scheduler) throw new NotFoundException("Scheduler not found");
+    return scheduler;
+  }
+
+  async create(workspaceId: string, userId: string, input: CreateSchedulerDto) {
+    if (!(await this.repository.findInvestigation(workspaceId, input.investigationId))) {
+      throw new NotFoundException("Investigation not found");
+    }
+    const configuration = this.engineConfiguration(input.configuration);
+    const nextRunAt = this.nextRun({
+      ...input,
+      timezone: configuration.timezone,
+    });
+    const scheduler = await this.repository.create({
+      workspaceId,
+      investigationId: input.investigationId,
+      name: input.name,
+      triggerType: input.triggerType,
+      priority: input.priority ?? QueuePriority.NORMAL,
+      status:
+        input.triggerType === SchedulerTriggerType.MANUAL
+          ? SchedulerStatus.CREATED
+          : SchedulerStatus.SCHEDULED,
+      ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
+      ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+      ...(input.retryDelaySeconds !== undefined
+        ? { retryDelaySeconds: input.retryDelaySeconds }
+        : {}),
+      ...(nextRunAt ? { nextRunAt } : {}),
+      configuration: configuration as unknown as Prisma.InputJsonValue,
+    });
+    await this.record(workspaceId, userId, "scheduler.create", scheduler.id);
+    return scheduler;
+  }
+
+  async update(workspaceId: string, userId: string, id: string, input: UpdateSchedulerDto) {
+    const existing = await this.detail(workspaceId, id);
+    if (
+      input.investigationId &&
+      !(await this.repository.findInvestigation(workspaceId, input.investigationId))
+    ) {
+      throw new NotFoundException("Investigation not found");
+    }
+    const configuration = this.engineConfiguration(input.configuration ?? existing.configuration);
+    const cronExpression = input.cronExpression ?? existing.cronExpression ?? undefined;
+    const intervalSeconds = input.intervalSeconds ?? existing.intervalSeconds ?? undefined;
+    const nextRunAt = this.nextRun({
+      triggerType: input.triggerType ?? existing.triggerType,
+      ...(cronExpression ? { cronExpression } : {}),
+      ...(intervalSeconds ? { intervalSeconds } : {}),
+      timezone: configuration.timezone,
+    });
+    const scheduler = await this.repository.update(workspaceId, id, {
+      ...(input.investigationId
+        ? { investigation: { connect: { id: input.investigationId } } }
+        : {}),
+      ...(input.name ? { name: input.name } : {}),
+      ...(input.triggerType ? { triggerType: input.triggerType } : {}),
+      ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
+      ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
+      ...(input.priority ? { priority: input.priority } : {}),
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+      ...(input.retryDelaySeconds !== undefined
+        ? { retryDelaySeconds: input.retryDelaySeconds }
+        : {}),
+      configuration: configuration as unknown as Prisma.InputJsonValue,
+      ...(nextRunAt ? { nextRunAt } : {}),
+    });
+    await this.record(workspaceId, userId, "scheduler.update", id);
+    return scheduler;
+  }
+
+  pause(workspaceId: string, userId: string, id: string) {
+    return this.transition(workspaceId, userId, id, SchedulerStatus.PAUSED, "paused");
+  }
+
+  resume(workspaceId: string, userId: string, id: string) {
+    return this.transition(workspaceId, userId, id, SchedulerStatus.SCHEDULED, "resumed");
+  }
+
+  async run(workspaceId: string, userId: string, id: string) {
+    const scheduler = await this.detail(workspaceId, id);
+    if (
+      scheduler.status === SchedulerStatus.PAUSED ||
+      scheduler.status === SchedulerStatus.CANCELLED
+    ) {
+      throw new BadRequestException(`Scheduler cannot run while ${scheduler.status.toLowerCase()}`);
+    }
+    const configuration = this.engineConfiguration(scheduler.configuration);
+    const recurring =
+      scheduler.triggerType === SchedulerTriggerType.CRON ||
+      scheduler.triggerType === SchedulerTriggerType.INTERVAL;
+    const nextRunAt = recurring
+      ? this.nextRun({
+          triggerType: scheduler.triggerType,
+          ...(scheduler.cronExpression ? { cronExpression: scheduler.cronExpression } : {}),
+          ...(scheduler.intervalSeconds ? { intervalSeconds: scheduler.intervalSeconds } : {}),
+          timezone: configuration.timezone,
+        })
+      : null;
+    return this.queueInfrastructure.withLock(`sios:scheduler:${workspaceId}:${id}`, async () => {
+      if (await this.repository.hasActiveExecution(workspaceId, id)) {
+        throw new ConflictException("Scheduler already has an active execution");
+      }
+      const payload = {
+        schedulerId: id,
+        schedulerName: scheduler.name,
+        workspaceId,
+        investigationId: scheduler.investigationId,
+        userId,
+        configuration,
+        recurring,
+        maxRetries: scheduler.maxRetries,
+        retryDelaySeconds: scheduler.retryDelaySeconds,
+        queuedAt: new Date().toISOString(),
+      };
+      const queued = await this.repository.enqueue(
+        workspaceId,
+        id,
+        scheduler.investigationId,
+        scheduler.priority,
+        payload as unknown as Prisma.InputJsonValue,
+      );
+      try {
+        await this.queueInfrastructure.publish(
+          { ...payload, executionId: queued.execution.id, queueId: queued.queue.id },
+          priorityValue[scheduler.priority],
+        );
+        await this.repository.markDispatched(
+          workspaceId,
+          id,
+          recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.QUEUED,
+          nextRunAt,
+        );
+      } catch (error) {
+        await this.repository.markDispatchFailed(
+          workspaceId,
+          id,
+          queued.execution.id,
+          queued.queue.id,
+          error instanceof Error ? error.message : "Queue dispatch failed",
+        );
+        throw error;
+      }
+      await this.record(workspaceId, userId, "scheduler.run", id);
+      return queued;
+    });
+  }
+
+  async remove(workspaceId: string, userId: string, id: string) {
+    await this.detail(workspaceId, id);
+    const scheduler = await this.repository.softDelete(workspaceId, id);
+    await this.record(workspaceId, userId, "scheduler.delete", id);
+    return scheduler;
+  }
+
+  async history(workspaceId: string, id: string) {
+    await this.detail(workspaceId, id);
+    return this.repository.history(workspaceId, id);
+  }
+
+  async queue(workspaceId: string, id: string) {
+    await this.detail(workspaceId, id);
+    return this.repository.queue(workspaceId, id);
+  }
+
+  async metrics(workspaceId: string, id: string) {
+    await this.detail(workspaceId, id);
+    return this.repository.metrics(workspaceId, id);
+  }
+
+  async executions(workspaceId: string, id: string) {
+    await this.detail(workspaceId, id);
+    const executions = await this.repository.executions(workspaceId, id);
+    return executions.map((execution) => this.serializeExecution(execution));
+  }
+
+  async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
+    await this.detail(workspaceId, schedulerId);
+    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
+    if (!execution) throw new NotFoundException("Scheduler execution not found");
+    const dailyReport = await this.repository.dailyReportForExecution(workspaceId, executionId);
+    return {
+      ...this.serializeExecution(execution),
+      dailyReport: dailyReport ? this.serializeDailyReport(dailyReport) : null,
+      jobs: execution.engineJobs.map((job) => {
+        const output = this.jsonRecord(job.output);
+        return {
+          id: job.id,
+          platform: job.engine.platform,
+          engineName: job.engine.name,
+          actor: this.jobActor(job.input),
+          jobId: job.externalJobId ?? job.id,
+          status: job.status.toLowerCase(),
+          records: engineResultRecords(job.output),
+          target: job.target,
+          errorMessage: job.errorMessage,
+          result: output?.result ?? job.output,
+          retrievedAt:
+            typeof output?.retrievedAt === "string"
+              ? output.retrievedAt
+              : (job.finishedAt?.toISOString() ?? job.updatedAt.toISOString()),
+        };
+      }),
+    };
+  }
+
+  private serializeDailyReport(report: {
+    id: string;
+    title: string;
+    status: ReportStatus;
+    content: Prisma.JsonValue;
+    updatedAt: Date;
+  }) {
+    const content = this.jsonRecord(report.content);
+    const analysis = this.jsonRecord(content?.aiAnalysis);
+    const intelligence = this.jsonRecord(content?.intelligenceAnalysis);
+    const scraping = this.jsonRecord(content?.scraping);
+    return {
+      id: report.id,
+      title: report.title,
+      status: report.status.toLowerCase(),
+      updatedAt: report.updatedAt.toISOString(),
+      context: typeof scraping?.context === "string" ? scraping.context : "",
+      summary: typeof analysis?.summary === "string" ? analysis.summary : "",
+      sourceOverview: this.stringArray(analysis?.sourceOverview),
+      controversialCommentInsights: this.stringArray(analysis?.controversialCommentInsights),
+      issues: this.stringArray(analysis?.issues),
+      findings: this.stringArray(analysis?.findings),
+      recommendations: this.stringArray(analysis?.recommendations),
+      sentiment: typeof analysis?.sentiment === "string" ? analysis.sentiment : "Tidak ditentukan",
+      sourceCount: typeof analysis?.sourceCount === "number" ? analysis.sourceCount : 0,
+      failedJobs: typeof analysis?.failedJobs === "number" ? analysis.failedJobs : 0,
+      executiveSummary:
+        typeof intelligence?.executiveSummary === "string" ? intelligence.executiveSummary : "",
+      situationOverview:
+        typeof intelligence?.situationOverview === "string" ? intelligence.situationOverview : "",
+      impactAssessment:
+        typeof intelligence?.impactAssessment === "string" ? intelligence.impactAssessment : "",
+      outlook: typeof intelligence?.outlook === "string" ? intelligence.outlook : "",
+      keyJudgments: this.stringArray(intelligence?.keyJudgments),
+      threatAssessment:
+        typeof intelligence?.threatAssessment === "string" ? intelligence.threatAssessment : "",
+      indicators: this.stringArray(intelligence?.indicators),
+      intelligenceGaps: this.stringArray(intelligence?.intelligenceGaps),
+      priorityActions: this.stringArray(intelligence?.priorityActions),
+      confidence:
+        typeof intelligence?.confidence === "string" ? intelligence.confidence : "tidak ditentukan",
+      sources: Array.isArray(content?.sources) ? content.sources : [],
+    };
+  }
+
+  private async transition(
+    workspaceId: string,
+    userId: string,
+    id: string,
+    status: SchedulerStatus,
+    event: string,
+  ) {
+    await this.detail(workspaceId, id);
+    const scheduler = await this.repository.transition(
+      workspaceId,
+      id,
+      status,
+      `Scheduler ${event}`,
+    );
+    await this.record(workspaceId, userId, `scheduler.${event}`, id);
+    return scheduler;
+  }
+
+  private nextRun(input: {
+    triggerType: SchedulerTriggerType;
+    cronExpression?: string;
+    intervalSeconds?: number;
+    timezone?: string;
+  }): Date | null {
+    if (input.triggerType === SchedulerTriggerType.CRON) {
+      if (!input.cronExpression) {
+        throw new BadRequestException("Cron expression is required");
+      }
+      try {
+        return CronExpressionParser.parse(input.cronExpression, {
+          currentDate: new Date(),
+          tz: input.timezone ?? "Asia/Jakarta",
+        })
+          .next()
+          .toDate();
+      } catch {
+        throw new BadRequestException("Cron expression is invalid");
+      }
+    }
+    if (input.triggerType === SchedulerTriggerType.INTERVAL) {
+      if (!input.intervalSeconds || input.intervalSeconds < 30) {
+        throw new BadRequestException("Interval must be at least 30 seconds");
+      }
+      return new Date(Date.now() + input.intervalSeconds * 1000);
+    }
+    return null;
+  }
+
+  private serializeExecution(execution: {
+    id: string;
+    status: JobStatus;
+    attempt: number;
+    startedAt: Date | null;
+    finishedAt: Date | null;
+    durationMs: number | null;
+    errorMessage: string | null;
+    createdAt: Date;
+    engineJobs: Array<{
+      id: string;
+      externalJobId: string | null;
+      status: JobStatus;
+      target: string;
+      input: Prisma.JsonValue;
+      output: Prisma.JsonValue | null;
+      errorMessage: string | null;
+      engine: { platform: string; name: string };
+    }>;
+  }) {
+    return {
+      id: execution.id,
+      status: execution.status.toLowerCase(),
+      attempt: execution.attempt,
+      startedAt: execution.startedAt?.toISOString() ?? null,
+      finishedAt: execution.finishedAt?.toISOString() ?? null,
+      durationMs: execution.durationMs,
+      errorMessage: execution.errorMessage,
+      createdAt: execution.createdAt.toISOString(),
+      jobs: execution.engineJobs.map((job) => ({
+        id: job.id,
+        platform: job.engine.platform,
+        engineName: job.engine.name,
+        actor: this.jobActor(job.input),
+        jobId: job.externalJobId ?? job.id,
+        status: job.status.toLowerCase(),
+        records: engineResultRecords(job.output),
+        target: job.target,
+        errorMessage: job.errorMessage,
+        resultAvailable: job.status === JobStatus.COMPLETED && job.output !== null,
+      })),
+    };
+  }
+
+  private jobActor(input: Prisma.JsonValue): string {
+    const record = this.jsonRecord(input);
+    return typeof record?.actor === "string" ? record.actor : "unknown";
+  }
+
+  private jsonRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  }
+
+  private stringArray(value: unknown): string[] {
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
+  }
+
+  private engineConfiguration(input: unknown): SchedulerEngineConfiguration {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new BadRequestException("Scheduler requires an engine actor configuration");
+    }
+    const value = input as Record<string, unknown>;
+    if (value.type === "engine_actor_group") {
+      const timezone =
+        typeof value.timezone === "string" && value.timezone.trim()
+          ? value.timezone.trim()
+          : "Asia/Jakarta";
+      if (!Array.isArray(value.tasks) || value.tasks.length === 0) {
+        throw new BadRequestException("Scheduler group requires at least one actor task");
+      }
+      if (value.tasks.length > 40) {
+        throw new BadRequestException("Scheduler group supports a maximum of 40 actor tasks");
+      }
+      const tasks = value.tasks.map((task) => {
+        if (!task || typeof task !== "object" || Array.isArray(task)) {
+          throw new BadRequestException("Scheduler group actor task is invalid");
+        }
+        return this.singleEngineConfiguration(task as Record<string, unknown>, timezone);
+      });
+      return {
+        type: "engine_actor_group",
+        ...(value.searchType === "keyword" || value.searchType === "hashtag"
+          ? { searchType: value.searchType }
+          : {}),
+        ...(typeof value.query === "string" && value.query.trim()
+          ? { query: value.query.trim() }
+          : {}),
+        ...(Array.isArray(value.queries)
+          ? {
+              queries: [
+                ...new Set(
+                  value.queries
+                    .filter(
+                      (query): query is string =>
+                        typeof query === "string" && query.trim().length >= 2,
+                    )
+                    .map((query) => query.trim()),
+                ),
+              ].slice(0, 10),
+            }
+          : {}),
+        ...(typeof value.context === "string" && value.context.trim()
+          ? { context: value.context.trim() }
+          : {}),
+        lookbackDays:
+          value.lookbackDays === 14 || value.lookbackDays === 30 ? value.lookbackDays : 7,
+        includeTopComments: value.includeTopComments === true,
+        commentLimits: this.commentLimits(value.commentLimits),
+        tasks,
+        timezone,
+      };
+    }
+    if (value.type !== "engine_actor") {
+      throw new BadRequestException("Scheduler configuration type must be engine_actor");
+    }
+    return this.singleEngineConfiguration(value, undefined);
+  }
+
+  private singleEngineConfiguration(
+    value: Record<string, unknown>,
+    fallbackTimezone: string | undefined,
+  ): EngineActorSchedule {
+    if (typeof value.platform !== "string" || !isSourcePlatform(value.platform)) {
+      throw new BadRequestException("Scheduler engine platform is invalid");
+    }
+    if (value.platform === "facebook") {
+      throw new BadRequestException("Facebook engine is disabled for scheduled reports");
+    }
+    if (typeof value.actor !== "string") {
+      throw new BadRequestException("Scheduler actor is required");
+    }
+    const actor = getEngineActor(value.platform, value.actor);
+    if (!actor) {
+      throw new BadRequestException(`Actor ${value.actor} is not registered for ${value.platform}`);
+    }
+    if (!value.params || typeof value.params !== "object" || Array.isArray(value.params)) {
+      throw new BadRequestException("Scheduler actor params must be an object");
+    }
+    const params = value.params as Record<string, unknown>;
+    const missing = actor.parameters
+      .filter((parameter) => parameter.required)
+      .filter((parameter) => {
+        const candidate = params[parameter.name];
+        return (
+          candidate === undefined ||
+          candidate === null ||
+          (typeof candidate === "string" && candidate.trim().length === 0) ||
+          (Array.isArray(candidate) && candidate.length === 0)
+        );
+      });
+    if (missing.length > 0) {
+      throw new BadRequestException(
+        `Missing actor parameters: ${missing.map((parameter) => parameter.name).join(", ")}`,
+      );
+    }
+    const mode = value.mode === "sync" ? "sync" : "async";
+    const timezone =
+      typeof value.timezone === "string" && value.timezone.trim()
+        ? value.timezone.trim()
+        : (fallbackTimezone ?? "Asia/Jakarta");
+    return {
+      type: "engine_actor",
+      platform: value.platform,
+      actor: value.actor,
+      mode,
+      params,
+      ...(typeof value.priority === "number"
+        ? { priority: Math.min(Math.max(Math.trunc(value.priority), 1), 5) }
+        : {}),
+      timezone,
+    };
+  }
+
+  private commentLimits(
+    value: unknown,
+  ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
+    const record = this.jsonRecord(value);
+    if (!record) return {};
+    return Object.fromEntries(
+      (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
+        const limit = Number(record[platform]);
+        return Number.isInteger(limit) && limit >= 10 && limit <= 100 ? [[platform, limit]] : [];
+      }),
+    );
+  }
+
+  private record(workspaceId: string, userId: string, action: string, resourceId: string) {
+    return this.audit.record({
+      workspaceId,
+      userId,
+      action,
+      resource: "scheduler",
+      resourceId,
+    });
+  }
+}

@@ -1,0 +1,5 @@
+include:
+  - path: infrastructure/docker-compose.local.yml
+  - path: engines/sources/instagram/docker-compose.yml
+  - path: engines/sources/facebook/docker-compose.yml
+  - path: engines/runtime/docker-compose.yml

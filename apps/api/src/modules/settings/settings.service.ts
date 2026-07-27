@@ -1,0 +1,200 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { hashPassword } from "../../common/security/password";
+import { AuditService } from "../audit/audit.service";
+import type {
+  CreatePermissionDto,
+  CreateRoleDto,
+  CreateUserDto,
+  UpdatePermissionDto,
+  UpdateRoleDto,
+  UpdateRolePermissionsDto,
+  UpdateSystemSettingsDto,
+  UpdateUserDto,
+} from "./dto/settings.dto";
+import { SettingsRepository } from "./settings.repository";
+
+@Injectable()
+export class SettingsService {
+  constructor(
+    private readonly repository: SettingsRepository,
+    private readonly audit: AuditService,
+  ) {}
+
+  async overview(workspaceId: string) {
+    const data = await this.repository.overview(workspaceId);
+    return {
+      organizationName: data.workspace.organization,
+      plan: data.workspace.plan,
+      userCount: data.userCount,
+      apiIntegrations: data.apiIntegrations,
+      auditEnabled: data.workspace.auditEnabled,
+    };
+  }
+
+  listUsers(workspaceId: string) {
+    return this.repository.listUsers(workspaceId);
+  }
+
+  async createUser(workspaceId: string, actorId: string, input: CreateUserDto) {
+    const user = await this.repository.createUser(workspaceId, {
+      name: input.name,
+      email: input.email.toLowerCase(),
+      passwordHash: await hashPassword(input.password),
+      active: input.active ?? true,
+      roleName: input.role,
+    });
+    await this.record(workspaceId, actorId, "user.create", "user", user.id);
+    return user;
+  }
+
+  async updateUser(
+    workspaceId: string,
+    actorId: string,
+    id: string,
+    input: UpdateUserDto,
+  ) {
+    if (!(await this.repository.findUser(workspaceId, id))) {
+      throw new NotFoundException("User not found in this workspace");
+    }
+    const user = await this.repository.updateUser(workspaceId, id, {
+      ...(input.name ? { name: input.name } : {}),
+      ...(input.email ? { email: input.email.toLowerCase() } : {}),
+      ...(input.password
+        ? { passwordHash: await hashPassword(input.password) }
+        : {}),
+      ...(input.active !== undefined ? { active: input.active } : {}),
+      ...(input.role ? { roleName: input.role } : {}),
+    });
+    await this.record(workspaceId, actorId, "user.update", "user", id);
+    return user;
+  }
+
+  listRoles() {
+    return this.repository.listRoles();
+  }
+
+  async createRole(
+    workspaceId: string,
+    actorId: string,
+    input: CreateRoleDto,
+  ) {
+    const role = await this.repository.createRole(input);
+    await this.record(workspaceId, actorId, "role.create", "role", role.id);
+    return role;
+  }
+
+  async updateRole(
+    workspaceId: string,
+    actorId: string,
+    id: string,
+    input: UpdateRoleDto,
+  ) {
+    const role = await this.repository.updateRole(id, input);
+    await this.record(workspaceId, actorId, "role.update", "role", id);
+    return role;
+  }
+
+  async deleteRole(workspaceId: string, actorId: string, id: string) {
+    try {
+      const role = await this.repository.deleteRole(id);
+      await this.record(workspaceId, actorId, "role.delete", "role", id);
+      return role;
+    } catch {
+      throw new ConflictException("Role is assigned and cannot be deleted");
+    }
+  }
+
+  listPermissions() {
+    return this.repository.listPermissions();
+  }
+
+  async createPermission(
+    workspaceId: string,
+    actorId: string,
+    input: CreatePermissionDto,
+  ) {
+    const permission = await this.repository.createPermission(input);
+    await this.record(
+      workspaceId,
+      actorId,
+      "permission.create",
+      "permission",
+      permission.id,
+    );
+    return permission;
+  }
+
+  async updatePermission(
+    workspaceId: string,
+    actorId: string,
+    id: string,
+    input: UpdatePermissionDto,
+  ) {
+    const permission = await this.repository.updatePermission(id, input);
+    await this.record(
+      workspaceId,
+      actorId,
+      "permission.update",
+      "permission",
+      id,
+    );
+    return permission;
+  }
+
+  async deletePermission(workspaceId: string, actorId: string, id: string) {
+    const permission = await this.repository.deletePermission(id);
+    await this.record(
+      workspaceId,
+      actorId,
+      "permission.delete",
+      "permission",
+      id,
+    );
+    return permission;
+  }
+
+  async updateRolePermissions(
+    workspaceId: string,
+    actorId: string,
+    roleId: string,
+    input: UpdateRolePermissionsDto,
+  ) {
+    const role = await this.repository.updateRolePermissions(roleId, input.permissions);
+    await this.record(workspaceId, actorId, "role.permissions.update", "role", roleId);
+    return role;
+  }
+
+  systemSettings(workspaceId: string) {
+    return this.repository.systemSettings(workspaceId);
+  }
+
+  async updateSystemSettings(
+    workspaceId: string,
+    actorId: string,
+    input: UpdateSystemSettingsDto,
+  ) {
+    const settings = await this.repository.updateSystemSettings(workspaceId, input.settings);
+    await this.record(workspaceId, actorId, "system.settings.update", "settings");
+    return settings;
+  }
+
+  private record(
+    workspaceId: string,
+    userId: string,
+    action: string,
+    resource: string,
+    resourceId?: string,
+  ) {
+    return this.audit.record({
+      workspaceId,
+      userId,
+      action,
+      resource,
+      ...(resourceId ? { resourceId } : {}),
+    });
+  }
+}

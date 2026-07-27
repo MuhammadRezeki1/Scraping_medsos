@@ -1,0 +1,5 @@
+engine/news_jobs/
+chrome_profile_news/
+output/
+__pycache__/
+*.pyc

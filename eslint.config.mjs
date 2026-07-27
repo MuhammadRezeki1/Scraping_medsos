@@ -4,7 +4,15 @@ import globals from "globals";
 
 export default [
   {
-    ignores: ["**/node_modules/**", "**/dist/**", "**/.next/**", "**/.turbo/**", "**/coverage/**"],
+    ignores: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/.next/**",
+      "**/.turbo/**",
+      "**/coverage/**",
+      "**/.test-dist/**",
+      "engines/sources/**",
+    ],
   },
 
   js.configs.recommended,
@@ -22,6 +30,7 @@ export default [
 
   {
     rules: {
+      "@typescript-eslint/no-unused-vars": "warn",
       "no-console": "warn",
       "no-debugger": "error",
       "prefer-const": "error",

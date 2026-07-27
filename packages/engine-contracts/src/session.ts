@@ -1,0 +1,33 @@
+import type { SourcePlatform } from "./platform";
+
+export type EngineSessionKind =
+  | "cookies"
+  | "session-json"
+  | "account-db"
+  | "not-required"
+  | "unsupported";
+
+export type EngineSessionState =
+  | "ready"
+  | "missing"
+  | "invalid"
+  | "not-required"
+  | "unsupported";
+
+export interface EngineSessionStatus {
+  platform: SourcePlatform;
+  supported: boolean;
+  required: boolean;
+  kind: EngineSessionKind;
+  configured: boolean;
+  status: EngineSessionState;
+  message: string;
+  updatedAt?: string | null;
+  details?: Record<string, unknown>;
+}
+
+export interface EngineSessionUpdateRequest {
+  kind?: EngineSessionKind;
+  label?: string;
+  payload: unknown;
+}

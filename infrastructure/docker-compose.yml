@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sios}
+      POSTGRES_USER: ${POSTGRES_USER:-sios}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    ports:
+      - "5432:5432"
+    volumes:
+      - sios-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sios} -d ${POSTGRES_DB:-sios}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - sios-redis:/data
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - sios-rabbitmq:/var/lib/rabbitmq
+
+  engine-orchestrator:
+    build:
+      context: ..
+      dockerfile: services/engine-orchestrator/Dockerfile
+    environment:
+      PORT: 3200
+    ports:
+      - "3200:3200"
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    environment:
+      PORT: 3100
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_SECONDS: ${JWT_EXPIRES_SECONDS:-28800}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      ENGINE_ORCHESTRATOR_URL: http://engine-orchestrator:3200
+    ports:
+      - "3100:3100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      engine-orchestrator:
+        condition: service_started
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    environment:
+      SIOS_API_URL: http://api:3100
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  sios-postgres:
+  sios-redis:
+  sios-rabbitmq:

@@ -1,0 +1,486 @@
+import { BadRequestException } from "@nestjs/common";
+import type { StartReportScrapingDto } from "./dto/report.dto";
+import { ReportService } from "./report.service";
+
+describe("ReportService scraping", () => {
+  const audit = {
+    record: jest.fn(async () => undefined),
+  };
+  const engines = {
+    crawl: jest.fn(),
+  };
+  const ai = {
+    summarize: jest.fn(async () => ({
+      summary: "Ringkasan parsial",
+      issues: [],
+      findings: [],
+      sentiment: "netral",
+      recommendations: [],
+      model: "test-model",
+      generatedAt: new Date().toISOString(),
+    })),
+  };
+  const service = new ReportService({} as never, audit as never, engines as never, ai as never);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    engines.crawl.mockImplementation(
+      async (_workspaceId: string, _userId: string, platform: string) => ({
+        jobId: `job-${platform}`,
+        status: "queued",
+      }),
+    );
+  });
+
+  it("maps keyword scraping to each platform actor and parameter contract", async () => {
+    const input: StartReportScrapingDto = {
+      investigationId: "investigation-1",
+      mode: "keyword",
+      queries: ["prabowo"],
+      lookbackDays: 7,
+      platforms: ["instagram", "tiktok", "twitter"],
+      limits: {
+        instagram: 5,
+        tiktok: 15,
+        twitter: 20,
+      },
+    };
+
+    const result = await service.startScraping("workspace-1", "user-1", input);
+
+    expect(result.queuedJobs).toBe(3);
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      1,
+      "workspace-1",
+      "user-1",
+      "instagram",
+      expect.objectContaining({
+        actor: "keyword_search",
+        params: expect.objectContaining({
+          keyword: "prabowo",
+          max_posts: 5,
+        }),
+      }),
+    );
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      2,
+      "workspace-1",
+      "user-1",
+      "tiktok",
+      expect.objectContaining({
+        actor: "keyword_search",
+        params: expect.objectContaining({
+          keyword: "prabowo",
+          max_posts: 15,
+          max_hashtags: 3,
+          lookback_days: 7,
+        }),
+      }),
+    );
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      3,
+      "workspace-1",
+      "user-1",
+      "twitter",
+      expect.objectContaining({
+        actor: "twitter_search_tweets",
+        params: expect.objectContaining({
+          keyword: "prabowo",
+          lang: "id",
+          limit: 20,
+          product: "Top",
+          lookback_days: 7,
+          since: expect.any(String),
+          until: expect.any(String),
+        }),
+      }),
+    );
+  });
+
+  it("uses hashtag actors and preserves the hashtag in Twitter search", async () => {
+    const input: StartReportScrapingDto = {
+      investigationId: "investigation-1",
+      mode: "hashtag",
+      queries: ["#prabowo"],
+      lookbackDays: 14,
+      platforms: ["instagram", "tiktok", "twitter"],
+      limits: {
+        instagram: 5,
+        tiktok: 5,
+        twitter: 5,
+      },
+    };
+
+    await service.startScraping("workspace-1", "user-1", input);
+
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      1,
+      "workspace-1",
+      "user-1",
+      "instagram",
+      expect.objectContaining({
+        actor: "hashtag_search",
+        params: expect.objectContaining({
+          hashtag: "prabowo",
+          max_posts: 5,
+          sort: "recent",
+          days: 14,
+        }),
+      }),
+    );
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      2,
+      "workspace-1",
+      "user-1",
+      "tiktok",
+      expect.objectContaining({
+        actor: "hashtag_search",
+        params: expect.objectContaining({
+          hashtag: "prabowo",
+          max_posts: 5,
+          days: 14,
+        }),
+      }),
+    );
+    expect(engines.crawl).toHaveBeenNthCalledWith(
+      3,
+      "workspace-1",
+      "user-1",
+      "twitter",
+      expect.objectContaining({
+        actor: "twitter_search_tweets",
+        params: expect.objectContaining({
+          keyword: "#prabowo",
+          limit: 5,
+          lookback_days: 14,
+          since: expect.any(String),
+          until: expect.any(String),
+        }),
+      }),
+    );
+  });
+
+  it("maps News keyword reports and rejects unsupported News hashtag reports", async () => {
+    await service.startScraping("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      mode: "keyword",
+      queries: ["prabowo"],
+      platforms: ["news"],
+      limits: { news: 5 },
+    });
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "news",
+      expect.objectContaining({
+        actor: "keyword_search",
+        params: expect.objectContaining({
+          keyword: "prabowo",
+          max_articles: 5,
+          fetch_full_text: false,
+          use_playwright: false,
+          lookback_days: 7,
+        }),
+      }),
+    );
+
+    await expect(
+      service.startScraping("workspace-1", "user-1", {
+        investigationId: "investigation-1",
+        mode: "hashtag",
+        queries: ["#prabowo"],
+        platforms: ["news"],
+        limits: { news: 5 },
+      }),
+    ).rejects.toThrow("News Engine only supports keyword search");
+  });
+
+  it("queues every platform for more than two normalized queries", async () => {
+    const result = await service.startScraping("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      mode: "keyword",
+      queries: ["prabowo", "gibran", "makan gratis"],
+      platforms: ["instagram", "tiktok", "twitter"],
+      limits: {
+        instagram: 5,
+        tiktok: 5,
+        twitter: 5,
+      },
+    });
+
+    expect(result.requestedJobs).toBe(9);
+    expect(result.queuedJobs).toBe(9);
+    expect(engines.crawl).toHaveBeenCalledTimes(9);
+    expect(result.queries).toEqual(["prabowo", "gibran", "makan gratis"]);
+  });
+
+  it("reserves ten comments for each selected high-engagement post", async () => {
+    jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
+      total: 3,
+      completed: 3,
+      failed: 0,
+      pending: 0,
+      items: [30, 20, 10].map((engagement, index) => ({
+        platform: "instagram",
+        registryJobId: `search-${index}`,
+        query: "prabowo",
+        jobId: `external-${index}`,
+        actor: "keyword_search",
+        status: "completed",
+        records: 1,
+        errorMessage: null,
+        failureCode: null,
+        requiresSessionUpdate: false,
+        result: {
+          platform: "instagram",
+          jobId: `external-${index}`,
+          actor: "keyword_search",
+          status: "completed",
+          records: 1,
+          result: {
+            items: [
+              {
+                url: `https://www.instagram.com/p/post-${index}/`,
+                like_count: engagement,
+              },
+            ],
+          },
+          retrievedAt: new Date().toISOString(),
+        },
+      })),
+    });
+
+    const result = await service.enrichComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      jobs: [
+        { platform: "instagram", registryJobId: "search-0", query: "prabowo" },
+        { platform: "instagram", registryJobId: "search-1", query: "prabowo" },
+        { platform: "instagram", registryJobId: "search-2", query: "prabowo" },
+      ],
+      commentLimits: { instagram: 10 },
+    });
+
+    expect(result.queuedJobs).toBe(3);
+    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([
+      10, 10, 10,
+    ]);
+  });
+
+  it("extracts and ranks nested social comments without treating the post caption as a comment", () => {
+    const comments = (
+      service as unknown as {
+        topComments(value: unknown): Array<{ author: string; text: string; likes: number }>;
+      }
+    ).topComments({
+      description: "caption posting",
+      comments: [
+        {
+          text: "komentar pertama",
+          like_count: 3,
+          author: { username: "account-one" },
+        },
+        {
+          text: "komentar teratas",
+          stats: { like_count: 17 },
+          author: { username: "account-two" },
+        },
+      ],
+    });
+
+    expect(comments).toEqual([
+      { author: "account-two", text: "komentar teratas", likes: 17 },
+      { author: "account-one", text: "komentar pertama", likes: 3 },
+    ]);
+  });
+
+  it("puts social comments before posts and News in the AI source payload", () => {
+    const sources = (
+      service as unknown as {
+        balancedAnalysisPosts(
+          items: Array<{
+            platform: string;
+            query: string;
+            result: unknown;
+            kind?: "search" | "comments";
+            parentPostUrl?: string;
+          }>,
+        ): string[];
+      }
+    ).balancedAnalysisPosts([
+      {
+        platform: "news",
+        query: "prabowo",
+        result: { articles: [{ title: "Berita kebijakan", url: "https://news.test/1" }] },
+      },
+      {
+        platform: "instagram",
+        query: "prabowo",
+        result: { posts: [{ caption: "Caption media sosial" }] },
+      },
+      {
+        platform: "instagram",
+        query: "prabowo",
+        kind: "comments",
+        parentPostUrl: "https://www.instagram.com/p/source-post/",
+        result: {
+          topComments: [{ author: "publik", text: "Komentar publik", likes: 25 }],
+        },
+      },
+    ]);
+
+    expect(sources.join("\n")).toContain("SOCIAL_COMMENT");
+    expect(sources.join("\n")).toContain("sourceUrl=https://www.instagram.com/p/source-post/");
+    expect(sources.join("\n")).toContain("Caption media sosial");
+    expect(sources.join("\n")).toContain("Berita kebijakan");
+    expect(sources.findIndex((source) => source.includes("SOCIAL_COMMENT"))).toBeLessThan(
+      sources.findIndex((source) => source.includes("Caption media sosial")),
+    );
+  });
+
+  it("deduplicates normalized and raw copies of the same social post", () => {
+    const sources = (
+      service as unknown as {
+        balancedAnalysisPosts(
+          items: Array<{
+            platform: string;
+            query: string;
+            result: unknown;
+            kind?: "search" | "comments";
+          }>,
+        ): string[];
+      }
+    ).balancedAnalysisPosts([
+      {
+        platform: "twitter",
+        query: "prabowo",
+        kind: "search",
+        result: {
+          url: "https://x.com/example/status/1",
+          content: "Caption yang sama",
+          raw: {
+            url: "https://x.com/example/status/1?ref=raw",
+            rawContent: "Caption yang sama",
+          },
+        },
+      },
+    ]);
+
+    expect(sources.filter((source) => source.includes("[SOCIAL_POST"))).toHaveLength(1);
+  });
+
+  it("rejects too many queries and limits outside 5 to 40", async () => {
+    await expect(
+      service.startScraping("workspace-1", "user-1", {
+        investigationId: "investigation-1",
+        mode: "keyword",
+        queries: Array.from({ length: 11 }, (_, index) => `query-${index}`),
+        platforms: ["instagram"],
+        limits: { instagram: 5 },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      service.startScraping("workspace-1", "user-1", {
+        investigationId: "investigation-1",
+        mode: "keyword",
+        queries: ["prabowo"],
+        platforms: ["instagram"],
+        limits: { instagram: 41 },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it("summarizes available results when other jobs failed or remain pending", async () => {
+    jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
+      total: 3,
+      completed: 1,
+      failed: 1,
+      pending: 1,
+      items: [
+        {
+          platform: "instagram",
+          registryJobId: "completed-job",
+          query: "prabowo",
+          jobId: "external-completed",
+          actor: "keyword_search",
+          status: "completed",
+          records: 1,
+          errorMessage: null,
+          failureCode: null,
+          requiresSessionUpdate: false,
+          result: {
+            platform: "instagram",
+            jobId: "external-completed",
+            actor: "keyword_search",
+            status: "completed",
+            records: 1,
+            result: [{ caption: "Posting hasil yang dapat dianalisis" }],
+            retrievedAt: new Date().toISOString(),
+          },
+        },
+        {
+          platform: "twitter",
+          registryJobId: "failed-job",
+          query: "prabowo",
+          jobId: "external-failed",
+          actor: "twitter_search_tweets",
+          status: "failed",
+          records: 0,
+          errorMessage: "rate limit",
+          failureCode: "rate_limited",
+          requiresSessionUpdate: true,
+          result: null,
+        },
+        {
+          platform: "tiktok",
+          registryJobId: "pending-job",
+          query: "prabowo",
+          jobId: "external-pending",
+          actor: "keyword_search",
+          status: "running",
+          records: 0,
+          errorMessage: null,
+          failureCode: null,
+          requiresSessionUpdate: false,
+          result: null,
+        },
+      ],
+    });
+
+    const result = await service.summarizeScraping("workspace-1", "user-1", {
+      context: "Analisis isu politik",
+      jobs: [
+        {
+          platform: "instagram",
+          registryJobId: "completed-job",
+          query: "prabowo",
+        },
+        {
+          platform: "twitter",
+          registryJobId: "failed-job",
+          query: "prabowo",
+        },
+        {
+          platform: "tiktok",
+          registryJobId: "pending-job",
+          query: "prabowo",
+        },
+      ],
+    });
+
+    expect(ai.summarize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceText: expect.stringContaining("Posting hasil yang dapat dianalisis"),
+      }),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({
+        completedJobs: 1,
+        failedJobs: 1,
+        pendingJobs: 1,
+        partial: true,
+      }),
+    );
+  });
+});

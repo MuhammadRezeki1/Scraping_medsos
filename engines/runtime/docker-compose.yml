@@ -1,0 +1,216 @@
+name: sios-engine-runtime
+
+services:
+  twitter-postgres:
+    image: postgres:16-alpine
+    container_name: twitter-engine-postgres
+    environment:
+      POSTGRES_DB: twitter
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "${TWITTER_POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - twitter_engine_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d twitter"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  twitter:
+    build:
+      context: ../..
+      dockerfile: engines/sources/twitter/Dockerfile
+    container_name: twitter-engine
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@twitter-postgres:5432/twitter
+      PUBLIC_API_KEY: ${TWITTER_ENGINE_API_KEY:?TWITTER_ENGINE_API_KEY is required}
+      API_KEY_PEPPER: ${TWITTER_API_KEY_PEPPER:?TWITTER_API_KEY_PEPPER is required}
+      TWITTER_DB_PATH: /data/twitter_accounts.db
+      TWS_HTTP_BACKEND: curl
+      TWS_TELEMETRY: "0"
+    ports:
+      - "${TWITTER_ENGINE_PORT:-8001}:8001"
+    volumes:
+      - twitter_engine_data:/data
+    depends_on:
+      twitter-postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8001/health'', timeout=5).read()"',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  linkedin:
+    profiles: ["linkedin"]
+    build:
+      context: ../..
+      dockerfile: engines/wrappers/linkedin-api/Dockerfile
+    container_name: linkedin-engine
+    environment:
+      ENGINE_API_KEY: ${LINKEDIN_ENGINE_API_KEY:?LINKEDIN_ENGINE_API_KEY is required}
+      LINKEDIN_SESSION_PATH: /data/linkedin_session.json
+      LINKEDIN_JOB_DIRECTORY: /data/jobs
+      LINKEDIN_HEADLESS: "true"
+      LINKEDIN_MAX_CONCURRENT_JOBS: "1"
+      LINKEDIN_WARMUP_MIN_SECONDS: "3"
+      LINKEDIN_WARMUP_MAX_SECONDS: "5"
+    ports:
+      - "${LINKEDIN_ENGINE_PORT:-8200}:8200"
+    volumes:
+      - linkedin_engine_data:/data
+    cpus: "1.0"
+    mem_limit: "1536m"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8200/health'', timeout=5).read()"',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  youtube:
+    build:
+      context: ../..
+      dockerfile: engines/wrappers/youtube-api/Dockerfile
+    container_name: youtube-engine
+    environment:
+      ENGINE_API_KEY: ${YOUTUBE_ENGINE_API_KEY:?YOUTUBE_ENGINE_API_KEY is required}
+      YOUTUBE_ENGINE_SOURCE_PATH: /app/engine
+      YOUTUBE_JOB_DIRECTORY: /data/jobs
+    ports:
+      - "${YOUTUBE_ENGINE_PORT:-8500}:8500"
+    volumes:
+      - youtube_engine_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://127.0.0.1:8500/health'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  tiktok-backend:
+    build:
+      context: ../sources/tiktok/backend
+      dockerfile: Dockerfile
+    container_name: tiktok-engine-backend
+    environment:
+      TIKTOK_HEADLESS: "True"
+      CHROME_NO_SANDBOX: "True"
+      TIKTOK_ENGINE_DIR: /app/engine
+      SENTIMENT_MODE: rule_only
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TIKTOK_SEARCH_NAVIGATION_TIMEOUT_MS: "60000"
+      TIKTOK_SEARCH_WARMUP_MIN_SECONDS: "3"
+      TIKTOK_SEARCH_WARMUP_MAX_SECONDS: "5"
+    ports:
+      - "${TIKTOK_BACKEND_PORT:-8600}:8001"
+    volumes:
+      - tiktok_engine_session:/app/engine/session
+      - tiktok_engine_output_video:/app/engine/output_tiktok
+      - tiktok_engine_output_profile:/app/engine/output_tiktok_profiles
+      - tiktok_engine_browser:/app/tiktok_cookie_profile_persistent
+      - tiktok_engine_search:/app/tiktok_search_cookie_profile
+    shm_size: "2gb"
+    cpus: "1.0"
+    mem_limit: "1536m"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8001/api/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 45s
+    restart: unless-stopped
+
+  tiktok:
+    build:
+      context: ../..
+      dockerfile: engines/wrappers/tiktok-api/Dockerfile
+    container_name: tiktok-engine
+    environment:
+      ENGINE_API_KEY: ${TIKTOK_ENGINE_API_KEY:?TIKTOK_ENGINE_API_KEY is required}
+      TIKTOK_BRIDGE_URL: http://tiktok-backend:8001
+      TIKTOK_JOB_DIRECTORY: /data/jobs
+    ports:
+      - "${TIKTOK_ENGINE_PORT:-8601}:8601"
+    volumes:
+      - tiktok_adapter_data:/data
+    cpus: "0.5"
+    mem_limit: "512m"
+    depends_on:
+      tiktok-backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://127.0.0.1:8601/health'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  news:
+    build:
+      context: ../..
+      dockerfile: engines/wrappers/news-api/Dockerfile
+    container_name: news-engine
+    environment:
+      ENGINE_API_KEY: ${NEWS_ENGINE_API_KEY:?NEWS_ENGINE_API_KEY is required}
+      NEWS_ENGINE_SOURCE_PATH: /app/engine
+      HEADLESS: "true"
+      NEWS_LANG: id
+      NEWS_REGION: ID
+    ports:
+      - "${NEWS_ENGINE_PORT:-8700}:8700"
+    volumes:
+      - news_engine_jobs:/app/engine/engine/news_jobs
+      - news_engine_output:/app/engine/output
+    cpus: "0.75"
+    mem_limit: "1024m"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8700/health'', timeout=5).read()"',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  twitter_engine_postgres:
+  twitter_engine_data:
+  linkedin_engine_data:
+  youtube_engine_data:
+  tiktok_engine_session:
+  tiktok_engine_output_video:
+  tiktok_engine_output_profile:
+  tiktok_engine_browser:
+  tiktok_engine_search:
+  tiktok_adapter_data:
+  news_engine_jobs:
+  news_engine_output:

@@ -1,0 +1,311 @@
+const ACTORS = {
+  discover_search: {
+    path: "/api/search/discover",
+    body: (params) => ({ query: requiredText(params, "query") }),
+  },
+  keyword_search: {
+    path: "/api/search/keyword",
+    body: (params) => ({
+      keyword: requiredText(params, "keyword"),
+      max_posts: boundedNumber(params.max_posts, 60, 1, 300),
+      max_hashtags: boundedNumber(params.max_hashtags, 5, 1, 10),
+    }),
+  },
+  hashtag_search: {
+    path: "/api/search/hashtag",
+    body: (params) => ({
+      hashtag: requiredText(params, "hashtag").replace(/^#/, ""),
+      max_posts: boundedNumber(params.max_posts, 60, 1, 300),
+    }),
+  },
+  deep_keyword_search: {
+    path: "/api/search/deep/keyword",
+    body: (params) => ({
+      keyword: requiredText(params, "keyword"),
+      max_hashtags: boundedNumber(params.max_hashtags, 8, 1, 10),
+    }),
+    deep: true,
+  },
+  deep_hashtag_search: {
+    path: "/api/search/deep/hashtag",
+    body: (params) => ({
+      hashtag: requiredText(params, "hashtag").replace(/^#/, ""),
+      max_related_hashtags: boundedNumber(
+        params.max_related_hashtags,
+        10,
+        1,
+        30,
+      ),
+      include_top: params.include_top !== false,
+    }),
+    deep: true,
+  },
+  profile_summary: {
+    path: "/api/scrape/profile",
+    body: (params) => ({ username: requiredText(params, "username") }),
+    background: true,
+  },
+  video_detail: {
+    path: "/api/scrape/video",
+    body: (params) => ({
+      url: requiredText(params, "post_url"),
+      max_comments: 1,
+    }),
+    background: true,
+  },
+  video_comments: {
+    path: "/api/scrape/video",
+    body: (params) => ({
+      url: requiredText(params, "post_url"),
+      max_comments: boundedNumber(params.max_comments, 100, 1, 500),
+    }),
+    background: true,
+  },
+  video_comments_replies_likers: {
+    path: "/api/scrape/video/unified",
+    body: (params) => ({
+      url: requiredText(params, "post_url"),
+      max_comments: boundedNumber(params.max_comments, 100, 1, 500),
+      include_replies: params.include_replies !== false,
+      max_replies_per_comment: boundedNumber(
+        params.max_replies_per_comment,
+        20,
+        0,
+        200,
+      ),
+      scrape_likers: params.scrape_likers !== false,
+      max_likers: boundedNumber(params.max_likers, 500, 0, 2000),
+    }),
+    background: true,
+  },
+  video_checkpoint: {
+    path: "/api/scrape/video/checkpoint",
+    body: (params) => ({
+      url: requiredText(params, "post_url"),
+      batch_size: boundedNumber(params.batch_size, 300, 20, 1000),
+      max_total: boundedNumber(params.max_total, 2000, 20, 20000),
+      sort_type: boundedNumber(params.sort_type, 0, 0, 5),
+      cooldown_min: boundedNumber(params.cooldown_min, 10, 0, 300),
+      cooldown_max: boundedNumber(params.cooldown_max, 20, 0, 600),
+      analyze_sentiment: params.analyze_sentiment !== false,
+    }),
+    background: true,
+  },
+  batch_videos: {
+    path: "/api/scrape/videos/batch",
+    body: (params) => ({
+      urls: requiredList(params, "urls"),
+      max_comments: boundedNumber(params.max_comments, 100, 1, 500),
+    }),
+    background: true,
+  },
+};
+
+function requiredText(params, name) {
+  const value = typeof params[name] === "string" ? params[name].trim() : "";
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+}
+
+function requiredList(params, name) {
+  const values = Array.isArray(params[name])
+    ? params[name].map(String).map((value) => value.trim()).filter(Boolean)
+    : [];
+  if (values.length === 0) throw new Error(`${name} must contain at least one item`);
+  return values;
+}
+
+function boundedNumber(value, fallback, minimum, maximum) {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(Math.trunc(parsed), minimum), maximum);
+}
+
+function unwrap(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  return payload.data ?? payload;
+}
+
+function errorMessage(payload, fallback) {
+  if (!payload || typeof payload !== "object") return fallback;
+  return payload.message || payload.detail || payload.error || fallback;
+}
+
+function records(result) {
+  if (Array.isArray(result)) return result.length;
+  if (!result || typeof result !== "object") return result == null ? 0 : 1;
+  for (const key of [
+    "total_fetched",
+    "total",
+    "comments_count",
+    "total_comments",
+  ]) {
+    if (typeof result[key] === "number") return result[key];
+  }
+  for (const key of ["posts", "items", "comments", "results", "urls"]) {
+    if (Array.isArray(result[key])) return result[key].length;
+  }
+  return 1;
+}
+
+export class TikTokBridgeRunner {
+  constructor(
+    baseUrl = process.env.TIKTOK_BRIDGE_URL ?? "http://tiktok-backend:8001",
+    pollIntervalMs = Number(process.env.TIKTOK_POLL_INTERVAL_MS ?? 2_000),
+  ) {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+    this.pollIntervalMs =
+      Number.isFinite(pollIntervalMs) && pollIntervalMs >= 0
+        ? pollIntervalMs
+        : 2_000;
+    this.controllers = new Map();
+    this.upstreamJobs = new Map();
+  }
+
+  actorIds() {
+    return Object.keys(ACTORS);
+  }
+
+  async run(jobId, actor, params) {
+    const definition = ACTORS[actor];
+    if (!definition) throw new Error(`Unsupported TikTok actor: ${actor}`);
+    const controller = new AbortController();
+    this.controllers.set(jobId, controller);
+
+    try {
+      const submitted = await this.#request(definition.path, {
+        method: "POST",
+        body: definition.body(params),
+        signal: controller.signal,
+      });
+      if (submitted?.success === false) {
+        throw new Error(errorMessage(submitted, "TikTok actor failed"));
+      }
+
+      const data = unwrap(submitted);
+      const upstreamJobId = data?.job_id;
+      if (typeof upstreamJobId === "string" && upstreamJobId) {
+        this.upstreamJobs.set(jobId, {
+          upstreamJobId,
+          deep: definition.deep === true,
+        });
+        return definition.deep
+          ? this.#pollDeep(upstreamJobId, controller.signal)
+          : this.#pollJob(upstreamJobId, controller.signal);
+      }
+      return data;
+    } finally {
+      this.controllers.delete(jobId);
+      this.upstreamJobs.delete(jobId);
+    }
+  }
+
+  async cancel(jobId) {
+    this.controllers.get(jobId)?.abort();
+    const upstream = this.upstreamJobs.get(jobId);
+    if (upstream?.deep) {
+      await this.#request(
+        `/api/search/deep/jobs/${encodeURIComponent(upstream.upstreamJobId)}/cancel`,
+        { method: "POST" },
+      ).catch(() => undefined);
+    }
+  }
+
+  async health() {
+    return this.#request("/api/health");
+  }
+
+  async sessionStatus() {
+    return this.#request("/api/cookies");
+  }
+
+  async saveSession(payload) {
+    const cookies = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.cookies)
+        ? payload.cookies
+        : [];
+    return this.#request("/api/cookies", {
+      method: "POST",
+      body: {
+        cookies_json: JSON.stringify(cookies),
+        username: typeof payload?.username === "string" ? payload.username : "",
+      },
+    });
+  }
+
+  async clearSession() {
+    return this.#request("/api/cookies", { method: "DELETE" });
+  }
+
+  async #pollJob(upstreamJobId, signal) {
+    for (;;) {
+      await this.#delay(signal);
+      const payload = await this.#request(
+        `/api/jobs/${encodeURIComponent(upstreamJobId)}`,
+        { signal },
+      );
+      const job = unwrap(payload);
+      if (job.status === "done") return job.result;
+      if (job.status === "error") {
+        throw new Error(job.error || "TikTok upstream job failed");
+      }
+    }
+  }
+
+  async #pollDeep(upstreamJobId, signal) {
+    for (;;) {
+      await this.#delay(signal);
+      const payload = await this.#request(
+        `/api/search/deep/jobs/${encodeURIComponent(upstreamJobId)}`,
+        { signal },
+      );
+      const state = unwrap(payload);
+      if (["done", "completed", "success"].includes(state.status)) {
+        const posts = await this.#request(
+          `/api/search/deep/jobs/${encodeURIComponent(upstreamJobId)}/posts`,
+          { signal },
+        );
+        return { ...state, ...unwrap(posts) };
+      }
+      if (["error", "failed", "cancelled"].includes(state.status)) {
+        throw new Error(state.error || `TikTok deep search ${state.status}`);
+      }
+    }
+  }
+
+  async #request(path, options = {}) {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: options.method ?? "GET",
+      headers:
+        options.body === undefined
+          ? { accept: "application/json" }
+          : { accept: "application/json", "content-type": "application/json" },
+      ...(options.body === undefined
+        ? {}
+        : { body: JSON.stringify(options.body) }),
+      signal: options.signal ?? AbortSignal.timeout(15_000),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(errorMessage(payload, `TikTok bridge HTTP ${response.status}`));
+    }
+    return payload;
+  }
+
+  #delay(signal) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, this.pollIntervalMs);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(new Error("TikTok job cancelled"));
+        },
+        { once: true },
+      );
+    });
+  }
+}
+
+export { records };

@@ -1,0 +1,1415 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum InvestigationStatus {
+  DRAFT
+  READY
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum EvidenceType {
+  HTML
+  SCREENSHOT
+  IMAGE
+  VIDEO
+  PROFILE
+  POST
+  COMMENT
+  MESSAGE
+  METADATA
+  JSON
+  ATTACHMENT
+}
+
+enum AssignmentType {
+  USER
+  RUNTIME
+  BROWSER
+  ENGINE
+}
+
+enum RuntimeStatus {
+  ONLINE
+  BUSY
+  IDLE
+  OFFLINE
+  FAILED
+  UNKNOWN
+}
+
+enum BrowserStatus {
+  AVAILABLE
+  LEASED
+  BUSY
+  FAILED
+  OFFLINE
+  RESTARTING
+  UNKNOWN
+}
+
+enum SessionStatus {
+  ACTIVE
+  RELEASED
+  FAILED
+  EXPIRED
+}
+
+enum EngineStatus {
+  ONLINE
+  DEGRADED
+  OFFLINE
+  UNKNOWN
+}
+
+enum EngineType {
+  COLLECTOR
+  PROCESSOR
+  AI
+}
+
+enum JobStatus {
+  CREATED
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  RETRYING
+}
+
+enum LogLevel {
+  DEBUG
+  INFO
+  WARNING
+  ERROR
+}
+
+enum HealthStatus {
+  HEALTHY
+  DEGRADED
+  UNHEALTHY
+  OFFLINE
+  UNKNOWN
+}
+
+enum ReportStatus {
+  DRAFT
+  REVIEW
+  APPROVED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ReportAiJobType {
+  ANALYSIS
+  INTELLIGENCE
+}
+
+enum ReportAiJobStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ReportExportFormat {
+  PDF
+  HTML
+  MARKDOWN
+  JSON
+  CSV
+  DOCX
+}
+
+enum SchedulerStatus {
+  CREATED
+  SCHEDULED
+  QUEUED
+  RUNNING
+  PAUSED
+  FAILED
+  COMPLETED
+  CANCELLED
+}
+
+enum SchedulerTriggerType {
+  CRON
+  INTERVAL
+  MANUAL
+  WEBHOOK
+  API
+  EVENT
+  IMMEDIATE
+}
+
+enum QueuePriority {
+  LOWEST
+  LOW
+  NORMAL
+  HIGH
+  HIGHEST
+}
+
+enum IncidentStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  CLOSED
+}
+
+enum AlertStatus {
+  ACTIVE
+  ACKNOWLEDGED
+  ESCALATED
+  RESOLVED
+  CLOSED
+}
+
+enum AlertSeverity {
+  INFO
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  description String?
+  users       User[]
+  memberships UserWorkspace[]
+  permissions RolePermission[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  description String?
+  roles       RolePermission[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @default(now()) @updatedAt
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model User {
+  id                    String                    @id @default(cuid())
+  name                  String
+  email                 String                    @unique
+  passwordHash          String
+  avatar                String?
+  active                Boolean                   @default(true)
+  roleId                String
+  role                  Role                      @relation(fields: [roleId], references: [id])
+  workspaces            UserWorkspace[]
+  sessions              UserSession[]
+  refreshTokens         RefreshToken[]
+  passwordResetTokens   PasswordResetToken[]
+  apiKeys               ApiKey[]
+  investigations        Investigation[]
+  investigationNotes    InvestigationNote[]
+  investigationFiles    InvestigationAttachment[]
+  investigationAssignee InvestigationAssignment[]
+  runtimes              Runtime[]
+  reports               Report[]
+  reportVersions        ReportVersion[]
+  reportApprovals       ReportApproval[]
+  reportComments        ReportComment[]
+  reportAttachments     ReportAttachment[]
+  reportExports         ReportExportHistory[]
+  auditLogs             AuditLog[]
+  auditAttachments      AuditAttachment[]
+  credentials           EngineCredential[]
+  acknowledgedAlerts    Alert[]                   @relation("AlertAcknowledgedBy")
+  resolvedAlerts        Alert[]                   @relation("AlertResolvedBy")
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
+  deletedAt             DateTime?
+
+  @@index([active])
+  @@index([deletedAt])
+}
+
+model UserSession {
+  id           String        @id @default(cuid())
+  userId       String
+  workspaceId  String
+  device       String?
+  browser      String?
+  ipAddress    String?
+  userAgent    String?
+  lastActivity DateTime      @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  refreshToken RefreshToken?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([userId, expiresAt])
+  @@index([workspaceId])
+  @@index([revokedAt])
+}
+
+model RefreshToken {
+  id        String      @id @default(cuid())
+  userId    String
+  sessionId String      @unique
+  tokenHash String      @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session   UserSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([userId, expiresAt])
+  @@index([revokedAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@index([usedAt])
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String
+  name        String
+  keyPrefix   String
+  apiKeyHash  String    @unique
+  scopes      String[]
+  isActive    Boolean   @default(true)
+  expiresAt   DateTime?
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, isActive])
+  @@index([userId])
+}
+
+model Workspace {
+  id                   String                @id
+  name                 String
+  organization         String
+  plan                 String                @default("Enterprise")
+  status               WorkspaceStatus       @default(ACTIVE)
+  auditEnabled         Boolean               @default(true)
+  users                UserWorkspace[]
+  sessions             UserSession[]
+  apiKeys              ApiKey[]
+  investigations       Investigation[]
+  investigationTags    InvestigationTag[]
+  runtimes             Runtime[]
+  browsers             Browser[]
+  browserSessions      BrowserSession[]
+  engines              Engine[]
+  reports              Report[]
+  reportTemplates      ReportTemplate[]
+  schedulers           Scheduler[]
+  healthChecks         HealthCheck[]
+  systemMetrics        SystemMetric[]
+  serviceStatuses      ServiceStatus[]
+  incidents            Incident[]
+  alerts               Alert[]
+  alertRules           AlertRule[]
+  notifications        Notification[]
+  notificationChannels NotificationChannel[]
+  settings             SystemSetting[]
+  preferences          WorkspacePreference[]
+  quota                WorkspaceQuota?
+  auditLogs            AuditLog[]
+  credentials          EngineCredential[]
+  engineConfigurations EngineConfiguration[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  deletedAt            DateTime?
+
+  @@index([status])
+  @@index([deletedAt])
+}
+
+model UserWorkspace {
+  userId      String
+  workspaceId String
+  roleId      String
+  isDefault   Boolean   @default(false)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  role        Role      @relation(fields: [roleId], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+
+  @@id([userId, workspaceId])
+  @@index([workspaceId])
+  @@index([roleId])
+}
+
+model WorkspacePreference {
+  id          String    @id @default(cuid())
+  workspaceId String
+  key         String
+  value       Json
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId])
+}
+
+model WorkspaceQuota {
+  id                String    @id @default(cuid())
+  workspaceId       String    @unique
+  maxUsers          Int       @default(25)
+  maxInvestigations Int       @default(1000)
+  maxConcurrentJobs Int       @default(10)
+  maxBrowsers       Int       @default(10)
+  maxStorageBytes   BigInt    @default(10737418240)
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+model Investigation {
+  id              String                    @id @default(cuid())
+  workspaceId     String
+  title           String
+  description     String?
+  platform        String
+  target          String
+  status          InvestigationStatus       @default(DRAFT)
+  createdBy       String
+  workspace       Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator         User                      @relation(fields: [createdBy], references: [id])
+  timeline        InvestigationTimeline[]
+  evidence        Evidence[]
+  assignments     InvestigationAssignment[]
+  attachments     InvestigationAttachment[]
+  tags            InvestigationTag[]
+  notes           InvestigationNote[]
+  runtimeJobs     RuntimeJob[]
+  browserSessions BrowserSession[]
+  engineJobs      EngineJob[]
+  reports         Report[]
+  schedulers      Scheduler[]
+  alerts          Alert[]
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, updatedAt])
+  @@index([createdBy])
+  @@index([deletedAt])
+}
+
+model InvestigationTimeline {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  investigationId String
+  event           String
+  detail          String?
+  metadata        Json?
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  createdAt       DateTime      @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([investigationId, createdAt])
+}
+
+model Evidence {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  investigationId String
+  type            EvidenceType
+  sourceUrl       String?
+  content         Json
+  checksum        String?
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @default(now()) @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([investigationId])
+  @@index([type])
+}
+
+model InvestigationAssignment {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  investigationId String
+  type            AssignmentType
+  assigneeId      String
+  userId          String?
+  investigation   Investigation  @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  user            User?          @relation(fields: [userId], references: [id])
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([investigationId, type, assigneeId])
+  @@index([workspaceId])
+  @@index([userId])
+}
+
+model InvestigationAttachment {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  investigationId String
+  uploadedBy      String
+  name            String
+  mimeType        String
+  storageKey      String
+  sizeBytes       BigInt
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  uploader        User          @relation(fields: [uploadedBy], references: [id])
+  createdAt       DateTime      @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([investigationId])
+}
+
+model InvestigationTag {
+  id             String          @id @default(cuid())
+  workspaceId    String
+  name           String
+  color          String?
+  investigations Investigation[]
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+model InvestigationNote {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  investigationId String
+  authorId        String
+  content         String
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  author          User          @relation(fields: [authorId], references: [id])
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([investigationId])
+}
+
+model Runtime {
+  id                  String                @id @default(cuid())
+  workspaceId         String
+  code                String?
+  name                String
+  endpoint            String?
+  version             String?
+  status              RuntimeStatus         @default(OFFLINE)
+  cpuPercent          Float                 @default(0)
+  memoryPercent       Float                 @default(0)
+  activeJobs          Int                   @default(0)
+  lastHeartbeat       DateTime?
+  createdBy           String?
+  workspace           Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator             User?                 @relation(fields: [createdBy], references: [id])
+  heartbeats          RuntimeHeartbeat[]
+  metrics             RuntimeMetric[]
+  jobs                RuntimeJob[]
+  logs                RuntimeLog[]
+  configuration       RuntimeConfiguration?
+  browsers            Browser[]
+  schedulerExecutions SchedulerExecution[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deletedAt           DateTime?
+
+  @@unique([workspaceId, code])
+  @@unique([workspaceId, name])
+  @@index([workspaceId, status])
+  @@index([lastHeartbeat])
+  @@index([deletedAt])
+}
+
+model RuntimeHeartbeat {
+  id          String       @id @default(cuid())
+  workspaceId String
+  runtimeId   String
+  status      HealthStatus
+  latencyMs   Int?
+  metadata    Json?
+  runtime     Runtime      @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([runtimeId, createdAt])
+}
+
+model RuntimeMetric {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  runtimeId     String
+  cpuPercent    Float?
+  memoryPercent Float?
+  activeJobs    Int?
+  queueSize     Int?
+  metadata      Json?
+  runtime       Runtime  @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([runtimeId, createdAt])
+}
+
+model RuntimeJob {
+  id              String        @id @default(cuid())
+  workspaceId     String
+  runtimeId       String
+  investigationId String
+  status          JobStatus     @default(CREATED)
+  input           Json
+  output          Json?
+  errorMessage    String?
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  runtime         Runtime       @relation(fields: [runtimeId], references: [id], onDelete: Restrict)
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([runtimeId, status])
+  @@index([investigationId])
+}
+
+model RuntimeLog {
+  id          String   @id @default(cuid())
+  workspaceId String
+  runtimeId   String
+  level       LogLevel
+  message     String
+  context     Json?
+  runtime     Runtime  @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([runtimeId, createdAt])
+  @@index([level])
+}
+
+model RuntimeConfiguration {
+  id          String   @id @default(cuid())
+  workspaceId String
+  runtimeId   String   @unique
+  settings    Json
+  runtime     Runtime  @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId])
+}
+
+model Browser {
+  id                  String                @id @default(cuid())
+  workspaceId         String
+  runtimeId           String?
+  code                String
+  name                String
+  version             String?
+  platform            String
+  status              BrowserStatus         @default(UNKNOWN)
+  health              HealthStatus          @default(UNKNOWN)
+  currentOwner        String?
+  lastHeartbeat       DateTime?
+  workspace           Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  runtime             Runtime?              @relation(fields: [runtimeId], references: [id], onDelete: SetNull)
+  sessions            BrowserSession[]
+  heartbeats          BrowserHeartbeat[]
+  metrics             BrowserMetric[]
+  logs                BrowserLog[]
+  configuration       BrowserConfiguration?
+  schedulerExecutions SchedulerExecution[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deletedAt           DateTime?
+
+  @@unique([workspaceId, code])
+  @@unique([workspaceId, name])
+  @@index([workspaceId, status])
+  @@index([runtimeId])
+  @@index([lastHeartbeat])
+  @@index([deletedAt])
+}
+
+model BrowserSession {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  browserId       String?
+  runtimeId       String?
+  investigationId String?
+  name            String?
+  owner           String
+  targetDomain    String?
+  status          SessionStatus  @default(ACTIVE)
+  leaseExpiresAt  DateTime?
+  startedAt       DateTime       @default(now())
+  endedAt         DateTime?
+  workspace       Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  browser         Browser?       @relation(fields: [browserId], references: [id], onDelete: Restrict)
+  investigation   Investigation? @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([browserId, status])
+  @@index([investigationId])
+  @@index([leaseExpiresAt])
+}
+
+model BrowserHeartbeat {
+  id          String       @id @default(cuid())
+  workspaceId String
+  browserId   String
+  status      HealthStatus
+  latencyMs   Int?
+  metadata    Json?
+  browser     Browser      @relation(fields: [browserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([browserId, createdAt])
+}
+
+model BrowserMetric {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  browserId      String
+  cpuPercent     Float?
+  memoryPercent  Float?
+  activeSessions Int?
+  restartCount   Int?
+  metadata       Json?
+  browser        Browser  @relation(fields: [browserId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([browserId, createdAt])
+}
+
+model BrowserLog {
+  id          String   @id @default(cuid())
+  workspaceId String
+  browserId   String
+  level       LogLevel
+  message     String
+  context     Json?
+  browser     Browser  @relation(fields: [browserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([browserId, createdAt])
+  @@index([level])
+}
+
+model BrowserConfiguration {
+  id          String   @id @default(cuid())
+  workspaceId String
+  browserId   String   @unique
+  settings    Json
+  browser     Browser  @relation(fields: [browserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId])
+}
+
+model Engine {
+  id                  String                @id @default(cuid())
+  workspaceId         String
+  code                String
+  name                String
+  platform            String
+  type                EngineType
+  endpoint            String
+  healthEndpoint      String
+  version             String
+  capabilities        Json
+  status              EngineStatus          @default(UNKNOWN)
+  enabled             Boolean               @default(true)
+  lastHeartbeat       DateTime?
+  latencyMs           Int?
+  workspace           Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  configurations      EngineConfiguration[]
+  credentials         EngineCredential[]
+  heartbeats          EngineHeartbeat[]
+  metrics             EngineMetric[]
+  jobs                EngineJob[]
+  logs                EngineLog[]
+  schedulerExecutions SchedulerExecution[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deletedAt           DateTime?
+
+  @@unique([workspaceId, code])
+  @@unique([workspaceId, platform])
+  @@index([workspaceId, status])
+  @@index([lastHeartbeat])
+  @@index([deletedAt])
+}
+
+model EngineConfiguration {
+  id          String    @id @default(cuid())
+  workspaceId String
+  engineId    String?
+  platform    String
+  enabled     Boolean   @default(true)
+  settings    Json
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  engine      Engine?   @relation(fields: [engineId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, platform])
+  @@unique([engineId])
+  @@index([workspaceId])
+}
+
+model EngineCredential {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  engineId       String?
+  clientId       String?   @unique
+  name           String
+  credentialHash String    @map("secretHash")
+  scope          String[]
+  active         Boolean   @default(true)
+  createdBy      String
+  expiresAt      DateTime?
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  engine         Engine?   @relation(fields: [engineId], references: [id], onDelete: Cascade)
+  creator        User      @relation(fields: [createdBy], references: [id])
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@index([workspaceId, active])
+  @@index([engineId])
+  @@index([expiresAt])
+}
+
+model EngineHeartbeat {
+  id          String       @id @default(cuid())
+  workspaceId String
+  engineId    String
+  status      HealthStatus
+  latencyMs   Int?
+  activeJobs  Int?
+  metadata    Json?
+  engine      Engine       @relation(fields: [engineId], references: [id], onDelete: Cascade)
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([engineId, createdAt])
+}
+
+model EngineMetric {
+  id                    String   @id @default(cuid())
+  workspaceId           String
+  engineId              String
+  cpuPercent            Float?
+  memoryPercent         Float?
+  activeJobs            Int?
+  queueSize             Int?
+  successRate           Float?
+  failedJobs            Int?
+  averageResponseTimeMs Float?
+  metadata              Json?
+  engine                Engine   @relation(fields: [engineId], references: [id], onDelete: Cascade)
+  createdAt             DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([engineId, createdAt])
+}
+
+model EngineJob {
+  id                   String              @id @default(cuid())
+  workspaceId          String
+  engineId             String
+  investigationId      String
+  schedulerExecutionId String?
+  externalJobId        String?
+  status               JobStatus           @default(CREATED)
+  target               String
+  input                Json
+  output               Json?
+  errorMessage         String?
+  startedAt            DateTime?
+  finishedAt           DateTime?
+  engine               Engine              @relation(fields: [engineId], references: [id], onDelete: Restrict)
+  investigation        Investigation       @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  schedulerExecution   SchedulerExecution? @relation(fields: [schedulerExecutionId], references: [id], onDelete: SetNull)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@unique([engineId, externalJobId])
+  @@index([workspaceId, status])
+  @@index([investigationId])
+  @@index([schedulerExecutionId])
+}
+
+model EngineLog {
+  id          String   @id @default(cuid())
+  workspaceId String
+  engineId    String
+  level       LogLevel
+  message     String
+  context     Json?
+  engine      Engine   @relation(fields: [engineId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([engineId, createdAt])
+  @@index([level])
+}
+
+model Report {
+  id              String                @id @default(cuid())
+  workspaceId     String
+  investigationId String?
+  title           String
+  content         Json
+  status          ReportStatus          @default(DRAFT)
+  currentVersion  Int                   @default(1)
+  createdBy       String
+  publishedAt     DateTime?
+  workspace       Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  investigation   Investigation?        @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  author          User                  @relation(fields: [createdBy], references: [id])
+  versions        ReportVersion[]
+  approvals       ReportApproval[]
+  comments        ReportComment[]
+  attachments     ReportAttachment[]
+  exports         ReportExportHistory[]
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  deletedAt       DateTime?
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, updatedAt])
+  @@index([investigationId])
+  @@index([deletedAt])
+}
+
+model ReportAiJob {
+  id           String            @id @default(cuid())
+  workspaceId  String
+  userId       String
+  type         ReportAiJobType
+  status       ReportAiJobStatus @default(PROCESSING)
+  input        Json
+  result       Json?
+  errorMessage String?
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model ReportVersion {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  reportId      String
+  version       Int
+  authorId      String
+  content       Json
+  changeSummary String?
+  report        Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  author        User     @relation(fields: [authorId], references: [id])
+  createdAt     DateTime @default(now())
+
+  @@unique([reportId, version])
+  @@index([workspaceId, createdAt])
+  @@index([authorId])
+}
+
+model ReportApproval {
+  id          String         @id @default(cuid())
+  workspaceId String
+  reportId    String
+  reviewerId  String
+  status      ApprovalStatus @default(PENDING)
+  comment     String?
+  decidedAt   DateTime?
+  report      Report         @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  reviewer    User           @relation(fields: [reviewerId], references: [id])
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([reportId])
+}
+
+model ReportComment {
+  id          String   @id @default(cuid())
+  workspaceId String
+  reportId    String
+  authorId    String
+  content     String
+  report      Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  author      User     @relation(fields: [authorId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([reportId])
+}
+
+model ReportAttachment {
+  id          String   @id @default(cuid())
+  workspaceId String
+  reportId    String
+  uploadedBy  String
+  name        String
+  mimeType    String
+  storageKey  String
+  sizeBytes   BigInt
+  report      Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  uploader    User     @relation(fields: [uploadedBy], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([reportId])
+}
+
+model ReportTemplate {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  structure   Json
+  isDefault   Boolean   @default(false)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+model ReportExportHistory {
+  id          String             @id @default(cuid())
+  workspaceId String
+  reportId    String
+  exportedBy  String
+  format      ReportExportFormat
+  storageKey  String?
+  report      Report             @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  exporter    User               @relation(fields: [exportedBy], references: [id])
+  createdAt   DateTime           @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([reportId])
+}
+
+model Scheduler {
+  id                String               @id @default(cuid())
+  workspaceId       String
+  investigationId   String
+  name              String
+  triggerType       SchedulerTriggerType
+  cronExpression    String?
+  intervalSeconds   Int?
+  priority          QueuePriority        @default(NORMAL)
+  status            SchedulerStatus      @default(CREATED)
+  maxRetries        Int                  @default(3)
+  retryDelaySeconds Int                  @default(30)
+  nextRunAt         DateTime?
+  lastRunAt         DateTime?
+  configuration     Json?
+  workspace         Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  investigation     Investigation        @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  histories         SchedulerHistory[]
+  executions        SchedulerExecution[]
+  queueItems        SchedulerQueue[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  deletedAt         DateTime?
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, status])
+  @@index([investigationId])
+  @@index([nextRunAt])
+  @@index([deletedAt])
+}
+
+model SchedulerHistory {
+  id          String          @id @default(cuid())
+  workspaceId String
+  schedulerId String
+  event       String
+  status      SchedulerStatus
+  detail      String?
+  scheduler   Scheduler       @relation(fields: [schedulerId], references: [id], onDelete: Cascade)
+  createdAt   DateTime        @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([schedulerId, createdAt])
+}
+
+model SchedulerExecution {
+  id              String      @id @default(cuid())
+  workspaceId     String
+  schedulerId     String
+  investigationId String
+  runtimeId       String?
+  browserId       String?
+  engineId        String?
+  status          JobStatus   @default(CREATED)
+  attempt         Int         @default(1)
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  durationMs      Int?
+  errorMessage    String?
+  scheduler       Scheduler   @relation(fields: [schedulerId], references: [id], onDelete: Cascade)
+  runtime         Runtime?    @relation(fields: [runtimeId], references: [id], onDelete: SetNull)
+  browser         Browser?    @relation(fields: [browserId], references: [id], onDelete: SetNull)
+  engine          Engine?     @relation(fields: [engineId], references: [id], onDelete: SetNull)
+  engineJobs      EngineJob[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([schedulerId, createdAt])
+  @@index([investigationId])
+}
+
+model SchedulerQueue {
+  id          String        @id @default(cuid())
+  workspaceId String
+  schedulerId String
+  priority    QueuePriority @default(NORMAL)
+  status      JobStatus     @default(QUEUED)
+  payload     Json
+  lockedBy    String?
+  lockedAt    DateTime?
+  availableAt DateTime      @default(now())
+  scheduler   Scheduler     @relation(fields: [schedulerId], references: [id], onDelete: Cascade)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([workspaceId, status, priority])
+  @@index([schedulerId])
+  @@index([availableAt])
+}
+
+model HealthCheck {
+  id          String       @id @default(cuid())
+  workspaceId String?
+  service     String
+  status      HealthStatus
+  latencyMs   Int?
+  message     String?
+  metadata    Json?
+  workspace   Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([service, createdAt])
+  @@index([status])
+}
+
+model SystemMetric {
+  id          String     @id @default(cuid())
+  workspaceId String?
+  source      String
+  name        String
+  value       Float
+  unit        String?
+  labels      Json?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime   @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([source, name, createdAt])
+}
+
+model ServiceStatus {
+  id            String       @id @default(cuid())
+  workspaceId   String?
+  service       String
+  status        HealthStatus
+  endpoint      String?
+  lastHeartbeat DateTime?
+  metadata      Json?
+  workspace     Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@unique([workspaceId, service])
+  @@index([status])
+  @@index([lastHeartbeat])
+}
+
+model Incident {
+  id          String         @id @default(cuid())
+  workspaceId String?
+  source      String
+  title       String
+  description String?
+  severity    AlertSeverity
+  status      IncidentStatus @default(OPEN)
+  detectedAt  DateTime       @default(now())
+  resolvedAt  DateTime?
+  workspace   Workspace?     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  alerts      Alert[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([severity, detectedAt])
+}
+
+model Alert {
+  id               String            @id @default(cuid())
+  workspaceId      String?
+  investigationId  String?
+  incidentId       String?
+  ruleId           String?
+  source           String
+  title            String
+  message          String
+  severity         AlertSeverity
+  status           AlertStatus       @default(ACTIVE)
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+  resolvedById     String?
+  resolvedAt       DateTime?
+  workspace        Workspace?        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  investigation    Investigation?    @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  incident         Incident?         @relation(fields: [incidentId], references: [id], onDelete: SetNull)
+  rule             AlertRule?        @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  acknowledgedBy   User?             @relation("AlertAcknowledgedBy", fields: [acknowledgedById], references: [id])
+  resolvedBy       User?             @relation("AlertResolvedBy", fields: [resolvedById], references: [id])
+  history          AlertHistory[]
+  notifications    Notification[]
+  escalations      AlertEscalation[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+
+  @@index([workspaceId, status])
+  @@index([severity, createdAt])
+  @@index([investigationId])
+  @@index([deletedAt])
+}
+
+model AlertRule {
+  id             String        @id @default(cuid())
+  workspaceId    String?
+  name           String
+  source         String
+  metric         String
+  operator       String
+  threshold      Float?
+  severity       AlertSeverity
+  enabled        Boolean       @default(true)
+  escalationMins Int[]         @default([5, 15, 30])
+  configuration  Json?
+  workspace      Workspace?    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  alerts         Alert[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, enabled])
+}
+
+model AlertHistory {
+  id          String      @id @default(cuid())
+  workspaceId String?
+  alertId     String
+  status      AlertStatus
+  event       String
+  detail      String?
+  actorId     String?
+  alert       Alert       @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  createdAt   DateTime    @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([alertId, createdAt])
+}
+
+model Notification {
+  id           String               @id @default(cuid())
+  workspaceId  String?
+  alertId      String
+  channelId    String?
+  destination  String
+  status       NotificationStatus   @default(PENDING)
+  attempts     Int                  @default(0)
+  sentAt       DateTime?
+  errorMessage String?
+  workspace    Workspace?           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  alert        Alert                @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  channel      NotificationChannel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([alertId])
+}
+
+model NotificationChannel {
+  id             String         @id @default(cuid())
+  workspaceId    String?
+  name           String
+  type           String
+  configuration  Json
+  credentialHash String?
+  enabled        Boolean        @default(true)
+  workspace      Workspace?     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  notifications  Notification[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, enabled])
+}
+
+model AlertEscalation {
+  id          String   @id @default(cuid())
+  workspaceId String?
+  alertId     String
+  level       Int
+  targetRole  String
+  escalatedAt DateTime @default(now())
+  alert       Alert    @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([alertId, level])
+  @@index([workspaceId, createdAt])
+}
+
+model AuditLog {
+  id          String            @id @default(cuid())
+  workspaceId String
+  userId      String
+  action      String
+  resource    String
+  resourceId  String?
+  metadata    Json?
+  ipAddress   String?
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User              @relation(fields: [userId], references: [id])
+  attachments AuditAttachment[]
+  createdAt   DateTime          @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([userId, createdAt])
+  @@index([action])
+}
+
+model AuditAttachment {
+  id         String   @id @default(cuid())
+  auditLogId String
+  uploadedBy String
+  name       String
+  storageKey String
+  mimeType   String
+  sizeBytes  BigInt
+  auditLog   AuditLog @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
+  uploader   User     @relation(fields: [uploadedBy], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([auditLogId])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  id          String    @id @default(cuid())
+  workspaceId String
+  key         String
+  value       Json
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId])
+}
+
+model FeatureFlag {
+  id            String   @id @default(cuid())
+  key           String   @unique
+  enabled       Boolean  @default(false)
+  description   String?
+  configuration Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model ApplicationSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  isSecret  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: sios-local-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sios}
+      POSTGRES_USER: ${POSTGRES_USER:-sios}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sios}
+    ports:
+      - "55432:5432"
+    volumes:
+      - sios-local-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sios} -d ${POSTGRES_DB:-sios}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: sios-local-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "56379:6379"
+    volumes:
+      - sios-local-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    container_name: sios-local-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-sios}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-sios}
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    volumes:
+      - sios-local-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  sios-local-postgres:
+  sios-local-redis:
+  sios-local-rabbitmq:

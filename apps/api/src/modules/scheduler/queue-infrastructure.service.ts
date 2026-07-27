@@ -1,0 +1,161 @@
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import { connect, type Channel, type ChannelModel, type ConsumeMessage } from "amqplib";
+import Redis from "ioredis";
+import { randomUUID } from "node:crypto";
+import { SchedulerJobProcessor, type SchedulerQueueMessage } from "./scheduler-job.processor";
+
+@Injectable()
+export class QueueInfrastructureService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(QueueInfrastructureService.name);
+  private readonly redis = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:56379", {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+  });
+  private rabbitConnection: ChannelModel | undefined;
+  private rabbitChannel: Channel | undefined;
+  private consumerStarted = false;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private shuttingDown = false;
+
+  constructor(private readonly processor: SchedulerJobProcessor) {}
+
+  onApplicationBootstrap(): void {
+    void this.startConsumer();
+  }
+
+  async withLock<T>(key: string, operation: () => Promise<T>, ttlMs = 30_000): Promise<T> {
+    await this.ensureRedis();
+    const token = randomUUID();
+    const acquired = await this.redis.set(key, token, "PX", ttlMs, "NX");
+    if (acquired !== "OK") {
+      throw new ConflictException("Scheduler operation is already in progress");
+    }
+    try {
+      return await operation();
+    } finally {
+      await this.redis.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        1,
+        key,
+        token,
+      );
+    }
+  }
+
+  async publish(payload: unknown, priority: number): Promise<void> {
+    const channel = await this.ensureRabbit();
+    const queue = process.env.RABBITMQ_SCHEDULER_QUEUE ?? "sios.scheduler.jobs";
+    await channel.assertQueue(queue, {
+      durable: true,
+      maxPriority: 5,
+    });
+    const accepted = channel.sendToQueue(queue, Buffer.from(JSON.stringify(payload)), {
+      persistent: true,
+      priority,
+    });
+    if (!accepted) {
+      throw new ServiceUnavailableException("RabbitMQ scheduler queue is saturated");
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    await this.rabbitChannel?.close().catch(() => undefined);
+    await this.rabbitConnection?.close().catch(() => undefined);
+    this.redis.disconnect();
+  }
+
+  private async ensureRedis(): Promise<void> {
+    try {
+      if (this.redis.status === "wait") await this.redis.connect();
+      await this.redis.ping();
+    } catch {
+      throw new ServiceUnavailableException("Redis distributed lock service is unavailable");
+    }
+  }
+
+  private async ensureRabbit(): Promise<Channel> {
+    if (this.rabbitChannel) return this.rabbitChannel;
+    try {
+      this.rabbitConnection = await connect(
+        process.env.RABBITMQ_URL ?? "amqp://sios:sios@127.0.0.1:5673",
+      );
+      this.rabbitConnection.on("close", () => this.handleDisconnect());
+      this.rabbitConnection.on("error", () => undefined);
+      this.rabbitChannel = await this.rabbitConnection.createChannel();
+      await this.rabbitChannel.prefetch(this.prefetchCount());
+      return this.rabbitChannel;
+    } catch {
+      throw new ServiceUnavailableException("RabbitMQ is unavailable");
+    }
+  }
+
+  private async startConsumer(): Promise<void> {
+    try {
+      const channel = await this.ensureRabbit();
+      if (this.consumerStarted) return;
+      const queue = process.env.RABBITMQ_SCHEDULER_QUEUE ?? "sios.scheduler.jobs";
+      await channel.assertQueue(queue, { durable: true, maxPriority: 5 });
+      await channel.consume(queue, (message) => void this.consume(channel, message), {
+        noAck: false,
+      });
+      this.consumerStarted = true;
+      this.logger.log(
+        `Scheduler queue consumer ready (${queue}, concurrency ${this.prefetchCount()})`,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Scheduler queue consumer unavailable: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
+      this.scheduleReconnect();
+    }
+  }
+
+  private async consume(channel: Channel, message: ConsumeMessage | null): Promise<void> {
+    if (!message) return;
+    try {
+      const payload = JSON.parse(message.content.toString("utf8")) as SchedulerQueueMessage;
+      await this.processor.process(payload);
+      channel.ack(message);
+    } catch (error) {
+      this.logger.error(
+        `Scheduler queue message failed: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
+      channel.nack(message, false, false);
+    }
+  }
+
+  private handleDisconnect(): void {
+    this.rabbitChannel = undefined;
+    this.rabbitConnection = undefined;
+    this.consumerStarted = false;
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.shuttingDown || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.startConsumer();
+    }, 5_000);
+    this.reconnectTimer.unref();
+  }
+
+  private prefetchCount(): number {
+    const configured = Number(process.env.SCHEDULER_QUEUE_CONCURRENCY ?? 4);
+    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 4;
+  }
+}

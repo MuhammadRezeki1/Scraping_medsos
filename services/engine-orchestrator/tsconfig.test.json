@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.spec.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": false,
+    "outDir": ".test-dist",
+    "sourceMap": false
+  },
+  "exclude": ["node_modules", ".test-dist"]
+}

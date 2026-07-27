@@ -1,32 +1,160 @@
-# Dependencies
-node_modules/
+# =========================================================
+# Runtime & Temporary
+# =========================================================
+.runtime/
+.turbo/
+tmp/
+temp/
+cache/
+storage/
+downloads/
+uploads/
+artifacts/
+reports/
+docs/scraping-test-results/
 
-# Build
-dist/
-build/
-.next/
-coverage/
-
+# =========================================================
 # Logs
+# =========================================================
+logs/
 *.log
-npm-debug.log*
-pnpm-debug.log*
+*.out
+*.err
 
-# Environment
+# =========================================================
+# Runtime PID
+# =========================================================
+*.pid
+*.pid.lock
+
+# =========================================================
+# Playwright
+# =========================================================
+playwright-report/
+test-results/
+blob-report/
+screenshots/
+videos/
+
+# Browser Authentication
+playwright/.auth/
+**/.auth/
+
+# Browser Profiles
+user-data/
+profiles/
+browser-profile/
+browser-profiles/
+chrome-profile/
+firefox-profile/
+
+# =========================================================
+# Browser Sessions / Cookies
+# =========================================================
+cookies/
+cookies.json
+cookie.json
+
+session/
+sessions/
+
+session.json
+session-*.json
+*_session.json
+
+linkedin_session.json
+instagram_session.json
+facebook_session.json
+twitter_session.json
+tiktok_session.json
+youtube_session.json
+
+# =========================================================
+# Authentication / Secrets
+# =========================================================
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.csr
 
-# IDE
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+secret/
+secrets/
+credentials/
 
-# OS
-.DS_Store
-Thumbs.db
+service-account.json
 
-# Turbo
-.turbo/
+# =========================================================
+# SQLite
+# =========================================================
+*.sqlite
+*.sqlite3
+*.db
 
-# TypeScript
-*.tsbuildinfo
+# =========================================================
+# Python
+# =========================================================
+venv/
+.venv/
+env/
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# =========================================================
+# Build Output
+# =========================================================
+dist/
+.test-dist/
+build/
+coverage/
+.next/
+out/
+
+# =========================================================
+# Docker
+# =========================================================
+docker-data/
+docker-volumes/
+
+# =========================================================
+# AI / LLM Cache
+# =========================================================
+.llm-cache/
+.ai-cache/
+
+# =========================================================
+# Runtime Engine Data
+# =========================================================
+engines/**/storage/
+engines/**/downloads/
+engines/**/cache/
+engines/**/logs/
+
+engines/**/cookies/
+engines/**/cookies.json
+
+engines/**/sessions/
+engines/**/session*.json
+
+engines/**/.auth/
+engines/**/profiles/
+engines/**/user-data/
+
+# =========================================================
+# Local Override
+# =========================================================
+.env.local
+.env.development.local
+.env.production.local
+.env.test.local
+node_modules

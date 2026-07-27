@@ -1,0 +1,477 @@
+"use client";
+
+import type {
+  EngineSessionUpdateRequest,
+  EngineSessionKind,
+  EngineSessionStatus,
+  SourcePlatform,
+} from "@sios/engine-contracts";
+import { Check, Copy, Cookie, Database, FileJson, RefreshCw, Trash2, Upload } from "lucide-react";
+import { useMemo, useState } from "react";
+import { EmptyState } from "../../../components/common/EmptyState";
+import { ErrorAlert } from "../../../components/common/ErrorAlert";
+import { LoadingState } from "../../../components/common/LoadingState";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
+import { Badge } from "../../../components/ui/badge";
+import { Button } from "../../../components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
+import { Input } from "../../../components/ui/input";
+import { Label } from "../../../components/ui/label";
+import { useWorkspaceStore } from "../../../stores/workspace.store";
+import { usePermission } from "../../auth/hooks/usePermission";
+import { useEngineSessions } from "../hooks/useEngineSessions";
+
+const DEFAULT_PLATFORM: SourcePlatform = "instagram";
+
+type SessionDialog =
+  | { kind: "confirm-save"; request: EngineSessionUpdateRequest }
+  | { kind: "confirm-clear" }
+  | { kind: "success"; title: string; description: string };
+
+function statusVariant(
+  status: EngineSessionStatus["status"],
+): "success" | "warning" | "destructive" | "outline" {
+  if (status === "ready" || status === "not-required") return "success";
+  if (status === "unsupported") return "outline";
+  if (status === "invalid") return "destructive";
+  return "warning";
+}
+
+function kindIcon(kind: EngineSessionKind) {
+  if (kind === "account-db") return <Database className="h-4 w-4" />;
+  if (kind === "session-json") return <FileJson className="h-4 w-4" />;
+  return <Cookie className="h-4 w-4" />;
+}
+
+function parseJson(text: string): unknown {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("Session JSON belum diisi.");
+  return JSON.parse(trimmed) as unknown;
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
+  }
+  return window.btoa(binary);
+}
+
+export function EngineSessionManagerView() {
+  const { activeWorkspaceId } = useWorkspaceStore();
+  const { can, getAccessLevel } = usePermission();
+  const canManageSessions = can("engine.integration.manage");
+  const [selectedPlatform, setSelectedPlatform] = useState<SourcePlatform>(DEFAULT_PLATFORM);
+  const [sessionText, setSessionText] = useState("");
+  const [label, setLabel] = useState("");
+  const [twitterFileName, setTwitterFileName] = useState("");
+  const [twitterDbBase64, setTwitterDbBase64] = useState("");
+  const [localError, setLocalError] = useState("");
+  const [dialog, setDialog] = useState<SessionDialog | null>(null);
+  const [copiedActorId, setCopiedActorId] = useState("");
+  const { enginesQuery, actorsQuery, sessionQuery, updateSession, clearSession } =
+    useEngineSessions(activeWorkspaceId, selectedPlatform);
+  const accessLevel = getAccessLevel("engine-sessions");
+
+  const selectedEngine = useMemo(
+    () => (enginesQuery.data ?? []).find((engine) => engine.platform === selectedPlatform),
+    [enginesQuery.data, selectedPlatform],
+  );
+  const session = sessionQuery.data;
+  const latestError =
+    localError ||
+    enginesQuery.error?.message ||
+    actorsQuery.error?.message ||
+    sessionQuery.error?.message ||
+    updateSession.error?.message ||
+    clearSession.error?.message;
+
+  if (!activeWorkspaceId || enginesQuery.isLoading) return <LoadingState />;
+  if (!canManageSessions) {
+    return (
+      <EmptyState
+        icon={<Cookie className="h-10 w-10 text-muted-foreground" />}
+        title="Akses session tidak tersedia"
+        description="Session engine dikelola oleh role yang memiliki engine.integration.manage."
+      />
+    );
+  }
+  if (enginesQuery.isError) {
+    return (
+      <ErrorAlert
+        title="Engine registry tidak tersedia"
+        message={enginesQuery.error.message}
+        onRetry={() => enginesQuery.refetch()}
+      />
+    );
+  }
+
+  const kind = session?.kind ?? "cookies";
+  const sessionManageable = selectedPlatform !== "youtube" && session?.supported !== false;
+  const canSubmit =
+    sessionManageable &&
+    session?.required !== false &&
+    (kind === "account-db" ? Boolean(twitterDbBase64) : Boolean(sessionText.trim()));
+
+  const resetInput = () => {
+    setSessionText("");
+    setLabel("");
+    setTwitterFileName("");
+    setTwitterDbBase64("");
+    setLocalError("");
+    setCopiedActorId("");
+  };
+
+  const selectPlatform = (platform: SourcePlatform) => {
+    setSelectedPlatform(platform);
+    resetInput();
+    updateSession.reset();
+    clearSession.reset();
+  };
+
+  const requestSave = () => {
+    setLocalError("");
+    try {
+      const payload =
+        kind === "account-db"
+          ? { accountDbBase64: twitterDbBase64, filename: twitterFileName }
+          : normalizeSessionPayload(kind, parseJson(sessionText), label);
+      setDialog({
+        kind: "confirm-save",
+        request: { kind, label, payload },
+      });
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "Session tidak valid.");
+    }
+  };
+
+  const confirmDialog = () => {
+    if (!dialog) return;
+    if (dialog.kind === "success") {
+      setDialog(null);
+      return;
+    }
+
+    if (dialog.kind === "confirm-save") {
+      updateSession.mutate(dialog.request, {
+        onSuccess: (status) => {
+          resetInput();
+          setDialog({
+            kind: "success",
+            title: "Session berhasil disimpan",
+            description: `${selectedEngine?.displayName ?? selectedPlatform} berstatus ${status.status} dan session berlaku untuk seluruh actor ID platform ini.`,
+          });
+        },
+        onError: () => setDialog(null),
+      });
+      return;
+    }
+
+    clearSession.mutate(undefined, {
+      onSuccess: () => {
+        resetInput();
+        setDialog({
+          kind: "success",
+          title: "Session berhasil dihapus",
+          description: `Cookie session ${selectedEngine?.displayName ?? selectedPlatform} sudah dihapus dan tidak lagi dipakai oleh actor platform ini.`,
+        });
+      },
+      onError: () => setDialog(null),
+    });
+  };
+
+  const copyActorId = async (actorId: string) => {
+    try {
+      await navigator.clipboard.writeText(actorId);
+      setCopiedActorId(actorId);
+    } catch {
+      setLocalError("Actor ID tidak dapat disalin oleh browser.");
+    }
+  };
+
+  const onTwitterFile = async (file: File | undefined) => {
+    setLocalError("");
+    if (!file) return;
+    setTwitterFileName(file.name);
+    try {
+      setTwitterDbBase64(await fileToBase64(file));
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "File tidak dapat dibaca.");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center gap-3">
+          <Cookie className="h-6 w-6 text-primary" />
+          <div>
+            <h2 className="text-sm font-bold text-foreground">Engine Session Manager</h2>
+            <p className="text-xs text-muted-foreground">Access level: {accessLevel}</p>
+          </div>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-2"
+          onClick={() => sessionQuery.refetch()}
+          disabled={sessionQuery.isFetching}
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh
+        </Button>
+      </div>
+
+      {latestError ? <ErrorAlert title="Session engine gagal" message={latestError} /> : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Platform Session</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-6">
+            {(enginesQuery.data ?? []).map((engine) => (
+              <button
+                key={engine.platform}
+                type="button"
+                onClick={() => selectPlatform(engine.platform)}
+                className={`min-h-24 rounded-md border p-3 text-left transition-colors ${
+                  selectedPlatform === engine.platform
+                    ? "border-primary bg-primary/10"
+                    : "border-border bg-accent/20 hover:bg-accent/40"
+                }`}
+              >
+                <span className="block text-xs font-semibold text-foreground">
+                  {engine.displayName}
+                </span>
+                <span className="mt-1 block text-[11px] text-muted-foreground">
+                  {engine.integrationStatus}
+                </span>
+                <Badge className="mt-2" variant={engine.enabled ? "success" : "outline"}>
+                  {engine.enabled ? "enabled" : "disabled"}
+                </Badge>
+              </button>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              {kindIcon(kind)}
+              {selectedEngine?.displayName ?? selectedPlatform}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {sessionQuery.isLoading ? <LoadingState /> : null}
+            {session ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-3 text-xs">
+                <Badge variant={statusVariant(session.status)}>{session.status}</Badge>
+                <Badge variant="info">{session.kind}</Badge>
+                <span className="text-muted-foreground">{session.message}</span>
+              </div>
+            ) : null}
+
+            <div className="rounded-md border border-border p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-foreground">
+                    Actor yang menggunakan session ini
+                  </p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Session disimpan per platform dan diterapkan ke semua actor ID di bawah ini.
+                  </p>
+                </div>
+                <Badge variant="info">
+                  {actorsQuery.data?.length ?? selectedEngine?.actorCount ?? 0} actor
+                </Badge>
+              </div>
+              {actorsQuery.isLoading ? (
+                <div className="mt-3">
+                  <LoadingState />
+                </div>
+              ) : (
+                <div className="mt-3 grid max-h-40 gap-2 overflow-y-auto sm:grid-cols-2">
+                  {(actorsQuery.data ?? []).map((actor) => (
+                    <div
+                      key={actor.actorId}
+                      className="flex min-w-0 items-center justify-between gap-2 rounded-md bg-accent/30 px-2 py-1.5"
+                    >
+                      <code className="min-w-0 truncate text-[11px] text-primary">
+                        {actor.actorId}
+                      </code>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 shrink-0"
+                        title={`Salin actor ID ${actor.actorId}`}
+                        aria-label={`Salin actor ID ${actor.actorId}`}
+                        onClick={() => copyActorId(actor.actorId)}
+                      >
+                        {copiedActorId === actor.actorId ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {session?.required === false ? (
+              <EmptyState
+                icon={<Check className="h-10 w-10 text-emerald-500" />}
+                title="Session tidak diperlukan"
+                description="Engine ini siap menjalankan actor publik tanpa login session."
+              />
+            ) : session?.supported === false ? (
+              <EmptyState
+                icon={<Cookie className="h-10 w-10 text-muted-foreground" />}
+                title="Session manager belum tersedia"
+                description="Engine upstream belum mengekspos endpoint session yang bisa dikelola SIOS."
+              />
+            ) : kind === "account-db" ? (
+              <div className="space-y-3">
+                <Label htmlFor="twitter-session-db">Twitter twscrape database</Label>
+                <Input
+                  id="twitter-session-db"
+                  type="file"
+                  accept=".db,.sqlite,.sqlite3,application/octet-stream"
+                  onChange={(event) => onTwitterFile(event.target.files?.[0])}
+                />
+                {twitterFileName ? (
+                  <p className="text-xs text-muted-foreground">{twitterFileName}</p>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="engine-session-label">Label</Label>
+                  <Input
+                    id="engine-session-label"
+                    value={label}
+                    onChange={(event) => setLabel(event.target.value)}
+                    placeholder="opsional"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="engine-session-json">
+                    {kind === "session-json" ? "Session JSON" : "Cookie JSON"}
+                  </Label>
+                  <textarea
+                    id="engine-session-json"
+                    value={sessionText}
+                    onChange={(event) => setSessionText(event.target.value)}
+                    rows={14}
+                    spellCheck={false}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
+              {sessionManageable ? (
+                <Button
+                  variant="destructive"
+                  className="gap-2"
+                  onClick={() => setDialog({ kind: "confirm-clear" })}
+                  disabled={clearSession.isPending}
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Hapus Session
+                </Button>
+              ) : null}
+              {sessionManageable ? (
+                <Button
+                  className="gap-2"
+                  onClick={requestSave}
+                  disabled={!canSubmit || updateSession.isPending}
+                >
+                  <Upload className="h-4 w-4" />
+                  {updateSession.isPending ? "Menyimpan..." : "Simpan Session"}
+                </Button>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Status Detail</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <pre className="max-h-[32rem] overflow-auto rounded-md border border-border bg-background p-3 text-[11px] leading-5">
+              {JSON.stringify(session ?? {}, null, 2)}
+            </pre>
+          </CardContent>
+        </Card>
+      </div>
+
+      <AlertDialog
+        open={dialog !== null}
+        title={
+          dialog?.kind === "confirm-save"
+            ? "Simpan cookie session?"
+            : dialog?.kind === "confirm-clear"
+              ? "Hapus cookie session?"
+              : dialog?.kind === "success"
+                ? dialog.title
+                : ""
+        }
+        description={
+          dialog?.kind === "confirm-save"
+            ? `Cookie akan disimpan untuk ${selectedEngine?.displayName ?? selectedPlatform} dan digunakan oleh seluruh actor ID platform tersebut.`
+            : dialog?.kind === "confirm-clear"
+              ? `Cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine. Actor yang membutuhkan login tidak dapat berjalan sampai session baru disimpan.`
+              : dialog?.kind === "success"
+                ? dialog.description
+                : ""
+        }
+        confirmLabel={
+          dialog?.kind === "confirm-save"
+            ? "Simpan"
+            : dialog?.kind === "confirm-clear"
+              ? "Hapus"
+              : "Tutup"
+        }
+        tone={
+          dialog?.kind === "confirm-clear"
+            ? "destructive"
+            : dialog?.kind === "success"
+              ? "success"
+              : "default"
+        }
+        loading={updateSession.isPending || clearSession.isPending}
+        hideCancel={dialog?.kind === "success"}
+        onConfirm={confirmDialog}
+        onOpenChange={(open) => {
+          if (!open && !updateSession.isPending && !clearSession.isPending) {
+            setDialog(null);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function normalizeSessionPayload(kind: EngineSessionKind, parsed: unknown, label: string): unknown {
+  if (kind === "cookies") {
+    if (Array.isArray(parsed)) {
+      return { cookies: parsed, label };
+    }
+    if (typeof parsed === "object" && parsed !== null && "cookies" in parsed) {
+      return { ...(parsed as Record<string, unknown>), label };
+    }
+    throw new Error("Cookie JSON harus berupa array atau object dengan field cookies.");
+  }
+  return parsed;
+}

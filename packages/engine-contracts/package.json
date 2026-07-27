@@ -1,0 +1,20 @@
+{
+  "name": "@sios/engine-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "src/index.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@sios/eslint-config": "workspace:*",
+    "@sios/tsconfig": "workspace:*",
+    "typescript": "^5.9.2"
+  }
+}

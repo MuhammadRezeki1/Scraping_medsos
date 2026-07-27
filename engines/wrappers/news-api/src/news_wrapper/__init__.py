@@ -1,0 +1,1 @@
+"""SIOS News engine adapter."""

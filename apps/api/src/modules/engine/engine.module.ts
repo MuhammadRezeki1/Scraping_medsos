@@ -1,0 +1,26 @@
+import { Module } from "@nestjs/common";
+import { AuditModule } from "../audit/audit.module";
+import { AlertModule } from "../alert/alert.module";
+import { EngineAccessController } from "./engine-access.controller";
+import { EngineAccessService } from "./engine-access.service";
+import { EngineController } from "./engine.controller";
+import { EngineJobProcessor } from "./engine-job.processor";
+import { EngineOrchestratorClient } from "./engine-orchestrator.client";
+import { EngineQueueService } from "./engine-queue.service";
+import { EngineRepository } from "./engine.repository";
+import { EngineService } from "./engine.service";
+
+@Module({
+  imports: [AuditModule, AlertModule],
+  controllers: [EngineController, EngineAccessController],
+  providers: [
+    EngineRepository,
+    EngineService,
+    EngineAccessService,
+    EngineOrchestratorClient,
+    EngineJobProcessor,
+    EngineQueueService,
+  ],
+  exports: [EngineService],
+})
+export class EngineModule {}

@@ -1,0 +1,51 @@
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
+import { SchedulerService } from "./scheduler.service";
+import { SchedulerRepository } from "./scheduler.repository";
+
+@Injectable()
+export class SchedulerClockService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(SchedulerClockService.name);
+  private timer: NodeJS.Timeout | undefined;
+  private ticking = false;
+
+  constructor(
+    private readonly repository: SchedulerRepository,
+    private readonly scheduler: SchedulerService,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    const interval = this.pollInterval();
+    this.timer = setInterval(() => void this.tick(), interval);
+    this.timer.unref();
+    setTimeout(() => void this.tick(), 2_000).unref();
+    this.logger.log(`Scheduler clock ready (poll every ${interval}ms)`);
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const due = await this.repository.findDue(new Date());
+      await Promise.allSettled(
+        due.map((item) =>
+          this.scheduler.run(item.workspaceId, item.investigation.createdBy, item.id),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Scheduler clock tick failed: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private pollInterval(): number {
+    const configured = Number(process.env.SCHEDULER_POLL_INTERVAL_MS ?? 15_000);
+    return Number.isInteger(configured) && configured >= 1_000 ? configured : 15_000;
+  }
+}
