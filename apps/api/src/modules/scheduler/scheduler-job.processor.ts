@@ -551,7 +551,17 @@ export class SchedulerJobProcessor {
       const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
       const records = this.flattenRecords(result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
-        const url = this.stringField(record, ["url", "postUrl", "post_url", "permalink", "link"]);
+        const url = this.stringField(record, [
+          "url",
+          "postUrl",
+          "post_url",
+          "video_url",
+          "tweet_url",
+          "permalink",
+          "webVideoUrl",
+          "source_url",
+          "link",
+        ]);
         if (!url) return [];
         return [
           {
@@ -573,13 +583,7 @@ export class SchedulerJobProcessor {
               "title",
             ]),
             url,
-            imageUrl: this.stringField(record, [
-              "imageUrl",
-              "thumbnail",
-              "cover",
-              "profilePicUrl",
-              "image_url",
-            ]),
+            imageUrl: this.mediaImageField(record),
             topComments: commentsByPost.get(this.normalizedSourceUrl(url)) ?? [],
           },
         ];
@@ -620,6 +624,89 @@ export class SchedulerJobProcessor {
     return "";
   }
 
+  private mediaImageField(record: Record<string, unknown>, depth = 0): string {
+    if (depth > 5) return "";
+    if (depth > 0) {
+      for (const key of ["url", "src"]) {
+        const value = record[key];
+        if (
+          typeof value === "string" &&
+          (value.startsWith("http://") || value.startsWith("https://"))
+        ) {
+          return value;
+        }
+      }
+    }
+    for (const key of [
+      "thumbnail_url",
+      "thumbnailUrl",
+      "thumbnail",
+      "video_thumbnail",
+      "displayImage",
+      "display_url",
+      "image_url",
+      "imageUrl",
+      "cover",
+      "cover_url",
+      "origin_cover",
+      "dynamic_cover",
+      "media_url",
+      "media_url_https",
+      "preview_image_url",
+      "previewImageUrl",
+      "photo_url",
+      "fullUrl",
+    ]) {
+      const value = record[key];
+      if (
+        typeof value === "string" &&
+        (value.startsWith("http://") || value.startsWith("https://"))
+      ) {
+        return value;
+      }
+    }
+    for (const key of [
+      "media",
+      "mediaDetails",
+      "extendedEntities",
+      "entities",
+      "image",
+      "images",
+      "photos",
+      "video",
+      "videos",
+      "animated",
+      "image_versions2",
+      "candidates",
+      "thumbnail",
+      "cover",
+    ]) {
+      const value = record[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (
+            typeof item === "string" &&
+            (item.startsWith("http://") || item.startsWith("https://"))
+          ) {
+            return item;
+          }
+          const nested = this.jsonRecord(item);
+          if (nested) {
+            const found = this.mediaImageField(nested, depth + 1);
+            if (found) return found;
+          }
+        }
+      } else {
+        const nested = this.jsonRecord(value);
+        if (nested) {
+          const found = this.mediaImageField(nested, depth + 1);
+          if (found) return found;
+        }
+      }
+    }
+    return "";
+  }
+
   private normalizedSourceUrl(value: string): string {
     try {
       const url = new URL(value);
@@ -627,7 +714,11 @@ export class SchedulerJobProcessor {
       url.search = "";
       return url.toString().replace(/\/+$/, "").toLocaleLowerCase();
     } catch {
-      return value.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").toLocaleLowerCase();
+      return value
+        .trim()
+        .replace(/[?#].*$/, "")
+        .replace(/\/+$/, "")
+        .toLocaleLowerCase();
     }
   }
 

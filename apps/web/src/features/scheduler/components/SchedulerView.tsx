@@ -3,7 +3,6 @@
 import type { SourcePlatform } from "@sios/engine-contracts";
 import {
   CalendarClock,
-  ChevronDown,
   Clock3,
   Copy,
   Eye,
@@ -45,17 +44,19 @@ import type {
   CreateSchedulerInput,
   EngineActorTask,
   SchedulerConfiguration,
-  SchedulerExecutionDetail,
   SchedulerItem,
 } from "../types/scheduler.types";
 import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
+import { CommentPostResults } from "../../report/components/CommentPostResults";
+import {
+  groupStoredCommentSources,
+  hydrateStoredSourceImages,
+} from "../../report/utils/report-sources";
 
 // Enterprise Scheduler Workspace Components
 import { PlatformCard } from "./PlatformCard";
 import { SchedulePresets, FrequencyMode } from "./SchedulePresets";
 import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
-import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
-
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 type SearchType = "keyword" | "hashtag";
@@ -336,7 +337,9 @@ export function SchedulerView() {
     (i) => i.status === "PAUSED" || i.status === "FAILED",
   ).length;
   const runningTodayCount = allItems.filter(
-    (i) => i.status === "RUNNING" || (i.lastRunAt && new Date(i.lastRunAt).toDateString() === new Date().toDateString()),
+    (i) =>
+      i.status === "RUNNING" ||
+      (i.lastRunAt && new Date(i.lastRunAt).toDateString() === new Date().toDateString()),
   ).length;
 
   const nextExecution = useMemo(() => {
@@ -344,7 +347,10 @@ export function SchedulerView() {
       .filter((i) => i.nextRunAt)
       .map((i) => new Date(i.nextRunAt!).getTime())
       .sort((a, b) => a - b);
-    return upcoming.length > 0 ? new Date(upcoming[0]!).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) + " WIB" : "-";
+    return upcoming.length > 0
+      ? new Date(upcoming[0]!).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) +
+          " WIB"
+      : "-";
   }, [allItems]);
 
   const filtered = useMemo(() => {
@@ -473,7 +479,9 @@ export function SchedulerView() {
         {/* Aktif */}
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-emerald-600 dark:text-emerald-400">Aktif</span>
+            <span className="font-mono text-xs font-bold uppercase text-emerald-600 dark:text-emerald-400">
+              Aktif
+            </span>
             <CheckCircle className="h-4 w-4 text-emerald-500" />
           </div>
           <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
@@ -485,7 +493,9 @@ export function SchedulerView() {
         {/* Nonaktif */}
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-amber-600 dark:text-amber-400">Nonaktif</span>
+            <span className="font-mono text-xs font-bold uppercase text-amber-600 dark:text-amber-400">
+              Nonaktif
+            </span>
             <PauseCircle className="h-4 w-4 text-amber-500" />
           </div>
           <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
@@ -497,7 +507,9 @@ export function SchedulerView() {
         {/* Berjalan Hari Ini */}
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-purple-600 dark:text-purple-400">Hari Ini</span>
+            <span className="font-mono text-xs font-bold uppercase text-purple-600 dark:text-purple-400">
+              Hari Ini
+            </span>
             <Calendar className="h-4 w-4 text-purple-500" />
           </div>
           <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
@@ -509,7 +521,9 @@ export function SchedulerView() {
         {/* Eksekusi Berikutnya */}
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-primary">Eksekusi Berikutnya</span>
+            <span className="font-mono text-xs font-bold uppercase text-primary">
+              Eksekusi Berikutnya
+            </span>
             <Clock3 className="h-4 w-4 text-primary" />
           </div>
           <p className="mt-2 font-mono text-lg font-extrabold text-foreground truncate">
@@ -602,7 +616,8 @@ export function SchedulerView() {
                 MISSION PLANNER — BUAT LAPORAN HARIAN BARU
               </h2>
               <p className="font-sans text-xs text-muted-foreground">
-                Isi form konfigurasi di bawah untuk mengaktifkan jadwal ekstraksi OSINT dan summarize AI otomatis.
+                Isi form konfigurasi di bawah untuk mengaktifkan jadwal ekstraksi OSINT dan
+                summarize AI otomatis.
               </p>
             </div>
 
@@ -635,7 +650,10 @@ export function SchedulerView() {
             <div className="grid gap-5 md:grid-cols-2">
               {/* Report Name */}
               <div className="space-y-1.5">
-                <Label htmlFor="scheduler-name" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                <Label
+                  htmlFor="scheduler-name"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
                   Nama Laporan Harian
                 </Label>
                 <Input
@@ -652,7 +670,10 @@ export function SchedulerView() {
 
               {/* Investigation Target */}
               <div className="space-y-1.5">
-                <Label htmlFor="scheduler-investigation" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                <Label
+                  htmlFor="scheduler-investigation"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
                   Investigasi Target
                 </Label>
                 <select
@@ -675,7 +696,10 @@ export function SchedulerView() {
 
               {/* Search Type */}
               <div className="space-y-1.5">
-                <Label htmlFor="scheduler-search-type" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                <Label
+                  htmlFor="scheduler-search-type"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
                   Jenis Pencarian
                 </Label>
                 <select
@@ -702,7 +726,10 @@ export function SchedulerView() {
 
               {/* Query Input */}
               <div className="space-y-1.5">
-                <Label htmlFor="scheduler-query" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                <Label
+                  htmlFor="scheduler-query"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
                   Kata Kunci / Hashtag
                 </Label>
                 <textarea
@@ -715,8 +742,12 @@ export function SchedulerView() {
                   className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 />
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-sans text-muted-foreground">Pisahkan dengan koma atau baris baru.</span>
-                  <span className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}>
+                  <span className="font-sans text-muted-foreground">
+                    Pisahkan dengan koma atau baris baru.
+                  </span>
+                  <span
+                    className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}
+                  >
                     {parseQueries(queryText).length}/10 query
                   </span>
                 </div>
@@ -773,7 +804,10 @@ export function SchedulerView() {
               {/* Posts per Platform & Source Window */}
               <div className="space-y-4 rounded-xl border border-border bg-muted/30 p-4">
                 <div className="space-y-1.5">
-                  <Label htmlFor="scheduler-limit" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+                  <Label
+                    htmlFor="scheduler-limit"
+                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block"
+                  >
                     Jumlah Postingan per Platform
                   </Label>
                   <Input
@@ -835,31 +869,26 @@ export function SchedulerView() {
                   <span>Analisis Komentar Teratas</span>
                 </label>
                 <p className="font-sans text-xs text-muted-foreground">
-                  Ekstraksi komentar dengan interaksi tertinggi untuk memperkaya analisis sentimen dan narasi kontroversial.
+                  Ekstraksi komentar dengan interaksi tertinggi untuk memperkaya analisis sentimen
+                  dan narasi kontroversial.
                 </p>
 
                 {includeTopComments && (
                   <div className="grid gap-3 sm:grid-cols-3 border-t border-border pt-3">
                     {(["instagram", "tiktok", "twitter"] as const).map((platform) => (
-                      <div key={platform} className="space-y-1">
-                        <Label htmlFor={`comments-limit-${platform}`} className="font-mono text-xs font-semibold capitalize text-foreground">
-                          Komentar Teratas {platform}
-                        </Label>
-                        <Input
-                          id={`comments-limit-${platform}`}
-                          type="number"
-                          min={10}
-                          max={10}
-                          value={commentLimits[platform]}
-                          onChange={(e) =>
-                            setCommentLimits((curr) => ({
-                              ...curr,
-                              [platform]: 10,
-                            }))
-                          }
-                          disabled={!selectedPlatforms.includes(platform)}
-                          className="font-mono text-xs"
-                        />
+                      <div
+                        key={platform}
+                        className={`flex min-h-16 items-center justify-between gap-3 rounded-md border border-border p-3 text-xs ${
+                          selectedPlatforms.includes(platform) ? "" : "opacity-45"
+                        }`}
+                      >
+                        <span className="font-mono font-semibold capitalize">{platform}</span>
+                        <span className="text-right text-muted-foreground">
+                          10/post
+                          <span className="block font-semibold text-foreground">
+                            hingga {maxItems * 10} komentar
+                          </span>
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -884,7 +913,10 @@ export function SchedulerView() {
 
             <div className="grid gap-5 lg:grid-cols-[1fr_260px]">
               <div className="space-y-1.5">
-                <Label htmlFor="scheduler-context" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                <Label
+                  htmlFor="scheduler-context"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
                   Konteks Analisis AI
                 </Label>
                 <textarea
@@ -903,10 +935,25 @@ export function SchedulerView() {
                   Spesifikasi Pipeline AI:
                 </span>
                 <div className="space-y-1 text-muted-foreground text-[11px]">
-                  <p>Model AI: <strong className="text-foreground">ComboChatBot v3.0 OSINT</strong></p>
-                  <p>Analisis Komentar: <strong className="text-foreground">{includeTopComments ? "Aktif" : "Nonaktif"}</strong></p>
-                  <p>Maks Postingan/Eksekusi: <strong className="text-foreground">{maxItems * selectedPlatforms.length}</strong></p>
-                  <p>Output Analisis: <strong className="text-foreground">Laporan Eksekutif & Deck Insight</strong></p>
+                  <p>
+                    Model AI: <strong className="text-foreground">ComboChatBot v3.0 OSINT</strong>
+                  </p>
+                  <p>
+                    Analisis Komentar:{" "}
+                    <strong className="text-foreground">
+                      {includeTopComments ? "Aktif" : "Nonaktif"}
+                    </strong>
+                  </p>
+                  <p>
+                    Maks Postingan/Eksekusi:{" "}
+                    <strong className="text-foreground">
+                      {maxItems * selectedPlatforms.length}
+                    </strong>
+                  </p>
+                  <p>
+                    Output Analisis:{" "}
+                    <strong className="text-foreground">Laporan Eksekutif & Deck Insight</strong>
+                  </p>
                 </div>
               </div>
             </div>
@@ -1027,19 +1074,23 @@ export function SchedulerView() {
                         onClick={() => setExpandedId(expanded ? null : item.id)}
                       >
                         <p className="font-mono text-xs font-bold text-foreground">{item.name}</p>
-                        <p className="font-sans text-xs text-muted-foreground">{item.investigation.title}</p>
+                        <p className="font-sans text-xs text-muted-foreground">
+                          {item.investigation.title}
+                        </p>
                         <p className="mt-1 font-mono text-[11px] text-primary">
                           {scheduleLabel(item)}
                         </p>
                       </button>
                       <div className="font-mono text-xs">
-                        <p className="font-semibold text-foreground uppercase">{item.triggerType}</p>
+                        <p className="font-semibold text-foreground uppercase">
+                          {item.triggerType}
+                        </p>
                         <p className="text-muted-foreground">
                           {item.cronExpression
                             ? cronDetail(item.cronExpression)
                             : item.intervalSeconds
-                            ? `${item.intervalSeconds / 60} menit`
-                            : "Eksekusi Manual"}
+                              ? `${item.intervalSeconds / 60} menit`
+                              : "Eksekusi Manual"}
                         </p>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">
                           {item.nextRunAt
@@ -1171,7 +1222,9 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
               className="rounded-lg border border-border bg-card p-3"
             >
               <div className="flex items-center justify-between gap-3">
-                <p className="font-mono text-xs font-bold uppercase text-foreground">{task.platform}</p>
+                <p className="font-mono text-xs font-bold uppercase text-foreground">
+                  {task.platform}
+                </p>
                 <Badge variant="info">{task.actor}</Badge>
               </div>
               <pre className="mt-2 max-h-40 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
@@ -1202,6 +1255,14 @@ function SchedulerExecutionResults({
     ? selectedExecutionId
     : (executions[0]?.id ?? "");
   const detailQuery = useSchedulerExecutionDetail(workspaceId, schedulerId, effectiveExecutionId);
+  const scheduledCommentGroups = useMemo(() => {
+    const sources = detailQuery.data?.dailyReport?.sources ?? [];
+    const hydratedSources = hydrateStoredSourceImages(
+      sources,
+      (detailQuery.data?.jobs ?? []).map((job) => job.result),
+    );
+    return groupStoredCommentSources(hydratedSources);
+  }, [detailQuery.data?.dailyReport?.sources, detailQuery.data?.jobs]);
   const jobs = detailQuery.data?.jobs ?? [];
   const selectedJob =
     jobs.find((job) => job.id === selectedJobId) ??
@@ -1282,7 +1343,9 @@ function SchedulerExecutionResults({
                 <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div>
-                      <h5 className="font-mono text-xs font-bold text-foreground">{detailQuery.data.dailyReport.title}</h5>
+                      <h5 className="font-mono text-xs font-bold text-foreground">
+                        {detailQuery.data.dailyReport.title}
+                      </h5>
                       <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
                         {new Intl.DateTimeFormat("id-ID", {
                           dateStyle: "medium",
@@ -1341,7 +1404,9 @@ function SchedulerExecutionResults({
                   </div>
                   <div>
                     <p className="font-mono text-[11px] font-bold text-foreground">Ringkasan AI</p>
-                    <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">{detailQuery.data.dailyReport.summary}</p>
+                    <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">
+                      {detailQuery.data.dailyReport.summary}
+                    </p>
                   </div>
                   <div className="grid gap-3 md:grid-cols-3">
                     <DailyReportList title="Isu" items={detailQuery.data.dailyReport.issues} />
@@ -1352,6 +1417,20 @@ function SchedulerExecutionResults({
                     />
                   </div>
                 </div>
+              ) : null}
+
+              {scheduledCommentGroups.length > 0 ? (
+                <section className="space-y-3 border-t border-border pt-4">
+                  <div>
+                    <h5 className="font-mono text-xs font-bold uppercase text-foreground">
+                      Posting dan komentar teratas
+                    </h5>
+                    <p className="mt-1 font-sans text-xs text-muted-foreground">
+                      Hasil tersimpan dari eksekusi ini, dikelompokkan per platform dan posting.
+                    </p>
+                  </div>
+                  <CommentPostResults groups={scheduledCommentGroups} />
+                </section>
               ) : null}
 
               <div className="flex flex-wrap gap-2">
@@ -1374,7 +1453,9 @@ function SchedulerExecutionResults({
               {selectedJob ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
-                    <h5 className="font-mono text-xs font-bold capitalize text-foreground">{selectedJob.platform}</h5>
+                    <h5 className="font-mono text-xs font-bold capitalize text-foreground">
+                      {selectedJob.platform}
+                    </h5>
                     <Badge variant={statusVariant(selectedJob.status)}>{selectedJob.status}</Badge>
                     <span className="font-mono text-xs text-muted-foreground">
                       {selectedJob.records} hasil untuk {selectedJob.target}

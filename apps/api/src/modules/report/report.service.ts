@@ -139,6 +139,8 @@ export class ReportService {
           ...reference,
           jobId: reference.registryJobId,
           status: "failed",
+          startedAt: null,
+          finishedAt: null,
           records: 0,
           errorMessage: "Scraping job tidak ditemukan",
           result: null,
@@ -161,6 +163,8 @@ export class ReportService {
           jobId: job.externalJobId ?? job.id,
           actor: this.jobActor(job.input),
           status: job.status.toLowerCase(),
+          startedAt: job.startedAt?.toISOString() ?? null,
+          finishedAt: job.finishedAt?.toISOString() ?? null,
           records:
             reference.kind === "comments" ? topComments.length : engineResultRecords(job.output),
           errorMessage: job.errorMessage,
@@ -191,6 +195,8 @@ export class ReportService {
           jobId: job.externalJobId ?? job.id,
           actor: this.jobActor(job.input),
           status: "failed",
+          startedAt: job.startedAt?.toISOString() ?? null,
+          finishedAt: job.finishedAt?.toISOString() ?? null,
           records: 0,
           errorMessage: `Output job tidak dapat dinormalisasi: ${this.errorMessage(error)}`,
           failureCode: "engine_error",
@@ -219,11 +225,13 @@ export class ReportService {
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki caption yang dapat dianalisis");
     }
-    const sourceCount = posts.filter((post) => post.startsWith("[")).length;
+    const sourceCount = posts.filter((post) =>
+      /^\[(?:SOCIAL_COMMENT|SOCIAL_POST|NEWS_ARTICLE)\b/.test(post),
+    ).length;
     const analysis = await this.ai.summarize({
       context: input.context.trim(),
       sourceCount,
-      sourceText: posts.slice(0, 80).join("\n\n").slice(0, 36_000),
+      sourceText: posts.slice(0, 180).join("\n\n").slice(0, 60_000),
     });
     await this.record(
       workspaceId,
@@ -286,15 +294,14 @@ export class ReportService {
         )
         .map((target) => ({
           ...target,
-          // The limit is per post. Every discovered post gets its own top comments,
-          // instead of sharing one platform-wide quota.
-          maxComments: Math.min(10, limit),
+          maxComments: 10,
         }));
     });
 
     const jobs: Array<Record<string, unknown>> = [];
     const errors: Array<Record<string, unknown>> = [];
-    for (const target of selected) {
+    const queuedByPlatform = new Map<string, number>();
+    for (const [targetIndex, target] of selected.entries()) {
       try {
         const actor = this.commentActor(target.platform, target.url);
         const job = await this.engines.crawl(workspaceId, userId, target.platform, {
@@ -311,7 +318,11 @@ export class ReportService {
           kind: "comments",
           parentPostUrl: target.url,
         });
-        await this.delay(250);
+        const queuedCount = (queuedByPlatform.get(target.platform) ?? 0) + 1;
+        queuedByPlatform.set(target.platform, queuedCount);
+        if (targetIndex < selected.length - 1) {
+          await this.commentQueueDelay(target.platform, queuedCount);
+        }
       } catch (error) {
         errors.push({
           platform: target.platform,
@@ -354,11 +365,13 @@ export class ReportService {
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki konten yang dapat dianalisis");
     }
-    const sourceCount = posts.filter((post) => post.startsWith("[")).length;
+    const sourceCount = posts.filter((post) =>
+      /^\[(?:SOCIAL_COMMENT|SOCIAL_POST|NEWS_ARTICLE)\b/.test(post),
+    ).length;
     const intelligence = await this.ai.generateIntelligence({
       context: input.context.trim(),
       sourceCount,
-      sourceText: posts.slice(0, 100).join("\n\n").slice(0, 42_000),
+      sourceText: posts.slice(0, 220).join("\n\n").slice(0, 72_000),
     });
     await this.record(
       workspaceId,
@@ -946,6 +959,20 @@ export class ReportService {
     >();
     const socialGroups: string[][] = [];
     const newsGroups: string[][] = [];
+    const coverage = new Map<
+      string,
+      { posts: number; articles: number; commentGroups: number; comments: number }
+    >();
+    const platformCoverage = (platform: string) => {
+      const current = coverage.get(platform) ?? {
+        posts: 0,
+        articles: 0,
+        commentGroups: 0,
+        comments: 0,
+      };
+      coverage.set(platform, current);
+      return current;
+    };
 
     for (const item of items) {
       try {
@@ -965,35 +992,73 @@ export class ReportService {
           continue;
         }
         const entries = this.analysisPosts(item.platform, item.query, item.result, "search");
-        if (item.platform === "news") newsGroups.push(entries);
-        else socialGroups.push(entries);
+        const platform = platformCoverage(item.platform);
+        if (item.platform === "news") {
+          platform.articles += entries.length;
+          newsGroups.push(entries);
+        } else {
+          platform.posts += entries.length;
+          socialGroups.push(entries);
+        }
       } catch {
         // A malformed completed job must not invalidate other usable sources.
       }
     }
 
-    const commentLines = [...commentsByPost.values()].flatMap(
-      ({ platform, sourceUrl, comments: values }) => {
-      const unique = [
-        ...new Map(
-          values.map((comment) => [
-            `${String(comment.author).toLocaleLowerCase()}|${String(comment.text).toLocaleLowerCase()}`,
-            comment,
-          ]),
-        ).values(),
-      ]
-        .sort((left, right) => Number(right.likes ?? 0) - Number(left.likes ?? 0))
-        .slice(0, 10);
-        if (unique.length === 0) return [];
-        return [
-          `[SOCIAL_POST_COMMENT_GROUP | platform=${platform} | sourceUrl=${sourceUrl} | commentCount=${unique.length}]`,
-          ...unique.map(
-            (comment, index) =>
-              `[SOCIAL_COMMENT | platform=${platform} | postRank=${index + 1} | likes=${Number(comment.likes ?? 0)} | sourceUrl=${String(comment.sourceUrl ?? "")}] author=${String(comment.author ?? "unknown")} | text=${String(comment.text ?? "").slice(0, 1200)}`,
-          ),
-        ];
-      },
+    const commentGroups = [...commentsByPost.values()]
+      .map(({ platform, sourceUrl, comments: values }) => {
+        const unique = [
+          ...new Map(
+            values.map((comment) => [
+              `${String(comment.author).toLocaleLowerCase()}|${String(comment.text).toLocaleLowerCase()}`,
+              comment,
+            ]),
+          ).values(),
+        ]
+          .sort((left, right) => Number(right.likes ?? 0) - Number(left.likes ?? 0))
+          .slice(0, 10);
+        if (unique.length === 0) return null;
+        const platformStats = platformCoverage(platform);
+        platformStats.commentGroups += 1;
+        platformStats.comments += unique.length;
+        return {
+          platform,
+          lines: [
+            `[SOCIAL_POST_COMMENT_GROUP | platform=${platform} | sourceUrl=${sourceUrl} | commentCount=${unique.length}]`,
+            ...unique.map(
+              (comment, index) =>
+                `[SOCIAL_COMMENT | platform=${platform} | postRank=${index + 1} | likes=${Number(comment.likes ?? 0)} | sourceUrl=${String(comment.sourceUrl ?? "")}] author=${String(comment.author ?? "unknown")} | text=${String(comment.text ?? "").slice(0, 1200)}`,
+            ),
+          ],
+        };
+      })
+      .filter(
+        (
+          group,
+        ): group is {
+          platform: string;
+          lines: string[];
+        } => Boolean(group),
+      );
+
+    const balancedCommentLines: string[] = [];
+    const commentPlatforms = [...new Set(commentGroups.map((group) => group.platform))].sort();
+    const groupsByPlatform = new Map(
+      commentPlatforms.map((platform) => [
+        platform,
+        commentGroups.filter((group) => group.platform === platform),
+      ]),
     );
+    const longestCommentPlatform = Math.max(
+      ...[...groupsByPlatform.values()].map((groups) => groups.length),
+      0,
+    );
+    for (let index = 0; index < longestCommentPlatform; index += 1) {
+      for (const platform of commentPlatforms) {
+        const group = groupsByPlatform.get(platform)?.[index];
+        if (group) balancedCommentLines.push(...group.lines);
+      }
+    }
 
     const interleave = (groups: string[][], limit: number): string[] => {
       const balanced: string[] = [];
@@ -1008,9 +1073,23 @@ export class ReportService {
       return balanced;
     };
 
+    const platformOrder = ["instagram", "tiktok", "twitter", "news"];
+    const coverageManifest = [...coverage.entries()]
+      .sort(
+        ([left], [right]) =>
+          (platformOrder.indexOf(left) < 0 ? platformOrder.length : platformOrder.indexOf(left)) -
+          (platformOrder.indexOf(right) < 0 ? platformOrder.length : platformOrder.indexOf(right)),
+      )
+      .map(
+        ([platform, counts]) =>
+          `[SOURCE_COVERAGE | platform=${platform} | posts=${counts.posts} | articles=${counts.articles} | commentGroups=${counts.commentGroups} | comments=${counts.comments}]`,
+      );
+
     return [
+      "=== SOURCE COVERAGE MANIFEST (AUTHORITATIVE) ===",
+      ...coverageManifest,
       "=== TOP SOCIAL COMMENTS BY LIKES (MAX 10 PER POST) ===",
-      ...commentLines,
+      ...balancedCommentLines.slice(0, 96),
       "=== SOCIAL MEDIA POSTS ===",
       ...interleave(socialGroups, 40),
       "=== NEWS ARTICLES ===",
@@ -1032,6 +1111,28 @@ export class ReportService {
 
   private delay(milliseconds: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+
+  private commentQueueDelay(platform: string, queuedCount: number): Promise<void> {
+    const numberFromEnv = (name: string, fallback: number) => {
+      const value = Number(process.env[name] ?? fallback);
+      return Number.isFinite(value) ? Math.max(0, value) : fallback;
+    };
+    const batchSize = Math.max(1, Math.trunc(numberFromEnv("COMMENT_QUEUE_BATCH_SIZE", 4)));
+    const baseGap =
+      platform === "twitter"
+        ? numberFromEnv("COMMENT_QUEUE_TWITTER_GAP_MS", 250)
+        : numberFromEnv("COMMENT_QUEUE_SOCIAL_GAP_MS", 450);
+    const cooldown =
+      queuedCount % batchSize === 0
+        ? numberFromEnv(
+            platform === "twitter"
+              ? "COMMENT_QUEUE_TWITTER_COOLDOWN_MS"
+              : "COMMENT_QUEUE_SOCIAL_COOLDOWN_MS",
+            platform === "twitter" ? 900 : 1_800,
+          )
+        : 0;
+    return this.delay(baseGap + cooldown);
   }
 
   private assertMutable(status: ReportStatus) {

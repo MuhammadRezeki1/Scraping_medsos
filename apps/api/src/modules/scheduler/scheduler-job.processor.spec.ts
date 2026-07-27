@@ -289,6 +289,11 @@ describe("SchedulerJobProcessor", () => {
                 {
                   caption: "Posting Prabowo",
                   url: "https://tiktok.test/video/1",
+                  video: {
+                    cover: {
+                      url: "https://cdn.tiktok.test/video-1.jpg",
+                    },
+                  },
                 },
               ],
             },
@@ -367,6 +372,7 @@ describe("SchedulerJobProcessor", () => {
           sources: [
             expect.objectContaining({
               platform: "tiktok",
+              imageUrl: "https://cdn.tiktok.test/video-1.jpg",
               topComments: [
                 expect.objectContaining({
                   text: "Komentar publik",

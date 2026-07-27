@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
   Search,
-  Activity,
   Monitor,
   Boxes,
   FileText,
@@ -37,31 +36,95 @@ interface NavItem {
   hidden?: boolean;
 }
 
-export const NAV_GROUPS = ["Operations", "Execution", "Analysis & Monitoring", "Administration"] as const;
+export const NAV_GROUPS = [
+  "Operations",
+  "Execution",
+  "Analysis & Monitoring",
+  "Administration",
+] as const;
 
 export const NAV_ITEMS: NavItem[] = [
-  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, module: "dashboard", group: "Operations" },
-  { label: "Investigation", href: "/investigations", icon: Search, module: "investigations", group: "Operations" },
+  {
+    label: "Dashboard",
+    href: "/dashboard",
+    icon: LayoutDashboard,
+    module: "dashboard",
+    group: "Operations",
+  },
+  {
+    label: "Investigation",
+    href: "/investigations",
+    icon: Search,
+    module: "investigations",
+    group: "Operations",
+  },
   { label: "Reports", href: "/reports", icon: FileText, module: "reports", group: "Operations" },
 
   { label: "Engines", href: "/engines", icon: Boxes, module: "engines", group: "Execution" },
-  { label: "Sessions", href: "/engine-sessions", icon: Cookie, module: "engine-sessions", group: "Execution" },
-  { label: "Runtime", href: "/runtime", icon: Activity, module: "runtime", group: "Execution" },
-  { label: "Laporan Harian", href: "/schedulers", icon: CalendarClock, module: "schedulers", group: "Execution" },
+  {
+    label: "Sessions",
+    href: "/engine-sessions",
+    icon: Cookie,
+    module: "engine-sessions",
+    group: "Execution",
+  },
+  {
+    label: "Laporan Harian",
+    href: "/schedulers",
+    icon: CalendarClock,
+    module: "schedulers",
+    group: "Execution",
+  },
 
-  { label: "Monitoring", href: "/monitoring", icon: HeartPulse, module: "monitoring", group: "Analysis & Monitoring" },
-  { label: "Alerts", href: "/alerts", icon: BellRing, module: "alerts", group: "Analysis & Monitoring" },
-  { label: "Browser", href: "/browser", icon: Monitor, module: "browser", group: "Analysis & Monitoring", hidden: true },
+  {
+    label: "Monitoring",
+    href: "/monitoring",
+    icon: HeartPulse,
+    module: "monitoring",
+    group: "Analysis & Monitoring",
+  },
+  {
+    label: "Alerts",
+    href: "/alerts",
+    icon: BellRing,
+    module: "alerts",
+    group: "Analysis & Monitoring",
+  },
+  {
+    label: "Browser",
+    href: "/browser",
+    icon: Monitor,
+    module: "browser",
+    group: "Analysis & Monitoring",
+    hidden: true,
+  },
 
-  { label: "Workspaces", href: "/workspaces", icon: Building2, module: "workspaces", group: "Administration" },
-  { label: "Access", href: "/access-control", icon: KeyRound, module: "access-control", group: "Administration" },
-  { label: "Settings", href: "/settings", icon: Settings, module: "settings", group: "Administration" },
+  {
+    label: "Workspaces",
+    href: "/workspaces",
+    icon: Building2,
+    module: "workspaces",
+    group: "Administration",
+  },
+  {
+    label: "Access",
+    href: "/access-control",
+    icon: KeyRound,
+    module: "access-control",
+    group: "Administration",
+  },
+  {
+    label: "Settings",
+    href: "/settings",
+    icon: Settings,
+    module: "settings",
+    group: "Administration",
+  },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { isCollapsed, toggleSidebar, isMobileOpen, setMobileOpen } =
-    useSidebarStore();
+  const { isCollapsed, toggleSidebar, isMobileOpen, setMobileOpen } = useSidebarStore();
   const { canAccessModule } = usePermission();
 
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.hidden && canAccessModule(item.module));
@@ -83,11 +146,16 @@ export function Sidebar() {
           "hidden lg:flex",
           isCollapsed ? "w-16" : "w-60",
           isMobileOpen && "flex w-60 translate-x-0",
-          !isMobileOpen && "lg:translate-x-0 -translate-x-full"
+          !isMobileOpen && "lg:translate-x-0 -translate-x-full",
         )}
       >
         {/* Brand Header */}
-        <div className={cn("flex items-center h-14 border-b border-border", isCollapsed ? "justify-center" : "justify-between px-3.5")}>
+        <div
+          className={cn(
+            "flex items-center h-14 border-b border-border",
+            isCollapsed ? "justify-center" : "justify-between px-3.5",
+          )}
+        >
           {(!isCollapsed || isMobileOpen) && (
             <Link href="/dashboard" className="flex items-center gap-2.5">
               <div className="flex items-center justify-center h-8 w-8 rounded-md bg-primary text-primary-foreground font-bold shadow-sm shrink-0">
@@ -160,12 +228,21 @@ export function Sidebar() {
                         "flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-all group relative",
                         isActive
                           ? "bg-primary text-primary-foreground font-semibold shadow-sm"
-                          : "text-muted-foreground hover:text-foreground hover:bg-accent"
+                          : "text-muted-foreground hover:text-foreground hover:bg-accent",
                       )}
                       title={isCollapsed && !isMobileOpen ? item.label : undefined}
                     >
-                      <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-primary-foreground" : "text-muted-foreground group-hover:text-foreground")} />
-                      {(!isCollapsed || isMobileOpen) && <span className="truncate">{item.label}</span>}
+                      <Icon
+                        className={cn(
+                          "h-4 w-4 shrink-0",
+                          isActive
+                            ? "text-primary-foreground"
+                            : "text-muted-foreground group-hover:text-foreground",
+                        )}
+                      />
+                      {(!isCollapsed || isMobileOpen) && (
+                        <span className="truncate">{item.label}</span>
+                      )}
                     </Link>
                   );
                 })}

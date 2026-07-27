@@ -36,9 +36,10 @@ import {
 } from "../types/report.types";
 import { ReportWizard } from "./wizard/ReportWizard";
 import { InsightCarousel } from "../../../components/enterprise/InsightCarousel";
-import type { ReportSourceLink } from "../utils/report-sources";
+import { groupStoredCommentSources, type ReportSourceLink } from "../utils/report-sources";
 import { buildExecutiveWhatsAppBrief, copyText } from "../utils/executive-brief";
 import { reportService } from "../services/report.service";
+import { CommentPostResults } from "./CommentPostResults";
 
 interface PersistedReportWizard {
   currentStep: number;
@@ -240,22 +241,20 @@ export function RoleReportView() {
   const canExecuteScraping = can("engine.execute") || can("engine.select");
   const canEnrichComments = can("report.comments.enrich");
   const analysisProcessing =
-    actions.summarizeMutation.isPending ||
-    analysisJobQuery.data?.status === "PROCESSING";
+    actions.summarizeMutation.isPending || analysisJobQuery.data?.status === "PROCESSING";
   const intelligenceProcessing =
-    actions.intelligenceMutation.isPending ||
-    intelligenceJobQuery.data?.status === "PROCESSING";
+    actions.intelligenceMutation.isPending || intelligenceJobQuery.data?.status === "PROCESSING";
   const analysisError =
     actions.summarizeMutation.error?.message ??
     analysisJobQuery.error?.message ??
     (analysisJobQuery.data?.status === "FAILED"
-      ? analysisJobQuery.data.errorMessage ?? "Analisis AI gagal diproses"
+      ? (analysisJobQuery.data.errorMessage ?? "Analisis AI gagal diproses")
       : null);
   const intelligenceError =
     actions.intelligenceMutation.error?.message ??
     intelligenceJobQuery.error?.message ??
     (intelligenceJobQuery.data?.status === "FAILED"
-      ? intelligenceJobQuery.data.errorMessage ?? "Laporan eksekutif gagal diproses"
+      ? (intelligenceJobQuery.data.errorMessage ?? "Laporan eksekutif gagal diproses")
       : null);
   const reportActionError =
     actions.createMutation.error?.message ??
@@ -619,6 +618,7 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
   const analysis = asAnalysis(content.aiAnalysis);
   const intelligence = asIntelligence(content.intelligenceAnalysis);
   const sources = asSources(content.sources);
+  const commentGroups = groupStoredCommentSources(sources);
   const scraping = asRecord(content.scraping);
   const queries = stringArray(scraping.queries);
   const context = typeof scraping.context === "string" ? scraping.context : "";
@@ -741,6 +741,18 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
             <ReportList title="Tindakan prioritas" items={intelligence.priorityActions} />
             <ReportList title="Intelligence gaps" items={intelligence.intelligenceGaps} />
           </div>
+        </section>
+      ) : null}
+
+      {commentGroups.length > 0 ? (
+        <section className="space-y-3 border-t border-border pt-5">
+          <div>
+            <h3 className="text-sm font-bold">Posting dan komentar teratas</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Hasil yang tersimpan, dikelompokkan per platform dan posting asal.
+            </p>
+          </div>
+          <CommentPostResults groups={commentGroups} />
         </section>
       ) : null}
 
@@ -869,6 +881,7 @@ function asSources(value: unknown): ReportSourceLink[] {
       url: String(item.url),
       author: typeof item.author === "string" ? item.author : null,
       caption: typeof item.caption === "string" ? item.caption : null,
+      imageUrl: typeof item.imageUrl === "string" ? item.imageUrl : null,
       topComments: Array.isArray(item.topComments)
         ? item.topComments
             .map((comment) => asRecord(comment))

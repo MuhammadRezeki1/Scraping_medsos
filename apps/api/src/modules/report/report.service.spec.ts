@@ -228,6 +228,8 @@ describe("ReportService scraping", () => {
         jobId: `external-${index}`,
         actor: "keyword_search",
         status: "completed",
+        startedAt: "2026-07-28T00:00:00.000Z",
+        finishedAt: "2026-07-28T00:00:30.000Z",
         records: 1,
         errorMessage: null,
         failureCode: null,
@@ -237,6 +239,8 @@ describe("ReportService scraping", () => {
           jobId: `external-${index}`,
           actor: "keyword_search",
           status: "completed",
+          startedAt: "2026-07-28T00:00:00.000Z",
+          finishedAt: "2026-07-28T00:00:30.000Z",
           records: 1,
           result: {
             items: [
@@ -338,6 +342,72 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("keeps every available platform in the authoritative AI coverage manifest", () => {
+    const sources = (
+      service as unknown as {
+        balancedAnalysisPosts(
+          items: Array<{
+            platform: string;
+            query: string;
+            result: unknown;
+            kind?: "search" | "comments";
+            parentPostUrl?: string;
+          }>,
+        ): string[];
+      }
+    ).balancedAnalysisPosts([
+      {
+        platform: "instagram",
+        query: "isu",
+        result: {
+          posts: [{ caption: "Instagram source", url: "https://instagram.com/p/one" }],
+        },
+      },
+      {
+        platform: "tiktok",
+        query: "isu",
+        result: {
+          posts: [{ description: "TikTok source", url: "https://tiktok.com/@one/video/1" }],
+        },
+      },
+      {
+        platform: "twitter",
+        query: "isu",
+        result: {
+          posts: [{ text: "Twitter source", url: "https://x.com/one/status/1" }],
+        },
+      },
+      {
+        platform: "news",
+        query: "isu",
+        result: {
+          articles: [{ title: "News source", url: "https://news.test/one" }],
+        },
+      },
+      {
+        platform: "tiktok",
+        query: "isu",
+        kind: "comments",
+        parentPostUrl: "https://tiktok.com/@one/video/1",
+        result: {
+          comments: Array.from({ length: 15 }, (_, index) => ({
+            author: `viewer-${index}`,
+            text: `Komentar ${index}`,
+            like_count: 100 - index,
+          })),
+        },
+      },
+    ]);
+
+    const manifest = sources.filter((source) => source.startsWith("[SOURCE_COVERAGE"));
+    expect(manifest).toHaveLength(4);
+    expect(manifest.join("\n")).toContain("platform=instagram");
+    expect(manifest.join("\n")).toContain("platform=tiktok");
+    expect(manifest.join("\n")).toContain("platform=twitter");
+    expect(manifest.join("\n")).toContain("platform=news");
+    expect(sources.filter((source) => source.startsWith("[SOCIAL_COMMENT"))).toHaveLength(10);
+  });
+
   it("deduplicates normalized and raw copies of the same social post", () => {
     const sources = (
       service as unknown as {
@@ -405,6 +475,8 @@ describe("ReportService scraping", () => {
           jobId: "external-completed",
           actor: "keyword_search",
           status: "completed",
+          startedAt: "2026-07-28T00:00:00.000Z",
+          finishedAt: "2026-07-28T00:00:30.000Z",
           records: 1,
           errorMessage: null,
           failureCode: null,
@@ -426,6 +498,8 @@ describe("ReportService scraping", () => {
           jobId: "external-failed",
           actor: "twitter_search_tweets",
           status: "failed",
+          startedAt: "2026-07-28T00:00:00.000Z",
+          finishedAt: "2026-07-28T00:00:10.000Z",
           records: 0,
           errorMessage: "rate limit",
           failureCode: "rate_limited",
@@ -439,6 +513,8 @@ describe("ReportService scraping", () => {
           jobId: "external-pending",
           actor: "keyword_search",
           status: "running",
+          startedAt: "2026-07-28T00:00:00.000Z",
+          finishedAt: null,
           records: 0,
           errorMessage: null,
           failureCode: null,

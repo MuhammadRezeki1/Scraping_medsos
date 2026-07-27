@@ -1,7 +1,16 @@
 "use client";
 
-import { Instagram, LoaderCircle, Music2, Newspaper, RefreshCw, Twitter } from "lucide-react";
+import {
+  Instagram,
+  LayoutGrid,
+  LoaderCircle,
+  Music2,
+  Newspaper,
+  RefreshCw,
+  Twitter,
+} from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { ErrorAlert } from "../../../../../components/common/ErrorAlert";
 import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
@@ -47,9 +56,15 @@ export function ScrapingResultDialog({
   onRefresh,
   onNext,
 }: ScrapingResultDialogProps) {
+  const [activePlatform, setActivePlatform] = useState<ScrapingPlatform | "all">("all");
   if (!open || !result) return null;
   const canContinue = Boolean(batch && batch.pending === 0 && batch.completed > 0);
   const batchItems = new Map((batch?.items ?? []).map((item) => [item.registryJobId, item]));
+  const availablePlatforms = [...new Set(result.jobs.map((item) => item.platform))];
+  const visibleJobs =
+    activePlatform === "all"
+      ? result.jobs
+      : result.jobs.filter((item) => item.platform === activePlatform);
 
   return (
     <section className="space-y-4 border-t border-border pt-5">
@@ -100,8 +115,49 @@ export function ScrapingResultDialog({
         </div>
       ) : null}
 
+      <div
+        className="flex w-fit items-center gap-1 rounded-md border border-border bg-muted/30 p-1"
+        aria-label="Filter hasil scraping berdasarkan platform"
+      >
+        <button
+          type="button"
+          title="Semua platform"
+          aria-label="Tampilkan semua platform"
+          aria-pressed={activePlatform === "all"}
+          onClick={() => setActivePlatform("all")}
+          className={`grid h-8 w-8 place-items-center rounded-sm ${
+            activePlatform === "all"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:bg-accent hover:text-foreground"
+          }`}
+        >
+          <LayoutGrid className="h-4 w-4" />
+        </button>
+        {availablePlatforms.map((platform) => {
+          const detail = PLATFORM_DETAILS[platform];
+          const Icon = detail.icon;
+          return (
+            <button
+              key={platform}
+              type="button"
+              title={detail.label}
+              aria-label={`Tampilkan hasil ${detail.label}`}
+              aria-pressed={activePlatform === platform}
+              onClick={() => setActivePlatform(platform)}
+              className={`grid h-8 w-8 place-items-center rounded-sm ${
+                activePlatform === platform
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+            </button>
+          );
+        })}
+      </div>
+
       <div className="space-y-4">
-        {result.jobs.map((item) => {
+        {visibleJobs.map((item) => {
           const detail = PLATFORM_DETAILS[item.platform];
           const Icon = detail.icon;
           const batchItem = batchItems.get(item.registryJobId);

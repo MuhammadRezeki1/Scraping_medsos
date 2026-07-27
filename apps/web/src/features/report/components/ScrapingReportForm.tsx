@@ -75,11 +75,6 @@ export function ScrapingReportForm({
   const [platforms, setPlatforms] = useState<ScrapingPlatform[]>(["instagram"]);
   const [limits, setLimits] = useState<Record<ScrapingPlatform, number>>(DEFAULT_LIMITS);
   const [includeTopComments, setIncludeTopComments] = useState(canEnrichComments);
-  const [commentLimits, setCommentLimits] = useState<Partial<Record<ScrapingPlatform, number>>>({
-    instagram: 50,
-    tiktok: 50,
-    twitter: 50,
-  });
   const [validationMessage, setValidationMessage] = useState("");
   const availablePlatforms = PLATFORM_OPTIONS.filter(
     (platform) => mode === "keyword" || platform.id !== "news",
@@ -136,7 +131,9 @@ export function ScrapingReportForm({
       ...(canEnrichComments
         ? {
             includeTopComments,
-            commentLimits,
+            commentLimits: Object.fromEntries(
+              platforms.filter((platform) => platform !== "news").map((platform) => [platform, 10]),
+            ),
           }
         : {}),
     });
@@ -351,8 +348,7 @@ export function ScrapingReportForm({
                     Ambil komentar dengan like tertinggi
                   </span>
                   <span className="mt-1 block text-xs text-muted-foreground">
-                    Maksimal 10 posting ber-engagement tertinggi per platform. Setiap posting
-                    menyimpan 10 komentar teratas.
+                    Setiap posting menyimpan 10 komentar dengan like tertinggi.
                   </span>
                 </span>
               </label>
@@ -361,27 +357,18 @@ export function ScrapingReportForm({
                   {PLATFORM_OPTIONS.filter(
                     (platform) => platform.id !== "news" && platforms.includes(platform.id),
                   ).map((platform) => (
-                    <label key={platform.id} className="space-y-2 rounded-md border p-3">
-                      <span className="flex justify-between text-xs font-semibold">
-                        <span>{platform.label}</span>
-                        <span>{commentLimits[platform.id] ?? 50} komentar</span>
+                    <div
+                      key={platform.id}
+                      className="flex min-h-16 items-center justify-between gap-3 rounded-md border p-3 text-xs"
+                    >
+                      <span className="font-semibold">{platform.label}</span>
+                      <span className="text-right text-muted-foreground">
+                        10/post
+                        <span className="block font-semibold text-foreground">
+                          hingga {limits[platform.id] * 10} komentar
+                        </span>
                       </span>
-                      <input
-                        type="range"
-                        min={10}
-                        max={100}
-                        step={10}
-                        value={commentLimits[platform.id] ?? 50}
-                        onChange={(event) =>
-                          setCommentLimits((current) => ({
-                            ...current,
-                            [platform.id]: Number(event.target.value),
-                          }))
-                        }
-                        className="h-2 w-full accent-primary"
-                        aria-label={`Batas komentar ${platform.label}`}
-                      />
-                    </label>
+                    </div>
                   ))}
                 </div>
               ) : null}
@@ -420,10 +407,7 @@ export function ScrapingReportForm({
               type="submit"
               className="gap-2"
               disabled={
-                !canExecute ||
-                isSubmitting ||
-                isBatchActive ||
-                availableInvestigations.length === 0
+                !canExecute || isSubmitting || isBatchActive || availableInvestigations.length === 0
               }
             >
               <Play className="h-4 w-4" />

@@ -112,6 +112,8 @@ export interface ScrapingBatchItem extends ScrapingJobReference {
   jobId: string;
   actor?: string;
   status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
   records: number;
   errorMessage: string | null;
   failureCode:

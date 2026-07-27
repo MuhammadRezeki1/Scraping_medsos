@@ -4,14 +4,11 @@ import {
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
   LoaderCircle,
-  MessageSquareText,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import Link from "next/link";
 import { ErrorAlert } from "../../../../../components/common/ErrorAlert";
 import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
@@ -27,6 +24,7 @@ import { InsightCarousel } from "../../../../../components/enterprise/InsightCar
 import { useWorkspaceStore } from "../../../../../stores/workspace.store";
 import { useScrapingBatchResults } from "../../../hooks/useReports";
 import { extractTopCommentGroups } from "../../../utils/report-sources";
+import { CommentPostResults } from "../../CommentPostResults";
 
 interface AIAnalystStepProps {
   onNext: () => void;
@@ -95,14 +93,23 @@ export function AIAnalystStep({
     [commentResult],
   );
   const combinedJobs = useMemo(() => [...jobs, ...commentJobs], [commentJobs, jobs]);
-  const commentBatchQuery = useScrapingBatchResults(activeWorkspaceId, commentJobs);
+  const combinedBatchQuery = useScrapingBatchResults(activeWorkspaceId, combinedJobs);
   const topCommentGroups = useMemo(
-    () => extractTopCommentGroups(commentBatchQuery.data),
-    [commentBatchQuery.data],
+    () => extractTopCommentGroups(combinedBatchQuery.data),
+    [combinedBatchQuery.data],
   );
+  const commentProgress = useMemo(() => {
+    const items = (combinedBatchQuery.data?.items ?? []).filter((item) => item.kind === "comments");
+    return {
+      completed: items.filter((item) => item.status === "completed").length,
+      pending: items.filter((item) => !["completed", "failed", "cancelled"].includes(item.status))
+        .length,
+      failed: items.filter((item) => ["failed", "cancelled"].includes(item.status)).length,
+    };
+  }, [combinedBatchQuery.data]);
   const commentsReady =
     !includeTopComments ||
-    Boolean(commentResult && commentBatchQuery.data && commentBatchQuery.data.pending === 0);
+    Boolean(commentResult && combinedBatchQuery.data && commentProgress.pending === 0);
 
   useEffect(() => {
     if (
@@ -254,8 +261,8 @@ export function AIAnalystStep({
                 <p className="text-sm font-semibold">Worker sedang memproses analisis AI</p>
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                Job berjalan di background. Halaman boleh direfresh atau ditinggalkan; hasil
-                akan dimuat otomatis melalui polling.
+                Job berjalan di background. Halaman boleh direfresh atau ditinggalkan; hasil akan
+                dimuat otomatis melalui polling.
               </p>
             </div>
             <LoaderCircle className="h-5 w-5 animate-spin text-primary" />
@@ -272,12 +279,12 @@ export function AIAnalystStep({
                 <p className="mt-1 text-muted-foreground">
                   {isCommentsSubmitting
                     ? "Menyiapkan actor komentar..."
-                    : commentBatchQuery.data
-                      ? `${commentBatchQuery.data.completed} selesai, ${commentBatchQuery.data.pending} diproses, ${commentBatchQuery.data.failed} gagal`
+                    : combinedBatchQuery.data
+                      ? `${commentProgress.completed} selesai, ${commentProgress.pending} diproses, ${commentProgress.failed} gagal`
                       : "Menunggu job komentar."}
                 </p>
               </div>
-              {isCommentsSubmitting || commentBatchQuery.data?.pending ? (
+              {isCommentsSubmitting || commentProgress.pending > 0 ? (
                 <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
               ) : (
                 <Badge variant="success">{commentJobs.length} actor komentar</Badge>
@@ -285,48 +292,7 @@ export function AIAnalystStep({
             </CardContent>
           </Card>
 
-          {topCommentGroups.length > 0 ? (
-            <div className="grid gap-4 xl:grid-cols-3">
-              {topCommentGroups.map((group) => (
-                <Card key={group.platform}>
-                  <CardHeader className="border-b border-border p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="flex items-center gap-2 text-sm capitalize">
-                        <MessageSquareText className="h-4 w-4 text-primary" />
-                        {group.platform}
-                      </CardTitle>
-                      <Badge variant="outline">{group.comments.length} komentar</Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="max-h-[30rem] space-y-3 overflow-y-auto p-4">
-                    {group.comments.map((comment, index) => (
-                      <article
-                        key={`${comment.parentPostUrl}-${comment.author}-${index}`}
-                        className="border-b border-border pb-3 last:border-0 last:pb-0"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold">
-                            #{index + 1} @{comment.author}
-                          </span>
-                          <Badge variant="info">{comment.likes} like</Badge>
-                        </div>
-                        <p className="mt-2 text-xs leading-5 text-foreground">{comment.text}</p>
-                        <a
-                          href={comment.parentPostUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
-                        >
-                          Posting asal
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </article>
-                    ))}
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          ) : null}
+          <CommentPostResults groups={topCommentGroups} />
         </div>
       ) : null}
 
@@ -422,12 +388,6 @@ export function AIAnalystStep({
             Klik Summarize hasil untuk menganalisis seluruh hasil yang sudah tersedia. Job yang
             gagal akan dilewati.
           </p>
-          <Link
-            href="/engine-sessions"
-            className="mt-3 inline-flex text-xs font-semibold text-primary hover:underline"
-          >
-            Periksa session engine
-          </Link>
         </div>
       )}
 
