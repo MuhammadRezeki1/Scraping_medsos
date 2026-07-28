@@ -215,7 +215,7 @@ describe("ReportService scraping", () => {
     expect(result.queries).toEqual(["prabowo", "gibran", "makan gratis"]);
   });
 
-  it("reserves ten comments for each selected high-engagement post", async () => {
+  it("queues one post for every ten requested comments and reserves ten comments per post", async () => {
     jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
       total: 3,
       completed: 3,
@@ -262,13 +262,11 @@ describe("ReportService scraping", () => {
         { platform: "instagram", registryJobId: "search-1", query: "prabowo" },
         { platform: "instagram", registryJobId: "search-2", query: "prabowo" },
       ],
-      commentLimits: { instagram: 10 },
+      commentLimits: { instagram: 20 },
     });
 
-    expect(result.queuedJobs).toBe(3);
-    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([
-      10, 10, 10,
-    ]);
+    expect(result.queuedJobs).toBe(2);
+    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([10, 10]);
   });
 
   it("extracts and ranks nested social comments without treating the post caption as a comment", () => {
@@ -405,7 +403,11 @@ describe("ReportService scraping", () => {
     expect(manifest.join("\n")).toContain("platform=tiktok");
     expect(manifest.join("\n")).toContain("platform=twitter");
     expect(manifest.join("\n")).toContain("platform=news");
-    expect(sources.filter((source) => source.startsWith("[SOCIAL_COMMENT"))).toHaveLength(10);
+    expect(
+      sources
+        .flatMap((source) => source.split("\n"))
+        .filter((source) => source.startsWith("[SOCIAL_COMMENT |")),
+    ).toHaveLength(10);
   });
 
   it("deduplicates normalized and raw copies of the same social post", () => {

@@ -77,8 +77,8 @@ export interface ScrapingOverviewPlatform {
 export interface PlatformPulsePoint {
   label: string;
   records: number;
-  mentions: number;
-  engagement: number;
+  jobs: number;
+  failures: number;
 }
 
 export interface PlatformPulseData {
@@ -93,13 +93,14 @@ export interface PlatformPulseData {
 
 export const visualizationAdapter = {
   getPlatformIntelligence(scrapingRuns?: ScrapingRunItem[]): PlatformPulseData[] {
-    const platforms: Record<string, PlatformPulseData> = {
+    const platformOrder = ["instagram", "tiktok", "twitter", "youtube"] as const;
+    const platforms: Record<(typeof platformOrder)[number], PlatformPulseData> = {
       instagram: {
         id: "instagram",
         displayName: "Instagram",
         color: "#E1306C",
         records: 0,
-        trend: "+15%",
+        trend: "0%",
         activeJobs: 0,
         timeSeries: [],
       },
@@ -108,7 +109,7 @@ export const visualizationAdapter = {
         displayName: "TikTok",
         color: "#00F2FE",
         records: 0,
-        trend: "+24%",
+        trend: "0%",
         activeJobs: 0,
         timeSeries: [],
       },
@@ -117,7 +118,7 @@ export const visualizationAdapter = {
         displayName: "Twitter / X",
         color: "#1DA1F2",
         records: 0,
-        trend: "+18%",
+        trend: "0%",
         activeJobs: 0,
         timeSeries: [],
       },
@@ -126,90 +127,65 @@ export const visualizationAdapter = {
         displayName: "YouTube",
         color: "#FF0000",
         records: 0,
-        trend: "+12%",
+        trend: "0%",
         activeJobs: 0,
         timeSeries: [],
       },
     };
 
-    const hourMap: Record<string, Record<string, { records: number; mentions: number; engagement: number }>> = {
-      instagram: {},
-      tiktok: {},
-      twitter: {},
-      youtube: {},
-    };
+    const bucketLabels = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"];
+    const hourMap = Object.fromEntries(
+      platformOrder.map((platform) => [
+        platform,
+        Object.fromEntries(
+          bucketLabels.map((label) => [label, { records: 0, jobs: 0, failures: 0 }]),
+        ),
+      ]),
+    ) as Record<
+      (typeof platformOrder)[number],
+      Record<string, { records: number; jobs: number; failures: number }>
+    >;
 
-    if (scrapingRuns && scrapingRuns.length > 0) {
-      scrapingRuns.forEach((run) => {
-        const p = (run.platform || "").toLowerCase();
-        let key = "";
-        if (p.includes("insta")) key = "instagram";
-        else if (p.includes("tik")) key = "tiktok";
-        else if (p.includes("twit") || p.includes("x")) key = "twitter";
-        else if (p.includes("you") || p.includes("tube")) key = "youtube";
-        if (!key || !platforms[key]) return;
+    for (const run of scrapingRuns ?? []) {
+      const key = platformOrder.find((platform) => platform === run.platform);
+      if (!key) continue;
+      const stat = platforms[key];
+      const recs = Math.max(0, Number(run.records) || 0);
+      stat.records += recs;
+      if (["running", "queued", "retrying"].includes(run.status)) {
+        stat.activeJobs += 1;
+      }
 
-        const stat = platforms[key];
-        if (!stat) return;
-        const recs = run.records || 1;
-        stat.records += recs;
-        if (run.status === "running" || run.status === "queued") {
-          stat.activeJobs += 1;
-        }
-
-        const hour = new Date(run.createdAt).getHours();
-        const hourKey = `${String(hour).padStart(2, "0")}:00`;
-        const platformMap = hourMap[key];
-        if (!platformMap) return;
-        if (!platformMap[hourKey]) {
-          platformMap[hourKey] = { records: 0, mentions: 0, engagement: 0 };
-        }
-        const hourEntry = platformMap[hourKey];
-        if (!hourEntry) return;
-        hourEntry.records += recs;
-        hourEntry.mentions += recs * 2;
-        hourEntry.engagement += recs * 5;
-      });
+      const hour = new Date(run.createdAt).getHours();
+      const hourKey = `${String(Math.floor(hour / 4) * 4).padStart(2, "0")}:00`;
+      const hourEntry = hourMap[key][hourKey];
+      if (!hourEntry) continue;
+      hourEntry.records += recs;
+      hourEntry.jobs += 1;
+      if (run.status === "failed") hourEntry.failures += 1;
     }
 
-    const defaultHours = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"];
-
-    Object.keys(platforms).forEach((pKey) => {
-      const platformObj = platforms[pKey];
-      const pMap = hourMap[pKey];
-      if (!platformObj || !pMap) return;
-      const sortedHours = Object.keys(pMap).sort();
-
-      if (sortedHours.length > 0) {
-        platformObj.timeSeries = sortedHours.map((h) => {
-          const entry = pMap[h];
-          return {
-            label: h,
-            records: entry ? entry.records : 0,
-            mentions: entry ? entry.mentions : 0,
-            engagement: entry ? entry.engagement : 0,
-          };
-        });
-      } else {
-        const multiplier = pKey === "instagram" ? 1.2 : pKey === "tiktok" ? 1.5 : pKey === "twitter" ? 1.8 : 1.0;
-        const baseValues = [120, 240, 480, 760, 950, 620];
-        platformObj.timeSeries = defaultHours.map((h, i) => {
-          const rawBase = baseValues[i] ?? 100;
-          const base = rawBase * multiplier;
-          return {
-            label: h,
-            records: Math.round(base),
-            mentions: Math.round(base * 2.2),
-            engagement: Math.round(base * 4.5),
-          };
-        });
-        if (platformObj.records === 0) {
-          platformObj.records = Math.round(platformObj.timeSeries.reduce((a, b) => a + b.records, 0));
-        }
-      }
+    return platformOrder.map((platform) => {
+      const platformData = platforms[platform];
+      platformData.timeSeries = bucketLabels.map((label) => {
+        const entry = hourMap[platform][label] ?? { records: 0, jobs: 0, failures: 0 };
+        return { label, ...entry };
+      });
+      const previous = platformData.timeSeries
+        .slice(0, 3)
+        .reduce((total, point) => total + point.records, 0);
+      const current = platformData.timeSeries
+        .slice(3)
+        .reduce((total, point) => total + point.records, 0);
+      const growth =
+        previous === 0
+          ? current > 0
+            ? 100
+            : 0
+          : Math.round(((current - previous) / previous) * 100);
+      platformData.trend = `${growth > 0 ? "+" : ""}${growth}%`;
+      return platformData;
     });
-
-    return Object.values(platforms);
   },
 
   getScrapingOverview(scrapingRuns?: ScrapingRunItem[]): ScrapingOverviewPlatform[] {
@@ -282,7 +258,10 @@ export const visualizationAdapter = {
     return result;
   },
 
-  getSocialPulse(scrapingRuns?: ScrapingRunItem[], analysisItems?: ScrapingAnalysisItem[]): SocialPulsePoint[] {
+  getSocialPulse(
+    scrapingRuns?: ScrapingRunItem[],
+    analysisItems?: ScrapingAnalysisItem[],
+  ): SocialPulsePoint[] {
     if (!scrapingRuns || scrapingRuns.length === 0) {
       // Default baseline derived telemetry
       return [
@@ -371,7 +350,10 @@ export const visualizationAdapter = {
     ];
   },
 
-  getPlatformStats(scrapingRuns?: ScrapingRunItem[], analysisItems?: ScrapingAnalysisItem[]): PlatformStat[] {
+  getPlatformStats(
+    scrapingRuns?: ScrapingRunItem[],
+    analysisItems?: ScrapingAnalysisItem[],
+  ): PlatformStat[] {
     const platformCounts: Record<string, number> = {
       instagram: 0,
       tiktok: 0,
@@ -382,9 +364,12 @@ export const visualizationAdapter = {
     if (scrapingRuns && scrapingRuns.length > 0) {
       scrapingRuns.forEach((run) => {
         const p = (run.platform || "").toLowerCase();
-        if (p.includes("insta")) platformCounts.instagram = (platformCounts.instagram || 0) + (run.records || 1);
-        else if (p.includes("tik")) platformCounts.tiktok = (platformCounts.tiktok || 0) + (run.records || 1);
-        else if (p.includes("twit") || p.includes("x")) platformCounts.twitter = (platformCounts.twitter || 0) + (run.records || 1);
+        if (p.includes("insta"))
+          platformCounts.instagram = (platformCounts.instagram || 0) + (run.records || 1);
+        else if (p.includes("tik"))
+          platformCounts.tiktok = (platformCounts.tiktok || 0) + (run.records || 1);
+        else if (p.includes("twit") || p.includes("x"))
+          platformCounts.twitter = (platformCounts.twitter || 0) + (run.records || 1);
         else platformCounts.youtube = (platformCounts.youtube || 0) + (run.records || 1);
       });
     }
@@ -428,7 +413,10 @@ export const visualizationAdapter = {
     ];
   },
 
-  getActorNetwork(scrapingRuns?: ScrapingRunItem[], analysisItems?: ScrapingAnalysisItem[]): ActorNetworkData {
+  getActorNetwork(
+    scrapingRuns?: ScrapingRunItem[],
+    analysisItems?: ScrapingAnalysisItem[],
+  ): ActorNetworkData {
     const nodes: NetworkNode[] = [
       {
         id: "n1",
@@ -527,14 +515,56 @@ export const visualizationAdapter = {
     ];
 
     const links: NetworkLink[] = [
-      { source: "n1", target: "n2", strength: 0.9, label: "policy relation", relationType: "correlation" },
-      { source: "n1", target: "n3", strength: 0.7, label: "continuity link", relationType: "mention" },
+      {
+        source: "n1",
+        target: "n2",
+        strength: 0.9,
+        label: "policy relation",
+        relationType: "correlation",
+      },
+      {
+        source: "n1",
+        target: "n3",
+        strength: 0.7,
+        label: "continuity link",
+        relationType: "mention",
+      },
       { source: "n1", target: "n4", strength: 0.8, label: "trending tag", relationType: "mention" },
-      { source: "n1", target: "n5", strength: 0.95, label: "potential threat", relationType: "threat" },
-      { source: "n2", target: "n4", strength: 0.6, label: "keyword mention", relationType: "mention" },
-      { source: "n3", target: "n5", strength: 0.75, label: "critical correlation", relationType: "correlation" },
-      { source: "n4", target: "n6", strength: 0.5, label: "data source", relationType: "datasource" },
-      { source: "n5", target: "n7", strength: 0.85, label: "data source", relationType: "datasource" },
+      {
+        source: "n1",
+        target: "n5",
+        strength: 0.95,
+        label: "potential threat",
+        relationType: "threat",
+      },
+      {
+        source: "n2",
+        target: "n4",
+        strength: 0.6,
+        label: "keyword mention",
+        relationType: "mention",
+      },
+      {
+        source: "n3",
+        target: "n5",
+        strength: 0.75,
+        label: "critical correlation",
+        relationType: "correlation",
+      },
+      {
+        source: "n4",
+        target: "n6",
+        strength: 0.5,
+        label: "data source",
+        relationType: "datasource",
+      },
+      {
+        source: "n5",
+        target: "n7",
+        strength: 0.85,
+        label: "data source",
+        relationType: "datasource",
+      },
     ];
 
     // Enrich from live scraping runs if available
@@ -581,10 +611,25 @@ export const visualizationAdapter = {
 
     return [
       { service: "SIOS API Gateway", status: "HEALTHY", latencyMs: 8, lastHeartbeat: "Just now" },
-      { service: "Playwright Scraping Engine", status: "HEALTHY", latencyMs: 14, lastHeartbeat: "12s ago" },
-      { service: "RabbitMQ Message Broker", status: "HEALTHY", latencyMs: 4, lastHeartbeat: "Just now" },
+      {
+        service: "Playwright Scraping Engine",
+        status: "HEALTHY",
+        latencyMs: 14,
+        lastHeartbeat: "12s ago",
+      },
+      {
+        service: "RabbitMQ Message Broker",
+        status: "HEALTHY",
+        latencyMs: 4,
+        lastHeartbeat: "Just now",
+      },
       { service: "GraphRAG Summarizer", status: "HEALTHY", latencyMs: 45, lastHeartbeat: "5s ago" },
-      { service: "PostgreSQL Primary DB", status: "HEALTHY", latencyMs: 3, lastHeartbeat: "Just now" },
+      {
+        service: "PostgreSQL Primary DB",
+        status: "HEALTHY",
+        latencyMs: 3,
+        lastHeartbeat: "Just now",
+      },
     ];
   },
 };

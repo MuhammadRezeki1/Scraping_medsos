@@ -2,19 +2,18 @@
 
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import {
-  Activity,
-  Boxes,
-  Monitor,
-  Search,
-} from "lucide-react";
+import { Activity, Boxes, Monitor, Search } from "lucide-react";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { useDashboard } from "../hooks/useDashboard";
-import { useMonitoring, useScrapingAnalysis, useScrapingRuns } from "../../monitoring/hooks/useMonitoring";
+import {
+  useMonitoring,
+  useScrapingAnalysis,
+  useScrapingRuns,
+} from "../../monitoring/hooks/useMonitoring";
 import { MissionBanner } from "../../../components/enterprise/MissionBanner";
 
 // Palantir Intelligence Dashboard Components
@@ -58,7 +57,7 @@ export function RoleDashboard() {
   const scrapingRunsQuery = useScrapingRuns(activeWorkspaceId, {
     date: today,
     page: 1,
-    pageSize: 50,
+    pageSize: 200,
   });
 
   if (!activeWorkspaceId || dashboardQuery.isLoading) {
@@ -88,22 +87,22 @@ export function RoleDashboard() {
 
   // Adapter Mappings
   const platformPulseData = visualizationAdapter.getPlatformIntelligence(
-    scrapingRunsQuery.data?.items
+    scrapingRunsQuery.data?.items,
   );
   const socialPulseData = visualizationAdapter.getSocialPulse(
     scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items
+    scrapingAnalysisQuery.data?.items,
   );
   const sentimentData = visualizationAdapter.getSentimentDistribution(
-    scrapingAnalysisQuery.data?.items
+    scrapingAnalysisQuery.data?.items,
   );
   const platformData = visualizationAdapter.getPlatformStats(
     scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items
+    scrapingAnalysisQuery.data?.items,
   );
   const actorNetworkData = visualizationAdapter.getActorNetwork(
     scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items
+    scrapingAnalysisQuery.data?.items,
   );
   const systemHealthData = visualizationAdapter.getRuntimeHealth(monitoringQuery.data);
 
@@ -255,12 +254,28 @@ export function RoleDashboard() {
               >
                 <div className="space-y-3 py-2 text-xs font-mono">
                   {aiSummaryText ? (
-                    <p className="p-3 rounded-lg border leading-relaxed" style={{ backgroundColor: "var(--surface-elevated-card)", borderColor: "var(--border-default)", color: "var(--text-primary-token)" }}>
+                    <p
+                      className="p-3 rounded-lg border leading-relaxed"
+                      style={{
+                        backgroundColor: "var(--surface-elevated-card)",
+                        borderColor: "var(--border-default)",
+                        color: "var(--text-primary-token)",
+                      }}
+                    >
                       {aiSummaryText}
                     </p>
                   ) : (
-                    <p className="p-3 rounded-lg border leading-relaxed" style={{ backgroundColor: "var(--surface-elevated-card)", borderColor: "var(--border-default)", color: "var(--text-primary-token)" }}>
-                      Sentimen umum mayoritas berada pada kategori <strong>Kritis-Ambigu</strong> dengan perhatian khusus pada akuntabilitas anggaran MBG dan tata kelola program BGN.
+                    <p
+                      className="p-3 rounded-lg border leading-relaxed"
+                      style={{
+                        backgroundColor: "var(--surface-elevated-card)",
+                        borderColor: "var(--border-default)",
+                        color: "var(--text-primary-token)",
+                      }}
+                    >
+                      Sentimen umum mayoritas berada pada kategori <strong>Kritis-Ambigu</strong>{" "}
+                      dengan perhatian khusus pada akuntabilitas anggaran MBG dan tata kelola
+                      program BGN.
                     </p>
                   )}
                 </div>

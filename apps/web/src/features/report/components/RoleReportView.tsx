@@ -35,7 +35,6 @@ import {
   StartScrapingResult,
 } from "../types/report.types";
 import { ReportWizard } from "./wizard/ReportWizard";
-import { InsightCarousel } from "../../../components/enterprise/InsightCarousel";
 import { groupStoredCommentSources, type ReportSourceLink } from "../utils/report-sources";
 import { buildExecutiveWhatsAppBrief, copyText } from "../utils/executive-brief";
 import { reportService } from "../services/report.service";
@@ -669,40 +668,14 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
         </section>
       ) : null}
 
-      <InsightCarousel
-        title="Analisis Posting, News, dan Komentar"
-        metadata={{
-          model: analysis.model,
-          generatedAt: analysis.generatedAt,
-        }}
-        items={[
-          {
-            type: "issue",
-            title: "Isu utama",
-            category: "Identifikasi Risiko & Kebocoran",
-            badgeText: "Critical Insight",
-            badgeTone: "critical",
-            content: analysis.issues || [],
-          },
-          {
-            type: "finding",
-            title: "Temuan",
-            category: "Persepsi Publik & Fakta Data",
-            badgeText: "Key Finding",
-            badgeTone: "warning",
-            content: analysis.findings || [],
-          },
-          {
-            type: "recommendation",
-            title: "Rekomendasi",
-            category: "Langkah Aksi & Mitigasi",
-            badgeText: "Strategic Action",
-            badgeTone: "info",
-            content: analysis.recommendations || [],
-          },
+      <AnalysisNarrative
+        sections={[
+          { title: "Isu utama", items: analysis.issues || [] },
+          { title: "Temuan", items: analysis.findings || [] },
+          { title: "Rekomendasi", items: analysis.recommendations || [] },
         ]}
       />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-8 border-t border-border pt-5 lg:grid-cols-2">
         <ReportList title="Cakupan sumber" items={analysis.sourceOverview} />
         <ReportList
           title="Komentar kontroversial dengan like tertinggi"
@@ -839,22 +812,53 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 
 function ReportList({ title, items }: { title: string; items: string[] }) {
   return (
-    <Card>
-      <CardHeader className="border-b border-border p-4">
-        <CardTitle className="text-sm">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="p-4">
-        {items.length > 0 ? (
-          <ul className="space-y-2 text-sm leading-6">
-            {items.map((item) => (
-              <li key={item}>- {item}</li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs text-muted-foreground">Tidak ada data.</p>
-        )}
-      </CardContent>
-    </Card>
+    <section>
+      <h3 className="text-sm font-bold">{title}</h3>
+      {items.length > 0 ? (
+        <ul className="mt-3 space-y-3 text-sm leading-6">
+          {items.map((item) => (
+            <li key={item} className="border-l-2 border-primary/50 pl-3">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-xs text-muted-foreground">Tidak ada data.</p>
+      )}
+    </section>
+  );
+}
+
+function AnalysisNarrative({ sections }: { sections: Array<{ title: string; items: string[] }> }) {
+  return (
+    <section className="border-t border-border pt-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-bold">Analisis posting, news, dan komentar</h2>
+        <p className="text-xs text-muted-foreground">
+          Dijabarkan berdasarkan seluruh sumber tersedia.
+        </p>
+      </div>
+      <div className="mt-4 divide-y divide-border">
+        {sections.map((section) => (
+          <article key={section.title} className="py-4 first:pt-0">
+            <h3 className="text-sm font-bold">{section.title}</h3>
+            {section.items.length > 0 ? (
+              <ul className="mt-3 space-y-3 text-sm leading-6">
+                {section.items.map((item) => (
+                  <li key={item} className="border-l-2 border-primary/50 pl-3">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Tidak ada temuan pada bagian ini.
+              </p>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }
 

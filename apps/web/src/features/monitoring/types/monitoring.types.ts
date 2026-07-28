@@ -30,7 +30,7 @@ export interface MonitoringDashboard {
   };
 }
 
-export type MonitoringScrapingPlatform = "instagram" | "tiktok" | "twitter" | "news";
+export type MonitoringScrapingPlatform = "instagram" | "tiktok" | "twitter" | "youtube" | "news";
 
 export type MonitoringScrapingStatus =
   "created" | "queued" | "running" | "retrying" | "completed" | "failed" | "cancelled";

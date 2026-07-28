@@ -38,12 +38,7 @@ export class EngineRepository {
     });
   }
 
-  setEnabled(
-    workspaceId: string,
-    engineId: string,
-    platform: string,
-    enabled: boolean,
-  ) {
+  setEnabled(workspaceId: string, engineId: string, platform: string, enabled: boolean) {
     return this.prisma.$transaction(async (transaction) => {
       await transaction.engine.update({
         where: { id: engineId, workspaceId },
@@ -130,6 +125,7 @@ export class EngineRepository {
       include: {
         engine: { select: { platform: true, name: true } },
         investigation: { select: { title: true } },
+        schedulerExecution: { select: { status: true } },
       },
     });
   }
@@ -141,12 +137,8 @@ export class EngineRepository {
     return this.prisma.engineJob.findMany({
       where: {
         workspaceId,
-        ...(filters?.platform
-          ? { engine: { platform: filters.platform } }
-          : {}),
-        ...(filters?.investigationId
-          ? { investigationId: filters.investigationId }
-          : {}),
+        ...(filters?.platform ? { engine: { platform: filters.platform } } : {}),
+        ...(filters?.investigationId ? { investigationId: filters.investigationId } : {}),
       },
       include: {
         engine: { select: { platform: true, name: true } },

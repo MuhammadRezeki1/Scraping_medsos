@@ -1,7 +1,7 @@
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, Matches, Max, Min } from "class-validator";
 
-const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "news"] as const;
+const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "youtube", "news"] as const;
 
 const SCRAPING_STATUSES = [
   "created",
@@ -36,7 +36,7 @@ export class ScrapingRunsQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(4)
-  @Max(24)
+  @Max(200)
   pageSize: number = 8;
 }
 

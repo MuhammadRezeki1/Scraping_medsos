@@ -149,7 +149,7 @@ export function SocialIntelligencePulse({
 
   // SVG Chart Setup
   const timeSeries = activePlatform?.timeSeries || [];
-  const maxVal = Math.max(...timeSeries.map((d) => Math.max(d.records, d.mentions)), 100);
+  const maxVal = Math.max(...timeSeries.map((d) => Math.max(d.records, d.jobs)), 1);
 
   const width = 800;
   const height = 260;
@@ -159,7 +159,7 @@ export function SocialIntelligencePulse({
   const pointsCount = timeSeries.length || 1;
   const stepX = (width - paddingX * 2) / Math.max(pointsCount - 1, 1);
 
-  const makePath = (key: "records" | "mentions") => {
+  const makePath = (key: "records" | "jobs") => {
     if (timeSeries.length === 0) return "";
     return timeSeries
       .map((d, i) => {
@@ -170,7 +170,7 @@ export function SocialIntelligencePulse({
       .join(" ");
   };
 
-  const makeClosedArea = (key: "records" | "mentions") => {
+  const makeClosedArea = (key: "records" | "jobs") => {
     const path = makePath(key);
     if (!path) return "";
     const lastX = paddingX + (timeSeries.length - 1) * stepX;
@@ -222,7 +222,7 @@ export function SocialIntelligencePulse({
               className={`h-1.5 w-1.5 rounded-full ${isPaused ? "bg-amber-500" : "bg-emerald-500 animate-pulse"}`}
             />
             <span className="text-[10px] uppercase tracking-wider">
-              {isPaused ? "Paused" : "Auto Cycle 5s"}
+              {isPaused ? "Paused" : `Auto Cycle ${autoRotateIntervalMs / 1000}s`}
             </span>
           </div>
 
@@ -269,11 +269,13 @@ export function SocialIntelligencePulse({
                     color: activePlatform.color,
                   }}
                 >
-                  LIVE SCRAPING
+                  {activePlatform.activeJobs > 0
+                    ? `${activePlatform.activeJobs} ACTIVE JOB`
+                    : "IDLE"}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground font-mono mt-0.5">
-                Multi-source data extraction & real-time telemetry
+                Telemetri job dan record aktual dari scraping pipeline
               </p>
             </div>
           </div>
@@ -343,7 +345,7 @@ export function SocialIntelligencePulse({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.4 }}
-                d={makeClosedArea("mentions")}
+                d={makeClosedArea("jobs")}
                 fill="url(#gradSecondaryArea)"
               />
               <motion.path
@@ -360,7 +362,7 @@ export function SocialIntelligencePulse({
                 initial={{ pathLength: 0 }}
                 animate={{ pathLength: 1 }}
                 transition={{ duration: 0.6, ease: "easeInOut" }}
-                d={makePath("mentions")}
+                d={makePath("jobs")}
                 fill="none"
                 stroke="#10B981"
                 strokeWidth="2"
@@ -446,8 +448,8 @@ export function SocialIntelligencePulse({
             </div>
             <div className="flex items-center gap-2 text-muted-foreground">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              <span>Mentions:</span>
-              <strong className="text-foreground">{timeSeries[hoveredDataPoint].mentions}</strong>
+              <span>Jobs:</span>
+              <strong className="text-foreground">{timeSeries[hoveredDataPoint].jobs}</strong>
             </div>
           </div>
         )}
@@ -467,7 +469,7 @@ export function SocialIntelligencePulse({
           </div>
           <div className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-            <span>Keyword Mentions</span>
+            <span>Scraping Jobs</span>
           </div>
         </div>
         <p className="text-[11px]">Updated live from scraping pipeline</p>

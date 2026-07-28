@@ -30,12 +30,7 @@ const ACTORS = {
     path: "/api/search/deep/hashtag",
     body: (params) => ({
       hashtag: requiredText(params, "hashtag").replace(/^#/, ""),
-      max_related_hashtags: boundedNumber(
-        params.max_related_hashtags,
-        10,
-        1,
-        30,
-      ),
+      max_related_hashtags: boundedNumber(params.max_related_hashtags, 10, 1, 30),
       include_top: params.include_top !== false,
     }),
     deep: true,
@@ -67,12 +62,7 @@ const ACTORS = {
       url: requiredText(params, "post_url"),
       max_comments: boundedNumber(params.max_comments, 100, 1, 500),
       include_replies: params.include_replies !== false,
-      max_replies_per_comment: boundedNumber(
-        params.max_replies_per_comment,
-        20,
-        0,
-        200,
-      ),
+      max_replies_per_comment: boundedNumber(params.max_replies_per_comment, 20, 0, 200),
       scrape_likers: params.scrape_likers !== false,
       max_likers: boundedNumber(params.max_likers, 500, 0, 2000),
     }),
@@ -109,7 +99,10 @@ function requiredText(params, name) {
 
 function requiredList(params, name) {
   const values = Array.isArray(params[name])
-    ? params[name].map(String).map((value) => value.trim()).filter(Boolean)
+    ? params[name]
+        .map(String)
+        .map((value) => value.trim())
+        .filter(Boolean)
     : [];
   if (values.length === 0) throw new Error(`${name} must contain at least one item`);
   return values;
@@ -134,12 +127,7 @@ function errorMessage(payload, fallback) {
 function records(result) {
   if (Array.isArray(result)) return result.length;
   if (!result || typeof result !== "object") return result == null ? 0 : 1;
-  for (const key of [
-    "total_fetched",
-    "total",
-    "comments_count",
-    "total_comments",
-  ]) {
+  for (const key of ["total_fetched", "total", "comments_count", "total_comments"]) {
     if (typeof result[key] === "number") return result[key];
   }
   for (const key of ["posts", "items", "comments", "results", "urls"]) {
@@ -155,9 +143,7 @@ export class TikTokBridgeRunner {
   ) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.pollIntervalMs =
-      Number.isFinite(pollIntervalMs) && pollIntervalMs >= 0
-        ? pollIntervalMs
-        : 2_000;
+      Number.isFinite(pollIntervalMs) && pollIntervalMs >= 0 ? pollIntervalMs : 2_000;
     this.controllers = new Map();
     this.upstreamJobs = new Map();
   }
@@ -241,12 +227,16 @@ export class TikTokBridgeRunner {
   async #pollJob(upstreamJobId, signal) {
     for (;;) {
       await this.#delay(signal);
-      const payload = await this.#request(
-        `/api/jobs/${encodeURIComponent(upstreamJobId)}`,
-        { signal },
-      );
+      const payload = await this.#request(`/api/jobs/${encodeURIComponent(upstreamJobId)}`, {
+        signal,
+      });
       const job = unwrap(payload);
-      if (job.status === "done") return job.result;
+      if (job.status === "done") {
+        if (job.result?.success === false || job.result?.error) {
+          throw new Error(errorMessage(job.result, "TikTok upstream job failed"));
+        }
+        return job.result;
+      }
       if (job.status === "error") {
         throw new Error(job.error || "TikTok upstream job failed");
       }
@@ -281,9 +271,7 @@ export class TikTokBridgeRunner {
         options.body === undefined
           ? { accept: "application/json" }
           : { accept: "application/json", "content-type": "application/json" },
-      ...(options.body === undefined
-        ? {}
-        : { body: JSON.stringify(options.body) }),
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       signal: options.signal ?? AbortSignal.timeout(15_000),
     });
     const payload = await response.json().catch(() => ({}));

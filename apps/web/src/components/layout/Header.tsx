@@ -13,16 +13,21 @@ import {
   LogOut,
   Shield,
   Command,
+  AlertTriangle,
+  ExternalLink,
+  X,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { useSidebarStore } from "../../stores/sidebar.store";
 import { useWorkspaceStore } from "../../stores/workspace.store";
 import { useAuth } from "../../features/auth/hooks/useAuth";
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { CommandPalette } from "../enterprise/CommandPalette";
 import { HealthIndicator } from "../enterprise/HealthIndicator";
+import { useAlertNotifications } from "../../features/alert/hooks/useAlerts";
+import type { AlertItem } from "../../features/alert/types/alert.types";
 
 export function Header() {
   const { theme, setTheme } = useTheme();
@@ -36,10 +41,38 @@ export function Header() {
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
   const [isUserOpen, setIsUserOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<AlertItem | null>(null);
+  const lastAlertId = useRef<string | null | undefined>(undefined);
+  const alertsQuery = useAlertNotifications(activeWorkspace?.id ?? null);
+  const engineAlerts = useMemo(
+    () =>
+      (alertsQuery.data ?? [])
+        .filter(
+          (alert) =>
+            alert.source.startsWith("engine:") &&
+            ["ACTIVE", "ACKNOWLEDGED", "ESCALATED"].includes(alert.status),
+        )
+        .slice(0, 5),
+    [alertsQuery.data],
+  );
+
+  useEffect(() => {
+    const newest = engineAlerts[0] ?? null;
+    if (lastAlertId.current === undefined) {
+      lastAlertId.current = newest?.id ?? null;
+      return;
+    }
+    if (!newest || newest.id === lastAlertId.current) return;
+    lastAlertId.current = newest.id;
+    setSessionNotice(newest);
+    const timer = window.setTimeout(() => setSessionNotice(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [engineAlerts]);
 
   const assignedWorkspaces = useMemo(
     () => workspaces.filter((workspace) => allowedWorkspaceIds.includes(workspace.id)),
-    [allowedWorkspaceIds, workspaces]
+    [allowedWorkspaceIds, workspaces],
   );
 
   const handleSelectWorkspace = async (id: string) => {
@@ -135,15 +168,73 @@ export function Header() {
           </button>
 
           {/* Notifications */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
-            aria-label="Notifications"
-          >
-            <Bell className="h-4 w-4" />
-            <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary animate-pulse" />
-          </Button>
+          <div className="relative">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
+              aria-label={`${engineAlerts.length} notifikasi engine aktif`}
+              aria-expanded={isNotificationsOpen}
+              onClick={() => setIsNotificationsOpen((open) => !open)}
+            >
+              <Bell className="h-4 w-4" />
+              {engineAlerts.length > 0 ? (
+                <span className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
+                  {engineAlerts.length}
+                </span>
+              ) : null}
+            </Button>
+            {isNotificationsOpen ? (
+              <div className="absolute right-0 top-10 z-50 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-md border border-border bg-popover shadow-xl">
+                <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                  <p className="text-xs font-semibold">Notifikasi engine</p>
+                  <span className="text-[10px] text-muted-foreground">
+                    {engineAlerts.length} aktif
+                  </span>
+                </div>
+                <div className="max-h-80 overflow-y-auto">
+                  {engineAlerts.length > 0 ? (
+                    engineAlerts.map((alert) => (
+                      <button
+                        key={alert.id}
+                        type="button"
+                        onClick={() => {
+                          setIsNotificationsOpen(false);
+                          router.push("/alerts");
+                        }}
+                        className="block w-full border-b border-border px-3 py-3 text-left last:border-0 hover:bg-accent"
+                      >
+                        <span className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                          <span>
+                            <span className="block text-xs font-semibold">{alert.title}</span>
+                            <span className="mt-1 line-clamp-2 block text-[11px] leading-4 text-muted-foreground">
+                              {alert.message}
+                            </span>
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                      Tidak ada session engine yang perlu diperbarui.
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNotificationsOpen(false);
+                    router.push("/alerts");
+                  }}
+                  className="flex w-full items-center justify-center gap-1 border-t border-border px-3 py-2 text-xs font-semibold text-primary hover:bg-accent"
+                >
+                  Buka semua alert
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
+          </div>
 
           {/* Theme Toggle */}
           <Button
@@ -195,8 +286,34 @@ export function Header() {
         </div>
       </header>
 
+      {sessionNotice ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed right-4 top-16 z-[70] w-[min(24rem,calc(100vw-2rem))] rounded-md border border-amber-500/40 bg-popover p-3 shadow-xl"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">{sessionNotice.title}</p>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                {sessionNotice.message}
+              </p>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              onClick={() => setSessionNotice(null)}
+              aria-label="Tutup notifikasi"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <CommandPalette open={isCommandOpen} onOpenChange={setIsCommandOpen} />
     </>
   );
 }
-

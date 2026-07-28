@@ -221,7 +221,7 @@ export class ReportService {
     if (completed.length === 0) {
       throw new ConflictException("Tidak ada hasil scraping yang dapat dianalisis");
     }
-    const posts = this.balancedAnalysisPosts(completed);
+    const posts = this.balancedAnalysisPosts(batch.items);
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki caption yang dapat dianalisis");
     }
@@ -231,7 +231,7 @@ export class ReportService {
     const analysis = await this.ai.summarize({
       context: input.context.trim(),
       sourceCount,
-      sourceText: posts.slice(0, 180).join("\n\n").slice(0, 60_000),
+      sourceText: posts.join("\n\n").slice(0, 90_000),
     });
     await this.record(
       workspaceId,
@@ -280,8 +280,18 @@ export class ReportService {
       );
 
     const selected = [...new Set(targets.map((target) => target.platform))].flatMap((platform) => {
-      const limit = input.commentLimits[platform] ?? 0;
-      if (!Number.isInteger(limit) || limit < 10 || limit > 100) return [];
+      const requestedComments = input.commentLimits[platform] ?? 0;
+      if (
+        !Number.isInteger(requestedComments) ||
+        requestedComments < 10 ||
+        requestedComments > 100
+      ) {
+        return [];
+      }
+
+      // Comment limits describe the total requested comments. Each post always contributes
+      // the ten most-liked comments, so only queue the corresponding number of posts.
+      const maxPosts = Math.max(1, Math.floor(requestedComments / 10));
       return targets
         .filter((target) => target.platform === platform)
         .sort(
@@ -292,6 +302,7 @@ export class ReportService {
           (target, index, values) =>
             values.findIndex((candidate) => candidate.url === target.url) === index,
         )
+        .slice(0, maxPosts)
         .map((target) => ({
           ...target,
           maxComments: 10,
@@ -361,7 +372,7 @@ export class ReportService {
     if (completed.length === 0) {
       throw new ConflictException("Tidak ada hasil scraping yang dapat menjadi sumber intelijen");
     }
-    const posts = this.balancedAnalysisPosts(completed);
+    const posts = this.balancedAnalysisPosts(batch.items);
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki konten yang dapat dianalisis");
     }
@@ -371,7 +382,7 @@ export class ReportService {
     const intelligence = await this.ai.generateIntelligence({
       context: input.context.trim(),
       sourceCount,
-      sourceText: posts.slice(0, 220).join("\n\n").slice(0, 72_000),
+      sourceText: posts.join("\n\n").slice(0, 100_000),
     });
     await this.record(
       workspaceId,
@@ -974,6 +985,10 @@ export class ReportService {
       return current;
     };
 
+    // Keep the authoritative coverage manifest aligned with every requested platform,
+    // including a platform that returned no usable records in this execution.
+    for (const item of items) platformCoverage(item.platform);
+
     for (const item of items) {
       try {
         if (item.kind === "comments") {
@@ -1041,7 +1056,7 @@ export class ReportService {
         } => Boolean(group),
       );
 
-    const balancedCommentLines: string[] = [];
+    const balancedCommentBlocks: string[] = [];
     const commentPlatforms = [...new Set(commentGroups.map((group) => group.platform))].sort();
     const groupsByPlatform = new Map(
       commentPlatforms.map((platform) => [
@@ -1056,7 +1071,7 @@ export class ReportService {
     for (let index = 0; index < longestCommentPlatform; index += 1) {
       for (const platform of commentPlatforms) {
         const group = groupsByPlatform.get(platform)?.[index];
-        if (group) balancedCommentLines.push(...group.lines);
+        if (group) balancedCommentBlocks.push(group.lines.join("\n"));
       }
     }
 
@@ -1088,12 +1103,11 @@ export class ReportService {
     return [
       "=== SOURCE COVERAGE MANIFEST (AUTHORITATIVE) ===",
       ...coverageManifest,
-      "=== TOP SOCIAL COMMENTS BY LIKES (MAX 10 PER POST) ===",
-      ...balancedCommentLines.slice(0, 96),
-      "=== SOCIAL MEDIA POSTS ===",
-      ...interleave(socialGroups, 40),
-      "=== NEWS ARTICLES ===",
-      ...interleave(newsGroups, 20),
+      "=== SOURCE MATERIAL BY PLATFORM (COMMENTS ARE MAX 10 PER POST) ===",
+      ...interleave(
+        [balancedCommentBlocks, interleave(socialGroups, 80), interleave(newsGroups, 40)],
+        240,
+      ),
     ].filter((entry, index, all) => all.indexOf(entry) === index);
   }
 

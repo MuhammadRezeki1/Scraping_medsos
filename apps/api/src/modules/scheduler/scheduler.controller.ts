@@ -4,10 +4,7 @@ import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { CurrentWorkspace } from "../../common/decorators/current-workspace.decorator";
 import { RequirePermissions } from "../../common/decorators/permissions.decorator";
 import type { AuthenticatedUser } from "../../common/types/request-context";
-import {
-  CreateSchedulerDto,
-  UpdateSchedulerDto,
-} from "./dto/scheduler.dto";
+import { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { SchedulerService } from "./scheduler.service";
 
 @ApiTags("schedulers")
@@ -87,6 +84,16 @@ export class SchedulerController {
     @Param("id") id: string,
   ) {
     return this.service.run(workspaceId, user.id, id);
+  }
+
+  @Post(":id/stop")
+  @RequirePermissions("scheduler.pause", "scheduler.manage")
+  stop(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.stop(workspaceId, user.id, id);
   }
 
   @Get(":id/history")

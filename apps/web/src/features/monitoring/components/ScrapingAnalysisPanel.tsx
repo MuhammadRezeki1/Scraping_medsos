@@ -27,12 +27,14 @@ function jakartaDate() {
 export function ScrapingAnalysisPanel({
   mode,
   source = "report",
+  initialDate,
 }: {
   mode: "keyword" | "hashtag";
   source?: "report" | "scheduler";
+  initialDate?: string;
 }) {
   const { activeWorkspaceId } = useWorkspaceStore();
-  const [date, setDate] = useState(jakartaDate());
+  const [date, setDate] = useState(initialDate ?? jakartaDate());
   const [hour, setHour] = useState("");
   const [page, setPage] = useState(1);
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
@@ -132,11 +134,7 @@ export function ScrapingAnalysisPanel({
       {/* Workspace items listing */}
       <div className="space-y-8">
         {query.data?.items.map((item) => (
-          <MonitoringWorkspace
-            key={item.id}
-            item={item}
-            onCopyWA={() => setCopyAlertOpen(true)}
-          />
+          <MonitoringWorkspace key={item.id} item={item} onCopyWA={() => setCopyAlertOpen(true)} />
         ))}
       </div>
 

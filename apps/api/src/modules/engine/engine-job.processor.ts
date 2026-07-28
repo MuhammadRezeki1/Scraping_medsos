@@ -42,6 +42,14 @@ export class EngineJobProcessor {
 
     await previous.catch(() => undefined);
     try {
+      const current = await this.repository.getJob(message.registryJobId);
+      if (
+        !current ||
+        current.status === JobStatus.CANCELLED ||
+        current.schedulerExecution?.status === JobStatus.CANCELLED
+      ) {
+        return;
+      }
       await this.cooldown(message.platform);
       await this.processJob(message);
     } finally {
@@ -54,7 +62,13 @@ export class EngineJobProcessor {
 
   private async processJob(message: EngineQueueMessage): Promise<void> {
     const current = await this.repository.getJob(message.registryJobId);
-    if (!current || current.status === JobStatus.CANCELLED) return;
+    if (
+      !current ||
+      current.status === JobStatus.CANCELLED ||
+      current.schedulerExecution?.status === JobStatus.CANCELLED
+    ) {
+      return;
+    }
 
     await this.repository.updateJob(current.id, {
       status: JobStatus.RUNNING,
@@ -83,6 +97,8 @@ export class EngineJobProcessor {
         result = await this.waitForTerminal(message.platform, result.jobId);
         status = this.toJobStatus(result.status);
       }
+
+      if ((await this.repository.getJob(current.id))?.status === JobStatus.CANCELLED) return;
 
       let output: Prisma.InputJsonValue = result as unknown as Prisma.InputJsonValue;
       if (status === JobStatus.COMPLETED) {
@@ -125,6 +141,7 @@ export class EngineJobProcessor {
         },
       });
     } catch (error) {
+      if ((await this.repository.getJob(current.id))?.status === JobStatus.CANCELLED) return;
       const messageText = error instanceof Error ? error.message : "Engine dispatch failed";
       await this.repository.markJobFailed(current.id, messageText);
       await this.notifyActionRequired(message, messageText);

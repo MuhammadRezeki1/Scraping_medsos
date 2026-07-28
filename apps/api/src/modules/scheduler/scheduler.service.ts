@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import {
   JobStatus,
   QueuePriority,
@@ -16,6 +11,7 @@ import { getEngineActor, isSourcePlatform, type SourcePlatform } from "@sios/eng
 import { CronExpressionParser } from "cron-parser";
 import { AuditService } from "../audit/audit.service";
 import { engineResultRecords } from "../engine/engine-result-normalizer";
+import { EngineService } from "../engine/engine.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
@@ -59,6 +55,7 @@ export class SchedulerService {
     private readonly repository: SchedulerRepository,
     private readonly queueInfrastructure: QueueInfrastructureService,
     private readonly audit: AuditService,
+    private readonly engines: EngineService,
   ) {}
 
   list(workspaceId: string) {
@@ -150,10 +147,7 @@ export class SchedulerService {
 
   async run(workspaceId: string, userId: string, id: string) {
     const scheduler = await this.detail(workspaceId, id);
-    if (
-      scheduler.status === SchedulerStatus.PAUSED ||
-      scheduler.status === SchedulerStatus.CANCELLED
-    ) {
+    if (scheduler.status === SchedulerStatus.CANCELLED) {
       throw new BadRequestException(`Scheduler cannot run while ${scheduler.status.toLowerCase()}`);
     }
     const configuration = this.engineConfiguration(scheduler.configuration);
@@ -169,8 +163,9 @@ export class SchedulerService {
         })
       : null;
     return this.queueInfrastructure.withLock(`sios:scheduler:${workspaceId}:${id}`, async () => {
-      if (await this.repository.hasActiveExecution(workspaceId, id)) {
-        throw new ConflictException("Scheduler already has an active execution");
+      const activeExecution = await this.repository.findActiveExecution(workspaceId, id);
+      if (activeExecution) {
+        return { execution: activeExecution, queue: null, alreadyRunning: true };
       }
       const payload = {
         schedulerId: id,
@@ -215,6 +210,36 @@ export class SchedulerService {
       await this.record(workspaceId, userId, "scheduler.run", id);
       return queued;
     });
+  }
+
+  async stop(workspaceId: string, userId: string, id: string) {
+    await this.detail(workspaceId, id);
+    const execution = await this.repository.findActiveExecution(workspaceId, id);
+    if (!execution) {
+      return { stopped: false, cancelledJobs: 0 };
+    }
+
+    const startedAt = execution.startedAt ?? execution.createdAt;
+    await this.repository.cancelActiveExecution(
+      workspaceId,
+      id,
+      execution.id,
+      Date.now() - startedAt.getTime(),
+      SchedulerStatus.SCHEDULED,
+    );
+
+    const activeJobs = execution.engineJobs.filter(
+      (job) => job.status === JobStatus.QUEUED || job.status === JobStatus.RUNNING,
+    );
+    void Promise.allSettled(
+      activeJobs.map((job) =>
+        this.engines.cancel(workspaceId, userId, job.engine.platform, job.id, undefined, {
+          force: true,
+        }),
+      ),
+    );
+    await this.record(workspaceId, userId, "scheduler.stop", id);
+    return { stopped: true, executionId: execution.id, cancelledJobs: activeJobs.length };
   }
 
   async remove(workspaceId: string, userId: string, id: string) {
@@ -291,6 +316,7 @@ export class SchedulerService {
       title: report.title,
       status: report.status.toLowerCase(),
       updatedAt: report.updatedAt.toISOString(),
+      mode: scraping?.mode === "hashtag" ? "hashtag" : "keyword",
       context: typeof scraping?.context === "string" ? scraping.context : "",
       summary: typeof analysis?.summary === "string" ? analysis.summary : "",
       sourceOverview: this.stringArray(analysis?.sourceOverview),

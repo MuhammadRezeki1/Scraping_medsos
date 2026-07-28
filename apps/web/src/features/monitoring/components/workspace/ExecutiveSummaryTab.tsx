@@ -104,23 +104,23 @@ export function ExecutiveSummaryTab({
           </div>
 
           {/* Quick Metrics & Actions */}
-          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3 lg:border-t-0 lg:pt-0">
-            <div className="grid grid-cols-3 gap-2 font-mono text-xs text-center">
-              <div className="rounded-lg bg-muted/50 p-2 border border-border">
-                <span className="text-[10px] text-muted-foreground block uppercase">Coverage</span>
-                <span className="font-bold text-foreground tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3 lg:border-t-0 lg:pt-0 shrink-0">
+            <div className="grid grid-cols-3 gap-2 font-mono text-xs text-center min-w-0">
+              <div className="rounded-lg bg-muted/50 px-2.5 py-1.5 border border-border overflow-hidden min-w-[85px] flex flex-col justify-center items-center">
+                <span className="text-[10px] text-muted-foreground block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Coverage</span>
+                <span className="font-bold text-foreground tabular-nums whitespace-nowrap text-xs block truncate w-full mt-0.5">
                   {item.sourceCount} posts
                 </span>
               </div>
-              <div className="rounded-lg bg-muted/50 p-2 border border-border">
-                <span className="text-[10px] text-muted-foreground block uppercase">Jobs Done</span>
-                <span className="font-bold text-foreground tabular-nums">
+              <div className="rounded-lg bg-muted/50 px-2.5 py-1.5 border border-border overflow-hidden min-w-[85px] flex flex-col justify-center items-center">
+                <span className="text-[10px] text-muted-foreground block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Jobs Done</span>
+                <span className="font-bold text-foreground tabular-nums whitespace-nowrap text-xs block truncate w-full mt-0.5">
                   {item.completedJobs} / {item.completedJobs + item.failedJobs}
                 </span>
               </div>
-              <div className="rounded-lg bg-muted/50 p-2 border border-border">
-                <span className="text-[10px] text-muted-foreground block uppercase">Comments</span>
-                <span className="font-bold text-foreground tabular-nums">
+              <div className="rounded-lg bg-muted/50 px-2.5 py-1.5 border border-border overflow-hidden min-w-[85px] flex flex-col justify-center items-center">
+                <span className="text-[10px] text-muted-foreground block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Comments</span>
+                <span className="font-bold text-foreground tabular-nums whitespace-nowrap text-xs block truncate w-full mt-0.5">
                   {totalCommentsCount}
                 </span>
               </div>
@@ -129,7 +129,7 @@ export function ExecutiveSummaryTab({
             <button
               type="button"
               onClick={handleCopyWA}
-              className="flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 font-mono text-xs font-bold text-primary-foreground shadow-xs hover:opacity-90 active:scale-[0.98] transition-all"
+              className="flex shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-3.5 py-2 font-mono text-xs font-bold text-primary-foreground shadow-xs hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
             >
               {copied ? (
                 <>

@@ -310,6 +310,7 @@ export class EngineService {
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
+    if (job.status === JobStatus.CANCELLED) return this.serializeJob(job, platform);
     if (!job.externalJobId) return this.serializeJob(job, platform);
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
@@ -380,15 +381,20 @@ export class EngineService {
     platform: string,
     jobId: string,
     expectedActorId?: string,
+    options?: { force?: boolean },
   ) {
     const engine = await this.detail(workspaceId, platform);
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
-    if (this.isTerminal(job.status)) return this.serializeJob(job, platform);
+    if (this.isTerminal(job.status) && !options?.force) return this.serializeJob(job, platform);
 
     if (job.externalJobId) {
       await this.orchestrator.cancel(platform, job.externalJobId);
+    }
+    if (this.isTerminal(job.status)) {
+      await this.record(workspaceId, userId, "engine.cancel", job.id);
+      return this.serializeJob(job, platform);
     }
     const cancelled = await this.repository.updateJob(job.id, {
       status: JobStatus.CANCELLED,

@@ -7,8 +7,10 @@ import {
   LoaderCircle,
   ShieldCheck,
   Sparkles,
+  Square,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { ErrorAlert } from "../../../../../components/common/ErrorAlert";
 import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
@@ -20,9 +22,9 @@ import type {
   ScrapingJobReference,
   ScrapingPlatform,
 } from "../../../types/report.types";
-import { InsightCarousel } from "../../../../../components/enterprise/InsightCarousel";
 import { useWorkspaceStore } from "../../../../../stores/workspace.store";
 import { useScrapingBatchResults } from "../../../hooks/useReports";
+import { engineService } from "../../../../engine/services/engine.service";
 import { extractTopCommentGroups } from "../../../utils/report-sources";
 import { CommentPostResults } from "../../CommentPostResults";
 
@@ -94,6 +96,19 @@ export function AIAnalystStep({
   );
   const combinedJobs = useMemo(() => [...jobs, ...commentJobs], [commentJobs, jobs]);
   const combinedBatchQuery = useScrapingBatchResults(activeWorkspaceId, combinedJobs);
+  const cancelComments = useMutation({
+    mutationFn: async () => {
+      const pending = (combinedBatchQuery.data?.items ?? []).filter(
+        (item) =>
+          item.kind === "comments" && !["completed", "failed", "cancelled"].includes(item.status),
+      );
+      await Promise.allSettled(
+        pending.map((item) => engineService.cancel(item.platform, item.registryJobId)),
+      );
+      return pending.length;
+    },
+    onSuccess: () => combinedBatchQuery.refetch(),
+  });
   const topCommentGroups = useMemo(
     () => extractTopCommentGroups(combinedBatchQuery.data),
     [combinedBatchQuery.data],
@@ -285,7 +300,23 @@ export function AIAnalystStep({
                 </p>
               </div>
               {isCommentsSubmitting || commentProgress.pending > 0 ? (
-                <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-2 text-destructive"
+                    onClick={() => cancelComments.mutate()}
+                    disabled={cancelComments.isPending || isCommentsSubmitting}
+                  >
+                    {cancelComments.isPending ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5" />
+                    )}
+                    Hentikan scraping komentar
+                  </Button>
+                  <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
+                </div>
               ) : (
                 <Badge variant="success">{commentJobs.length} actor komentar</Badge>
               )}
@@ -334,40 +365,15 @@ export function AIAnalystStep({
             <CardContent className="p-4 text-sm leading-6">{analysis.summary}</CardContent>
           </Card>
 
-          <InsightCarousel
-            title="Analisis Posting, News, dan Komentar"
-            metadata={{
-              model: analysis.model,
-              generatedAt: analysis.generatedAt,
-            }}
-            items={[
-              {
-                type: "issue",
-                title: "Isu utama",
-                category: "Identifikasi Risiko & Kebocoran",
-                badgeText: "Critical Insight",
-                badgeTone: "critical",
-                content: analysis.issues || [],
-              },
-              {
-                type: "finding",
-                title: "Temuan",
-                category: "Persepsi Publik & Fakta Data",
-                badgeText: "Key Finding",
-                badgeTone: "warning",
-                content: analysis.findings || [],
-              },
-              {
-                type: "recommendation",
-                title: "Rekomendasi",
-                category: "Langkah Aksi & Mitigasi",
-                badgeText: "Strategic Action",
-                badgeTone: "info",
-                content: analysis.recommendations || [],
-              },
+          <AnalysisNarrative
+            title="Analisis posting, news, dan komentar"
+            sections={[
+              { title: "Isu utama", items: analysis.issues || [] },
+              { title: "Temuan", items: analysis.findings || [] },
+              { title: "Rekomendasi", items: analysis.recommendations || [] },
             ]}
           />
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-8 border-t border-border pt-5 lg:grid-cols-2">
             <AnalysisList title="Cakupan sumber" items={analysis.sourceOverview} />
             <AnalysisList
               title="Komentar kontroversial dengan like tertinggi"
@@ -422,36 +428,14 @@ export function AIAnalystStep({
               </p>
             </CardContent>
           </Card>
-          <InsightCarousel
-            title="Produk Intelijen"
-            metadata={{
-              model: intelligenceAnalysis.model,
-              generatedAt: intelligenceAnalysis.generatedAt,
-            }}
-            items={[
+          <AnalysisNarrative
+            title="Produk intelijen"
+            sections={[
+              { title: "Key judgments", items: intelligenceAnalysis.keyJudgments },
+              { title: "Aktor dan narasi", items: intelligenceAnalysis.actorsAndNarratives },
               {
-                type: "finding",
-                title: "Key judgments",
-                category: "Penilaian Analitik",
-                badgeText: "Judgment",
-                badgeTone: "critical",
-                content: intelligenceAnalysis.keyJudgments,
-              },
-              {
-                type: "issue",
-                title: "Aktor dan narasi",
-                category: "Pemetaan Narasi",
-                badgeText: "Narrative",
-                badgeTone: "warning",
-                content: intelligenceAnalysis.actorsAndNarratives,
-              },
-              {
-                type: "recommendation",
                 title: "Indikator dan tindakan prioritas",
-                category: "Early Warning",
-                badgeText: "Action",
-                badgeTone: "info",
-                content: [
+                items: [
                   ...intelligenceAnalysis.indicators,
                   ...intelligenceAnalysis.priorityActions,
                 ],
@@ -466,24 +450,55 @@ export function AIAnalystStep({
 
 function AnalysisList({ title, items }: { title: string; items: string[] }) {
   return (
-    <Card>
-      <CardHeader className="border-b border-border p-4">
-        <CardTitle className="text-sm">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="p-4">
-        {items.length > 0 ? (
-          <ul className="space-y-2 text-sm">
-            {items.map((item) => (
-              <li key={item} className="flex gap-2">
-                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs text-muted-foreground">Tidak ada item terpisah dari provider AI.</p>
-        )}
-      </CardContent>
-    </Card>
+    <section>
+      <h3 className="text-sm font-bold">{title}</h3>
+      {items.length > 0 ? (
+        <ul className="mt-3 space-y-3 text-sm leading-6">
+          {items.map((item) => (
+            <li key={item} className="border-l-2 border-primary/50 pl-3">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Tidak ada item terpisah dari provider AI.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function AnalysisNarrative({
+  title,
+  sections,
+}: {
+  title: string;
+  sections: Array<{ title: string; items: string[] }>;
+}) {
+  return (
+    <section className="border-t border-border pt-5">
+      <h2 className="text-base font-bold">{title}</h2>
+      <div className="mt-4 divide-y divide-border">
+        {sections.map((section) => (
+          <article key={section.title} className="py-4 first:pt-0">
+            <h3 className="text-sm font-bold">{section.title}</h3>
+            {section.items.length > 0 ? (
+              <ul className="mt-3 space-y-3 text-sm leading-6">
+                {section.items.map((item) => (
+                  <li key={item} className="border-l-2 border-primary/50 pl-3">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Tidak ada temuan pada bagian ini.
+              </p>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }

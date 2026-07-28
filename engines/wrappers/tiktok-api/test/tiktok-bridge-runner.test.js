@@ -35,10 +35,7 @@ test("all registered TikTok actors map to the existing backend", async () => {
         data: { status: "done", result: { video_id: "1" } },
       });
     }
-    if (
-      String(url).includes("/api/scrape/") ||
-      String(url).includes("/api/search/deep/")
-    ) {
+    if (String(url).includes("/api/scrape/") || String(url).includes("/api/search/deep/")) {
       return Response.json({
         success: true,
         data: { job_id: "upstream-job", status: "queued" },
@@ -96,8 +93,40 @@ test("unknown actors and missing required parameters are rejected", async () => 
     () => runner.run("unknown", "not_registered", {}),
     /Unsupported TikTok actor/,
   );
-  await assert.rejects(
-    () => runner.run("missing", "keyword_search", {}),
-    /keyword is required/,
-  );
+  await assert.rejects(() => runner.run("missing", "keyword_search", {}), /keyword is required/);
+});
+
+test("background session errors are surfaced as failed jobs", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/jobs/")) {
+      return Response.json({
+        success: true,
+        data: {
+          status: "done",
+          result: {
+            success: false,
+            error: "Redirect ke login - session expired",
+          },
+        },
+      });
+    }
+    return Response.json({
+      success: true,
+      data: { job_id: "upstream-job", status: "queued" },
+    });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await assert.rejects(
+      () =>
+        runner.run("session-error", "video_comments", {
+          post_url: "https://www.tiktok.com/@user/video/1",
+        }),
+      /session expired/i,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

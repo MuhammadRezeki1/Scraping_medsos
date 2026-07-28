@@ -88,6 +88,7 @@ export class AlertRepository {
     workspaceId: string;
     investigationId?: string;
     platform: string;
+    title: string;
     message: string;
     severity: AlertSeverity;
   }) {
@@ -107,6 +108,7 @@ export class AlertRepository {
       return this.prisma.alert.update({
         where: { id: existing.id },
         data: {
+          title: input.title,
           message: input.message,
           severity: input.severity,
           status: AlertStatus.ACTIVE,
@@ -121,7 +123,7 @@ export class AlertRepository {
         workspaceId: input.workspaceId,
         ...(input.investigationId ? { investigationId: input.investigationId } : {}),
         source,
-        title: `Perbarui session ${input.platform}`,
+        title: input.title,
         message: input.message,
         severity: input.severity,
         history: {

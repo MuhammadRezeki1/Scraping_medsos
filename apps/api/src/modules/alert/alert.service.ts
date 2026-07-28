@@ -27,6 +27,9 @@ export class AlertService {
       workspaceId: input.workspaceId,
       ...(input.investigationId ? { investigationId: input.investigationId } : {}),
       platform: input.platform,
+      title: input.rateLimited
+        ? `Periksa rate limit ${input.platform}`
+        : `Perbarui session ${input.platform}`,
       message: input.message,
       severity: input.rateLimited ? AlertSeverity.MEDIUM : AlertSeverity.HIGH,
     });

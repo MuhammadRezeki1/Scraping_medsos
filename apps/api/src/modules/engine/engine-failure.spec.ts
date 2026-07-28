@@ -11,6 +11,16 @@ describe("classifyEngineFailure", () => {
     );
   });
 
+  it.each([
+    "Belum login ke TikTok",
+    "Redirect ke login - session expired",
+    "Semua strategy gagal, sesi perlu di-refresh",
+    "Twitter has no active accounts",
+    "cookie mungkin expired",
+  ])("recognizes social session failure: %s", (message) => {
+    expect(classifyEngineFailure(message)?.code).toBe("session_required");
+  });
+
   it("requests a session review and retry for rate limits", () => {
     expect(classifyEngineFailure("429 Too Many Requests")).toEqual(
       expect.objectContaining({

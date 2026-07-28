@@ -9,21 +9,16 @@ export function useSchedulers(workspaceId: string | null) {
     queryKey: ["workspace", workspaceId, "schedulers"],
     queryFn: () => schedulerService.list(),
     enabled: Boolean(workspaceId),
+    refetchInterval: (query) =>
+      query.state.data?.some((scheduler) => ["RUNNING", "QUEUED"].includes(scheduler.status))
+        ? 2_000
+        : false,
   });
 }
 
-export function useSchedulerExecutions(
-  workspaceId: string | null,
-  schedulerId: string,
-) {
+export function useSchedulerExecutions(workspaceId: string | null, schedulerId: string) {
   return useQuery({
-    queryKey: [
-      "workspace",
-      workspaceId,
-      "schedulers",
-      schedulerId,
-      "executions",
-    ],
+    queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions"],
     queryFn: () => schedulerService.executions(schedulerId),
     enabled: Boolean(workspaceId && schedulerId),
     refetchInterval: 5_000,
@@ -36,16 +31,8 @@ export function useSchedulerExecutionDetail(
   executionId: string,
 ) {
   return useQuery({
-    queryKey: [
-      "workspace",
-      workspaceId,
-      "schedulers",
-      schedulerId,
-      "executions",
-      executionId,
-    ],
-    queryFn: () =>
-      schedulerService.executionDetail(schedulerId, executionId),
+    queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
+    queryFn: () => schedulerService.executionDetail(schedulerId, executionId),
     enabled: Boolean(workspaceId && schedulerId && executionId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
@@ -77,6 +64,12 @@ export function useSchedulerActions(workspaceId: string) {
     run: useMutation({
       mutationFn: (id: string) => schedulerService.run(workspaceId, id),
       onSuccess: invalidate,
+    }),
+    stop: useMutation({
+      mutationFn: (id: string) => schedulerService.stop(workspaceId, id),
+      onSuccess: async () => {
+        await invalidate();
+      },
     }),
     pause: useMutation({
       mutationFn: (id: string) => schedulerService.pause(workspaceId, id),

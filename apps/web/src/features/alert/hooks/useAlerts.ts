@@ -16,6 +16,15 @@ export function useAlerts(workspaceId: string | null) {
   return { alerts, rules };
 }
 
+export function useAlertNotifications(workspaceId: string | null) {
+  return useQuery({
+    queryKey: ["workspace", workspaceId, "alerts"],
+    queryFn: () => alertService.list(workspaceId as string),
+    enabled: Boolean(workspaceId),
+    refetchInterval: 5_000,
+  });
+}
+
 export function useAlertActions(workspaceId: string) {
   const queryClient = useQueryClient();
   const invalidateAlerts = () =>
@@ -32,8 +41,7 @@ export function useAlertActions(workspaceId: string) {
       onSuccess: invalidateAlerts,
     }),
     createRule: useMutation({
-      mutationFn: (input: CreateAlertRuleInput) =>
-        alertService.createRule(workspaceId, input),
+      mutationFn: (input: CreateAlertRuleInput) => alertService.createRule(workspaceId, input),
       onSuccess: invalidateAlerts,
     }),
   };

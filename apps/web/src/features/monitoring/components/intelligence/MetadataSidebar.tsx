@@ -98,33 +98,33 @@ export function MetadataSidebar({
       {/* Metadata Grid Items */}
       <div className="grid grid-cols-2 gap-2.5 border-t border-b border-slate-100 dark:border-slate-800/80 py-3 font-mono text-xs">
         {/* Coverage */}
-        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800">
-          <span className="text-[10px] text-slate-400 block uppercase">Coverage</span>
-          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800 overflow-hidden">
+          <span className="text-[10px] text-slate-400 block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Coverage</span>
+          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap block truncate w-full mt-0.5">
             {item.sourceCount} posts
           </span>
         </div>
 
         {/* Completed Jobs */}
-        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800">
-          <span className="text-[10px] text-slate-400 block uppercase">Jobs Done</span>
-          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800 overflow-hidden">
+          <span className="text-[10px] text-slate-400 block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Jobs Done</span>
+          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap block truncate w-full mt-0.5">
             {item.completedJobs} / {item.completedJobs + item.failedJobs}
           </span>
         </div>
 
         {/* Posts Count */}
-        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800">
-          <span className="text-[10px] text-slate-400 block uppercase">Total Posts</span>
-          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800 overflow-hidden">
+          <span className="text-[10px] text-slate-400 block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Total Posts</span>
+          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap block truncate w-full mt-0.5">
             {item.sourceCount}
           </span>
         </div>
 
         {/* Comments Count */}
-        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800">
-          <span className="text-[10px] text-slate-400 block uppercase">Comments</span>
-          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+        <div className="rounded bg-slate-50 dark:bg-slate-900/60 p-2 border border-slate-200/50 dark:border-slate-800 overflow-hidden">
+          <span className="text-[10px] text-slate-400 block uppercase font-semibold tracking-wider truncate whitespace-nowrap w-full">Comments</span>
+          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap block truncate w-full mt-0.5">
             {totalCommentsCount}
           </span>
         </div>

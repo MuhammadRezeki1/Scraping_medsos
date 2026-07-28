@@ -6,7 +6,6 @@ import {
   Clock3,
   Copy,
   Eye,
-  Pause,
   Play,
   Plus,
   Search,
@@ -19,8 +18,10 @@ import {
   PauseCircle,
   Calendar,
   X,
+  Square,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
@@ -310,6 +311,7 @@ export function SchedulerView() {
     "instagram",
     "tiktok",
     "twitter",
+    "news",
   ]);
   const [maxItems, setMaxItems] = useState(20);
   const [lookbackDays, setLookbackDays] = useState<LookbackDays>(7);
@@ -388,7 +390,7 @@ export function SchedulerView() {
     setAnalysisContext(
       "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
     );
-    setSelectedPlatforms(["instagram", "tiktok", "twitter"]);
+    setSelectedPlatforms(["instagram", "tiktok", "twitter", "news"]);
     setMaxItems(20);
     setLookbackDays(7);
     setIncludeTopComments(true);
@@ -1027,10 +1029,15 @@ export function SchedulerView() {
         </div>
       )}
 
-      {actions.create.error || actions.run.error ? (
+      {actions.create.error || actions.run.error || actions.stop.error ? (
         <ErrorAlert
           title="Aksi laporan harian gagal"
-          message={actions.create.error?.message ?? actions.run.error?.message ?? "Unknown error"}
+          message={
+            actions.create.error?.message ??
+            actions.run.error?.message ??
+            actions.stop.error?.message ??
+            "Unknown error"
+          }
         />
       ) : null}
 
@@ -1065,6 +1072,8 @@ export function SchedulerView() {
             <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
               {visible.map((item) => {
                 const expanded = expandedId === item.id;
+                const hasActiveExecution = ["RUNNING", "QUEUED"].includes(item.status);
+                const isChangingExecution = actions.run.isPending || actions.stop.isPending;
                 return (
                   <div key={item.id} className="bg-card p-4 transition-colors hover:bg-muted/30">
                     <div className="grid gap-4 lg:grid-cols-[1fr_200px_140px_auto] lg:items-center">
@@ -1117,32 +1126,28 @@ export function SchedulerView() {
                             size="icon"
                             variant="outline"
                             className="h-8 w-8"
-                            title="Jalankan Sekarang"
+                            title={
+                              hasActiveExecution
+                                ? "Hentikan scraping aktif sebelum menjalankan ulang"
+                                : "Jalankan Sekarang"
+                            }
+                            disabled={hasActiveExecution || isChangingExecution}
                             onClick={() => actions.run.mutate(item.id)}
                           >
                             <Play className="h-3.5 w-3.5 text-primary" />
                           </Button>
                         )}
 
-                        {item.status === "PAUSED" && can("scheduler.resume") ? (
+                        {hasActiveExecution && can("scheduler.pause") ? (
                           <Button
                             size="icon"
                             variant="outline"
                             className="h-8 w-8"
-                            title="Lanjutkan"
-                            onClick={() => actions.resume.mutate(item.id)}
+                            title="Hentikan scraping aktif"
+                            disabled={actions.stop.isPending}
+                            onClick={() => actions.stop.mutate(item.id)}
                           >
-                            <Play className="h-3.5 w-3.5 text-emerald-500" />
-                          </Button>
-                        ) : can("scheduler.pause") ? (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Hentikan Sementara"
-                            onClick={() => actions.pause.mutate(item.id)}
-                          >
-                            <Pause className="h-3.5 w-3.5 text-amber-500" />
+                            <Square className="h-3.5 w-3.5 text-destructive" />
                           </Button>
                         ) : null}
                       </div>
@@ -1180,8 +1185,8 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
   const tasks = configuration.type === "engine_actor_group" ? configuration.tasks : [configuration];
   const query =
     configuration.type === "engine_actor_group"
-      ? (configuration.queries ?? [configuration.query]).join(", ")
-      : JSON.stringify(configuration.params);
+      ? (configuration.queries ?? [configuration.query]).filter(Boolean).join(", ")
+      : String(configuration.params.keyword ?? configuration.params.hashtag ?? "Parameter actor");
   const platforms = [...new Set(tasks.map((task) => task.platform))];
 
   return (
@@ -1227,9 +1232,13 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
                 </p>
                 <Badge variant="info">{task.actor}</Badge>
               </div>
-              <pre className="mt-2 max-h-40 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
-                {JSON.stringify(task.params, null, 2)}
-              </pre>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {task.params.keyword
+                  ? `Kata kunci: ${String(task.params.keyword)}`
+                  : task.params.hashtag
+                    ? `Hashtag: #${String(task.params.hashtag).replace(/^#/, "")}`
+                    : "Parameter pencarian tersimpan"}
+              </p>
             </div>
           ))}
         </div>
@@ -1246,6 +1255,7 @@ function SchedulerExecutionResults({
   workspaceId: string;
   schedulerId: string;
 }) {
+  const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
   const [selectedJobId, setSelectedJobId] = useState("");
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
@@ -1355,6 +1365,27 @@ function SchedulerExecutionResults({
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1 font-mono text-xs"
+                        onClick={() => {
+                          const report = detailQuery.data?.dailyReport;
+                          if (!report) return;
+                          const date = new Intl.DateTimeFormat("en-CA", {
+                            timeZone: "Asia/Jakarta",
+                            year: "numeric",
+                            month: "2-digit",
+                            day: "2-digit",
+                          }).format(new Date(report.updatedAt));
+                          router.push(
+                            `/monitoring?tab=daily-analysis&mode=${report.mode}&date=${date}`,
+                          );
+                        }}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Buka di Monitoring
+                      </Button>
                       <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
                       <Badge variant="outline">
                         {detailQuery.data.dailyReport.sourceCount} posting

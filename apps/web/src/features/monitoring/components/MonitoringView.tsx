@@ -18,6 +18,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useEffect } from "react";
+import { useSearchParams } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { KPICard } from "../../../components/common/KPICard";
@@ -84,6 +86,7 @@ function displayTime(value: string) {
 
 export function MonitoringView() {
   const { activeWorkspaceId } = useWorkspaceStore();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<
     "keyword-analysis" | "hashtag-analysis" | "scraping" | "daily-analysis" | "system"
   >("keyword-analysis");
@@ -102,6 +105,19 @@ export function MonitoringView() {
   });
   const detailQuery = useScrapingRunDetail(activeWorkspaceId, selectedRunId);
   const dates = useMemo(() => recentDates(), []);
+
+  useEffect(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "daily-analysis" || tab === "scraping") {
+      setActiveTab(tab);
+    }
+    const requestedDate = searchParams.get("date");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(requestedDate ?? "")) {
+      setDate(requestedDate!);
+    }
+    const requestedRunId = searchParams.get("runId");
+    if (requestedRunId) setSelectedRunId(requestedRunId);
+  }, [searchParams]);
 
   if (!activeWorkspaceId) return <LoadingState />;
 
@@ -396,7 +412,10 @@ export function MonitoringView() {
           ) : null}
         </>
       ) : activeTab === "daily-analysis" ? (
-        <DailyAnalysisPanel />
+        <DailyAnalysisPanel
+          initialMode={searchParams.get("mode") === "hashtag" ? "hashtag" : "keyword"}
+          {...(searchParams.get("date") ? { initialDate: searchParams.get("date")! } : {})}
+        />
       ) : (
         <SystemHealthPanel query={systemQuery} />
       )}
@@ -404,8 +423,14 @@ export function MonitoringView() {
   );
 }
 
-function DailyAnalysisPanel() {
-  const [mode, setMode] = useState<"keyword" | "hashtag">("keyword");
+function DailyAnalysisPanel({
+  initialMode,
+  initialDate,
+}: {
+  initialMode: "keyword" | "hashtag";
+  initialDate?: string;
+}) {
+  const [mode, setMode] = useState<"keyword" | "hashtag">(initialMode);
   return (
     <div className="space-y-4">
       <div className="flex w-fit rounded-md border border-border bg-muted/30 p-1">
@@ -428,7 +453,12 @@ function DailyAnalysisPanel() {
           Hashtag
         </button>
       </div>
-      <ScrapingAnalysisPanel mode={mode} source="scheduler" />
+      <ScrapingAnalysisPanel
+        key={`${mode}-${initialDate ?? "today"}`}
+        mode={mode}
+        source="scheduler"
+        {...(initialDate ? { initialDate } : {})}
+      />
     </div>
   );
 }

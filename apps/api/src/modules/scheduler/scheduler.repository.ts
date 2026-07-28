@@ -77,6 +77,96 @@ export class SchedulerRepository {
     );
   }
 
+  findActiveExecution(workspaceId: string, schedulerId: string) {
+    return this.prisma.schedulerExecution.findFirst({
+      where: {
+        workspaceId,
+        schedulerId,
+        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] },
+      },
+      include: {
+        engineJobs: {
+          include: { engine: { select: { platform: true } } },
+          orderBy: { createdAt: "asc" },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  }
+
+  cancelActiveExecution(
+    workspaceId: string,
+    schedulerId: string,
+    executionId: string,
+    durationMs: number,
+    schedulerStatus: SchedulerStatus,
+  ) {
+    const now = new Date();
+    return this.prisma.$transaction([
+      this.prisma.schedulerExecution.update({
+        where: { id: executionId },
+        data: {
+          status: JobStatus.CANCELLED,
+          errorMessage: "Dihentikan oleh operator",
+          finishedAt: now,
+          durationMs,
+        },
+      }),
+      this.prisma.engineJob.updateMany({
+        where: {
+          workspaceId,
+          schedulerExecutionId: executionId,
+          status: {
+            in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING],
+          },
+        },
+        data: {
+          status: JobStatus.CANCELLED,
+          errorMessage: "Dihentikan oleh operator",
+          finishedAt: now,
+        },
+      }),
+      this.prisma.schedulerQueue.updateMany({
+        where: {
+          workspaceId,
+          schedulerId,
+          status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] },
+        },
+        data: { status: JobStatus.CANCELLED },
+      }),
+      this.prisma.scheduler.update({
+        where: { id: schedulerId, workspaceId },
+        data: { status: schedulerStatus },
+      }),
+      this.prisma.schedulerHistory.create({
+        data: {
+          workspaceId,
+          schedulerId,
+          event: "Scheduler execution stopped by operator",
+          status: schedulerStatus,
+          detail: executionId,
+        },
+      }),
+    ]);
+  }
+
+  cancelExecutionEngineJobs(workspaceId: string, executionId: string) {
+    return this.prisma.engineJob.updateMany({
+      where: {
+        workspaceId,
+        schedulerExecutionId: executionId,
+        status: {
+          in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING],
+        },
+      },
+      data: {
+        status: JobStatus.CANCELLED,
+        errorMessage: "Dihentikan oleh operator",
+        finishedAt: new Date(),
+      },
+    });
+  }
+
   create(data: Prisma.SchedulerUncheckedCreateInput) {
     return this.prisma.scheduler.create({
       data: {
@@ -319,11 +409,7 @@ export class SchedulerRepository {
     });
   }
 
-  executionDetail(
-    workspaceId: string,
-    schedulerId: string,
-    executionId: string,
-  ) {
+  executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
     return this.prisma.schedulerExecution.findFirst({
       where: { id: executionId, workspaceId, schedulerId },
       include: {
@@ -364,10 +450,7 @@ export class SchedulerRepository {
           !Array.isArray(content.scraping)
             ? (content.scraping as Record<string, unknown>)
             : null;
-        return (
-          scraping?.source === "scheduler" &&
-          scraping.schedulerExecutionId === executionId
-        );
+        return scraping?.source === "scheduler" && scraping.schedulerExecutionId === executionId;
       }) ?? null
     );
   }

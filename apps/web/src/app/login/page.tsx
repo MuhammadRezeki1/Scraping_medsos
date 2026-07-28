@@ -1,6 +1,5 @@
 import { Shield, Eye, Cpu } from "lucide-react";
 import { LoginForm } from "../../features/auth/components/LoginForm";
-import { QuickDemoUserSelector } from "../../features/auth/components/QuickDemoUserSelector";
 
 export default function LoginPage() {
   return (
@@ -62,7 +61,7 @@ export default function LoginPage() {
         </div>
       </div>
 
-      {/* Right Panel: Login Form & Persona Switcher */}
+      {/* Right Panel: Login Form */}
       <div className="flex flex-col justify-center items-center p-6 sm:p-12 lg:p-16 space-y-8 bg-background">
         <div className="w-full max-w-md space-y-6">
           <div className="space-y-2 text-center lg:text-left">
@@ -78,8 +77,6 @@ export default function LoginPage() {
           <div className="p-6 rounded-2xl border border-border bg-card shadow-sm space-y-4">
             <LoginForm />
           </div>
-
-          {process.env.NODE_ENV !== "production" ? <QuickDemoUserSelector /> : null}
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Search, Cpu, FileText, Activity, Terminal, Settings } from "lucide-react";
+import { Search, Cpu, FileText, Activity, Settings } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { usePermission } from "../../features/auth/hooks/usePermission";
 import type { ModuleName } from "../../features/auth/services/permission.service";
@@ -33,12 +33,41 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   if (!open) return null;
 
   const COMMANDS = [
-    { title: "Dashboard Overview", icon: Activity, href: "/dashboard", group: "Operations", module: "dashboard" },
-    { title: "Investigations Workspace", icon: Search, href: "/investigations", group: "Operations", module: "investigations" },
-    { title: "Reports & Intelligence", icon: FileText, href: "/reports", group: "Operations", module: "reports" },
-    { title: "Engine Control Center", icon: Cpu, href: "/engines", group: "Execution", module: "engines" },
-    { title: "Runtime Dashboard", icon: Terminal, href: "/runtime", group: "Execution", module: "runtime" },
-    { title: "System Settings", icon: Settings, href: "/settings", group: "Administration", module: "settings" },
+    {
+      title: "Dashboard Overview",
+      icon: Activity,
+      href: "/dashboard",
+      group: "Operations",
+      module: "dashboard",
+    },
+    {
+      title: "Investigations Workspace",
+      icon: Search,
+      href: "/investigations",
+      group: "Operations",
+      module: "investigations",
+    },
+    {
+      title: "Reports & Intelligence",
+      icon: FileText,
+      href: "/reports",
+      group: "Operations",
+      module: "reports",
+    },
+    {
+      title: "Engine Control Center",
+      icon: Cpu,
+      href: "/engines",
+      group: "Execution",
+      module: "engines",
+    },
+    {
+      title: "System Settings",
+      icon: Settings,
+      href: "/settings",
+      group: "Administration",
+      module: "settings",
+    },
   ];
 
   const filteredCommands = COMMANDS.filter(
@@ -72,7 +101,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 
         <div className="max-h-80 overflow-y-auto p-2 text-xs">
           {filteredCommands.length === 0 ? (
-            <div className="py-6 text-center text-muted-foreground">No matching commands found.</div>
+            <div className="py-6 text-center text-muted-foreground">
+              No matching commands found.
+            </div>
           ) : (
             <div className="space-y-1">
               {filteredCommands.map((cmd, idx) => {
@@ -87,7 +118,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                       <Icon className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors" />
                       <span className="font-medium text-foreground">{cmd.title}</span>
                     </div>
-                    <span className="text-[10px] font-mono text-muted-foreground uppercase">{cmd.group}</span>
+                    <span className="text-[10px] font-mono text-muted-foreground uppercase">
+                      {cmd.group}
+                    </span>
                   </button>
                 );
               })}

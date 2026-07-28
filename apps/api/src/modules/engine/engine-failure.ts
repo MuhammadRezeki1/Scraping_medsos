@@ -11,7 +11,7 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (!message?.trim()) return null;
 
   if (
-    /not logged in|not login|login required|session (?:is )?(?:inactive|expired|invalid)|unauthori[sz]ed|invalid cookie|cookie.*expired|refresh.*session/i.test(
+    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|sesi (?:perlu )?(?:di-)?refresh|unauthori[sz]ed|invalid cookie|cookie.*expired|cookie mungkin expired|no active accounts?|account.*inactive|refresh.*session/i.test(
       message,
     )
   ) {

@@ -76,6 +76,11 @@ export const MOCK_DEMO_USERS: MockUserRecord[] = [
       "report.create",
       "report.export",
       "dashboard.view",
+      "scheduler.view",
+      "scheduler.create",
+      "scheduler.run",
+      "scheduler.pause",
+      "scheduler.resume"
     ],
   },
   {
