@@ -260,7 +260,12 @@ export class ReportService {
     };
   }
 
-  async enrichComments(workspaceId: string, userId: string, input: EnrichReportCommentsDto) {
+  async enrichComments(
+    workspaceId: string,
+    userId: string,
+    input: EnrichReportCommentsDto,
+    context?: { schedulerExecutionId?: string },
+  ) {
     const batch = await this.scrapingResults(workspaceId, input);
     const supported = new Set(["instagram", "tiktok", "twitter"]);
     const targets = batch.items
@@ -315,13 +320,19 @@ export class ReportService {
     for (const [targetIndex, target] of selected.entries()) {
       try {
         const actor = this.commentActor(target.platform, target.url);
-        const job = await this.engines.crawl(workspaceId, userId, target.platform, {
-          investigationId: input.investigationId,
-          actor,
-          mode: "async",
-          params: this.commentParameters(target.platform, target.url, target.maxComments),
-          priority: 2,
-        });
+        const job = await this.engines.crawl(
+          workspaceId,
+          userId,
+          target.platform,
+          {
+            investigationId: input.investigationId,
+            actor,
+            mode: "async",
+            params: this.commentParameters(target.platform, target.url, target.maxComments),
+            priority: 2,
+          },
+          context,
+        );
         jobs.push({
           ...job,
           platform: target.platform,

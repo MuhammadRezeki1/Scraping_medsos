@@ -110,6 +110,8 @@ export class SchedulerJobProcessor {
             .join("; "),
         );
       }
+      await this.createDailyAnalysisReport(message, jobs);
+      if (await this.isExecutionCancelled(message)) return;
       await this.repository.markCompleted(
         message.workspaceId,
         message.schedulerId,
@@ -118,7 +120,7 @@ export class SchedulerJobProcessor {
         Date.now() - startedAt.getTime(),
         message.recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.COMPLETED,
         [
-          `Engine jobs completed: ${completed
+          `Engine jobs, comment enrichment, and analysis completed: ${completed
             .map((job) => `${job.platform}:${job.records}`)
             .join(", ")}`,
           ...(failed.length > 0
@@ -130,13 +132,6 @@ export class SchedulerJobProcessor {
             : []),
         ].join("; "),
       );
-      await this.createDailyAnalysisReport(message, jobs).catch((error) => {
-        this.logger.warn(
-          error instanceof Error
-            ? `Daily scheduler analysis failed: ${error.message}`
-            : "Daily scheduler analysis failed",
-        );
-      });
     } catch (error) {
       const latestExecution = await this.repository.findExecution(
         message.workspaceId,
@@ -506,15 +501,16 @@ export class SchedulerJobProcessor {
       return [];
     }
     const commentLimits = message.configuration.commentLimits ?? {};
-    const enrichment = await this.reports.enrichComments(message.workspaceId, message.userId, {
-      investigationId: message.investigationId,
-      jobs: searchReferences,
-      commentLimits,
-    });
-    if (await this.isExecutionCancelled(message)) {
-      await this.repository.cancelExecutionEngineJobs(message.workspaceId, message.executionId);
-      return [];
-    }
+    const enrichment = await this.reports.enrichComments(
+      message.workspaceId,
+      message.userId,
+      {
+        investigationId: message.investigationId,
+        jobs: searchReferences,
+        commentLimits,
+      },
+      { schedulerExecutionId: message.executionId },
+    );
     const references: ScrapingJobReferenceDto[] = [];
     for (const job of enrichment.jobs) {
       const platform = job.platform;
@@ -535,6 +531,10 @@ export class SchedulerJobProcessor {
         ...(typeof job.parentPostUrl === "string" ? { parentPostUrl: job.parentPostUrl } : {}),
       });
     }
+    if (await this.isExecutionCancelled(message)) {
+      await this.cancelCommentReferences(message, references);
+      return [];
+    }
     if (references.length === 0) return [];
 
     const configuredTimeout = Number(
@@ -546,7 +546,7 @@ export class SchedulerJobProcessor {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await this.isExecutionCancelled(message)) {
-        await this.repository.cancelExecutionEngineJobs(message.workspaceId, message.executionId);
+        await this.cancelCommentReferences(message, references);
         return [];
       }
       const batch = await this.reports.scrapingResults(message.workspaceId, {
@@ -569,6 +569,25 @@ export class SchedulerJobProcessor {
       `Comment enrichment timed out after ${timeoutMs}ms for scheduler execution ${message.executionId}; remaining jobs were cancelled and available results will still be analyzed`,
     );
     return references;
+  }
+
+  private async cancelCommentReferences(
+    message: SchedulerQueueMessage,
+    references: ScrapingJobReferenceDto[],
+  ) {
+    await Promise.allSettled(
+      references.map((reference) =>
+        this.engines.cancel(
+          message.workspaceId,
+          message.userId,
+          reference.platform,
+          reference.registryJobId,
+          undefined,
+          { force: true },
+        ),
+      ),
+    );
+    await this.repository.cancelExecutionEngineJobs(message.workspaceId, message.executionId);
   }
 
   private async isExecutionCancelled(message: SchedulerQueueMessage): Promise<boolean> {

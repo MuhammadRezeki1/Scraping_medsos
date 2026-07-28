@@ -348,6 +348,7 @@ describe("SchedulerJobProcessor", () => {
         investigationId: "investigation-1",
         commentLimits: { tiktok: 20 },
       }),
+      { schedulerExecutionId: "execution-1" },
     );
     expect(reports.summarizeScraping).toHaveBeenCalledWith(
       "workspace-1",
@@ -383,6 +384,9 @@ describe("SchedulerJobProcessor", () => {
           ],
         }),
       }),
+    );
+    expect(reports.create.mock.invocationCallOrder[0]).toBeLessThan(
+      repository.markCompleted.mock.invocationCallOrder[0]!,
     );
   });
 });

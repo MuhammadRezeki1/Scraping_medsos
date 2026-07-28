@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import {
   JobStatus,
   QueuePriority,
@@ -73,6 +78,12 @@ export class SchedulerService {
     if (!(await this.repository.findInvestigation(workspaceId, input.investigationId))) {
       throw new NotFoundException("Investigation not found");
     }
+    const name = input.name.trim();
+    if (await this.repository.findByName(workspaceId, name)) {
+      throw new ConflictException(
+        `Nama laporan harian "${name}" sudah digunakan. Gunakan nama yang berbeda.`,
+      );
+    }
     const configuration = this.engineConfiguration(input.configuration);
     const nextRunAt = this.nextRun({
       ...input,
@@ -82,7 +93,7 @@ export class SchedulerService {
     const scheduler = await this.repository.create({
       workspaceId,
       investigationId: input.investigationId,
-      name: input.name,
+      name,
       triggerType: input.triggerType,
       priority: input.priority ?? QueuePriority.NORMAL,
       status:
@@ -110,6 +121,15 @@ export class SchedulerService {
     ) {
       throw new NotFoundException("Investigation not found");
     }
+    const name = input.name?.trim();
+    if (name && name.toLocaleLowerCase() !== existing.name.toLocaleLowerCase()) {
+      const schedulerWithName = await this.repository.findByName(workspaceId, name);
+      if (schedulerWithName && schedulerWithName.id !== id) {
+        throw new ConflictException(
+          `Nama laporan harian "${name}" sudah digunakan. Gunakan nama yang berbeda.`,
+        );
+      }
+    }
     const configuration = this.engineConfiguration(input.configuration ?? existing.configuration);
     const cronExpression = input.cronExpression ?? existing.cronExpression ?? undefined;
     const intervalSeconds = input.intervalSeconds ?? existing.intervalSeconds ?? undefined;
@@ -124,7 +144,7 @@ export class SchedulerService {
       ...(input.investigationId
         ? { investigation: { connect: { id: input.investigationId } } }
         : {}),
-      ...(input.name ? { name: input.name } : {}),
+      ...(name ? { name } : {}),
       ...(input.triggerType ? { triggerType: input.triggerType } : {}),
       ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
       ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),

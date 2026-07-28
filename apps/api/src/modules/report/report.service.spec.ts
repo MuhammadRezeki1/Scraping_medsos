@@ -255,18 +255,27 @@ describe("ReportService scraping", () => {
       })),
     });
 
-    const result = await service.enrichComments("workspace-1", "user-1", {
-      investigationId: "investigation-1",
-      jobs: [
-        { platform: "instagram", registryJobId: "search-0", query: "prabowo" },
-        { platform: "instagram", registryJobId: "search-1", query: "prabowo" },
-        { platform: "instagram", registryJobId: "search-2", query: "prabowo" },
-      ],
-      commentLimits: { instagram: 20 },
-    });
+    const result = await service.enrichComments(
+      "workspace-1",
+      "user-1",
+      {
+        investigationId: "investigation-1",
+        jobs: [
+          { platform: "instagram", registryJobId: "search-0", query: "prabowo" },
+          { platform: "instagram", registryJobId: "search-1", query: "prabowo" },
+          { platform: "instagram", registryJobId: "search-2", query: "prabowo" },
+        ],
+        commentLimits: { instagram: 20 },
+      },
+      { schedulerExecutionId: "execution-1" },
+    );
 
     expect(result.queuedJobs).toBe(2);
     expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([10, 10]);
+    expect(engines.crawl.mock.calls.map((call) => call[4])).toEqual([
+      { schedulerExecutionId: "execution-1" },
+      { schedulerExecutionId: "execution-1" },
+    ]);
   });
 
   it("extracts and ranks nested social comments without treating the post caption as a comment", () => {

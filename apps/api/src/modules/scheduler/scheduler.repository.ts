@@ -29,6 +29,17 @@ export class SchedulerRepository {
     });
   }
 
+  findByName(workspaceId: string, name: string) {
+    return this.prisma.scheduler.findFirst({
+      where: {
+        workspaceId,
+        name: { equals: name, mode: "insensitive" },
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+  }
+
   findInvestigation(workspaceId: string, id: string) {
     return this.prisma.investigation.findFirst({
       where: { id, workspaceId, deletedAt: null },
