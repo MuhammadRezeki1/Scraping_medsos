@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Clock3,
   Copy,
+  Download,
   Eye,
   Play,
   Plus,
@@ -19,6 +20,7 @@ import {
   Calendar,
   X,
   Square,
+  Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -49,6 +51,7 @@ import type {
   SchedulerItem,
 } from "../types/scheduler.types";
 import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
+import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
 import {
   groupStoredCommentSources,
@@ -64,6 +67,9 @@ const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitt
 type SearchType = "keyword" | "hashtag";
 type TriggerType = CreateSchedulerInput["triggerType"];
 type LookbackDays = 7 | 14 | 30;
+type SchedulerConfirmation =
+  | { kind: "create" | "create-run" | "cancel-create" }
+  | { kind: "run" | "stop" | "delete"; item: SchedulerItem };
 
 function statusVariant(status: string) {
   const normalized = status.toUpperCase();
@@ -71,6 +77,14 @@ function statusVariant(status: string) {
   if (normalized === "RUNNING" || normalized === "QUEUED") return "warning";
   if (normalized === "SCHEDULED" || normalized === "COMPLETED") return "success";
   return "outline";
+}
+
+function platformLabel(platform: string) {
+  if (platform === "instagram") return "Instagram";
+  if (platform === "tiktok") return "TikTok";
+  if (platform === "twitter") return "Twitter/X";
+  if (platform === "news") return "News";
+  return platform;
 }
 
 function normalizeHashtag(value: string) {
@@ -306,6 +320,7 @@ export function SchedulerView() {
   const [investigationFilter, setInvestigationFilter] = useState("ALL");
   const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<SchedulerConfirmation | null>(null);
 
   // UX Redesign v4.0: Default is Dashboard View (form hidden by default)
   const [showCreate, setShowCreate] = useState(false);
@@ -328,13 +343,15 @@ export function SchedulerView() {
   const [maxItems, setMaxItems] = useState(20);
   const [lookbackDays, setLookbackDays] = useState<LookbackDays>(7);
   const [includeTopComments, setIncludeTopComments] = useState(true);
-  const [commentLimits, setCommentLimits] = useState<
-    Record<"instagram" | "tiktok" | "twitter", number>
-  >({
-    instagram: 10,
-    tiktok: 10,
-    twitter: 10,
-  });
+  const commentLimits = useMemo(() => {
+    const queryCount = Math.max(1, parseQueries(queryText).length);
+    const commentsPerPlatform = maxItems * queryCount * 10;
+    return {
+      instagram: commentsPerPlatform,
+      tiktok: commentsPerPlatform,
+      twitter: commentsPerPlatform,
+    };
+  }, [maxItems, queryText]);
   const [scheduleTimes, setScheduleTimes] = useState<DailyScheduleSlot[]>([
     { hour: 8, minute: 0 },
     { hour: 13, minute: 0 },
@@ -343,7 +360,7 @@ export function SchedulerView() {
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("preset-business");
 
-  const allItems = query.data ?? [];
+  const allItems = useMemo(() => query.data ?? [], [query.data]);
 
   // Summary KPI Calculations
   const totalCount = allItems.length;
@@ -409,7 +426,6 @@ export function SchedulerView() {
     setMaxItems(20);
     setLookbackDays(7);
     setIncludeTopComments(true);
-    setCommentLimits({ instagram: 10, tiktok: 10, twitter: 10 });
     setScheduleTimes([
       { hour: 8, minute: 0 },
       { hour: 13, minute: 0 },
@@ -419,7 +435,7 @@ export function SchedulerView() {
     setFrequencyMode("preset-business");
   };
 
-  const submit = () => {
+  const submit = (runImmediately = false) => {
     const normalizedQueries = parseQueries(queryText);
     if (
       !name.trim() ||
@@ -457,7 +473,8 @@ export function SchedulerView() {
         ),
       },
       {
-        onSuccess: () => {
+        onSuccess: (created) => {
+          if (runImmediately) actions.run.mutate(created.id);
           setShowCreate(false);
           resetForm();
         },
@@ -480,6 +497,27 @@ export function SchedulerView() {
     (triggerType !== "CRON" || scheduleTimes.length > 0);
 
   const selectedInvestigationObj = activeInvestigations.find((inv) => inv.id === investigationId);
+  const confirmationContent = schedulerConfirmationContent(confirmation);
+  const confirmSchedulerAction = () => {
+    if (!confirmation) return;
+    if (confirmation.kind === "create") submit(false);
+    if (confirmation.kind === "create-run") submit(true);
+    if (confirmation.kind === "cancel-create") {
+      setShowCreate(false);
+      resetForm();
+    }
+    if (confirmation.kind === "run") actions.run.mutate(confirmation.item.id);
+    if (confirmation.kind === "stop") actions.stop.mutate(confirmation.item.id);
+    if (confirmation.kind === "delete") {
+      const item = confirmation.item;
+      actions.remove.mutate(item.id, {
+        onSuccess: () => {
+          if (expandedId === item.id) setExpandedId(null);
+        },
+      });
+    }
+    setConfirmation(null);
+  };
 
   return (
     <div className="space-y-6 pb-12">
@@ -1013,10 +1051,7 @@ export function SchedulerView() {
             <Button
               type="button"
               variant="ghost"
-              onClick={() => {
-                setShowCreate(false);
-                resetForm();
-              }}
+              onClick={() => setConfirmation({ kind: "cancel-create" })}
               className="font-mono text-xs"
             >
               Batal
@@ -1026,7 +1061,7 @@ export function SchedulerView() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={submit}
+                onClick={() => setConfirmation({ kind: "create-run" })}
                 disabled={actions.create.isPending || !canSubmit}
                 className="gap-2 font-mono text-xs border-primary/40 text-primary hover:bg-primary/10"
               >
@@ -1037,7 +1072,7 @@ export function SchedulerView() {
 
             <Button
               type="button"
-              onClick={submit}
+              onClick={() => setConfirmation({ kind: "create" })}
               disabled={actions.create.isPending || !canSubmit}
               className="gap-2 font-mono text-xs font-bold"
             >
@@ -1048,13 +1083,14 @@ export function SchedulerView() {
         </div>
       )}
 
-      {actions.create.error || actions.run.error || actions.stop.error ? (
+      {actions.create.error || actions.run.error || actions.stop.error || actions.remove.error ? (
         <ErrorAlert
           title="Aksi laporan harian gagal"
           message={
             actions.create.error?.message ??
             actions.run.error?.message ??
             actions.stop.error?.message ??
+            actions.remove.error?.message ??
             "Unknown error"
           }
         />
@@ -1151,7 +1187,7 @@ export function SchedulerView() {
                                 : "Jalankan Sekarang"
                             }
                             disabled={hasActiveExecution || isChangingExecution}
-                            onClick={() => actions.run.mutate(item.id)}
+                            onClick={() => setConfirmation({ kind: "run", item })}
                           >
                             <Play className="h-3.5 w-3.5 text-primary" />
                           </Button>
@@ -1164,11 +1200,23 @@ export function SchedulerView() {
                             className="h-8 w-8"
                             title="Hentikan scraping aktif"
                             disabled={actions.stop.isPending}
-                            onClick={() => actions.stop.mutate(item.id)}
+                            onClick={() => setConfirmation({ kind: "stop", item })}
                           >
                             <Square className="h-3.5 w-3.5 text-destructive" />
                           </Button>
                         ) : null}
+                        {(can("scheduler.delete") || can("scheduler.manage")) && (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Hapus laporan harian"
+                            disabled={actions.remove.isPending || isChangingExecution}
+                            onClick={() => setConfirmation({ kind: "delete", item })}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          </Button>
+                        )}
                       </div>
                     </div>
 
@@ -1191,8 +1239,83 @@ export function SchedulerView() {
           />
         </div>
       </section>
+      <AlertDialog
+        open={Boolean(confirmation)}
+        title={confirmationContent.title}
+        description={confirmationContent.description}
+        confirmLabel={confirmationContent.confirmLabel}
+        tone={
+          confirmation?.kind === "delete" || confirmation?.kind === "stop"
+            ? "destructive"
+            : "default"
+        }
+        loading={
+          actions.create.isPending ||
+          actions.run.isPending ||
+          actions.stop.isPending ||
+          actions.remove.isPending
+        }
+        onConfirm={confirmSchedulerAction}
+        onOpenChange={(open) => {
+          if (!open) setConfirmation(null);
+        }}
+      />
     </div>
   );
+}
+
+function schedulerConfirmationContent(confirmation: SchedulerConfirmation | null) {
+  if (!confirmation) {
+    return { title: "", description: "", confirmLabel: "Lanjutkan" };
+  }
+  if (confirmation.kind === "create") {
+    return {
+      title: "Simpan jadwal laporan harian?",
+      description:
+        "Jadwal akan aktif pada waktu yang dipilih dan setiap eksekusi akan menjalankan scraping, komentar, analisis AI, serta laporan eksekutif.",
+      confirmLabel: "Simpan Jadwal",
+    };
+  }
+  if (confirmation.kind === "create-run") {
+    return {
+      title: "Simpan dan jalankan sekarang?",
+      description:
+        "Jadwal akan disimpan lalu satu eksekusi baru langsung dimasukkan ke antrean tanpa menunggu waktu cron berikutnya.",
+      confirmLabel: "Simpan & Jalankan",
+    };
+  }
+  if (confirmation.kind === "cancel-create") {
+    return {
+      title: "Batalkan pembuatan jadwal?",
+      description: "Semua konfigurasi jadwal yang belum disimpan akan dikosongkan.",
+      confirmLabel: "Batalkan",
+    };
+  }
+  if (confirmation.kind === "run") {
+    return {
+      title: `Jalankan "${confirmation.item.name}" sekarang?`,
+      description:
+        "Eksekusi manual baru akan memakai konfigurasi scheduler ini tanpa mengubah waktu otomatis berikutnya.",
+      confirmLabel: "Jalankan",
+    };
+  }
+  if (confirmation.kind === "stop") {
+    return {
+      title: `Hentikan "${confirmation.item.name}"?`,
+      description:
+        "Eksekusi yang sedang berjalan dan seluruh job turunannya akan dibatalkan. Jadwal otomatis berikutnya tetap aktif.",
+      confirmLabel: "Hentikan",
+    };
+  }
+  if (confirmation.kind === "delete") {
+    return {
+      title: `Hapus "${confirmation.item.name}"?`,
+      description:
+        "Scheduler, antrean aktif, dan jadwal berikutnya akan dihentikan lalu dihapus. Riwayat laporan yang sudah tersimpan tetap tersedia.",
+      confirmLabel: "Hapus",
+    };
+  }
+  return { title: "", description: "", confirmLabel: "Lanjutkan" };
 }
 
 function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspaceId: string }) {
@@ -1278,8 +1401,9 @@ function SchedulerExecutionResults({
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
-  const [selectedJobId, setSelectedJobId] = useState("");
+  const [selectedJobPlatform, setSelectedJobPlatform] = useState<SourcePlatform | "">("");
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
+  const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
   const executionsQuery = useSchedulerExecutions(workspaceId, schedulerId);
   const executions = executionsQuery.data ?? [];
   const effectiveExecutionId = executions.some((execution) => execution.id === selectedExecutionId)
@@ -1295,10 +1419,40 @@ function SchedulerExecutionResults({
     return groupStoredCommentSources(hydratedSources);
   }, [detailQuery.data?.dailyReport?.sources, detailQuery.data?.jobs]);
   const jobs = detailQuery.data?.jobs ?? [];
-  const selectedJob =
-    jobs.find((job) => job.id === selectedJobId) ??
-    jobs.find((job) => job.status === "completed" && job.records > 0) ??
-    jobs[0];
+  const jobPlatformGroups = useMemo(() => {
+    const groups = new Map<
+      SourcePlatform,
+      { platform: SourcePlatform; jobs: typeof jobs; records: number }
+    >();
+
+    jobs.forEach((job) => {
+      const current = groups.get(job.platform) ?? {
+        platform: job.platform,
+        jobs: [],
+        records: 0,
+      };
+      current.jobs.push(job);
+      current.records += job.records;
+      groups.set(job.platform, current);
+    });
+
+    return Array.from(groups.values()).sort((left, right) => {
+      const leftIndex = SEARCH_PLATFORM_OPTIONS.indexOf(left.platform);
+      const rightIndex = SEARCH_PLATFORM_OPTIONS.indexOf(right.platform);
+      return (leftIndex === -1 ? 99 : leftIndex) - (rightIndex === -1 ? 99 : rightIndex);
+    });
+  }, [jobs]);
+  const effectiveJobPlatform =
+    jobPlatformGroups.find((group) => group.platform === selectedJobPlatform)?.platform ??
+    jobPlatformGroups.find((group) =>
+      group.jobs.some((job) => job.status === "completed" && job.records > 0),
+    )?.platform ??
+    jobPlatformGroups[0]?.platform ??
+    "";
+  const selectedPlatformGroup = jobPlatformGroups.find(
+    (group) => group.platform === effectiveJobPlatform,
+  );
+  const selectedPlatformJobs = selectedPlatformGroup?.jobs ?? [];
 
   return (
     <section className="space-y-4 border-t border-border pt-4">
@@ -1338,7 +1492,7 @@ function SchedulerExecutionResults({
                   type="button"
                   onClick={() => {
                     setSelectedExecutionId(execution.id);
-                    setSelectedJobId("");
+                    setSelectedJobPlatform("");
                   }}
                   className={`grid min-h-14 gap-2 rounded-lg border p-3 text-left sm:grid-cols-[1fr_auto] sm:items-center ${
                     active
@@ -1386,6 +1540,45 @@ function SchedulerExecutionResults({
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1 font-mono text-xs"
+                        onClick={() => {
+                          const report = detailQuery.data?.dailyReport;
+                          if (!report) return;
+                          saveExecutiveReportPdf({
+                            id: report.id,
+                            title: report.title,
+                            status: report.status,
+                            updatedAt: report.updatedAt,
+                            context: report.context,
+                            queries: report.queries,
+                            summary: report.summary,
+                            sourceOverview: report.sourceOverview,
+                            controversialCommentInsights: report.controversialCommentInsights,
+                            issues: report.issues,
+                            findings: report.findings,
+                            recommendations: report.recommendations,
+                            sentiment: report.sentiment,
+                            sourceCount: report.sourceCount,
+                            executiveSummary: report.executiveSummary,
+                            situationOverview: report.situationOverview,
+                            impactAssessment: report.impactAssessment,
+                            outlook: report.outlook,
+                            keyJudgments: report.keyJudgments,
+                            threatAssessment: report.threatAssessment,
+                            indicators: report.indicators,
+                            priorityActions: report.priorityActions,
+                            confidence: report.confidence,
+                            sources: report.sources,
+                          });
+                          setPdfAlertOpen(true);
+                        }}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Simpan PDF
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1486,41 +1679,55 @@ function SchedulerExecutionResults({
               ) : null}
 
               <div className="flex flex-wrap gap-2">
-                {jobs.map((job) => (
+                {jobPlatformGroups.map((group) => (
                   <Button
-                    key={job.id}
+                    key={group.platform}
                     type="button"
                     size="sm"
-                    variant={selectedJob?.id === job.id ? "default" : "outline"}
+                    variant={effectiveJobPlatform === group.platform ? "default" : "outline"}
                     className="gap-2 font-mono text-xs capitalize"
-                    onClick={() => setSelectedJobId(job.id)}
+                    onClick={() => {
+                      setSelectedJobPlatform(group.platform);
+                    }}
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    {job.platform}
-                    <span className="tabular-nums">{job.records}</span>
+                    {platformLabel(group.platform)}
+                    <span className="tabular-nums">{group.records}</span>
                   </Button>
                 ))}
               </div>
 
-              {selectedJob ? (
+              {selectedPlatformGroup ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
                     <h5 className="font-mono text-xs font-bold capitalize text-foreground">
-                      {selectedJob.platform}
+                      {platformLabel(selectedPlatformGroup.platform)}
                     </h5>
-                    <Badge variant={statusVariant(selectedJob.status)}>{selectedJob.status}</Badge>
                     <span className="font-mono text-xs text-muted-foreground">
-                      {selectedJob.records} hasil untuk {selectedJob.target}
+                      {selectedPlatformGroup.jobs.length} jobs • {selectedPlatformGroup.records}{" "}
+                      records
                     </span>
                   </div>
-                  {selectedJob.status === "completed" && selectedJob.records > 0 ? (
-                    <EngineResultView result={selectedJob} />
-                  ) : (
-                    <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
-                      {selectedJob.errorMessage ??
-                        "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
-                    </p>
-                  )}
+                  <div className="space-y-4">
+                    {selectedPlatformJobs.map((job) => (
+                      <div key={job.id} className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={statusVariant(job.status)}>{job.status}</Badge>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {job.records} hasil untuk {job.target}
+                          </span>
+                        </div>
+                        {job.status === "completed" && job.records > 0 ? (
+                          <EngineResultView result={job} />
+                        ) : (
+                          <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
+                            {job.errorMessage ??
+                              "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -1536,6 +1743,16 @@ function SchedulerExecutionResults({
         tone="success"
         onConfirm={() => setCopyAlertOpen(false)}
         onOpenChange={setCopyAlertOpen}
+      />
+      <AlertDialog
+        open={pdfAlertOpen}
+        title="PDF laporan harian disimpan"
+        description="Analisis AI, laporan eksekutif, sumber, dan komentar dari eksekusi terpilih sudah disimpan."
+        confirmLabel="Tutup"
+        hideCancel
+        tone="success"
+        onConfirm={() => setPdfAlertOpen(false)}
+        onOpenChange={setPdfAlertOpen}
       />
     </section>
   );

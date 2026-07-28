@@ -27,6 +27,40 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("requests ten comments for every configured post across all scheduler queries", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const threeQueryMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        includeTopComments: true,
+        commentLimits: { instagram: 400, tiktok: 400, twitter: 400 },
+        tasks: ["prabowo", "gibran", "jampidsus"].flatMap((query) =>
+          (["instagram", "tiktok", "twitter"] as const).map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: {
+              keyword: query,
+              ...(platform === "twitter" ? { limit: 20 } : { max_posts: 20 }),
+            },
+          })),
+        ),
+      },
+    };
+
+    const limits = (
+      processor as unknown as {
+        scheduledCommentLimits(
+          value: SchedulerQueueMessage,
+        ): Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+      }
+    ).scheduledCommentLimits(threeQueryMessage);
+
+    expect(limits).toEqual({ instagram: 600, tiktok: 600, twitter: 600 });
+  });
+
   it("resumes a running engine job after an API restart without dispatching a duplicate", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({
@@ -346,7 +380,7 @@ describe("SchedulerJobProcessor", () => {
       "user-1",
       expect.objectContaining({
         investigationId: "investigation-1",
-        commentLimits: { tiktok: 20 },
+        commentLimits: { tiktok: 50 },
       }),
       { schedulerExecutionId: "execution-1" },
     );
@@ -387,6 +421,118 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(reports.create.mock.invocationCallOrder[0]).toBeLessThan(
       repository.markCompleted.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("keeps a completed comment group when its social search record cannot be extracted", async () => {
+    const commentMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        ...message.configuration,
+        searchType: "keyword",
+        queries: ["prabowo"],
+        context: "Analisis percakapan publik lintas platform.",
+        includeTopComments: true,
+        commentLimits: { instagram: 10 },
+      },
+    };
+    const repository = {
+      findExecution: jest.fn(async () => ({
+        id: commentMessage.executionId,
+        status: JobStatus.QUEUED,
+        startedAt: null,
+        engineJobs: [],
+      })),
+      markRunning: jest.fn(async () => undefined),
+      markCompleted: jest.fn(async () => undefined),
+      markExecutionFailed: jest.fn(async () => undefined),
+    };
+    const engines = {
+      crawl: jest.fn(async () => ({ jobId: "search-job-1" })),
+      status: jest.fn(async () => ({
+        jobId: "search-job-1",
+        registryJobId: "search-job-1",
+        platform: "instagram",
+        status: "completed",
+        records: 1,
+      })),
+      cancel: jest.fn(),
+    };
+    const reports = {
+      enrichComments: jest.fn(async () => ({
+        jobs: [
+          {
+            platform: "instagram",
+            registryJobId: "comment-job-1",
+            query: "prabowo",
+            parentPostUrl: "https://www.instagram.com/p/post-1/",
+          },
+        ],
+      })),
+      scrapingResults: jest.fn(async () => ({
+        total: 2,
+        completed: 2,
+        failed: 0,
+        pending: 0,
+        items: [
+          {
+            platform: "instagram",
+            query: "prabowo",
+            kind: "search",
+            result: { result: { unrecognized: true } },
+          },
+          {
+            platform: "instagram",
+            query: "prabowo",
+            kind: "comments",
+            parentPostUrl: "https://www.instagram.com/p/post-1/",
+            result: {
+              result: {
+                parentPostUrl: "https://www.instagram.com/p/post-1/",
+                parentPostAuthor: "metrotv",
+                parentPostCaption: "Caption Instagram",
+                parentPostImageUrl: "https://cdn.instagram.test/post-1.jpg",
+                topComments: [{ author: "publik", text: "Komentar Instagram", likes: 41 }],
+              },
+            },
+          },
+        ],
+      })),
+      summarizeScraping: jest.fn(async () => ({ summary: "Analisis sumber" })),
+      generateIntelligence: jest.fn(async () => ({ executiveSummary: "Brief eksekutif" })),
+      create: jest.fn(async () => undefined),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      engines as never,
+      reports as never,
+    );
+
+    await processor.process(commentMessage);
+
+    expect(reports.create).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      expect.objectContaining({
+        content: expect.objectContaining({
+          sources: [
+            expect.objectContaining({
+              platform: "instagram",
+              author: "metrotv",
+              caption: "Caption Instagram",
+              url: "https://www.instagram.com/p/post-1/",
+              imageUrl: "https://cdn.instagram.test/post-1.jpg",
+              topComments: [
+                expect.objectContaining({
+                  author: "publik",
+                  text: "Komentar Instagram",
+                  likes: 41,
+                }),
+              ],
+            }),
+          ],
+        }),
+      }),
     );
   });
 });

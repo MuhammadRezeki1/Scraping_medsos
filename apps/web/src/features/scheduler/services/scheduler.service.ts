@@ -8,7 +8,9 @@ import type {
 
 export const schedulerService = {
   list: (): Promise<SchedulerItem[]> => api.get("/schedulers"),
-  create: (_workspaceId: string, input: CreateSchedulerInput) => api.post("/schedulers", input),
+  create: (_workspaceId: string, input: CreateSchedulerInput): Promise<SchedulerItem> =>
+    api.post("/schedulers", input),
+  remove: (_workspaceId: string, id: string) => api.delete(`/schedulers/${encodeURIComponent(id)}`),
   run: (_workspaceId: string, id: string) => api.post(`/schedulers/${encodeURIComponent(id)}/run`),
   stop: (_workspaceId: string, id: string) =>
     api.post(`/schedulers/${encodeURIComponent(id)}/stop`),

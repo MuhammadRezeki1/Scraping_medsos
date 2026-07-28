@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Clock3, Sparkles, X, Check, Plus } from "lucide-react";
+import { Clock3, Sparkles, X, Check, Plus, Pencil, Save } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
 import type { DailyScheduleSlot } from "../types/scheduler.types";
 
@@ -37,6 +37,12 @@ export function SchedulePresets({
   intervalMinutes,
   onIntervalMinutesChange,
 }: SchedulePresetsProps) {
+  const [customHour, setCustomHour] = React.useState("12");
+  const [customMinute, setCustomMinute] = React.useState("30");
+  const [editingSlot, setEditingSlot] = React.useState<DailyScheduleSlot | null>(null);
+  const [timeError, setTimeError] = React.useState<string | null>(null);
+  const hourInputRef = React.useRef<HTMLInputElement>(null);
+
   const updateSlots = (slots: DailyScheduleSlot[]) => {
     onSlotsChange(
       [...slots]
@@ -110,6 +116,10 @@ export function SchedulePresets({
 
   const removeSlot = (slot: DailyScheduleSlot) => {
     onFrequencyModeChange("custom");
+    if (editingSlot?.hour === slot.hour && editingSlot.minute === slot.minute) {
+      setEditingSlot(null);
+      setTimeError(null);
+    }
     updateSlots(
       selectedSlots.filter(
         (current) => current.hour !== slot.hour || current.minute !== slot.minute,
@@ -117,28 +127,53 @@ export function SchedulePresets({
     );
   };
 
-  const updateSlotTime = (slot: DailyScheduleSlot, value: string) => {
-    const parts = value.split(":");
-    const hour = Number(parts[0]);
-    const minute = Number(parts[1]);
-    if (!Number.isInteger(hour) || !Number.isInteger(minute)) return;
+  const openTimeEditor = (slot?: DailyScheduleSlot) => {
     onFrequencyModeChange("custom");
-    updateSlots([
-      ...selectedSlots.filter(
-        (current) => current.hour !== slot.hour || current.minute !== slot.minute,
-      ),
-      { hour, minute },
-    ]);
+    setEditingSlot(slot ?? null);
+    setTimeError(null);
+
+    if (slot) {
+      setCustomHour(String(slot.hour).padStart(2, "0"));
+      setCustomMinute(String(slot.minute).padStart(2, "0"));
+    }
+
+    window.requestAnimationFrame(() => hourInputRef.current?.focus());
   };
 
-  const addSlot = () => {
+  const saveCustomSlot = () => {
+    const hour = Number(customHour);
+    const minute = Number(customMinute);
+
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+      setTimeError("Jam harus berupa angka 00 sampai 23.");
+      hourInputRef.current?.focus();
+      return;
+    }
+    if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+      setTimeError("Menit harus berupa angka 00 sampai 59.");
+      return;
+    }
+
     onFrequencyModeChange("custom");
-    const used = new Set(selectedSlots.map((slot) => `${slot.hour}:${slot.minute}`));
-    const next = Array.from({ length: 24 * 4 }, (_, index) => ({
-      hour: Math.floor(index / 4),
-      minute: (index % 4) * 15,
-    })).find((slot) => !used.has(`${slot.hour}:${slot.minute}`));
-    if (next) updateSlots([...selectedSlots, next]);
+    const remainingSlots = editingSlot
+      ? selectedSlots.filter(
+          (slot) => slot.hour !== editingSlot.hour || slot.minute !== editingSlot.minute,
+        )
+      : selectedSlots;
+    if (remainingSlots.some((slot) => slot.hour === hour && slot.minute === minute)) {
+      setTimeError("Waktu tersebut sudah ada di daftar jadwal.");
+      return;
+    }
+    if (!editingSlot && selectedSlots.length >= 24) {
+      setTimeError("Maksimal 24 waktu eksekusi dalam satu hari.");
+      return;
+    }
+
+    updateSlots([...remainingSlots, { hour, minute }]);
+    setCustomHour(String(hour).padStart(2, "0"));
+    setCustomMinute(String(minute).padStart(2, "0"));
+    setEditingSlot(null);
+    setTimeError(null);
   };
 
   return (
@@ -313,6 +348,104 @@ export function SchedulePresets({
             </div>
           </div>
 
+          {frequencyMode === "custom" ? (
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="space-y-1">
+                  <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
+                    Jam (00-23)
+                  </span>
+                  <input
+                    ref={hourInputRef}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={23}
+                    step={1}
+                    value={customHour}
+                    onChange={(event) => {
+                      setCustomHour(event.target.value);
+                      setTimeError(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") saveCustomSlot();
+                    }}
+                    className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  />
+                </label>
+                <span className="pb-2 font-mono text-lg font-bold text-muted-foreground">:</span>
+                <label className="space-y-1">
+                  <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
+                    Menit (00-59)
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={59}
+                    step={1}
+                    value={customMinute}
+                    onChange={(event) => {
+                      setCustomMinute(event.target.value);
+                      setTimeError(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") saveCustomSlot();
+                    }}
+                    className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={saveCustomSlot}
+                  className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 font-mono text-xs font-bold uppercase text-primary-foreground hover:bg-primary/90"
+                >
+                  {editingSlot ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                  {editingSlot ? "Simpan Perubahan" : "Tambah Waktu"}
+                </button>
+                {editingSlot ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSlot(null);
+                      setTimeError(null);
+                    }}
+                    className="h-10 rounded-md border border-border px-3 font-mono text-xs font-semibold uppercase text-muted-foreground hover:bg-muted"
+                  >
+                    Batal Edit
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[10px] font-bold uppercase text-muted-foreground">
+                  Pilih menit cepat:
+                </span>
+                {[0, 10, 15, 20, 30, 40, 45, 50].map((minute) => (
+                  <button
+                    key={minute}
+                    type="button"
+                    onClick={() => {
+                      setCustomMinute(String(minute).padStart(2, "0"));
+                      setTimeError(null);
+                    }}
+                    className={`h-7 min-w-10 rounded border px-2 font-mono text-xs font-bold ${
+                      Number(customMinute) === minute
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-muted-foreground hover:border-primary/40"
+                    }`}
+                  >
+                    .{String(minute).padStart(2, "0")}
+                  </button>
+                ))}
+              </div>
+
+              {timeError ? (
+                <p className="mt-2 font-sans text-xs font-medium text-destructive">{timeError}</p>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* SELECTED HOURS REMOVABLE BADGES ROW */}
           {selectedSlots.length > 0 && (
             <div className="space-y-2 rounded-lg bg-muted/40 p-3 border border-border">
@@ -321,32 +454,37 @@ export function SchedulePresets({
               </span>
               <div className="flex flex-wrap gap-2">
                 {selectedSlots.map((slot) => (
-                  <span
+                  <div
                     key={`${slot.hour}-${slot.minute}`}
                     className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1 font-mono text-xs font-bold text-primary"
                   >
-                    <input
-                      type="time"
-                      value={`${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`}
-                      aria-label={`Waktu eksekusi ${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`}
-                      onChange={(event) => updateSlotTime(slot, event.target.value)}
-                      className="h-6 w-[62px] border-0 bg-transparent p-0 font-mono text-xs font-bold text-primary focus:outline-none"
-                    />
-                    <span>WIB</span>
                     <button
                       type="button"
+                      title="Klik untuk mengubah jam dan menit"
+                      onClick={() => openTimeEditor(slot)}
+                      className="inline-flex h-6 items-center gap-1.5 rounded px-1 hover:bg-primary/15"
+                    >
+                      <span>
+                        {String(slot.hour).padStart(2, "0")}:{String(slot.minute).padStart(2, "0")}{" "}
+                        WIB
+                      </span>
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Hapus waktu"
                       onClick={() => removeSlot(slot)}
                       className="ml-1 rounded hover:bg-primary/20 p-0.5"
                     >
                       <X className="h-3 w-3" />
                     </button>
-                  </span>
+                  </div>
                 ))}
                 {selectedSlots.length < 24 ? (
                   <button
                     type="button"
-                    title="Tambah slot waktu"
-                    onClick={addSlot}
+                    title="Tambah waktu custom"
+                    onClick={() => openTimeEditor()}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-dashed border-primary/40 text-primary hover:bg-primary/10"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -413,8 +551,8 @@ export function SchedulePresets({
       {triggerType === "MANUAL" && (
         <div className="border-t border-border pt-4">
           <p className="font-sans text-xs text-muted-foreground italic">
-            Laporan harian hanya akan berjalan saat tombol "Jalankan Sekarang" ditekan secara
-            manual.
+            Laporan harian hanya akan berjalan saat tombol &ldquo;Jalankan Sekarang&rdquo; ditekan
+            secara manual.
           </p>
         </div>
       )}

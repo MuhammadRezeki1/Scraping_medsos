@@ -82,7 +82,7 @@ export interface PlatformPulsePoint {
 }
 
 export interface PlatformPulseData {
-  id: "instagram" | "tiktok" | "twitter" | "youtube";
+  id: "instagram" | "tiktok" | "twitter";
   displayName: string;
   color: string;
   records: number;
@@ -93,7 +93,7 @@ export interface PlatformPulseData {
 
 export const visualizationAdapter = {
   getPlatformIntelligence(scrapingRuns?: ScrapingRunItem[]): PlatformPulseData[] {
-    const platformOrder = ["instagram", "tiktok", "twitter", "youtube"] as const;
+    const platformOrder = ["instagram", "tiktok", "twitter"] as const;
     const platforms: Record<(typeof platformOrder)[number], PlatformPulseData> = {
       instagram: {
         id: "instagram",
@@ -117,15 +117,6 @@ export const visualizationAdapter = {
         id: "twitter",
         displayName: "Twitter / X",
         color: "#1DA1F2",
-        records: 0,
-        trend: "0%",
-        activeJobs: 0,
-        timeSeries: [],
-      },
-      youtube: {
-        id: "youtube",
-        displayName: "YouTube",
-        color: "#FF0000",
         records: 0,
         trend: "0%",
         activeJobs: 0,

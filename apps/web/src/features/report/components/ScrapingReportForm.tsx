@@ -132,7 +132,12 @@ export function ScrapingReportForm({
         ? {
             includeTopComments,
             commentLimits: Object.fromEntries(
-              platforms.filter((platform) => platform !== "news").map((platform) => [platform, 10]),
+              platforms
+                .filter((platform) => platform !== "news")
+                .map((platform) => [
+                  platform,
+                  Math.min(400, limits[platform] * queries.length * 10),
+                ]),
             ),
           }
         : {}),

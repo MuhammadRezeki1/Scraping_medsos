@@ -7,7 +7,7 @@ import {
 import { JobStatus, ReportExportFormat, ReportStatus, type Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "../../common/types/request-context";
 import { AuditService } from "../audit/audit.service";
-import { engineResultRecords } from "../engine/engine-result-normalizer";
+import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
 import { classifyEngineFailure } from "../engine/engine-failure";
 import { EngineService } from "../engine/engine.service";
 import type {
@@ -119,10 +119,11 @@ export class ReportService {
 
   async scrapingResults(workspaceId: string, input: ReportScrapingResultsDto) {
     const references = this.uniqueJobReferences(input.jobs);
-    for (let index = 0; index < references.length; index += 4) {
+    const statusConcurrency = this.statusPollConcurrency();
+    for (let index = 0; index < references.length; index += statusConcurrency) {
       await Promise.allSettled(
         references
-          .slice(index, index + 4)
+          .slice(index, index + statusConcurrency)
           .map((job) => this.engines.status(workspaceId, job.platform, job.registryJobId)),
       );
     }
@@ -147,14 +148,23 @@ export class ReportService {
         };
       }
       try {
-        const output = this.jsonRecord(job.output);
+        const normalizedOutput =
+          reference.kind === "comments" ? job.output : normalizeEngineResult(job.output, job.input);
+        const output = this.jsonRecord(normalizedOutput);
         const failure = classifyEngineFailure(job.errorMessage);
-        const rawResult = output?.result ?? job.output;
+        const rawResult = output?.result ?? normalizedOutput;
         const topComments = reference.kind === "comments" ? this.topComments(rawResult) : [];
+        const parentPost =
+          reference.kind === "comments"
+            ? this.commentPostMetadata(rawResult, reference.parentPostUrl)
+            : null;
         const normalizedResult =
           reference.kind === "comments"
             ? {
                 parentPostUrl: reference.parentPostUrl ?? null,
+                parentPostAuthor: parentPost?.author ?? "",
+                parentPostCaption: parentPost?.caption ?? "",
+                parentPostImageUrl: parentPost?.imageUrl ?? "",
                 topComments,
               }
             : rawResult;
@@ -166,7 +176,9 @@ export class ReportService {
           startedAt: job.startedAt?.toISOString() ?? null,
           finishedAt: job.finishedAt?.toISOString() ?? null,
           records:
-            reference.kind === "comments" ? topComments.length : engineResultRecords(job.output),
+            reference.kind === "comments"
+              ? topComments.length
+              : engineResultRecords(normalizedOutput),
           errorMessage: job.errorMessage,
           failureCode: failure?.code ?? null,
           requiresSessionUpdate: failure?.requiresSessionUpdate ?? false,
@@ -180,7 +192,7 @@ export class ReportService {
                   records:
                     reference.kind === "comments"
                       ? topComments.length
-                      : engineResultRecords(job.output),
+                      : engineResultRecords(normalizedOutput),
                   result: normalizedResult,
                   retrievedAt:
                     typeof output.retrievedAt === "string"
@@ -277,42 +289,49 @@ export class ReportService {
           supported.has(item.platform),
       )
       .flatMap((item) =>
-        this.postTargets(item.result?.result).map((target) => ({
-          ...target,
-          platform: item.platform as "instagram" | "tiktok" | "twitter",
-          query: item.query,
-        })),
+        this.postTargets(item.result?.result)
+          .filter((target) => this.isSocialPostUrl(item.platform, target.url))
+          .map((target) => ({
+            ...target,
+            platform: item.platform as "instagram" | "tiktok" | "twitter",
+            query: item.query,
+          })),
       );
 
-    const selected = [...new Set(targets.map((target) => target.platform))].flatMap((platform) => {
-      const requestedComments = input.commentLimits[platform] ?? 0;
-      if (
-        !Number.isInteger(requestedComments) ||
-        requestedComments < 10 ||
-        requestedComments > 100
-      ) {
-        return [];
-      }
+    const selectedByPlatform = [...new Set(targets.map((target) => target.platform))].map(
+      (platform) => {
+        const requestedComments = input.commentLimits[platform] ?? 0;
+        if (
+          !Number.isInteger(requestedComments) ||
+          requestedComments < 10 ||
+          requestedComments > 4_000
+        ) {
+          return [];
+        }
 
-      // Comment limits describe the total requested comments. Each post always contributes
-      // the ten most-liked comments, so only queue the corresponding number of posts.
-      const maxPosts = Math.max(1, Math.floor(requestedComments / 10));
-      return targets
-        .filter((target) => target.platform === platform)
-        .sort(
-          (left, right) =>
-            right.commentCount - left.commentCount || right.engagement - left.engagement,
-        )
-        .filter(
-          (target, index, values) =>
-            values.findIndex((candidate) => candidate.url === target.url) === index,
-        )
-        .slice(0, maxPosts)
-        .map((target) => ({
-          ...target,
-          maxComments: 10,
-        }));
-    });
+        // Every selected post contributes exactly its ten most-liked comments.
+        const maxPosts = Math.max(1, Math.floor(requestedComments / 10));
+        return targets
+          .filter((target) => target.platform === platform)
+          .sort(
+            (left, right) =>
+              right.commentCount - left.commentCount || right.engagement - left.engagement,
+          )
+          .filter(
+            (target, index, values) =>
+              values.findIndex((candidate) => candidate.url === target.url) === index,
+          )
+          .slice(0, maxPosts)
+          .map((target) => ({
+            ...target,
+            maxComments: 10,
+          }));
+      },
+    );
+    const selected = Array.from(
+      { length: Math.max(0, ...selectedByPlatform.map((group) => group.length)) },
+      (_, index) => selectedByPlatform.flatMap((group) => (group[index] ? [group[index]] : [])),
+    ).flat();
 
     const jobs: Array<Record<string, unknown>> = [];
     const errors: Array<Record<string, unknown>> = [];
@@ -886,6 +905,157 @@ export class ReportService {
     return targets;
   }
 
+  private commentPostMetadata(
+    value: unknown,
+    parentPostUrl?: string,
+  ): { author: string; caption: string; imageUrl: string } | null {
+    const targetUrl = this.normalizedSourceUrl(parentPostUrl ?? "");
+    if (!targetUrl) return null;
+
+    let match: Record<string, unknown> | null = null;
+    const seen = new Set<unknown>();
+    const linkFields = [
+      "url",
+      "postUrl",
+      "post_url",
+      "video_url",
+      "tweet_url",
+      "permalink",
+      "webVideoUrl",
+    ];
+    const visit = (candidate: unknown, depth: number) => {
+      if (match || depth > 10 || candidate === null || seen.has(candidate)) return;
+      if (Array.isArray(candidate)) {
+        seen.add(candidate);
+        candidate.forEach((item) => visit(item, depth + 1));
+        return;
+      }
+      const record = this.jsonRecord(candidate);
+      if (!record) return;
+      seen.add(candidate);
+      const url = linkFields
+        .map((field) => record[field])
+        .find((field): field is string => typeof field === "string" && field.trim().length > 0);
+      if (url && this.normalizedSourceUrl(url) === targetUrl) {
+        match = record;
+        return;
+      }
+      Object.values(record).forEach((nested) => {
+        if (typeof nested === "object" && nested !== null) visit(nested, depth + 1);
+      });
+    };
+    visit(value, 0);
+    if (!match) return null;
+
+    return {
+      author: this.recordString(match, ["owner", "author", "user", "username", "account", "name"]),
+      caption: this.recordString(match, ["caption", "description", "text", "content", "title"]),
+      imageUrl: this.recordImage(match),
+    };
+  }
+
+  private isSocialPostUrl(platform: string, value: string): boolean {
+    try {
+      const url = new URL(value);
+      const hostname = url.hostname.toLocaleLowerCase();
+      const pathname = url.pathname.toLocaleLowerCase();
+      if (platform === "instagram") {
+        return hostname.includes("instagram") && /^\/(?:p|reel|tv)\//.test(pathname);
+      }
+      if (platform === "tiktok") {
+        return (
+          hostname.includes("tiktok") &&
+          (pathname.includes("/video/") || hostname.startsWith("vm."))
+        );
+      }
+      if (platform === "twitter") {
+        return (
+          (hostname.includes("twitter") || hostname === "x.com" || hostname.endsWith(".x.com")) &&
+          pathname.includes("/status/")
+        );
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private recordString(record: Record<string, unknown>, fields: string[]): string {
+    for (const field of fields) {
+      const value = record[field];
+      if (typeof value === "string" && value.trim()) return value.trim();
+      const nested = this.jsonRecord(value);
+      if (!nested) continue;
+      for (const nestedField of ["username", "screen_name", "display_name", "name"]) {
+        const nestedValue = nested[nestedField];
+        if (typeof nestedValue === "string" && nestedValue.trim()) return nestedValue.trim();
+      }
+    }
+    return "";
+  }
+
+  private recordImage(record: Record<string, unknown>, depth = 0): string {
+    if (depth > 6) return "";
+    for (const field of [
+      "thumbnail_url",
+      "thumbnailUrl",
+      "display_url",
+      "image_url",
+      "imageUrl",
+      "cover",
+      "cover_url",
+      "origin_cover",
+      "dynamic_cover",
+      "media_url",
+      "media_url_https",
+      "preview_image_url",
+      "photo_url",
+    ]) {
+      const value = record[field];
+      if (typeof value === "string" && /^https?:\/\//i.test(value)) return value;
+    }
+    for (const field of [
+      "media",
+      "image",
+      "images",
+      "photos",
+      "video",
+      "videos",
+      "image_versions2",
+      "candidates",
+      "thumbnail",
+    ]) {
+      const value = record[field];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === "string" && /^https?:\/\//i.test(item)) return item;
+          const nested = this.jsonRecord(item);
+          if (!nested) continue;
+          const image = this.recordImage(nested, depth + 1);
+          if (image) return image;
+        }
+        continue;
+      }
+      const nested = this.jsonRecord(value);
+      if (!nested) continue;
+      const image = this.recordImage(nested, depth + 1);
+      if (image) return image;
+    }
+    if (depth > 0) {
+      const url = record.url;
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) return url;
+    }
+    return "";
+  }
+
+  private normalizedSourceUrl(value: string): string {
+    return value
+      .trim()
+      .replace(/[?#].*$/, "")
+      .replace(/\/+$/, "")
+      .toLocaleLowerCase();
+  }
+
   private topComments(value: unknown): Array<Record<string, unknown>> {
     const comments: Array<Record<string, unknown>> = [];
     const seenObjects = new Set<unknown>();
@@ -1158,6 +1328,11 @@ export class ReportService {
           )
         : 0;
     return this.delay(baseGap + cooldown);
+  }
+
+  private statusPollConcurrency(): number {
+    const configured = Number(process.env.REPORT_STATUS_POLL_CONCURRENCY ?? 12);
+    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 12;
   }
 
   private assertMutable(status: ReportStatus) {

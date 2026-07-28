@@ -103,9 +103,7 @@ export function TopCommentsTab({ allPosts = [] }: TopCommentsTabProps) {
   const top10Comments = useMemo(() => {
     let filtered = allCommentsList;
     if (activePlatform !== "all") {
-      filtered = filtered.filter(
-        (c) => c.platform.toLowerCase() === activePlatform.toLowerCase()
-      );
+      filtered = filtered.filter((c) => c.platform.toLowerCase() === activePlatform.toLowerCase());
     }
     return filtered.slice(0, 10);
   }, [allCommentsList, activePlatform]);
@@ -129,7 +127,8 @@ export function TopCommentsTab({ allPosts = [] }: TopCommentsTabProps) {
 
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-semibold text-muted-foreground">
-              Total Extracted: <strong className="text-foreground tabular-nums">{allCommentsList.length}</strong>
+              Total Extracted:{" "}
+              <strong className="text-foreground tabular-nums">{allCommentsList.length}</strong>
             </span>
           </div>
         </div>
@@ -149,15 +148,15 @@ export function TopCommentsTab({ allPosts = [] }: TopCommentsTabProps) {
               comment.sentiment === "positive"
                 ? "bg-emerald-500"
                 : comment.sentiment === "negative"
-                ? "bg-destructive"
-                : "bg-amber-500";
+                  ? "bg-destructive"
+                  : "bg-amber-500";
 
             const toneVariant =
               comment.sentiment === "positive"
                 ? "success"
                 : comment.sentiment === "negative"
-                ? "critical"
-                : "warning";
+                  ? "critical"
+                  : "warning";
 
             const initials = comment.author
               ? comment.author.replace(/^@/, "").substring(0, 2).toUpperCase()
@@ -206,12 +205,13 @@ export function TopCommentsTab({ allPosts = [] }: TopCommentsTabProps) {
                   </div>
 
                   <p className="font-sans text-xs leading-relaxed text-foreground">
-                    "{comment.text}"
+                    &ldquo;{comment.text}&rdquo;
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border text-xs">
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      AI Classification: <strong className="text-foreground">{comment.aiClassification}</strong>
+                      AI Classification:{" "}
+                      <strong className="text-foreground">{comment.aiClassification}</strong>
                     </span>
 
                     {comment.postUrl && (

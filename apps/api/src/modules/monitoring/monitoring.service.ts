@@ -324,6 +324,7 @@ export class MonitoringService {
         postUrl: string;
         postAuthor: string;
         postCaption: string;
+        postImageUrl: string;
         comments: Array<{ author: string; text: string; likes: number }>;
       }>
     >();
@@ -349,11 +350,13 @@ export class MonitoringService {
             (Number.isFinite(Number(comment.likes)) ? Number(comment.likes) : 0),
         });
       }
-      const posts = grouped.get(source.platform) ?? [];
+      const platform = source.platform.toLocaleLowerCase();
+      const posts = grouped.get(platform) ?? [];
       posts.push({
         postUrl: typeof source.url === "string" ? source.url : "",
         postAuthor: typeof source.author === "string" ? source.author : "unknown",
         postCaption: typeof source.caption === "string" ? source.caption : "",
+        postImageUrl: typeof source.imageUrl === "string" ? source.imageUrl : "",
         comments: [
           ...new Map(
             postComments
@@ -365,7 +368,7 @@ export class MonitoringService {
           ).values(),
         ].slice(0, 10),
       });
-      grouped.set(source.platform, posts);
+      grouped.set(platform, posts);
     }
     return [...grouped.entries()].map(([platform, posts]) => ({
       platform,

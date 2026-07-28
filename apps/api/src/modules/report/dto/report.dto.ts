@@ -16,12 +16,7 @@ import {
   ValidateNested,
 } from "class-validator";
 
-export const SCRAPING_PLATFORMS = [
-  "instagram",
-  "tiktok",
-  "twitter",
-  "news",
-] as const;
+export const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "news"] as const;
 
 export class CreateReportDto {
   @ApiProperty()
@@ -171,7 +166,7 @@ export class EnrichReportCommentsDto extends ReportScrapingResultsDto {
 
   @ApiProperty({
     type: "object",
-    additionalProperties: { type: "integer", minimum: 10, maximum: 100 },
+    additionalProperties: { type: "integer", minimum: 10, maximum: 4000 },
   })
   @IsObject()
   commentLimits!: Record<string, number>;

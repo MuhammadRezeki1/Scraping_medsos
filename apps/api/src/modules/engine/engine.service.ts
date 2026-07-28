@@ -336,6 +336,14 @@ export class EngineService {
         // Status remains completed; the result endpoint can retry retrieval later.
       }
     }
+    if (updated.status === JobStatus.COMPLETED && updated.output) {
+      const normalized = normalizeEngineResult(updated.output, updated.input) as Prisma.JsonValue;
+      if (JSON.stringify(normalized) !== JSON.stringify(updated.output)) {
+        updated = await this.repository.updateJob(job.id, {
+          output: normalized as Prisma.InputJsonValue,
+        });
+      }
+    }
     if (
       updated.status === JobStatus.COMPLETED &&
       this.requiresSearchResults(updated.input) &&

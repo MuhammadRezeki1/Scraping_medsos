@@ -103,7 +103,6 @@ export function SocialIntelligencePulse({
   autoRotateIntervalMs = 5000,
 }: SocialIntelligencePulseProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [hoveredDataPoint, setHoveredDataPoint] = useState<number | null>(null);
 
@@ -121,7 +120,7 @@ export function SocialIntelligencePulse({
 
   // Auto Rotation Timer
   useEffect(() => {
-    if (isPaused || platforms.length <= 1) {
+    if (platforms.length <= 1) {
       return;
     }
 
@@ -139,13 +138,13 @@ export function SocialIntelligencePulse({
     }, intervalTime);
 
     return () => clearInterval(timer);
-  }, [isPaused, platforms.length, autoRotateIntervalMs]);
+  }, [platforms.length, autoRotateIntervalMs]);
 
   const handleSelectPlatform = (idx: number) => {
     setSelectedIdx(idx);
     setProgress(0);
   };
-  const visibleProgress = isPaused || platforms.length <= 1 ? 0 : progress;
+  const visibleProgress = platforms.length <= 1 ? 0 : progress;
 
   // SVG Chart Setup
   const timeSeries = activePlatform?.timeSeries || [];
@@ -178,11 +177,7 @@ export function SocialIntelligencePulse({
   };
 
   return (
-    <div
-      className="space-y-4"
-      onMouseEnter={() => setIsPaused(true)}
-      onMouseLeave={() => setIsPaused(false)}
-    >
+    <div className="space-y-4">
       {/* Top Header: Platform Switcher Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
         <div className="flex items-center gap-2">
@@ -218,25 +213,21 @@ export function SocialIntelligencePulse({
         {/* Auto Rotate Control & Progress Indicator */}
         <div className="flex items-center gap-3 text-xs font-mono text-muted-foreground">
           <div className="flex items-center gap-1.5 bg-muted/30 px-2.5 py-1 rounded border border-border">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${isPaused ? "bg-amber-500" : "bg-emerald-500 animate-pulse"}`}
-            />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-[10px] uppercase tracking-wider">
-              {isPaused ? "Paused" : `Auto Cycle ${autoRotateIntervalMs / 1000}s`}
+              Auto Cycle {autoRotateIntervalMs / 1000}s
             </span>
           </div>
 
-          {!isPaused && (
-            <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-100"
-                style={{
-                  width: `${visibleProgress}%`,
-                  backgroundColor: activePlatform.color,
-                }}
-              />
-            </div>
-          )}
+          <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-100"
+              style={{
+                width: `${visibleProgress}%`,
+                backgroundColor: activePlatform.color,
+              }}
+            />
+          </div>
         </div>
       </div>
 

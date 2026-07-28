@@ -116,6 +116,7 @@ export interface ScrapingAnalysisItem {
       postUrl: string;
       postAuthor: string;
       postCaption: string;
+      postImageUrl?: string;
       comments: Array<{
         author: string;
         text: string;

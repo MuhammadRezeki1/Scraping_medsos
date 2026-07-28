@@ -18,7 +18,6 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
@@ -87,14 +86,24 @@ function displayTime(value: string) {
 export function MonitoringView() {
   const { activeWorkspaceId } = useWorkspaceStore();
   const searchParams = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const requestedDate = searchParams.get("date");
   const [activeTab, setActiveTab] = useState<
     "keyword-analysis" | "hashtag-analysis" | "scraping" | "daily-analysis" | "system"
-  >("keyword-analysis");
-  const [date, setDate] = useState(jakartaDate());
+  >(
+    requestedTab === "daily-analysis" || requestedTab === "scraping"
+      ? requestedTab
+      : "keyword-analysis",
+  );
+  const [date, setDate] = useState(
+    /^\d{4}-\d{2}-\d{2}$/.test(requestedDate ?? "") ? requestedDate! : jakartaDate(),
+  );
   const [page, setPage] = useState(1);
   const [platform, setPlatform] = useState<MonitoringScrapingPlatform | "">("");
   const [runStatus, setRunStatus] = useState<MonitoringScrapingStatus | "">("");
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(
+    searchParams.get("runId") || null,
+  );
   const systemQuery = useMonitoring(activeWorkspaceId);
   const runsQuery = useScrapingRuns(activeWorkspaceId, {
     date,
@@ -105,19 +114,6 @@ export function MonitoringView() {
   });
   const detailQuery = useScrapingRunDetail(activeWorkspaceId, selectedRunId);
   const dates = useMemo(() => recentDates(), []);
-
-  useEffect(() => {
-    const tab = searchParams.get("tab");
-    if (tab === "daily-analysis" || tab === "scraping") {
-      setActiveTab(tab);
-    }
-    const requestedDate = searchParams.get("date");
-    if (/^\d{4}-\d{2}-\d{2}$/.test(requestedDate ?? "")) {
-      setDate(requestedDate!);
-    }
-    const requestedRunId = searchParams.get("runId");
-    if (requestedRunId) setSelectedRunId(requestedRunId);
-  }, [searchParams]);
 
   if (!activeWorkspaceId) return <LoadingState />;
 

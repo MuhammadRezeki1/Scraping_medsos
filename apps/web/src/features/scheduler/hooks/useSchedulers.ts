@@ -61,6 +61,10 @@ export function useSchedulerActions(workspaceId: string) {
       mutationFn: (input: CreateSchedulerInput) => schedulerService.create(workspaceId, input),
       onSuccess: invalidate,
     }),
+    remove: useMutation({
+      mutationFn: (id: string) => schedulerService.remove(workspaceId, id),
+      onSuccess: invalidate,
+    }),
     run: useMutation({
       mutationFn: (id: string) => schedulerService.run(workspaceId, id),
       onSuccess: invalidate,

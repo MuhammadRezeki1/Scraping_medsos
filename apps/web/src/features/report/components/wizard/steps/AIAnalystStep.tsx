@@ -4,16 +4,18 @@ import {
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
+  Download,
   LoaderCircle,
   ShieldCheck,
   Sparkles,
   Square,
 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ErrorAlert } from "../../../../../components/common/ErrorAlert";
 import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
+import { AlertDialog } from "../../../../../components/ui/alert-dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../../../components/ui/card";
 import type {
   CommentEnrichmentResult,
@@ -25,7 +27,8 @@ import type {
 import { useWorkspaceStore } from "../../../../../stores/workspace.store";
 import { useScrapingBatchResults } from "../../../hooks/useReports";
 import { engineService } from "../../../../engine/services/engine.service";
-import { extractTopCommentGroups } from "../../../utils/report-sources";
+import { extractReportSources, extractTopCommentGroups } from "../../../utils/report-sources";
+import { saveExecutiveReportPdf } from "../../../utils/report-pdf";
 import { CommentPostResults } from "../../CommentPostResults";
 
 interface AIAnalystStepProps {
@@ -81,6 +84,7 @@ export function AIAnalystStep({
   const autoStarted = useRef(false);
   const commentsStarted = useRef(false);
   const timeoutRetryCount = useRef(0);
+  const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
   const commentJobs = useMemo<ScrapingJobReference[]>(
     () =>
       (commentResult?.jobs ?? []).map(
@@ -111,6 +115,10 @@ export function AIAnalystStep({
   });
   const topCommentGroups = useMemo(
     () => extractTopCommentGroups(combinedBatchQuery.data),
+    [combinedBatchQuery.data],
+  );
+  const pdfSources = useMemo(
+    () => extractReportSources(combinedBatchQuery.data),
     [combinedBatchQuery.data],
   );
   const commentProgress = useMemo(() => {
@@ -234,6 +242,43 @@ export function AIAnalystStep({
                 <ShieldCheck className="h-4 w-4" />
               )}
               {isIntelligenceSubmitting ? "Menyusun..." : "Generate laporan eksekutif"}
+            </Button>
+          ) : null}
+          {analysis ? (
+            <Button
+              variant="outline"
+              className="gap-2"
+              onClick={() => {
+                saveExecutiveReportPdf({
+                  title: `Analisis AI - ${context.slice(0, 80) || "SIOS"}`,
+                  status: intelligenceAnalysis ? "executive-ready" : "analysis-ready",
+                  updatedAt: intelligenceAnalysis?.generatedAt ?? analysis.generatedAt,
+                  context,
+                  queries: [...new Set(jobs.map((job) => job.query))],
+                  summary: analysis.summary,
+                  sourceOverview: analysis.sourceOverview,
+                  controversialCommentInsights: analysis.controversialCommentInsights,
+                  issues: analysis.issues,
+                  findings: analysis.findings,
+                  recommendations: analysis.recommendations,
+                  sentiment: analysis.sentiment,
+                  sourceCount: analysis.sourceCount,
+                  executiveSummary: intelligenceAnalysis?.executiveSummary,
+                  situationOverview: intelligenceAnalysis?.situationOverview,
+                  impactAssessment: intelligenceAnalysis?.impactAssessment,
+                  outlook: intelligenceAnalysis?.outlook,
+                  keyJudgments: intelligenceAnalysis?.keyJudgments,
+                  threatAssessment: intelligenceAnalysis?.threatAssessment,
+                  indicators: intelligenceAnalysis?.indicators,
+                  priorityActions: intelligenceAnalysis?.priorityActions,
+                  confidence: intelligenceAnalysis?.confidence,
+                  sources: pdfSources,
+                });
+                setPdfAlertOpen(true);
+              }}
+            >
+              <Download className="h-4 w-4" />
+              Simpan PDF
             </Button>
           ) : null}
           <Button
@@ -444,6 +489,16 @@ export function AIAnalystStep({
           />
         </div>
       ) : null}
+      <AlertDialog
+        open={pdfAlertOpen}
+        title="PDF analisis disimpan"
+        description="Ringkasan AI dan laporan eksekutif yang tersedia sudah disimpan dalam format PDF."
+        confirmLabel="Tutup"
+        hideCancel
+        tone="success"
+        onConfirm={() => setPdfAlertOpen(false)}
+        onOpenChange={setPdfAlertOpen}
+      />
     </div>
   );
 }

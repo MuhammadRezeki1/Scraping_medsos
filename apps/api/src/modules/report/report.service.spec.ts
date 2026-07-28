@@ -278,6 +278,81 @@ describe("ReportService scraping", () => {
     ]);
   });
 
+  it("interleaves comment jobs across platforms so one platform cannot block the queue", async () => {
+    jest
+      .spyOn(
+        service as unknown as {
+          commentQueueDelay(platform: string, queuedCount: number): Promise<void>;
+        },
+        "commentQueueDelay",
+      )
+      .mockResolvedValue(undefined);
+    jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
+      total: 6,
+      completed: 6,
+      failed: 0,
+      pending: 0,
+      items: (["instagram", "tiktok", "twitter"] as const).flatMap((platform) =>
+        [1, 2].map((index) => ({
+          platform,
+          registryJobId: `${platform}-search`,
+          query: "prabowo",
+          kind: "search" as const,
+          jobId: `${platform}-external`,
+          actor: "keyword_search",
+          status: "completed",
+          startedAt: "2026-07-28T00:00:00.000Z",
+          finishedAt: "2026-07-28T00:00:30.000Z",
+          records: 2,
+          errorMessage: null,
+          failureCode: null,
+          requiresSessionUpdate: false,
+          result: {
+            platform,
+            jobId: `${platform}-external`,
+            actor: "keyword_search",
+            status: "completed",
+            records: 2,
+            result: {
+              items: [
+                {
+                  url:
+                    platform === "instagram"
+                      ? `https://www.instagram.com/p/post-${index}/`
+                      : platform === "tiktok"
+                        ? `https://www.tiktok.com/@source/video/${index}`
+                        : `https://x.com/source/status/${index}`,
+                  comment_count: 100 - index,
+                },
+              ],
+            },
+            retrievedAt: new Date().toISOString(),
+          },
+        })),
+      ),
+    });
+
+    const result = await service.enrichComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      jobs: (["instagram", "tiktok", "twitter"] as const).map((platform) => ({
+        platform,
+        registryJobId: `${platform}-search`,
+        query: "prabowo",
+      })),
+      commentLimits: { instagram: 20, tiktok: 20, twitter: 20 },
+    });
+
+    expect(result.queuedJobs).toBe(6);
+    expect(engines.crawl.mock.calls.map((call) => call[2])).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "instagram",
+      "tiktok",
+      "twitter",
+    ]);
+  });
+
   it("extracts and ranks nested social comments without treating the post caption as a comment", () => {
     const comments = (
       service as unknown as {
@@ -303,6 +378,38 @@ describe("ReportService scraping", () => {
       { author: "account-two", text: "komentar teratas", likes: 17 },
       { author: "account-one", text: "komentar pertama", likes: 3 },
     ]);
+  });
+
+  it("preserves Instagram post metadata from a completed comment actor result", () => {
+    const metadata = (
+      service as unknown as {
+        commentPostMetadata(
+          value: unknown,
+          parentPostUrl: string,
+        ): { author: string; caption: string; imageUrl: string } | null;
+      }
+    ).commentPostMetadata(
+      {
+        item: {
+          post: {
+            url: "https://www.instagram.com/p/source-post/",
+            owner: { username: "metrotv" },
+            caption: "Caption posting Instagram",
+            image_versions2: {
+              candidates: [{ url: "https://cdn.instagram.test/source-post.jpg" }],
+            },
+          },
+          comments: [{ text: "Komentar publik", like_count: 8 }],
+        },
+      },
+      "https://www.instagram.com/p/source-post/",
+    );
+
+    expect(metadata).toEqual({
+      author: "metrotv",
+      caption: "Caption posting Instagram",
+      imageUrl: "https://cdn.instagram.test/source-post.jpg",
+    });
   });
 
   it("puts social comments before posts and News in the AI source payload", () => {

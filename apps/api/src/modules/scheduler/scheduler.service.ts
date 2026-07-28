@@ -15,7 +15,7 @@ import {
 import { getEngineActor, isSourcePlatform, type SourcePlatform } from "@sios/engine-contracts";
 import { CronExpressionParser } from "cron-parser";
 import { AuditService } from "../audit/audit.service";
-import { engineResultRecords } from "../engine/engine-result-normalizer";
+import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
@@ -268,6 +268,9 @@ export class SchedulerService {
 
   async remove(workspaceId: string, userId: string, id: string) {
     await this.detail(workspaceId, id);
+    if (await this.repository.findActiveExecution(workspaceId, id)) {
+      await this.stop(workspaceId, userId, id);
+    }
     const scheduler = await this.repository.softDelete(workspaceId, id);
     await this.record(workspaceId, userId, "scheduler.delete", id);
     return scheduler;
@@ -303,7 +306,8 @@ export class SchedulerService {
       ...this.serializeExecution(execution),
       dailyReport: dailyReport ? this.serializeDailyReport(dailyReport) : null,
       jobs: execution.engineJobs.map((job) => {
-        const output = this.jsonRecord(job.output);
+        const normalizedOutput = normalizeEngineResult(job.output, job.input);
+        const output = this.jsonRecord(normalizedOutput);
         return {
           id: job.id,
           platform: job.engine.platform,
@@ -311,10 +315,10 @@ export class SchedulerService {
           actor: this.jobActor(job.input),
           jobId: job.externalJobId ?? job.id,
           status: job.status.toLowerCase(),
-          records: engineResultRecords(job.output),
+          records: engineResultRecords(normalizedOutput),
           target: job.target,
           errorMessage: job.errorMessage,
-          result: output?.result ?? job.output,
+          result: output?.result ?? normalizedOutput,
           retrievedAt:
             typeof output?.retrievedAt === "string"
               ? output.retrievedAt
@@ -342,6 +346,7 @@ export class SchedulerService {
       updatedAt: report.updatedAt.toISOString(),
       mode: scraping?.mode === "hashtag" ? "hashtag" : "keyword",
       context: typeof scraping?.context === "string" ? scraping.context : "",
+      queries: this.stringArray(scraping?.queries),
       summary: typeof analysis?.summary === "string" ? analysis.summary : "",
       sourceOverview: this.stringArray(analysis?.sourceOverview),
       controversialCommentInsights: this.stringArray(analysis?.controversialCommentInsights),
@@ -456,18 +461,21 @@ export class SchedulerService {
       durationMs: execution.durationMs,
       errorMessage: execution.errorMessage,
       createdAt: execution.createdAt.toISOString(),
-      jobs: execution.engineJobs.map((job) => ({
-        id: job.id,
-        platform: job.engine.platform,
-        engineName: job.engine.name,
-        actor: this.jobActor(job.input),
-        jobId: job.externalJobId ?? job.id,
-        status: job.status.toLowerCase(),
-        records: engineResultRecords(job.output),
-        target: job.target,
-        errorMessage: job.errorMessage,
-        resultAvailable: job.status === JobStatus.COMPLETED && job.output !== null,
-      })),
+      jobs: execution.engineJobs.map((job) => {
+        const normalizedOutput = normalizeEngineResult(job.output, job.input);
+        return {
+          id: job.id,
+          platform: job.engine.platform,
+          engineName: job.engine.name,
+          actor: this.jobActor(job.input),
+          jobId: job.externalJobId ?? job.id,
+          status: job.status.toLowerCase(),
+          records: engineResultRecords(normalizedOutput),
+          target: job.target,
+          errorMessage: job.errorMessage,
+          resultAvailable: job.status === JobStatus.COMPLETED && job.output !== null,
+        };
+      }),
     };
   }
 
@@ -613,7 +621,7 @@ export class SchedulerService {
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const limit = Number(record[platform]);
-        return Number.isInteger(limit) && limit >= 10 && limit <= 100 ? [[platform, limit]] : [];
+        return Number.isInteger(limit) && limit >= 10 && limit <= 4_000 ? [[platform, limit]] : [];
       }),
     );
   }

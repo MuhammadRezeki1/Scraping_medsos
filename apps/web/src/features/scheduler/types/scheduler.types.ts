@@ -110,6 +110,7 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
     updatedAt: string;
     mode: "keyword" | "hashtag";
     context: string;
+    queries: string[];
     summary: string;
     sourceOverview: string[];
     controversialCommentInsights: string[];

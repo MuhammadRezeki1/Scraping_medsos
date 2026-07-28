@@ -2,6 +2,10 @@
 
 import React, { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { Download } from "lucide-react";
+import { AlertDialog } from "../../../../components/ui/alert-dialog";
+import { Button } from "../../../../components/ui/button";
+import { saveExecutiveReportPdf } from "../../../report/utils/report-pdf";
 import { WorkspaceTabs, SecondaryWorkspaceTabId } from "./WorkspaceTabs";
 import { ExecutiveSummaryTab } from "./ExecutiveSummaryTab";
 import { AIAnalysisTab } from "./AIAnalysisTab";
@@ -16,11 +20,9 @@ interface MonitoringWorkspaceProps {
   onCopyWA?: () => void;
 }
 
-export function MonitoringWorkspace({
-  item,
-  onCopyWA,
-}: MonitoringWorkspaceProps) {
+export function MonitoringWorkspace({ item, onCopyWA }: MonitoringWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<SecondaryWorkspaceTabId>("executive-summary");
+  const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
 
   const allPosts = useMemo(() => {
     const postsList: PostItemData[] = [];
@@ -34,6 +36,7 @@ export function MonitoringWorkspace({
           postUrl: p.postUrl,
           postAuthor: p.postAuthor,
           postCaption: p.postCaption,
+          ...(p.postImageUrl ? { postImageUrl: p.postImageUrl } : {}),
           comments: p.comments || [],
         });
       }
@@ -47,6 +50,57 @@ export function MonitoringWorkspace({
 
   return (
     <div className="space-y-5 rounded-2xl border border-border bg-card/60 p-4 sm:p-6 shadow-xs transition-colors duration-200">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="font-mono text-xs font-bold uppercase text-foreground">{item.title}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Analisis AI dan laporan eksekutif tersimpan
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-2"
+          onClick={() => {
+            saveExecutiveReportPdf({
+              id: item.id,
+              title: item.title,
+              status: item.source,
+              updatedAt: item.generatedAt || item.createdAt,
+              context: item.context,
+              queries: item.queries,
+              summary: item.summary,
+              sourceOverview: item.sourceOverview,
+              controversialCommentInsights: item.controversialCommentInsights,
+              issues: item.issues,
+              findings: item.findings,
+              recommendations: item.recommendations,
+              sentiment: item.sentiment,
+              sourceCount: item.sourceCount,
+              executiveSummary: item.executiveSummary,
+              situationOverview: item.situationOverview,
+              impactAssessment: item.impactAssessment,
+              outlook: item.outlook,
+              keyJudgments: item.keyJudgments,
+              threatAssessment: item.threatAssessment,
+              indicators: item.indicators,
+              priorityActions: item.priorityActions,
+              confidence: item.confidence,
+              sources: allPosts.map((post) => ({
+                platform: post.platform ?? "unknown",
+                author: post.postAuthor,
+                caption: post.postCaption,
+                url: post.postUrl,
+                topComments: post.comments,
+              })),
+            });
+            setPdfAlertOpen(true);
+          }}
+        >
+          <Download className="h-4 w-4" />
+          Simpan PDF
+        </Button>
+      </div>
       {/* ── Secondary Workspace Tabs Navigation Header ──────────────────── */}
       <WorkspaceTabs
         activeTab={activeTab}
@@ -94,12 +148,22 @@ export function MonitoringWorkspace({
           </motion.div>
         </AnimatePresence>
       </div>
+      <AlertDialog
+        open={pdfAlertOpen}
+        title="PDF analisis disimpan"
+        description="Ringkasan AI, laporan eksekutif, sumber, dan komentar tersimpan dalam satu PDF."
+        confirmLabel="Tutup"
+        hideCancel
+        tone="success"
+        onConfirm={() => setPdfAlertOpen(false)}
+        onOpenChange={setPdfAlertOpen}
+      />
     </div>
   );
 }
 
 function commentPosts(
-  group: ScrapingAnalysisItem["topCommentsByPlatform"][number]
+  group: ScrapingAnalysisItem["topCommentsByPlatform"][number],
 ): NonNullable<ScrapingAnalysisItem["topCommentsByPlatform"][number]["posts"]> {
   if (Array.isArray(group.posts)) return group.posts;
   if (!Array.isArray(group.comments)) return [];
@@ -114,6 +178,7 @@ function commentPosts(
       postUrl: comment.postUrl,
       postAuthor: comment.postAuthor,
       postCaption: "",
+      postImageUrl: "",
       comments: [],
     };
     post.comments.push({

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { JobStatus, SchedulerStatus } from "@prisma/client";
 import type { SourcePlatform } from "@sios/engine-contracts";
-import { engineResultRecords } from "../engine/engine-result-normalizer";
+import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import { ReportService } from "../report/report.service";
@@ -294,6 +294,7 @@ export class SchedulerJobProcessor {
         actor: task.actor,
         query: this.queryFromParams(task.params),
       };
+      latest = this.capManagedJobRecords(latest, task.params);
       if (latest.status === "completed" && latest.records > 0) return latest;
       if (latest.status === "completed") {
         return {
@@ -336,9 +337,26 @@ export class SchedulerJobProcessor {
       actor: this.inputActor(job.input),
       query: this.queryFromInput(job.input),
       status: job.status.toLowerCase(),
-      records: engineResultRecords(job.output),
+      records: engineResultRecords(normalizeEngineResult(job.output, job.input)),
       errorMessage: job.errorMessage,
     };
+  }
+
+  private capManagedJobRecords(
+    job: SchedulerManagedJob,
+    params: Record<string, unknown>,
+  ): SchedulerManagedJob {
+    const limit = this.requestedResultLimit(params);
+    if (limit === null || job.records <= limit) return job;
+    return { ...job, records: limit };
+  }
+
+  private requestedResultLimit(params: Record<string, unknown>): number | null {
+    for (const key of ["max_posts", "max_articles", "limit", "max_results", "count"]) {
+      const value = Number(params[key]);
+      if (Number.isInteger(value) && value > 0) return value;
+    }
+    return null;
   }
 
   private matchesTask(
@@ -500,7 +518,7 @@ export class SchedulerJobProcessor {
     ) {
       return [];
     }
-    const commentLimits = message.configuration.commentLimits ?? {};
+    const commentLimits = this.scheduledCommentLimits(message);
     const enrichment = await this.reports.enrichComments(
       message.workspaceId,
       message.userId,
@@ -537,13 +555,12 @@ export class SchedulerJobProcessor {
     }
     if (references.length === 0) return [];
 
-    const configuredTimeout = Number(
-      process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS ?? 180_000,
-    );
-    const timeoutMs = Number.isFinite(configuredTimeout)
-      ? Math.min(Math.max(configuredTimeout, 30_000), 300_000)
-      : 180_000;
+    const timeoutMs = this.commentEnrichmentTimeout(references);
+    const stallTimeoutMs = this.commentEnrichmentStallTimeout();
     const deadline = Date.now() + timeoutMs;
+    let stallDeadline = Date.now() + stallTimeoutMs;
+    let terminalJobs = -1;
+    let pendingReferences = references;
     while (Date.now() < deadline) {
       if (await this.isExecutionCancelled(message)) {
         await this.cancelCommentReferences(message, references);
@@ -553,10 +570,26 @@ export class SchedulerJobProcessor {
         jobs: references,
       });
       if (batch.pending === 0) return references;
+      pendingReferences = batch.items
+        .filter((item) => !["completed", "failed", "cancelled"].includes(String(item.status)))
+        .map((item) => ({
+          platform: item.platform,
+          registryJobId: item.registryJobId,
+          query: item.query,
+          kind: "comments" as const,
+          ...(typeof item.parentPostUrl === "string" ? { parentPostUrl: item.parentPostUrl } : {}),
+        }));
+      const currentTerminalJobs = batch.completed + batch.failed;
+      if (currentTerminalJobs > terminalJobs) {
+        terminalJobs = currentTerminalJobs;
+        stallDeadline = Date.now() + stallTimeoutMs;
+      } else if (Date.now() >= stallDeadline) {
+        break;
+      }
       await this.delay(2_000);
     }
     await Promise.allSettled(
-      references.map((reference) =>
+      pendingReferences.map((reference) =>
         this.engines.cancel(
           message.workspaceId,
           message.userId,
@@ -566,9 +599,64 @@ export class SchedulerJobProcessor {
       ),
     );
     this.logger.warn(
-      `Comment enrichment timed out after ${timeoutMs}ms for scheduler execution ${message.executionId}; remaining jobs were cancelled and available results will still be analyzed`,
+      `Comment enrichment stopped with ${pendingReferences.length} pending jobs for scheduler execution ${message.executionId}; completed Instagram, TikTok, and Twitter comments will still be analyzed`,
     );
     return references;
+  }
+
+  private scheduledCommentLimits(
+    message: SchedulerQueueMessage,
+  ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
+    const configured = message.configuration.commentLimits ?? {};
+    const totals: Record<"instagram" | "tiktok" | "twitter", number> = {
+      instagram: 0,
+      tiktok: 0,
+      twitter: 0,
+    };
+    for (const task of message.configuration.tasks ?? []) {
+      if (
+        task.platform !== "instagram" &&
+        task.platform !== "tiktok" &&
+        task.platform !== "twitter"
+      ) {
+        continue;
+      }
+      const requestedPosts = ["max_posts", "limit", "max_results", "count"]
+        .map((field) => Number(task.params[field]))
+        .find((value) => Number.isInteger(value) && value > 0);
+      totals[task.platform] += requestedPosts ?? 0;
+    }
+    return Object.fromEntries(
+      (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
+        const requestedComments = totals[platform] * 10;
+        const configuredComments = Number(configured[platform] ?? 0);
+        const limit =
+          requestedComments > 0
+            ? requestedComments
+            : Number.isInteger(configuredComments)
+              ? configuredComments
+              : 0;
+        return limit >= 10 ? [[platform, limit]] : [];
+      }),
+    );
+  }
+
+  private commentEnrichmentTimeout(references: ScrapingJobReferenceDto[]): number {
+    const configured = Number(process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS);
+    if (Number.isFinite(configured) && configured > 0) {
+      return Math.min(Math.max(configured, 30_000), 3_600_000);
+    }
+    const jobsByPlatform = new Map<string, number>();
+    for (const reference of references) {
+      jobsByPlatform.set(reference.platform, (jobsByPlatform.get(reference.platform) ?? 0) + 1);
+    }
+    const longestPlatformQueue = Math.max(1, ...jobsByPlatform.values());
+    return Math.min(Math.max(300_000, longestPlatformQueue * 45_000), 1_800_000);
+  }
+
+  private commentEnrichmentStallTimeout(): number {
+    const configured = Number(process.env.SCHEDULER_COMMENT_STALL_TIMEOUT_MS ?? 300_000);
+    return Number.isFinite(configured) ? Math.min(Math.max(configured, 60_000), 900_000) : 300_000;
   }
 
   private async cancelCommentReferences(
@@ -635,10 +723,23 @@ export class SchedulerJobProcessor {
   }
 
   private extractSources(items: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-    const commentsByPost = new Map<string, Array<Record<string, unknown>>>();
+    const commentSources = new Map<
+      string,
+      {
+        platform: string;
+        query: string;
+        author: string;
+        caption: string;
+        url: string;
+        imageUrl: string;
+        topComments: Array<Record<string, unknown>>;
+      }
+    >();
     for (const item of items) {
       if (item.kind !== "comments") continue;
       const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
+      const platform =
+        typeof item.platform === "string" ? item.platform.toLocaleLowerCase() : "unknown";
       const parentPostUrl =
         typeof result?.parentPostUrl === "string"
           ? result.parentPostUrl
@@ -646,11 +747,25 @@ export class SchedulerJobProcessor {
             ? item.parentPostUrl
             : "";
       if (parentPostUrl && Array.isArray(result?.topComments)) {
-        const key = this.normalizedSourceUrl(parentPostUrl);
-        const current = commentsByPost.get(key) ?? [];
-        commentsByPost.set(
-          key,
-          [...current, ...result.topComments]
+        const key = `${platform}|${this.normalizedSourceUrl(parentPostUrl)}`;
+        const current = commentSources.get(key);
+        commentSources.set(key, {
+          platform,
+          query: typeof item.query === "string" ? item.query : (current?.query ?? ""),
+          author:
+            typeof result.parentPostAuthor === "string"
+              ? result.parentPostAuthor
+              : (current?.author ?? ""),
+          caption:
+            typeof result.parentPostCaption === "string"
+              ? result.parentPostCaption
+              : (current?.caption ?? ""),
+          url: parentPostUrl,
+          imageUrl:
+            typeof result.parentPostImageUrl === "string"
+              ? result.parentPostImageUrl
+              : (current?.imageUrl ?? ""),
+          topComments: [...(current?.topComments ?? []), ...result.topComments]
             .map((comment) => this.jsonRecord(comment))
             .filter((comment): comment is Record<string, unknown> => Boolean(comment))
             .sort(
@@ -659,13 +774,14 @@ export class SchedulerJobProcessor {
                 Number(left.likes ?? left.likeCount ?? 0),
             )
             .slice(0, 10),
-        );
+        });
       }
     }
 
-    const sources = items.flatMap((item) => {
+    const extractedSources = items.flatMap((item) => {
       if (item.kind === "comments") return [];
-      const platform = typeof item.platform === "string" ? item.platform : "unknown";
+      const platform =
+        typeof item.platform === "string" ? item.platform.toLocaleLowerCase() : "unknown";
       const query = typeof item.query === "string" ? item.query : "";
       const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
       const records = this.flattenRecords(result ?? item.result);
@@ -703,14 +819,33 @@ export class SchedulerJobProcessor {
             ]),
             url,
             imageUrl: this.mediaImageField(record),
-            topComments: commentsByPost.get(this.normalizedSourceUrl(url)) ?? [],
+            topComments:
+              commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
           },
         ];
       });
     });
-    return [
-      ...new Map(sources.map((source) => [`${source.platform}|${source.url}`, source])).values(),
-    ];
+    const sources = new Map(
+      extractedSources.map((source) => [
+        `${source.platform}|${this.normalizedSourceUrl(String(source.url))}`,
+        source,
+      ]),
+    );
+    for (const [key, commentSource] of commentSources) {
+      const existing = sources.get(key);
+      if (existing) {
+        sources.set(key, {
+          ...existing,
+          author: String(existing.author || commentSource.author),
+          caption: String(existing.caption || commentSource.caption),
+          imageUrl: String(existing.imageUrl || commentSource.imageUrl),
+          topComments: commentSource.topComments,
+        });
+        continue;
+      }
+      sources.set(key, commentSource);
+    }
+    return [...sources.values()];
   }
 
   private flattenRecords(value: unknown): Array<Record<string, unknown>> {

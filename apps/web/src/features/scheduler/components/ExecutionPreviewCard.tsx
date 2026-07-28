@@ -42,6 +42,10 @@ export function ExecutionPreviewCard({
 
   const estimatedJobsPerRun = queryCount * selectedPlatforms.length;
   const estimatedPostsPerRun = estimatedJobsPerRun * maxItems;
+  const estimatedCommentsPerRun = selectedPlatforms.reduce(
+    (total, platform) => total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0)),
+    0,
+  );
 
   let scheduleSummary = "Hanya Eksekusi Manual";
   if (triggerType === "CRON") {
@@ -142,7 +146,9 @@ export function ExecutionPreviewCard({
           <span>
             Analisis Komentar:{" "}
             <strong className="text-foreground">
-              {includeTopComments ? "AKTIF (Maks 10 Komentar/Post)" : "NONAKTIF"}
+              {includeTopComments
+                ? `AKTIF (hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} komentar, maks 10/post)`
+                : "NONAKTIF"}
             </strong>
           </span>
         </div>

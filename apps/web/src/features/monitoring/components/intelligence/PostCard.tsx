@@ -1,13 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import {
-  ExternalLink,
-  ThumbsUp,
-  MessageSquare,
-  ChevronDown,
-  ChevronUp,
-} from "lucide-react";
+import { ExternalLink, ThumbsUp, MessageSquare, ChevronDown, ChevronUp } from "lucide-react";
 import { IntelligenceBadge } from "./IntelligenceBadge";
 import { CommentCard } from "./CommentCard";
 
@@ -15,6 +9,7 @@ export interface PostItemData {
   postUrl: string;
   postAuthor: string;
   postCaption: string;
+  postImageUrl?: string;
   comments: Array<{
     author: string;
     text: string;
@@ -36,12 +31,20 @@ export function PostCard({ post, platform, index }: PostCardProps) {
   const [expanded, setExpanded] = useState(false);
 
   const calculatedLikes =
-    post.likesCount ??
-    post.comments.reduce((sum, c) => sum + (c.likes || 0), 0);
+    post.likesCount ?? post.comments.reduce((sum, c) => sum + (c.likes || 0), 0);
   const totalComments = post.commentsCount ?? post.comments.length;
 
   return (
     <div className="rounded-xl border border-border bg-card text-card-foreground shadow-xs transition-colors duration-200 hover:border-accent">
+      {post.postImageUrl ? (
+        <a href={post.postUrl} target="_blank" rel="noreferrer" className="block">
+          <img
+            src={post.postImageUrl}
+            alt=""
+            className="aspect-video w-full rounded-t-xl border-b border-border object-cover"
+          />
+        </a>
+      ) : null}
       {/* Top Header Row */}
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3 min-w-0">
