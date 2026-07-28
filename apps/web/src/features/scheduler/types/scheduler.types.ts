@@ -21,6 +21,11 @@ export interface EngineActorTask {
   timezone: string;
 }
 
+export interface DailyScheduleSlot {
+  hour: number;
+  minute: number;
+}
+
 export interface EngineActorGroupSchedulerConfiguration {
   type: "engine_actor_group";
   searchType: "keyword" | "hashtag";
@@ -30,6 +35,7 @@ export interface EngineActorGroupSchedulerConfiguration {
   context?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+  scheduleTimes?: DailyScheduleSlot[] | undefined;
   tasks: EngineActorTask[];
   timezone: string;
 }

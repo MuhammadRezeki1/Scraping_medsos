@@ -4,6 +4,7 @@ import React from "react";
 import { Eye, Cpu, ShieldCheck } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
 import type { SourcePlatform } from "@sios/engine-contracts";
+import type { DailyScheduleSlot } from "../types/scheduler.types";
 
 interface ExecutionPreviewCardProps {
   name: string;
@@ -16,7 +17,7 @@ interface ExecutionPreviewCardProps {
   includeTopComments: boolean;
   commentLimits: Record<string, number>;
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
-  selectedHours: number[];
+  selectedSlots: DailyScheduleSlot[];
   intervalMinutes: number;
 }
 
@@ -31,7 +32,7 @@ export function ExecutionPreviewCard({
   includeTopComments,
   commentLimits,
   triggerType,
-  selectedHours,
+  selectedSlots,
   intervalMinutes,
 }: ExecutionPreviewCardProps) {
   const queryCount = queryText
@@ -44,12 +45,14 @@ export function ExecutionPreviewCard({
 
   let scheduleSummary = "Hanya Eksekusi Manual";
   if (triggerType === "CRON") {
-    if (selectedHours.length === 24) {
+    if (selectedSlots.length === 24 && selectedSlots.every((slot) => slot.minute === 0)) {
       scheduleSummary = "Setiap Jam (24 Kali Sehari)";
-    } else if (selectedHours.length > 0) {
-      scheduleSummary = `Harian jam ${selectedHours
-        .map((h) => `${String(h).padStart(2, "0")}.00`)
-        .join(", ")} WIB (${selectedHours.length} eksekusi/hari)`;
+    } else if (selectedSlots.length > 0) {
+      scheduleSummary = `Harian jam ${selectedSlots
+        .map(
+          (slot) => `${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`,
+        )
+        .join(", ")} WIB (${selectedSlots.length} eksekusi/hari)`;
     } else {
       scheduleSummary = "Belum ada jam terpilih";
     }

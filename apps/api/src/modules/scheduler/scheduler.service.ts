@@ -43,6 +43,7 @@ interface EngineActorGroupSchedule {
   context?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+  scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
   tasks: EngineActorSchedule[];
   timezone: string;
 }
@@ -76,6 +77,7 @@ export class SchedulerService {
     const nextRunAt = this.nextRun({
       ...input,
       timezone: configuration.timezone,
+      scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
     });
     const scheduler = await this.repository.create({
       workspaceId,
@@ -116,6 +118,7 @@ export class SchedulerService {
       ...(cronExpression ? { cronExpression } : {}),
       ...(intervalSeconds ? { intervalSeconds } : {}),
       timezone: configuration.timezone,
+      scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
     });
     const scheduler = await this.repository.update(workspaceId, id, {
       ...(input.investigationId
@@ -160,6 +163,7 @@ export class SchedulerService {
           ...(scheduler.cronExpression ? { cronExpression: scheduler.cronExpression } : {}),
           ...(scheduler.intervalSeconds ? { intervalSeconds: scheduler.intervalSeconds } : {}),
           timezone: configuration.timezone,
+          scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
         })
       : null;
     return this.queueInfrastructure.withLock(`sios:scheduler:${workspaceId}:${id}`, async () => {
@@ -369,18 +373,27 @@ export class SchedulerService {
     cronExpression?: string;
     intervalSeconds?: number;
     timezone?: string;
+    scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
   }): Date | null {
     if (input.triggerType === SchedulerTriggerType.CRON) {
       if (!input.cronExpression) {
         throw new BadRequestException("Cron expression is required");
       }
       try {
-        return CronExpressionParser.parse(input.cronExpression, {
-          currentDate: new Date(),
-          tz: input.timezone ?? "Asia/Jakarta",
-        })
-          .next()
-          .toDate();
+        const expressions =
+          input.scheduleTimes && input.scheduleTimes.length > 0
+            ? input.scheduleTimes.map((slot) => `${slot.minute} ${slot.hour} * * *`)
+            : [input.cronExpression];
+        return expressions
+          .map((expression) =>
+            CronExpressionParser.parse(expression, {
+              currentDate: new Date(),
+              tz: input.timezone ?? "Asia/Jakarta",
+            })
+              .next()
+              .toDate(),
+          )
+          .sort((left, right) => left.getTime() - right.getTime())[0]!;
       } catch {
         throw new BadRequestException("Cron expression is invalid");
       }
@@ -506,6 +519,7 @@ export class SchedulerService {
           value.lookbackDays === 14 || value.lookbackDays === 30 ? value.lookbackDays : 7,
         includeTopComments: value.includeTopComments === true,
         commentLimits: this.commentLimits(value.commentLimits),
+        scheduleTimes: this.scheduleTimes(value.scheduleTimes),
         tasks,
         timezone,
       };
@@ -582,6 +596,40 @@ export class SchedulerService {
         return Number.isInteger(limit) && limit >= 10 && limit <= 100 ? [[platform, limit]] : [];
       }),
     );
+  }
+
+  private scheduleTimes(value: unknown): Array<{ hour: number; minute: number }> | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const slots = value.flatMap((item) => {
+      const slot = this.jsonRecord(item);
+      const hour = Number(slot?.hour);
+      const minute = Number(slot?.minute);
+      return Number.isInteger(hour) &&
+        hour >= 0 &&
+        hour <= 23 &&
+        Number.isInteger(minute) &&
+        minute >= 0 &&
+        minute <= 59
+        ? [{ hour, minute }]
+        : [];
+    });
+    const unique = slots.filter(
+      (slot, index) =>
+        slots.findIndex(
+          (candidate) => candidate.hour === slot.hour && candidate.minute === slot.minute,
+        ) === index,
+    );
+    return unique.length > 0
+      ? unique
+          .sort((left, right) => left.hour - right.hour || left.minute - right.minute)
+          .slice(0, 24)
+      : undefined;
+  }
+
+  private scheduleTimesFromConfiguration(
+    configuration: SchedulerEngineConfiguration,
+  ): Array<{ hour: number; minute: number }> | undefined {
+    return configuration.type === "engine_actor_group" ? configuration.scheduleTimes : undefined;
   }
 
   private record(workspaceId: string, userId: string, action: string, resourceId: string) {

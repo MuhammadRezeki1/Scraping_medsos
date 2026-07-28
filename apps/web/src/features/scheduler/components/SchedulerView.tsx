@@ -44,6 +44,7 @@ import {
 import type {
   CreateSchedulerInput,
   EngineActorTask,
+  DailyScheduleSlot,
   SchedulerConfiguration,
   SchedulerItem,
 } from "../types/scheduler.types";
@@ -242,6 +243,7 @@ function buildGroupConfiguration(
   context: string,
   includeTopComments: boolean,
   commentLimits: Record<"instagram" | "tiktok" | "twitter", number>,
+  scheduleTimes: DailyScheduleSlot[],
 ): SchedulerConfiguration {
   return {
     type: "engine_actor_group",
@@ -252,6 +254,7 @@ function buildGroupConfiguration(
     context: context.trim(),
     includeTopComments,
     commentLimits,
+    scheduleTimes,
     tasks: queries.flatMap((query) =>
       platforms.map((platform) =>
         taskForPlatform(platform, searchType, query, maxItems, lookbackDays),
@@ -272,7 +275,16 @@ function scheduleLabel(item: SchedulerItem) {
   return `${configuration.platform} / ${configuration.actor}`;
 }
 
-function cronDetail(cronExpression: string | null) {
+function cronDetail(cronExpression: string | null, configuration?: SchedulerConfiguration | null) {
+  const scheduleTimes =
+    configuration?.type === "engine_actor_group" ? configuration.scheduleTimes : undefined;
+  if (scheduleTimes && scheduleTimes.length > 0) {
+    return `Jam ${scheduleTimes
+      .map(
+        (slot) => `${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`,
+      )
+      .join(", ")} WIB`;
+  }
   if (!cronExpression) return "Eksekusi Manual";
   const [minute, hour] = cronExpression.split(" ");
   if (!minute || !hour) return cronExpression;
@@ -323,8 +335,11 @@ export function SchedulerView() {
     tiktok: 10,
     twitter: 10,
   });
-  const [hours, setHours] = useState<number[]>([8, 13, 20]);
-  const [minute, setMinute] = useState(0);
+  const [scheduleTimes, setScheduleTimes] = useState<DailyScheduleSlot[]>([
+    { hour: 8, minute: 0 },
+    { hour: 13, minute: 0 },
+    { hour: 20, minute: 0 },
+  ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("preset-business");
 
@@ -395,8 +410,11 @@ export function SchedulerView() {
     setLookbackDays(7);
     setIncludeTopComments(true);
     setCommentLimits({ instagram: 10, tiktok: 10, twitter: 10 });
-    setHours([8, 13, 20]);
-    setMinute(0);
+    setScheduleTimes([
+      { hour: 8, minute: 0 },
+      { hour: 13, minute: 0 },
+      { hour: 20, minute: 0 },
+    ]);
     setIntervalMinutes(60);
     setFrequencyMode("preset-business");
   };
@@ -412,10 +430,10 @@ export function SchedulerView() {
     ) {
       return;
     }
-    if (triggerType === "CRON" && hours.length === 0) return;
+    if (triggerType === "CRON" && scheduleTimes.length === 0) return;
     const cronExpression =
       triggerType === "CRON"
-        ? `${minute} ${[...hours].sort((a, b) => a - b).join(",")} * * *`
+        ? `${scheduleTimes[0]!.minute} ${scheduleTimes[0]!.hour} * * *`
         : undefined;
 
     actions.create.mutate(
@@ -435,6 +453,7 @@ export function SchedulerView() {
           analysisContext,
           can("report.comments.enrich") && includeTopComments,
           commentLimits,
+          scheduleTimes,
         ),
       },
       {
@@ -458,7 +477,7 @@ export function SchedulerView() {
       parseQueries(queryText).length <= 10 &&
       selectedPlatforms.length > 0,
     ) &&
-    (triggerType !== "CRON" || hours.length > 0);
+    (triggerType !== "CRON" || scheduleTimes.length > 0);
 
   const selectedInvestigationObj = activeInvestigations.find((inv) => inv.id === investigationId);
 
@@ -963,8 +982,8 @@ export function SchedulerView() {
 
           {/* SECTION 4 — JADWAL EKSEKUSI */}
           <SchedulePresets
-            selectedHours={hours}
-            onHoursChange={setHours}
+            selectedSlots={scheduleTimes}
+            onSlotsChange={setScheduleTimes}
             frequencyMode={frequencyMode}
             onFrequencyModeChange={setFrequencyMode}
             triggerType={triggerType}
@@ -985,7 +1004,7 @@ export function SchedulerView() {
             includeTopComments={includeTopComments}
             commentLimits={commentLimits}
             triggerType={triggerType}
-            selectedHours={hours}
+            selectedSlots={scheduleTimes}
             intervalMinutes={intervalMinutes}
           />
 
@@ -1096,7 +1115,7 @@ export function SchedulerView() {
                         </p>
                         <p className="text-muted-foreground">
                           {item.cronExpression
-                            ? cronDetail(item.cronExpression)
+                            ? cronDetail(item.cronExpression, item.configuration)
                             : item.intervalSeconds
                               ? `${item.intervalSeconds / 60} menit`
                               : "Eksekusi Manual"}
@@ -1199,7 +1218,9 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
           </div>
           <div>
             <p className="text-muted-foreground">Detail Jadwal</p>
-            <p className="mt-1 text-foreground">{cronDetail(item.cronExpression)}</p>
+            <p className="mt-1 text-foreground">
+              {cronDetail(item.cronExpression, item.configuration)}
+            </p>
           </div>
           <div>
             <p className="text-muted-foreground">Target Query</p>

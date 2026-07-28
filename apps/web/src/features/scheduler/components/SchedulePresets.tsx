@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
-import { Clock3, Sparkles, X, Check } from "lucide-react";
+import { Clock3, Sparkles, X, Check, Plus } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
+import type { DailyScheduleSlot } from "../types/scheduler.types";
 
 export type FrequencyMode =
   | "preset-business"
@@ -16,8 +17,8 @@ export type FrequencyMode =
   | "custom";
 
 interface SchedulePresetsProps {
-  selectedHours: number[];
-  onHoursChange: (hours: number[]) => void;
+  selectedSlots: DailyScheduleSlot[];
+  onSlotsChange: (slots: DailyScheduleSlot[]) => void;
   frequencyMode: FrequencyMode;
   onFrequencyModeChange: (mode: FrequencyMode) => void;
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
@@ -27,8 +28,8 @@ interface SchedulePresetsProps {
 }
 
 export function SchedulePresets({
-  selectedHours,
-  onHoursChange,
+  selectedSlots,
+  onSlotsChange,
   frequencyMode,
   onFrequencyModeChange,
   triggerType,
@@ -36,6 +37,21 @@ export function SchedulePresets({
   intervalMinutes,
   onIntervalMinutesChange,
 }: SchedulePresetsProps) {
+  const updateSlots = (slots: DailyScheduleSlot[]) => {
+    onSlotsChange(
+      [...slots]
+        .filter((slot) => Number.isInteger(slot.hour) && slot.hour >= 0 && slot.hour <= 23)
+        .filter((slot) => Number.isInteger(slot.minute) && slot.minute >= 0 && slot.minute <= 59)
+        .filter(
+          (slot, index, values) =>
+            values.findIndex(
+              (candidate) => candidate.hour === slot.hour && candidate.minute === slot.minute,
+            ) === index,
+        )
+        .sort((left, right) => left.hour - right.hour || left.minute - right.minute)
+        .slice(0, 24),
+    );
+  };
 
   const applyPreset = (mode: FrequencyMode) => {
     onFrequencyModeChange(mode);
@@ -43,28 +59,40 @@ export function SchedulePresets({
 
     switch (mode) {
       case "preset-business":
-        onHoursChange([8, 13, 20]);
+        updateSlots([
+          { hour: 8, minute: 0 },
+          { hour: 13, minute: 0 },
+          { hour: 20, minute: 0 },
+        ]);
         break;
       case "preset-morning":
-        onHoursChange([7]);
+        updateSlots([{ hour: 7, minute: 0 }]);
         break;
       case "preset-evening":
-        onHoursChange([19, 22]);
+        updateSlots([
+          { hour: 19, minute: 0 },
+          { hour: 22, minute: 0 },
+        ]);
         break;
       case "every-1h":
-        onHoursChange(Array.from({ length: 24 }, (_, i) => i));
+        updateSlots(Array.from({ length: 24 }, (_, hour) => ({ hour, minute: 0 })));
         break;
       case "every-2h":
-        onHoursChange([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
+        updateSlots(
+          [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map((hour) => ({ hour, minute: 0 })),
+        );
         break;
       case "every-4h":
-        onHoursChange([0, 4, 8, 12, 16, 20]);
+        updateSlots([0, 4, 8, 12, 16, 20].map((hour) => ({ hour, minute: 0 })));
         break;
       case "every-6h":
-        onHoursChange([0, 6, 12, 18]);
+        updateSlots([0, 6, 12, 18].map((hour) => ({ hour, minute: 0 })));
         break;
       case "every-12h":
-        onHoursChange([8, 20]);
+        updateSlots([
+          { hour: 8, minute: 0 },
+          { hour: 20, minute: 0 },
+        ]);
         break;
       case "custom":
         break;
@@ -73,16 +101,44 @@ export function SchedulePresets({
 
   const toggleHourChip = (hour: number) => {
     onFrequencyModeChange("custom");
-    if (selectedHours.includes(hour)) {
-      onHoursChange(selectedHours.filter((h) => h !== hour));
+    if (selectedSlots.some((slot) => slot.hour === hour)) {
+      updateSlots(selectedSlots.filter((slot) => slot.hour !== hour));
     } else {
-      onHoursChange([...selectedHours, hour].sort((a, b) => a - b));
+      updateSlots([...selectedSlots, { hour, minute: 0 }]);
     }
   };
 
-  const removeHour = (hour: number) => {
+  const removeSlot = (slot: DailyScheduleSlot) => {
     onFrequencyModeChange("custom");
-    onHoursChange(selectedHours.filter((h) => h !== hour));
+    updateSlots(
+      selectedSlots.filter(
+        (current) => current.hour !== slot.hour || current.minute !== slot.minute,
+      ),
+    );
+  };
+
+  const updateSlotTime = (slot: DailyScheduleSlot, value: string) => {
+    const parts = value.split(":");
+    const hour = Number(parts[0]);
+    const minute = Number(parts[1]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) return;
+    onFrequencyModeChange("custom");
+    updateSlots([
+      ...selectedSlots.filter(
+        (current) => current.hour !== slot.hour || current.minute !== slot.minute,
+      ),
+      { hour, minute },
+    ]);
+  };
+
+  const addSlot = () => {
+    onFrequencyModeChange("custom");
+    const used = new Set(selectedSlots.map((slot) => `${slot.hour}:${slot.minute}`));
+    const next = Array.from({ length: 24 * 4 }, (_, index) => ({
+      hour: Math.floor(index / 4),
+      minute: (index % 4) * 15,
+    })).find((slot) => !used.has(`${slot.hour}:${slot.minute}`));
+    if (next) updateSlots([...selectedSlots, next]);
   };
 
   return (
@@ -258,27 +314,44 @@ export function SchedulePresets({
           </div>
 
           {/* SELECTED HOURS REMOVABLE BADGES ROW */}
-          {selectedHours.length > 0 && (
+          {selectedSlots.length > 0 && (
             <div className="space-y-2 rounded-lg bg-muted/40 p-3 border border-border">
               <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
-                Jam Eksekusi Terpilih ({selectedHours.length} slot):
+                Waktu Eksekusi Terpilih ({selectedSlots.length} slot):
               </span>
               <div className="flex flex-wrap gap-2">
-                {selectedHours.map((h) => (
+                {selectedSlots.map((slot) => (
                   <span
-                    key={h}
+                    key={`${slot.hour}-${slot.minute}`}
                     className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1 font-mono text-xs font-bold text-primary"
                   >
-                    <span>Jam {String(h).padStart(2, "0")}.00 WIB</span>
+                    <input
+                      type="time"
+                      value={`${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`}
+                      aria-label={`Waktu eksekusi ${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`}
+                      onChange={(event) => updateSlotTime(slot, event.target.value)}
+                      className="h-6 w-[62px] border-0 bg-transparent p-0 font-mono text-xs font-bold text-primary focus:outline-none"
+                    />
+                    <span>WIB</span>
                     <button
                       type="button"
-                      onClick={() => removeHour(h)}
+                      onClick={() => removeSlot(slot)}
                       className="ml-1 rounded hover:bg-primary/20 p-0.5"
                     >
                       <X className="h-3 w-3" />
                     </button>
                   </span>
                 ))}
+                {selectedSlots.length < 24 ? (
+                  <button
+                    type="button"
+                    title="Tambah slot waktu"
+                    onClick={addSlot}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-dashed border-primary/40 text-primary hover:bg-primary/10"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
               </div>
             </div>
           )}
@@ -290,7 +363,7 @@ export function SchedulePresets({
             </span>
             <div className="grid grid-cols-6 gap-2 sm:grid-cols-8 lg:grid-cols-12">
               {Array.from({ length: 24 }, (_, h) => {
-                const isSelected = selectedHours.includes(h);
+                const isSelected = selectedSlots.some((slot) => slot.hour === h);
                 return (
                   <button
                     key={h}
@@ -314,7 +387,10 @@ export function SchedulePresets({
       {/* INTERVAL MODE */}
       {triggerType === "INTERVAL" && (
         <div className="space-y-2 border-t border-border pt-4">
-          <label htmlFor="interval-minutes-input" className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+          <label
+            htmlFor="interval-minutes-input"
+            className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block"
+          >
             Interval Eksekusi (Menit)
           </label>
           <div className="flex items-center gap-3">
@@ -337,7 +413,8 @@ export function SchedulePresets({
       {triggerType === "MANUAL" && (
         <div className="border-t border-border pt-4">
           <p className="font-sans text-xs text-muted-foreground italic">
-            Laporan harian hanya akan berjalan saat tombol "Jalankan Sekarang" ditekan secara manual.
+            Laporan harian hanya akan berjalan saat tombol "Jalankan Sekarang" ditekan secara
+            manual.
           </p>
         </div>
       )}
