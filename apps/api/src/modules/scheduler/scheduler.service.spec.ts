@@ -201,6 +201,7 @@ describe("SchedulerService", () => {
       "execution-1",
       expect.any(Number),
       SchedulerStatus.SCHEDULED,
+      null,
     );
     expect(repository.softDelete).toHaveBeenCalledWith("workspace-1", "scheduler-1");
     expect(repository.cancelActiveExecution.mock.invocationCallOrder[0]).toBeLessThan(
@@ -208,10 +209,41 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("clears a stale running scheduler when no active execution remains", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({
+        id: "scheduler-1",
+        workspaceId: "workspace-1",
+        status: SchedulerStatus.RUNNING,
+      })),
+      findActiveExecution: jest.fn(async () => null),
+      resetStaleActiveStatus: jest.fn(async () => true),
+    };
+    const audit = { record: jest.fn(async () => undefined) };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      audit as never,
+      {} as never,
+    );
+
+    await expect(service.stop("workspace-1", "user-1", "scheduler-1")).resolves.toEqual({
+      stopped: true,
+      cancelledJobs: 0,
+      staleStateRecovered: true,
+    });
+    expect(repository.resetStaleActiveStatus).toHaveBeenCalledWith(
+      "workspace-1",
+      "scheduler-1",
+      null,
+    );
+    expect(audit.record).toHaveBeenCalled();
+  });
+
   it("caps scheduler execution detail records to the configured per-query limit", async () => {
     const posts = Array.from({ length: 25 }, (_, index) => ({
       post_id: `post-${index}`,
-      caption: `Post ${index}`,
+      caption: `Post prabowo ${index}`,
       url: `https://example.test/post-${index}`,
     }));
     const repository = {

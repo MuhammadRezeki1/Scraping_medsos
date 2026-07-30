@@ -10,10 +10,18 @@ export interface EngineFailureClassification {
 export function classifyEngineFailure(message?: string | null): EngineFailureClassification | null {
   if (!message?.trim()) return null;
 
-  if (
-    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|sesi (?:perlu )?(?:di-)?refresh|unauthori[sz]ed|invalid cookie|cookie.*expired|cookie mungkin expired|no active accounts?|account.*inactive|refresh.*session/i.test(
+  const explicitSessionFailure =
+    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|unauthori[sz]ed|invalid cookie|cookie.*expired|no active accounts?|account.*inactive|checkpoint|challenge|verifikasi keamanan|security verification/i.test(
       message,
-    )
+    );
+  const ambiguousSessionSuggestion =
+    /(?:mungkin|kemungkinan).*(?:session|sesi|cookie)|(?:session|sesi|cookie).*(?:mungkin|kemungkinan)/i.test(
+      message,
+    );
+  if (
+    explicitSessionFailure &&
+    (!ambiguousSessionSuggestion ||
+      /checkpoint|challenge|verifikasi keamanan|security verification|unauthori[sz]ed/i.test(message))
   ) {
     return {
       code: "session_required",

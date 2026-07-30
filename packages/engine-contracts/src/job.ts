@@ -53,6 +53,16 @@ export interface EngineCapabilities {
 
 export type EngineIntegrationStatus = "api-ready" | "documented-only" | "library-only";
 
+export type EngineRuntimeStatus =
+  "running" | "stopped" | "starting" | "stopping" | "unavailable" | "error";
+
+export interface EngineRuntimeState {
+  platform: SourcePlatform;
+  status: EngineRuntimeStatus;
+  idleTimeoutSeconds: number;
+  message?: string;
+}
+
 export interface EngineIntegration {
   platform: SourcePlatform;
   displayName: string;
@@ -62,4 +72,6 @@ export interface EngineIntegration {
   capabilities: EngineCapabilities;
   actorCount?: number;
   jobs?: number;
+  runtimeStatus?: EngineRuntimeStatus;
+  idleTimeoutSeconds?: number;
 }

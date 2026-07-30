@@ -4,6 +4,7 @@ import { Logger, ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
+import type { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import { AppModule } from "./app.module";
 import { HttpExceptionFilter } from "./common/filters/http-exception.filter";
@@ -18,14 +19,28 @@ async function bootstrap(): Promise<void> {
     bodyParser: false,
   });
 
+  app.set("trust proxy", 1);
+  app.use((_request: Request, response: Response, next: NextFunction) => {
+    response.setHeader("Cache-Control", "no-store");
+    next();
+  });
   const requestBodyLimit = process.env.REQUEST_BODY_LIMIT ?? "5mb";
   app.useBodyParser("json", { limit: requestBodyLimit });
   app.useBodyParser("urlencoded", { limit: requestBodyLimit, extended: true });
   app.setGlobalPrefix("api/v1");
   app.use(helmet());
   app.enableCors({
-    origin: process.env.WEB_ORIGIN?.split(",") ?? ["http://localhost:3000"],
-    credentials: true,
+    origin: allowedOrigins(),
+    credentials: false,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Authorization",
+      "Content-Type",
+      "X-Workspace-ID",
+      "X-SIOS-Client-ID",
+      "X-SIOS-API-Key",
+    ],
+    maxAge: 600,
   });
   app.useGlobalPipes(
     new ValidationPipe({
@@ -37,19 +52,22 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalInterceptors(new SerializeInterceptor());
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle("SIOS Core API")
-    .setDescription("Workspace-isolated API for the SIOS enterprise intelligence platform")
-    .setVersion("0.1.0")
-    .addBearerAuth()
-    .addApiKey({ type: "apiKey", name: "x-workspace-id", in: "header" }, "workspace")
-    .build();
-  SwaggerModule.setup("docs", app, SwaggerModule.createDocument(app, swaggerConfig));
+  if (process.env.API_DOCS_ENABLED === "true") {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle("SIOS Core API")
+      .setDescription("Workspace-isolated API for the SIOS enterprise intelligence platform")
+      .setVersion("0.1.0")
+      .addBearerAuth()
+      .addApiKey({ type: "apiKey", name: "x-workspace-id", in: "header" }, "workspace")
+      .build();
+    SwaggerModule.setup("docs", app, SwaggerModule.createDocument(app, swaggerConfig));
+  }
 
   await app.get(PrismaService).enableShutdownHooks(app);
   try {
-    await app.listen(port);
-    logger.log(`SIOS Core API is running on http://127.0.0.1:${port}/api/v1`);
+    const host = process.env.API_HOST ?? "127.0.0.1";
+    await app.listen(port, host);
+    logger.log(`SIOS Core API is running on http://${host}:${port}/api/v1`);
   } catch (error) {
     if (isPortInUseError(error)) {
       logger.error(
@@ -66,8 +84,26 @@ async function bootstrap(): Promise<void> {
 
 void bootstrap();
 
+function allowedOrigins(): string[] {
+  const configured = process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000";
+  const origins = configured
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  if (origins.some((origin) => origin === "*" || !/^https?:\/\/[^/]+(?::\d+)?$/.test(origin))) {
+    throw new Error(
+      "WEB_ORIGIN must contain explicit HTTP(S) origins; wildcards and paths are not allowed",
+    );
+  }
+
+  return origins;
+}
+
 function isPortInUseError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "EADDRINUSE";
+  return (
+    typeof error === "object" && error !== null && "code" in error && error.code === "EADDRINUSE"
+  );
 }
 
 function readPort(logger: Logger): number {

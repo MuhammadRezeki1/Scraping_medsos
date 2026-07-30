@@ -21,6 +21,6 @@ export interface InvestigationOverview {
 export interface CreateInvestigationInput {
   title: string;
   description?: string;
-  platform: "twitter" | "instagram" | "tiktok" | "facebook" | "linkedin" | "youtube" | "news";
+  platform: "twitter" | "instagram" | "tiktok" | "news";
   target: string;
 }

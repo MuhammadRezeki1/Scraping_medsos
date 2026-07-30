@@ -18,10 +18,13 @@ import {
   CheckCircle,
   PauseCircle,
   Calendar,
+  Link2,
+  Sparkles,
   X,
   Square,
   Trash2,
 } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
@@ -36,6 +39,7 @@ import { Pagination } from "../../../components/ui/pagination";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { EngineResultView } from "../../engine/components/EngineResultView";
+import { SocialTopPostsPanel } from "../../engine/components/SocialTopPostsPanel";
 import { useInvestigations } from "../../investigation/hooks/useInvestigations";
 import {
   useSchedulerActions,
@@ -53,6 +57,8 @@ import type {
 import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
 import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
+import { reportService } from "../../report/services/report.service";
+import type { SearchTermRecommendation } from "../../report/types/report.types";
 import {
   groupStoredCommentSources,
   hydrateStoredSourceImages,
@@ -65,6 +71,7 @@ import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 type SearchType = "keyword" | "hashtag";
+type RelevanceMode = "strict" | "broad";
 type TriggerType = CreateSchedulerInput["triggerType"];
 type LookbackDays = 7 | 14 | 30;
 type SchedulerConfirmation =
@@ -74,8 +81,9 @@ type SchedulerConfirmation =
 function statusVariant(status: string) {
   const normalized = status.toUpperCase();
   if (normalized === "FAILED" || normalized === "CANCELLED") return "destructive";
-  if (normalized === "RUNNING" || normalized === "QUEUED") return "warning";
-  if (normalized === "SCHEDULED" || normalized === "COMPLETED") return "success";
+  if (normalized === "QUEUED") return "warning";
+  if (normalized === "RUNNING" || normalized === "SCHEDULED") return "info";
+  if (normalized === "COMPLETED") return "success";
   return "outline";
 }
 
@@ -103,14 +111,56 @@ function parseQueries(value: string) {
   ];
 }
 
-function dateWindow(lookbackDays: LookbackDays) {
-  const until = new Date();
+function socialRecommendationQueries(recommendation: SearchTermRecommendation) {
+  const queues = [
+    recommendation.platformQueries.instagram,
+    recommendation.platformQueries.tiktok,
+    recommendation.platformQueries.twitter,
+  ];
+  const queries: string[] = [];
+  const seen = new Set<string>();
+  for (
+    let index = 0;
+    queries.length < 10 && queues.some((items) => index < items.length);
+    index += 1
+  ) {
+    for (const items of queues) {
+      const query = items[index];
+      const key = query?.toLocaleLowerCase();
+      if (!query || !key || seen.has(key)) continue;
+      seen.add(key);
+      queries.push(query);
+      if (queries.length === 10) break;
+    }
+  }
+  return queries;
+}
+
+function dateInputValue(value: Date) {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function presetDateWindow(lookbackDays: LookbackDays) {
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - (lookbackDays - 1));
+  return { from: dateInputValue(from), to: dateInputValue(to) };
+}
+
+function dateWindow(dateFrom: string, dateTo: string) {
+  const from = new Date(`${dateFrom}T00:00:00.000Z`);
+  const to = new Date(`${dateTo}T00:00:00.000Z`);
+  const until = new Date(to);
   until.setUTCDate(until.getUTCDate() + 1);
-  const since = new Date();
-  since.setUTCDate(since.getUTCDate() - lookbackDays);
+  const days = Math.max(1, Math.round((until.getTime() - from.getTime()) / 86_400_000));
   return {
-    since: since.toISOString().slice(0, 10),
+    since: dateFrom,
+    to: dateTo,
     until: until.toISOString().slice(0, 10),
+    days,
   };
 }
 
@@ -119,19 +169,26 @@ function taskForPlatform(
   searchType: SearchType,
   query: string,
   maxItems: number,
-  lookbackDays: LookbackDays,
+  dateFrom: string,
+  dateTo: string,
+  requiredTermGroups: string[][],
+  excludedTerms: string[],
+  relevanceMode: RelevanceMode,
 ): EngineActorTask {
   const keyword = query.trim();
   const hashtag = normalizeHashtag(query);
   const queryWithHash = `#${hashtag}`;
-  const limit = Math.max(5, Math.min(Math.trunc(maxItems), 40));
+  const limit = Math.max(5, Math.min(Math.trunc(maxItems), 25));
   const priority = 3;
   const timezone = "Asia/Jakarta";
-  const window = dateWindow(lookbackDays);
+  const window = dateWindow(dateFrom, dateTo);
   const dateParams = {
-    lookback_days: lookbackDays,
+    lookback_days: window.days,
     date_from: window.since,
-    date_to: window.until,
+    date_to: window.to,
+    relevance_mode: relevanceMode,
+    ...(requiredTermGroups.length > 0 ? { required_term_groups: requiredTermGroups } : {}),
+    ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
   };
 
   if (platform === "instagram") {
@@ -145,7 +202,7 @@ function taskForPlatform(
             hashtag,
             max_posts: limit,
             sort: "recent",
-            days: lookbackDays,
+            days: window.days,
             ...dateParams,
           },
           priority,
@@ -162,7 +219,7 @@ function taskForPlatform(
             max_hashtags: 3,
             per_hashtag_pages: 1,
             include_recent: true,
-            days: lookbackDays,
+            days: window.days,
             ...dateParams,
           },
           priority,
@@ -177,7 +234,7 @@ function taskForPlatform(
           platform,
           actor: "hashtag_search",
           mode: "async",
-          params: { hashtag, max_posts: limit, days: lookbackDays, ...dateParams },
+          params: { hashtag, max_posts: limit, days: window.days, ...dateParams },
           priority,
           timezone,
         }
@@ -190,7 +247,7 @@ function taskForPlatform(
             keyword,
             max_posts: limit,
             max_hashtags: 5,
-            days: lookbackDays,
+            days: window.days,
             ...dateParams,
           },
           priority,
@@ -254,24 +311,52 @@ function buildGroupConfiguration(
   queries: string[],
   maxItems: number,
   lookbackDays: LookbackDays,
+  dateFrom: string,
+  dateTo: string,
   context: string,
   includeTopComments: boolean,
   commentLimits: Record<"instagram" | "tiktok" | "twitter", number>,
   scheduleTimes: DailyScheduleSlot[],
+  requiredTermGroups: string[][],
+  excludedTerms: string[],
+  platformQueries: SearchTermRecommendation["platformQueries"] | undefined,
+  recommendationSourceUrl: string,
+  relevanceMode: RelevanceMode,
 ): SchedulerConfiguration {
   return {
     type: "engine_actor_group",
     searchType,
+    relevanceMode,
     query: queries.join(", "),
     queries,
     lookbackDays,
+    dateFrom,
+    dateTo,
     context: context.trim(),
+    ...(requiredTermGroups.length > 0 ? { requiredTermGroups } : {}),
+    ...(excludedTerms.length > 0 ? { excludedTerms } : {}),
+    ...(platformQueries ? { platformQueries } : {}),
+    ...(recommendationSourceUrl.trim()
+      ? { recommendationSourceUrl: recommendationSourceUrl.trim() }
+      : {}),
     includeTopComments,
     commentLimits,
     scheduleTimes,
-    tasks: queries.flatMap((query) =>
-      platforms.map((platform) =>
-        taskForPlatform(platform, searchType, query, maxItems, lookbackDays),
+    tasks: platforms.flatMap((platform) =>
+      (
+        platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries
+      ).map((query: string) =>
+        taskForPlatform(
+          platform,
+          searchType,
+          query,
+          maxItems,
+          dateFrom,
+          dateTo,
+          requiredTermGroups,
+          excludedTerms,
+          relevanceMode,
+        ),
       ),
     ),
     timezone: "Asia/Jakarta",
@@ -330,7 +415,11 @@ export function SchedulerView() {
   const [investigationId, setInvestigationId] = useState("");
   const [triggerType, setTriggerType] = useState<TriggerType>("CRON");
   const [searchType, setSearchType] = useState<SearchType>("keyword");
+  const [relevanceMode, setRelevanceMode] = useState<RelevanceMode>("strict");
   const [queryText, setQueryText] = useState("prabowo");
+  const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
+  const [recommendationSourceUrl, setRecommendationSourceUrl] = useState("");
+  const [recommendation, setRecommendation] = useState<SearchTermRecommendation | null>(null);
   const [analysisContext, setAnalysisContext] = useState(
     "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
   );
@@ -342,6 +431,9 @@ export function SchedulerView() {
   ]);
   const [maxItems, setMaxItems] = useState(20);
   const [lookbackDays, setLookbackDays] = useState<LookbackDays>(7);
+  const initialDateWindow = useMemo(() => presetDateWindow(7), []);
+  const [dateFrom, setDateFrom] = useState(initialDateWindow.from);
+  const [dateTo, setDateTo] = useState(initialDateWindow.to);
   const [includeTopComments, setIncludeTopComments] = useState(true);
   const commentLimits = useMemo(() => {
     const queryCount = Math.max(1, parseQueries(queryText).length);
@@ -359,6 +451,21 @@ export function SchedulerView() {
   ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("preset-business");
+  const recommendationMutation = useMutation({
+    mutationFn: (url: string) => reportService.recommendKeywords(url),
+    onSuccess: (result) => {
+      setRecommendation(result);
+      setSearchType("keyword");
+      setQueryText(socialRecommendationQueries(result).join("\n"));
+      if (
+        !analysisContext.trim() ||
+        analysisContext ===
+          "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial."
+      ) {
+        setAnalysisContext(`Pemantauan isu berdasarkan sumber: ${result.summary}`);
+      }
+    },
+  });
 
   const allItems = useMemo(() => query.data ?? [], [query.data]);
 
@@ -418,13 +525,21 @@ export function SchedulerView() {
     setInvestigationId("");
     setTriggerType("CRON");
     setSearchType("keyword");
+    setRelevanceMode("strict");
     setQueryText("prabowo");
+    setShowUrlRecommendation(false);
+    setRecommendationSourceUrl("");
+    setRecommendation(null);
+    recommendationMutation.reset();
     setAnalysisContext(
       "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
     );
     setSelectedPlatforms(["instagram", "tiktok", "twitter", "news"]);
     setMaxItems(20);
     setLookbackDays(7);
+    const nextWindow = presetDateWindow(7);
+    setDateFrom(nextWindow.from);
+    setDateTo(nextWindow.to);
     setIncludeTopComments(true);
     setScheduleTimes([
       { hour: 8, minute: 0 },
@@ -446,6 +561,7 @@ export function SchedulerView() {
     ) {
       return;
     }
+    if (!dateFrom || !dateTo || dateFrom > dateTo || dateTo > dateInputValue(new Date())) return;
     if (triggerType === "CRON" && scheduleTimes.length === 0) return;
     const cronExpression =
       triggerType === "CRON"
@@ -466,10 +582,17 @@ export function SchedulerView() {
           normalizedQueries,
           maxItems,
           lookbackDays,
+          dateFrom,
+          dateTo,
           analysisContext,
           can("report.comments.enrich") && includeTopComments,
           commentLimits,
           scheduleTimes,
+          recommendation?.requiredTermGroups ?? [],
+          recommendation?.excludedTerms ?? [],
+          recommendation?.platformQueries,
+          recommendation ? recommendationSourceUrl : "",
+          relevanceMode,
         ),
       },
       {
@@ -492,7 +615,11 @@ export function SchedulerView() {
       investigationId &&
       parseQueries(queryText).length > 0 &&
       parseQueries(queryText).length <= 10 &&
-      selectedPlatforms.length > 0,
+      selectedPlatforms.length > 0 &&
+      Boolean(dateFrom) &&
+      Boolean(dateTo) &&
+      dateFrom <= dateTo &&
+      dateTo <= dateInputValue(new Date()),
     ) &&
     (triggerType !== "CRON" || scheduleTimes.length > 0);
 
@@ -783,6 +910,29 @@ export function SchedulerView() {
                 </p>
               </div>
 
+              <div className="space-y-1.5">
+                <Label
+                  htmlFor="scheduler-relevance-mode"
+                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                >
+                  Filter Relevansi
+                </Label>
+                <select
+                  id="scheduler-relevance-mode"
+                  value={relevanceMode}
+                  onChange={(event) =>
+                    setRelevanceMode(event.target.value === "broad" ? "broad" : "strict")
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                >
+                  <option value="strict">Eksplisit — aktor dan konteks lengkap</option>
+                  <option value="broad">Umum — semua sebutan aktor/topik utama</option>
+                </select>
+                <p className="font-sans text-[11px] text-muted-foreground">
+                  Mode umum tetap memakai tanggal dan mengurutkan hasil berdasarkan engagement.
+                </p>
+              </div>
+
               {/* Query Input */}
               <div className="space-y-1.5">
                 <Label
@@ -794,7 +944,10 @@ export function SchedulerView() {
                 <textarea
                   id="scheduler-query"
                   value={queryText}
-                  onChange={(e) => setQueryText(e.target.value)}
+                  onChange={(e) => {
+                    setQueryText(e.target.value);
+                    setRecommendation(null);
+                  }}
                   placeholder="prabowo, gibran, program makan gratis"
                   rows={2}
                   maxLength={1000}
@@ -810,6 +963,118 @@ export function SchedulerView() {
                     {parseQueries(queryText).length}/10 query
                   </span>
                 </div>
+              </div>
+
+              <div className="space-y-3 lg:col-span-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowUrlRecommendation((current) => !current)}
+                  className="gap-2"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Rekomendasi kata kunci dari URL
+                </Button>
+
+                {showUrlRecommendation ? (
+                  <div className="rounded-lg border border-primary/30 bg-primary/5 p-4">
+                    <div className="flex flex-col gap-3 md:flex-row">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <Label
+                          htmlFor="scheduler-recommendation-url"
+                          className="font-mono text-xs font-bold uppercase tracking-wider"
+                        >
+                          URL berita atau postingan
+                        </Label>
+                        <div className="relative">
+                          <Link2 className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                          <Input
+                            id="scheduler-recommendation-url"
+                            type="url"
+                            value={recommendationSourceUrl}
+                            onChange={(event) => {
+                              setRecommendationSourceUrl(event.target.value);
+                              setRecommendation(null);
+                              recommendationMutation.reset();
+                            }}
+                            placeholder="https://contoh.id/berita-atau-postingan"
+                            className="pl-9 font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        className="self-end gap-2"
+                        disabled={
+                          recommendationMutation.isPending ||
+                          !/^https?:\/\//i.test(recommendationSourceUrl.trim())
+                        }
+                        onClick={() =>
+                          recommendationMutation.mutate(recommendationSourceUrl.trim())
+                        }
+                      >
+                        <Bot className="h-4 w-4" />
+                        {recommendationMutation.isPending ? "Menganalisis..." : "Analisis URL"}
+                      </Button>
+                    </div>
+
+                    {recommendationMutation.isError ? (
+                      <p className="mt-3 text-xs text-destructive">
+                        {recommendationMutation.error.message}
+                      </p>
+                    ) : null}
+
+                    {recommendation ? (
+                      <div className="mt-4 space-y-3 border-t border-border pt-3">
+                        <div>
+                          <p className="font-mono text-xs font-bold text-foreground">
+                            {recommendation.title}
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {recommendation.summary}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {recommendation.requiredTermGroups.map((group, index) => (
+                            <Badge key={`${index}-${group.join("-")}`} variant="outline">
+                              Wajib {index + 1}: {group.join(" / ")}
+                            </Badge>
+                          ))}
+                          {recommendation.excludedTerms.length > 0 ? (
+                            <Badge variant="destructive">
+                              Noise ditolak: {recommendation.excludedTerms.join(", ")}
+                            </Badge>
+                          ) : null}
+                          <Badge variant={recommendation.degraded ? "warning" : "success"}>
+                            {recommendation.degraded
+                              ? "Ekstraksi cadangan"
+                              : `AI ${recommendation.model}`}
+                          </Badge>
+                        </div>
+                        <div className="grid gap-2 md:grid-cols-2">
+                          {(["instagram", "tiktok", "twitter", "news"] as const).map((platform) => (
+                            <div key={platform} className="rounded border border-border p-2">
+                              <p className="text-[10px] font-bold uppercase text-muted-foreground">
+                                {platform === "news" ? "News (query berita)" : platform}
+                              </p>
+                              {recommendation.platformQueries[platform].map((item) => (
+                                <p key={item} className="mt-1 break-words font-mono text-[11px]">
+                                  {item}
+                                </p>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Hasil setiap engine akan disaring ulang: minimal satu istilah dari setiap
+                          kelompok wajib harus muncul dan tanggal posting harus berada dalam rentang
+                          yang dipilih.
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </div>
           </section>
@@ -873,15 +1138,15 @@ export function SchedulerView() {
                     id="scheduler-limit"
                     type="number"
                     min={5}
-                    max={40}
+                    max={25}
                     value={maxItems}
                     onChange={(e) =>
-                      setMaxItems(Math.min(Math.max(Number(e.target.value) || 5, 5), 40))
+                      setMaxItems(Math.min(Math.max(Number(e.target.value) || 5, 5), 25))
                     }
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Maksimal postingan per platform (5 - 40).
+                    Maksimal postingan per platform (5 - 25).
                   </p>
                 </div>
 
@@ -900,7 +1165,12 @@ export function SchedulerView() {
                       <button
                         key={item.days}
                         type="button"
-                        onClick={() => setLookbackDays(item.days)}
+                        onClick={() => {
+                          const nextWindow = presetDateWindow(item.days);
+                          setLookbackDays(item.days);
+                          setDateFrom(nextWindow.from);
+                          setDateTo(nextWindow.to);
+                        }}
                         className={`h-7 rounded text-[11px] font-mono font-bold transition-all ${
                           lookbackDays === item.days
                             ? "bg-primary text-primary-foreground shadow-xs"
@@ -911,6 +1181,38 @@ export function SchedulerView() {
                       </button>
                     ))}
                   </div>
+                  <div className="grid gap-2 pt-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="scheduler-date-from" className="text-[11px]">
+                        Tanggal mulai
+                      </Label>
+                      <Input
+                        id="scheduler-date-from"
+                        type="date"
+                        value={dateFrom}
+                        max={dateTo || dateInputValue(new Date())}
+                        onChange={(event) => setDateFrom(event.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="scheduler-date-to" className="text-[11px]">
+                        Tanggal selesai
+                      </Label>
+                      <Input
+                        id="scheduler-date-to"
+                        type="date"
+                        value={dateTo}
+                        min={dateFrom}
+                        max={dateInputValue(new Date())}
+                        onChange={(event) => setDateTo(event.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    Hasil di luar {dateFrom}–{dateTo} dan hasil tanpa tanggal otomatis dibuang.
+                  </p>
                 </div>
               </div>
             </div>
@@ -995,7 +1297,8 @@ export function SchedulerView() {
                 </span>
                 <div className="space-y-1 text-muted-foreground text-[11px]">
                   <p>
-                    Model AI: <strong className="text-foreground">ComboChatBot v3.0 OSINT</strong>
+                    Model AI:{" "}
+                    <strong className="text-foreground">Mengikuti konfigurasi server</strong>
                   </p>
                   <p>
                     Analisis Komentar:{" "}
@@ -1418,7 +1721,7 @@ function SchedulerExecutionResults({
     );
     return groupStoredCommentSources(hydratedSources);
   }, [detailQuery.data?.dailyReport?.sources, detailQuery.data?.jobs]);
-  const jobs = detailQuery.data?.jobs ?? [];
+  const jobs = useMemo(() => detailQuery.data?.jobs ?? [], [detailQuery.data?.jobs]);
   const jobPlatformGroups = useMemo(() => {
     const groups = new Map<
       SourcePlatform,
@@ -1677,6 +1980,11 @@ function SchedulerExecutionResults({
                   <CommentPostResults groups={scheduledCommentGroups} />
                 </section>
               ) : null}
+
+              <SocialTopPostsPanel
+                results={detailQuery.data.jobs}
+                title="Top 10 postingan laporan harian"
+              />
 
               <div className="flex flex-wrap gap-2">
                 {jobPlatformGroups.map((group) => (

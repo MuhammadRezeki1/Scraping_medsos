@@ -9,8 +9,10 @@ export type EngineSessionKind =
 
 export type EngineSessionState =
   | "ready"
+  | "configured"
   | "missing"
   | "invalid"
+  | "unavailable"
   | "not-required"
   | "unsupported";
 

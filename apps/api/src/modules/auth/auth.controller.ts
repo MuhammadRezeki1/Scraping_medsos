@@ -1,14 +1,6 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Headers,
-  Ip,
-  Param,
-  Post,
-} from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, Ip, Param, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { Public } from "../../common/decorators/public.decorator";
 import { WorkspaceOptional } from "../../common/decorators/workspace-optional.decorator";
@@ -29,6 +21,7 @@ export class AuthController {
 
   @Public()
   @Post("login")
+  @Throttle({ default: { limit: 5, ttl: 60_000, blockDuration: 300_000 } })
   @ApiOperation({ summary: "Authenticate a user and create a JWT session" })
   login(
     @Body() credentials: LoginDto,
@@ -43,18 +36,21 @@ export class AuthController {
 
   @Public()
   @Post("refresh")
+  @Throttle({ default: { limit: 30, ttl: 60_000, blockDuration: 60_000 } })
   refresh(@Body() input: RefreshTokenDto) {
     return this.authService.refresh(input.refreshToken);
   }
 
   @Public()
   @Post("forgot-password")
+  @Throttle({ default: { limit: 3, ttl: 3_600_000, blockDuration: 3_600_000 } })
   forgotPassword(@Body() input: ForgotPasswordDto) {
     return this.authService.forgotPassword(input.email);
   }
 
   @Public()
   @Post("reset-password")
+  @Throttle({ default: { limit: 10, ttl: 900_000, blockDuration: 900_000 } })
   resetPassword(@Body() input: ResetPasswordDto) {
     return this.authService.resetPassword(input.token, input.newPassword);
   }
@@ -89,20 +85,14 @@ export class AuthController {
   @ApiBearerAuth()
   @WorkspaceOptional()
   @Delete("sessions/:id")
-  revokeSession(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param("id") sessionId: string,
-  ) {
+  revokeSession(@CurrentUser() user: AuthenticatedUser, @Param("id") sessionId: string) {
     return this.authService.revokeSession(user.id, sessionId);
   }
 
   @ApiBearerAuth()
   @WorkspaceOptional()
   @Post("change-password")
-  changePassword(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() input: ChangePasswordDto,
-  ) {
+  changePassword(@CurrentUser() user: AuthenticatedUser, @Body() input: ChangePasswordDto) {
     return this.authService.changePassword(
       user.id,
       user.sessionId,

@@ -16,6 +16,7 @@ import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../../../components/ui/card";
 import { EngineResultView } from "../../../../engine/components/EngineResultView";
+import { SocialTopPostsPanel } from "../../../../engine/components/SocialTopPostsPanel";
 import type {
   ScrapingBatchResult,
   ScrapingPlatform,
@@ -65,6 +66,17 @@ export function ScrapingResultDialog({
     activePlatform === "all"
       ? result.jobs
       : result.jobs.filter((item) => item.platform === activePlatform);
+  const completedSocialResults = (batch?.items ?? [])
+    .filter(
+      (item) =>
+        item.status === "completed" &&
+        item.result &&
+        (item.platform === "instagram" ||
+          item.platform === "tiktok" ||
+          item.platform === "twitter"),
+    )
+    .map((item) => item.result)
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
   return (
     <section className="space-y-4 border-t border-border pt-5">
@@ -113,6 +125,13 @@ export function ScrapingResultDialog({
             </p>
           ))}
         </div>
+      ) : null}
+
+      {completedSocialResults.length > 0 ? (
+        <SocialTopPostsPanel
+          results={completedSocialResults}
+          title="Top 10 postingan lintas hasil laporan"
+        />
       ) : null}
 
       <div

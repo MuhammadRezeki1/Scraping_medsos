@@ -18,6 +18,7 @@ import {
   Building2,
   KeyRound,
   Cookie,
+  BarChart3,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -76,6 +77,13 @@ export const NAV_ITEMS: NavItem[] = [
     group: "Execution",
   },
 
+  {
+    label: "IPOLEKSOSBUDHANKAM",
+    href: "/ipoleksosbudhankam",
+    icon: BarChart3,
+    module: "ipoleksosbudhankam",
+    group: "Analysis & Monitoring",
+  },
   {
     label: "Monitoring",
     href: "/monitoring",

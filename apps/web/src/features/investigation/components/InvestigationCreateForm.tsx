@@ -49,10 +49,7 @@ export function InvestigationCreateForm({
               className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               {...register("platform")}
             >
-              <option value="facebook">Facebook</option>
               <option value="instagram">Instagram</option>
-              <option value="linkedin">LinkedIn</option>
-              <option value="youtube">YouTube</option>
               <option value="twitter">Twitter/X</option>
               <option value="tiktok">TikTok</option>
               <option value="news">News</option>

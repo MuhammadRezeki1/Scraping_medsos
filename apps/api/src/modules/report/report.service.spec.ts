@@ -215,6 +215,29 @@ describe("ReportService scraping", () => {
     expect(result.queries).toEqual(["prabowo", "gibran", "makan gratis"]);
   });
 
+  it("uses AI platform-specific queries instead of sending one generic query to every engine", async () => {
+    const result = await service.startScraping("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      mode: "keyword",
+      queries: ["query sosial ringkas"],
+      platforms: ["instagram", "twitter", "news"],
+      limits: { instagram: 5, twitter: 5, news: 5 },
+      platformQueries: {
+        instagram: ["Amran", "pabrik gula"],
+        twitter: ['"Amran Sulaiman" "pabrik gula" -filter:retweets'],
+        news: ['"Amran Sulaiman" "pabrik gula" "kebun tebu"'],
+      },
+    });
+
+    expect(result.requestedJobs).toBe(4);
+    expect(engines.crawl.mock.calls.map((call) => [call[2], call[3].params.keyword])).toEqual([
+      ["instagram", "Amran"],
+      ["instagram", "pabrik gula"],
+      ["twitter", '"Amran Sulaiman" "pabrik gula" -filter:retweets'],
+      ["news", "Amran Sulaiman pabrik gula kebun tebu"],
+    ]);
+  });
+
   it("queues one post for every ten requested comments and reserves ten comments per post", async () => {
     jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
       total: 3,
@@ -271,6 +294,10 @@ describe("ReportService scraping", () => {
     );
 
     expect(result.queuedJobs).toBe(2);
+    expect(engines.crawl.mock.calls.map((call) => call[3].actor)).toEqual([
+      "post_comments",
+      "post_comments",
+    ]);
     expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([10, 10]);
     expect(engines.crawl.mock.calls.map((call) => call[4])).toEqual([
       { schedulerExecutionId: "execution-1" },
@@ -526,6 +553,116 @@ describe("ReportService scraping", () => {
     ).toHaveLength(10);
   });
 
+  it("includes top comments from Instagram, TikTok, and Twitter in one AI payload", () => {
+    const sources = (
+      service as unknown as {
+        balancedAnalysisPosts(
+          items: Array<{
+            platform: string;
+            query: string;
+            result: unknown;
+            kind?: "search" | "comments";
+            parentPostUrl?: string;
+          }>,
+        ): string[];
+      }
+    ).balancedAnalysisPosts(
+      (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
+        const sourceUrl =
+          platform === "instagram"
+            ? "https://www.instagram.com/p/one/"
+            : platform === "tiktok"
+              ? "https://www.tiktok.com/@one/video/1"
+              : "https://x.com/one/status/1";
+        return [
+          {
+            platform,
+            query: "isu",
+            result: {
+              posts: [{ caption: `${platform} post`, url: sourceUrl }],
+            },
+          },
+          {
+            platform,
+            query: "isu",
+            kind: "comments" as const,
+            parentPostUrl: sourceUrl,
+            result: {
+              comments: Array.from({ length: 12 }, (_, index) => ({
+                author: `${platform}-${index}`,
+                text: `${platform} komentar ${index}`,
+                like_count: 100 - index,
+              })),
+            },
+          },
+        ];
+      }),
+    );
+
+    const payload = sources.join("\n");
+    for (const platform of ["instagram", "tiktok", "twitter"]) {
+      expect(payload).toContain(`SOCIAL_POST_COMMENT_GROUP | platform=${platform}`);
+      expect(payload).toContain(`${platform} komentar 0`);
+      expect(
+        payload
+          .split("\n")
+          .filter(
+            (line) =>
+              line.startsWith(`[SOCIAL_COMMENT | platform=${platform}`) &&
+              line.includes(`${platform} komentar`),
+          ),
+      ).toHaveLength(10);
+    }
+  });
+
+  it("excludes MBG entertainment homonyms from food-program AI sources and comments", () => {
+    const sources = (
+      service as unknown as {
+        balancedAnalysisPosts(
+          items: Array<{
+            platform: string;
+            query: string;
+            result: unknown;
+            kind?: "search" | "comments";
+            parentPostUrl?: string;
+          }>,
+          context?: string,
+        ): string[];
+      }
+    ).balancedAnalysisPosts(
+      [
+        {
+          platform: "tiktok",
+          query: "MBG",
+          result: {
+            posts: [
+              {
+                description: "Program Makan Bergizi Gratis untuk siswa sekolah",
+                url: "https://tiktok.com/@valid/video/1",
+              },
+              {
+                description: "MBG boyband comeback dengan album dan konser baru",
+                url: "https://tiktok.com/@music/video/2",
+              },
+            ],
+          },
+        },
+        {
+          platform: "tiktok",
+          query: "MBG",
+          kind: "comments",
+          parentPostUrl: "https://tiktok.com/@music/video/2",
+          result: { comments: [{ author: "fan", text: "Albumnya bagus", likes: 999 }] },
+        },
+      ],
+      "Analisis MBG Makan Bergizi Gratis untuk gizi siswa sekolah",
+    );
+
+    expect(sources.join("\n")).toContain("Makan Bergizi Gratis");
+    expect(sources.join("\n")).not.toContain("boyband");
+    expect(sources.join("\n")).not.toContain("Albumnya bagus");
+  });
+
   it("deduplicates normalized and raw copies of the same social post", () => {
     const sources = (
       service as unknown as {
@@ -579,7 +716,7 @@ describe("ReportService scraping", () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it("summarizes available results when other jobs failed or remain pending", async () => {
+  it("waits for every scraping job to become terminal before starting AI summary", async () => {
     jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
       total: 3,
       completed: 1,
@@ -642,39 +779,45 @@ describe("ReportService scraping", () => {
       ],
     });
 
-    const result = await service.summarizeScraping("workspace-1", "user-1", {
-      context: "Analisis isu politik",
-      jobs: [
-        {
-          platform: "instagram",
-          registryJobId: "completed-job",
-          query: "prabowo",
-        },
-        {
-          platform: "twitter",
-          registryJobId: "failed-job",
-          query: "prabowo",
-        },
-        {
-          platform: "tiktok",
-          registryJobId: "pending-job",
-          query: "prabowo",
-        },
-      ],
-    });
+    await expect(
+      service.summarizeScraping("workspace-1", "user-1", {
+        context: "Analisis isu politik",
+        jobs: [
+          {
+            platform: "instagram",
+            registryJobId: "completed-job",
+            query: "prabowo",
+          },
+          {
+            platform: "twitter",
+            registryJobId: "failed-job",
+            query: "prabowo",
+          },
+          {
+            platform: "tiktok",
+            registryJobId: "pending-job",
+            query: "prabowo",
+          },
+        ],
+      }),
+    ).rejects.toThrow("1 job scraping masih berjalan");
+    expect(ai.summarize).not.toHaveBeenCalled();
+  });
 
-    expect(ai.summarize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sourceText: expect.stringContaining("Posting hasil yang dapat dianalisis"),
-      }),
-    );
-    expect(result).toEqual(
-      expect.objectContaining({
-        completedJobs: 1,
-        failedJobs: 1,
-        pendingJobs: 1,
-        partial: true,
-      }),
-    );
+  it("counts every source line inside grouped comment blocks", () => {
+    const sourceCount = (
+      service as unknown as {
+        analysisSourceCount(entries: string[]): number;
+      }
+    ).analysisSourceCount([
+      [
+        "[SOCIAL_POST_COMMENT_GROUP | platform=tiktok | commentCount=2]",
+        "[SOCIAL_COMMENT | platform=tiktok | postRank=1] author=a | text=one",
+        "[SOCIAL_COMMENT | platform=tiktok | postRank=2] author=b | text=two",
+      ].join("\n"),
+      "[NEWS_ARTICLE | platform=news] | article=headline",
+    ]);
+
+    expect(sourceCount).toBe(3);
   });
 });

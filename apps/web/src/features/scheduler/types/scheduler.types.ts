@@ -29,10 +29,17 @@ export interface DailyScheduleSlot {
 export interface EngineActorGroupSchedulerConfiguration {
   type: "engine_actor_group";
   searchType: "keyword" | "hashtag";
+  relevanceMode?: "strict" | "broad";
   query: string;
   queries: string[];
   lookbackDays: 7 | 14 | 30;
+  dateFrom: string;
+  dateTo: string;
   context?: string;
+  requiredTermGroups?: string[][];
+  excludedTerms?: string[];
+  platformQueries?: Partial<Record<SourcePlatform, string[]>>;
+  recommendationSourceUrl?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
   scheduleTimes?: DailyScheduleSlot[] | undefined;
@@ -57,6 +64,8 @@ export interface SchedulerItem {
   configuration: SchedulerConfiguration | null;
   investigation: { id: string; title: string };
   _count: { executions: number; queueItems: number };
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface CreateSchedulerInput {
@@ -68,6 +77,8 @@ export interface CreateSchedulerInput {
   priority: "LOW" | "NORMAL" | "HIGH";
   configuration: SchedulerConfiguration;
 }
+
+export type UpdateSchedulerInput = Partial<CreateSchedulerInput>;
 
 export interface SchedulerExecutionJob {
   id: string;

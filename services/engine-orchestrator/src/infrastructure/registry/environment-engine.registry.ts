@@ -23,6 +23,8 @@ const ACTOR_CAPABILITIES = {
   cancel: true,
 } as const;
 
+const ACTIVE_ENGINE_PLATFORMS = new Set<SourcePlatform>(["twitter", "instagram", "tiktok", "news"]);
+
 function definitions(): EngineDefinition[] {
   return [
     {
@@ -71,50 +73,6 @@ function definitions(): EngineDefinition[] {
       capabilities: ACTOR_CAPABILITIES,
     },
     {
-      platform: "facebook",
-      displayName: "Facebook Engine",
-      enabled: enabled("ENGINE_FACEBOOK_ENABLED", true),
-      baseUrl: value("ENGINE_FACEBOOK_BASE_URL", "http://127.0.0.1:8300"),
-      apiKey: value("ENGINE_FACEBOOK_API_KEY"),
-      adminKey: value("ENGINE_FACEBOOK_ADMIN_KEY", "admin_facebook_local_123456789"),
-      apiStyle: "actor-v1",
-      auth: "bearer",
-      adminKeyHeader: "X-Facebook-Admin-Key",
-      healthPath: "/api/v1/health",
-      sessionPath: "/api/v1/admin/facebook/session",
-      sessionUpdatePath: "/api/v1/admin/facebook/session/cookies",
-      integrationStatus: "api-ready",
-      capabilities: ACTOR_CAPABILITIES,
-    },
-    {
-      platform: "linkedin",
-      displayName: "LinkedIn Engine",
-      enabled: enabled("ENGINE_LINKEDIN_ENABLED", false),
-      baseUrl: value("ENGINE_LINKEDIN_BASE_URL", "http://127.0.0.1:8200"),
-      apiKey: value("ENGINE_LINKEDIN_API_KEY"),
-      adminKey: value("ENGINE_LINKEDIN_ADMIN_KEY") ?? value("ENGINE_LINKEDIN_API_KEY"),
-      apiStyle: "canonical-v1",
-      auth: "bearer",
-      healthPath: "/health",
-      sessionPath: "/session",
-      integrationStatus: "api-ready",
-      capabilities: ACTOR_CAPABILITIES,
-    },
-    {
-      platform: "youtube",
-      displayName: "YouTube Engine",
-      enabled: enabled("ENGINE_YOUTUBE_ENABLED", true),
-      baseUrl: value("ENGINE_YOUTUBE_BASE_URL", "http://127.0.0.1:8500"),
-      apiKey: value("ENGINE_YOUTUBE_API_KEY"),
-      adminKey: value("ENGINE_YOUTUBE_ADMIN_KEY") ?? value("ENGINE_YOUTUBE_API_KEY"),
-      apiStyle: "canonical-v1",
-      auth: "bearer",
-      healthPath: "/health",
-      sessionPath: "/session",
-      integrationStatus: "api-ready",
-      capabilities: ACTOR_CAPABILITIES,
-    },
-    {
       platform: "news",
       displayName: "News Engine",
       enabled: enabled("ENGINE_NEWS_ENABLED", true),
@@ -133,7 +91,9 @@ function definitions(): EngineDefinition[] {
 @Injectable()
 export class EnvironmentEngineRegistry implements EngineRegistry {
   private readonly engines = new Map<SourcePlatform, EngineDefinition>(
-    definitions().map((definition) => [definition.platform, definition]),
+    definitions()
+      .filter((definition) => ACTIVE_ENGINE_PLATFORMS.has(definition.platform))
+      .map((definition) => [definition.platform, definition]),
   );
 
   get(platform: string): EngineDefinition {

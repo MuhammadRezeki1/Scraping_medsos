@@ -150,7 +150,7 @@ export function ExecutiveSummaryTab({
         <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-border pt-3 font-mono text-xs text-muted-foreground">
           <div className="flex items-center gap-1.5">
             <Bot className="h-3.5 w-3.5 text-primary" />
-            <span>AI Model: <strong className="text-foreground">{item.model || "ComboChatBot"}</strong></span>
+            <span>AI Model: <strong className="text-foreground">{item.model || "Model provider"}</strong></span>
           </div>
           <div className="flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-muted-foreground" />

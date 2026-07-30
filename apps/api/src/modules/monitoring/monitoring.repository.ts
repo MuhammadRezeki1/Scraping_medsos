@@ -110,7 +110,7 @@ export class MonitoringRepository {
       engine: {
         platform: filters.platform
           ? filters.platform
-          : { in: ["instagram", "tiktok", "twitter", "youtube", "news"] },
+          : { in: ["instagram", "tiktok", "twitter", "news"] },
       },
       ...(filters.status ? { status: filters.status } : {}),
     };
@@ -160,7 +160,7 @@ export class MonitoringRepository {
         id,
         workspaceId,
         engine: {
-          platform: { in: ["instagram", "tiktok", "twitter", "youtube", "news"] },
+          platform: { in: ["instagram", "tiktok", "twitter", "news"] },
         },
       },
       include: {

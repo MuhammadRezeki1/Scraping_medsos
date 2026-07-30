@@ -1,0 +1,130 @@
+services:
+  twitter-postgres:
+    image: postgres:16-alpine
+    container_name: sios-twitter-postgres
+    restart: "on-failure:3"
+    mem_limit: "384m"
+    environment:
+      POSTGRES_USER: twitter
+      POSTGRES_PASSWORD: ${TWITTER_DB_PASSWORD:?TWITTER_DB_PASSWORD is required}
+      POSTGRES_DB: twitter
+    volumes:
+      - sios-twitter-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twitter -d twitter"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  twitter-engine:
+    build:
+      context: ../engines/sources/twitter
+    container_name: sios-twitter-engine
+    restart: "on-failure:3"
+    mem_limit: "768m"
+    pids_limit: 256
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://twitter:${TWITTER_DB_PASSWORD:?TWITTER_DB_PASSWORD is required}@twitter-postgres:5432/twitter
+      REDIS_URL: redis://twitter-redis:6379/0
+      TWITTER_DB_PATH: /app/data/twitter_accounts.db
+      TWITTER_SESSION_FILE: /app/data/twitter_session.json
+      PUBLIC_API_KEY: ${ENGINE_TWITTER_API_KEY:?ENGINE_TWITTER_API_KEY is required}
+      API_KEY_PEPPER: ${TWITTER_API_KEY_PEPPER:?TWITTER_API_KEY_PEPPER is required}
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - sios-twitter-data:/app/data
+    depends_on:
+      twitter-postgres:
+        condition: service_healthy
+      twitter-redis:
+        condition: service_healthy
+
+  twitter-redis:
+    image: redis:7.4-alpine
+    container_name: sios-twitter-redis
+    restart: "on-failure:3"
+    mem_limit: "192m"
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    volumes:
+      - sios-twitter-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  tiktok-backend:
+    build:
+      context: ../engines/sources/tiktok/backend
+    container_name: sios-tiktok-backend
+    restart: "on-failure:3"
+    init: true
+    mem_limit: "1536m"
+    pids_limit: 512
+    shm_size: "512mb"
+    environment:
+      CORS_ORIGINS: http://tiktok-adapter:8601
+      TIKTOK_HEADLESS: "true"
+      CHROME_NO_SANDBOX: "true"
+      TIKTOK_WARMUP_MODE: adaptive
+      TIKTOK_WARMUP_MIN: "8"
+      TIKTOK_WARMUP_MAX: "14"
+      TIKTOK_SKIP_WARMUP: "false"
+      SENTIMENT_MODE: rule_only
+    volumes:
+      - sios-tiktok-session:/app/engine/session
+
+  tiktok-adapter:
+    build:
+      context: ../engines/wrappers/tiktok-api
+    container_name: sios-tiktok-adapter
+    restart: "on-failure:3"
+    mem_limit: "256m"
+    pids_limit: 128
+    environment:
+      ENGINE_HOST: 0.0.0.0
+      PORT: 8601
+      ENGINE_API_KEY: ${ENGINE_TIKTOK_API_KEY:?ENGINE_TIKTOK_API_KEY is required}
+      TIKTOK_BRIDGE_URL: http://tiktok-backend:8001
+    ports:
+      - "127.0.0.1:8601:8601"
+    depends_on:
+      - tiktok-backend
+
+  news-engine:
+    build:
+      context: ..
+      dockerfile: engines/wrappers/news-api/Dockerfile
+    container_name: sios-news-engine
+    restart: "on-failure:3"
+    mem_limit: "512m"
+    pids_limit: 256
+    environment:
+      ENGINE_API_KEY: ${ENGINE_NEWS_API_KEY:?ENGINE_NEWS_API_KEY is required}
+      HEADLESS: "true"
+      NEWS_LANG: id
+      NEWS_REGION: ID
+    ports:
+      - "127.0.0.1:8700:8700"
+    volumes:
+      - sios-news-jobs:/app/engine/engine/news_jobs
+      - sios-news-output:/app/engine/output
+
+volumes:
+  sios-twitter-postgres:
+  sios-twitter-redis:
+  sios-twitter-data:
+  sios-tiktok-session:
+  sios-news-jobs:
+  sios-news-output:

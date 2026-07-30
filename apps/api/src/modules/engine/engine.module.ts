@@ -8,6 +8,7 @@ import { EngineJobProcessor } from "./engine-job.processor";
 import { EngineOrchestratorClient } from "./engine-orchestrator.client";
 import { EngineQueueService } from "./engine-queue.service";
 import { EngineRepository } from "./engine.repository";
+import { EngineRuntimeService } from "./engine-runtime.service";
 import { EngineService } from "./engine.service";
 
 @Module({
@@ -15,6 +16,7 @@ import { EngineService } from "./engine.service";
   controllers: [EngineController, EngineAccessController],
   providers: [
     EngineRepository,
+    EngineRuntimeService,
     EngineService,
     EngineAccessService,
     EngineOrchestratorClient,

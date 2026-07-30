@@ -1,14 +1,13 @@
-FROM node:24-bookworm-slim
-
-ENV NODE_ENV=production \
-    TIKTOK_BRIDGE_URL=http://tiktok-backend:8001 \
-    TIKTOK_JOB_DIRECTORY=/data/jobs
+FROM node:24-alpine
 
 WORKDIR /app
-RUN npm install --omit=dev --ignore-scripts --no-package-lock fastify@5.6.2
-COPY engines/wrappers/tiktok-api/src ./src
+COPY package.json ./
+RUN npm pkg delete devDependencies \
+    && npm install --omit=dev
+COPY src ./src
 
-VOLUME ["/data"]
+ENV ENGINE_HOST=0.0.0.0 \
+    PORT=8601
+
 EXPOSE 8601
-
 CMD ["node", "src/main.js"]

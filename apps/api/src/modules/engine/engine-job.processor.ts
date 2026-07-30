@@ -1,16 +1,13 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { JobStatus, type Prisma } from "@prisma/client";
 import type { CrawlRequest, EngineJobStatus } from "@sios/engine-contracts";
 import { AlertService } from "../alert/alert.service";
 import { AuditService } from "../audit/audit.service";
 import { classifyEngineFailure } from "./engine-failure";
 import { EngineOrchestratorClient } from "./engine-orchestrator.client";
-import {
-  engineResultRecords,
-  hasExplicitLookbackWindow,
-  normalizeEngineResult,
-} from "./engine-result-normalizer";
+import { engineResultRecords, normalizeEngineResult } from "./engine-result-normalizer";
 import { EngineRepository } from "./engine.repository";
+import { EngineRuntimeService } from "./engine-runtime.service";
 
 export interface EngineQueueMessage {
   registryJobId: string;
@@ -22,6 +19,7 @@ export interface EngineQueueMessage {
 
 @Injectable()
 export class EngineJobProcessor {
+  private readonly logger = new Logger(EngineJobProcessor.name);
   private readonly platformTails = new Map<string, Promise<void>>();
 
   constructor(
@@ -29,6 +27,7 @@ export class EngineJobProcessor {
     private readonly orchestrator: EngineOrchestratorClient,
     private readonly audit: AuditService,
     private readonly alerts: AlertService,
+    private readonly runtime?: EngineRuntimeService,
   ) {}
 
   async process(message: EngineQueueMessage): Promise<void> {
@@ -45,13 +44,19 @@ export class EngineJobProcessor {
       const current = await this.repository.getJob(message.registryJobId);
       if (
         !current ||
-        current.status === JobStatus.CANCELLED ||
-        current.schedulerExecution?.status === JobStatus.CANCELLED
+        this.isTerminal(current.status) ||
+        (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status))
       ) {
         return;
       }
       await this.cooldown(message.platform);
-      await this.processJob(message);
+      if (this.runtime) {
+        await this.runtime.withEngine(message.platform, "queued-job", () =>
+          this.processJob(message),
+        );
+      } else {
+        await this.processJob(message);
+      }
     } finally {
       release();
       if (this.platformTails.get(message.platform) === tail) {
@@ -64,8 +69,8 @@ export class EngineJobProcessor {
     const current = await this.repository.getJob(message.registryJobId);
     if (
       !current ||
-      current.status === JobStatus.CANCELLED ||
-      current.schedulerExecution?.status === JobStatus.CANCELLED
+      this.isTerminal(current.status) ||
+      (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status))
     ) {
       return;
     }
@@ -76,7 +81,11 @@ export class EngineJobProcessor {
     });
 
     try {
-      let result = await this.dispatchWithRetry(message);
+      // RabbitMQ can redeliver an unacked message after an API restart. Resume
+      // the persisted upstream job instead of creating another scraper job.
+      let result = current.externalJobId
+        ? await this.orchestrator.status(message.platform, current.externalJobId)
+        : await this.dispatchWithRetry(message);
       let status = this.toJobStatus(result.status);
       await this.repository.updateJob(current.id, {
         externalJobId: result.jobId,
@@ -94,7 +103,7 @@ export class EngineJobProcessor {
         status === JobStatus.RUNNING ||
         status === JobStatus.RETRYING
       ) {
-        result = await this.waitForTerminal(message.platform, result.jobId);
+        result = await this.waitForTerminal(message, current.id, result);
         status = this.toJobStatus(result.status);
       }
 
@@ -106,7 +115,6 @@ export class EngineJobProcessor {
         output = normalizeEngineResult(payload, current.input) as Prisma.InputJsonValue;
         if (
           this.requiresSearchResults(message.request.actor) &&
-          !hasExplicitLookbackWindow(current.input) &&
           engineResultRecords(output) === 0
         ) {
           status = JobStatus.FAILED;
@@ -164,33 +172,86 @@ export class EngineJobProcessor {
     throw lastError;
   }
 
-  private async waitForTerminal(platform: string, jobId: string) {
-    const timeoutMs = Math.max(30_000, Number(process.env.ENGINE_JOB_TIMEOUT_MS ?? 600_000));
-    const deadline = Date.now() + timeoutMs;
-    let result = await this.orchestrator.status(platform, jobId);
+  private async waitForTerminal(
+    message: EngineQueueMessage,
+    registryJobId: string,
+    initial: Awaited<ReturnType<EngineOrchestratorClient["status"]>>,
+  ) {
+    const warningIntervalMs = Math.max(
+      60_000,
+      Number(process.env.ENGINE_JOB_TIMEOUT_MS ?? 1_800_000),
+    );
+    const platformQueuedStall =
+      process.env[`ENGINE_${message.platform.toUpperCase()}_QUEUED_STALL_MS`];
+    const queuedStallMs = Math.max(
+      120_000,
+      Number(platformQueuedStall ?? process.env.ENGINE_QUEUED_STALL_MS ?? 600_000),
+    );
+    let nextWarningAt = Date.now() + warningIntervalMs;
+    let queuedSince = this.timestamp(initial.createdAt) ?? Date.now();
+    let recoveryAttempts = 0;
+    let pollImmediately = true;
+    let result = initial;
     while (
       result.status !== "completed" &&
       result.status !== "failed" &&
       result.status !== "cancelled"
     ) {
-      if (Date.now() >= deadline) {
-        await this.orchestrator.cancel(platform, jobId).catch(() => undefined);
-        throw new Error(`Engine job timed out after ${timeoutMs}ms`);
+      const upstreamNeverStarted = result.status === "queued" && !result.startedAt;
+      if (upstreamNeverStarted && Date.now() - queuedSince >= queuedStallMs) {
+        if (recoveryAttempts >= 2) {
+          throw new Error(
+            `${message.platform} upstream queue stalled before start after ${recoveryAttempts} recovery attempts`,
+          );
+        }
+        recoveryAttempts += 1;
+        this.logger.warn(
+          `${message.platform} job ${result.jobId} tidak pernah mulai; dispatch ulang (${recoveryAttempts}/2)`,
+        );
+        await this.orchestrator.cancel(message.platform, result.jobId).catch(() => undefined);
+        result = await this.dispatchWithRetry(message);
+        queuedSince = this.timestamp(result.createdAt) ?? Date.now();
+        pollImmediately = true;
+        await this.repository.updateJob(registryJobId, {
+          externalJobId: result.jobId,
+          status: this.toJobStatus(result.status),
+          output: result as unknown as Prisma.InputJsonValue,
+          errorMessage: result.errorMessage ?? null,
+        });
+        continue;
       }
-      await this.delay(2_000);
-      result = await this.orchestrator.status(platform, jobId);
+      if (Date.now() >= nextWarningAt) {
+        this.logger.warn(
+          `${message.platform} job ${result.jobId} masih berjalan setelah ${warningIntervalMs}ms; polling dilanjutkan tanpa membatalkan scraper`,
+        );
+        nextWarningAt = Date.now() + warningIntervalMs;
+      }
+      if (!pollImmediately) {
+        await this.delay(2_000);
+      }
+      pollImmediately = false;
+      result = await this.orchestrator.status(message.platform, result.jobId);
+      if (result.status !== "queued" || result.startedAt) {
+        queuedSince = Date.now();
+      }
     }
     return result;
   }
 
+  private timestamp(value?: string): number | null {
+    if (!value) return null;
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
   private async fetchResultWithRetry(platform: string, jobId: string) {
     let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
       try {
         return await this.orchestrator.result(platform, jobId);
       } catch (error) {
         lastError = error;
-        if (attempt < 3) await this.delay(1_000 * attempt);
+        if (attempt < 6) await this.delay(Math.min(1_000 * 2 ** (attempt - 1), 15_000));
       }
     }
     throw lastError;
@@ -244,5 +305,13 @@ export class EngineJobProcessor {
     return Object.values(JobStatus).includes(normalized as JobStatus)
       ? (normalized as JobStatus)
       : JobStatus.RUNNING;
+  }
+
+  private isTerminal(status: JobStatus): boolean {
+    return (
+      status === JobStatus.COMPLETED ||
+      status === JobStatus.FAILED ||
+      status === JobStatus.CANCELLED
+    );
   }
 }

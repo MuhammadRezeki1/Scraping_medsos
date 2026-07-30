@@ -2,6 +2,8 @@
 
 import {
   ExternalLink,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   Instagram,
   LayoutGrid,
@@ -9,16 +11,17 @@ import {
   Music2,
   Twitter,
 } from "lucide-react";
-import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "../../../components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
+import { Button } from "../../../components/ui/button";
 import type { ScrapingPlatform } from "../types/report.types";
 import type { ReportTopCommentGroup } from "../utils/report-sources";
 
 export function CommentPostResults({ groups }: { groups: ReportTopCommentGroup[] }) {
   const [activePlatform, setActivePlatform] = useState<ScrapingPlatform | "all">("all");
-  const availablePlatforms = groups.map((group) => group.platform);
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+  const availablePlatforms = [...new Set(groups.map((group) => group.platform))];
   const effectivePlatform =
     activePlatform === "all" || availablePlatforms.includes(activePlatform)
       ? activePlatform
@@ -27,6 +30,13 @@ export function CommentPostResults({ groups }: { groups: ReportTopCommentGroup[]
     effectivePlatform === "all"
       ? groups
       : groups.filter((group) => group.platform === effectivePlatform);
+  const visiblePosts = useMemo(
+    () => visibleGroups.flatMap((group) => group.posts.map((post) => ({ group, post }))),
+    [visibleGroups],
+  );
+  const totalPages = Math.max(1, Math.ceil(visiblePosts.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedPosts = visiblePosts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   if (groups.length === 0) return null;
 
@@ -40,7 +50,10 @@ export function CommentPostResults({ groups }: { groups: ReportTopCommentGroup[]
           active={effectivePlatform === "all"}
           label="Semua posting"
           icon={LayoutGrid}
-          onClick={() => setActivePlatform("all")}
+          onClick={() => {
+            setActivePlatform("all");
+            setPage(1);
+          }}
         />
         {groups.map((group) => (
           <PlatformTab
@@ -48,100 +61,108 @@ export function CommentPostResults({ groups }: { groups: ReportTopCommentGroup[]
             active={effectivePlatform === group.platform}
             label={platformLabel(group.platform)}
             icon={platformIcon(group.platform)}
-            onClick={() => setActivePlatform(group.platform)}
+            onClick={() => {
+              setActivePlatform(group.platform);
+              setPage(1);
+            }}
           />
         ))}
       </div>
 
-      {visibleGroups.map((group) => {
-        const PlatformIcon = platformIcon(group.platform);
-        return (
-          <section key={group.platform} className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="flex items-center gap-2 text-sm font-semibold">
-                <PlatformIcon className="h-4 w-4 text-primary" />
-                {platformLabel(group.platform)}
-              </h3>
-              <div className="flex gap-2">
-                <Badge variant="outline">{group.posts.length} posting</Badge>
-                <Badge variant="outline">{group.commentCount} komentar</Badge>
+      <div className="overflow-hidden rounded-lg border border-border bg-card">
+        {paginatedPosts.map(({ group, post }, postIndex) => {
+          const PlatformIcon = platformIcon(group.platform);
+          const absoluteIndex = (currentPage - 1) * pageSize + postIndex + 1;
+          return (
+            <section
+              key={`${group.platform}-${post.parentPostUrl}`}
+              className="border-b border-border last:border-0"
+            >
+              <header className="space-y-2 bg-muted/25 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 text-sm font-semibold">
+                    <PlatformIcon className="h-4 w-4 text-primary" />
+                    Posting {absoluteIndex} · {platformLabel(group.platform)}
+                    {post.author ? ` · ${formatAuthor(post.author)}` : ""}
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <CommentJobTimer
+                      status={post.status}
+                      startedAt={post.startedAt}
+                      finishedAt={post.finishedAt}
+                    />
+                    <Badge variant="outline">{post.comments.length}/10 komentar</Badge>
+                    <a
+                      href={post.parentPostUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Buka posting asli"
+                      className="text-primary hover:text-primary/80"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                    </a>
+                  </div>
+                </div>
+                {post.caption ? (
+                  <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
+                    {post.caption}
+                  </p>
+                ) : null}
+              </header>
+              <div className="divide-y divide-border px-4">
+                {post.comments.length > 0 ? (
+                  post.comments.map((comment, index) => (
+                    <article
+                      key={`${post.parentPostUrl}-${comment.author}-${index}`}
+                      className="grid gap-2 py-3 sm:grid-cols-[2rem_10rem_minmax(0,1fr)_auto]"
+                    >
+                      <span className="font-mono text-xs font-bold text-primary">#{index + 1}</span>
+                      <span className="truncate text-xs font-semibold">
+                        {formatAuthor(comment.author)}
+                      </span>
+                      <p className="text-xs leading-5 text-foreground">{comment.text}</p>
+                      <Badge variant="info" className="w-fit">
+                        {comment.likes} like
+                      </Badge>
+                    </article>
+                  ))
+                ) : (
+                  <p className="py-4 text-xs text-muted-foreground">
+                    Komentar belum tersedia atau job komentar gagal.
+                  </p>
+                )}
               </div>
-            </div>
-            <div className="grid gap-4 xl:grid-cols-2">
-              {group.posts.map((post, postIndex) => (
-                <Card key={post.parentPostUrl} className="overflow-hidden">
-                  <PostThumbnail
-                    imageUrl={post.imageUrl}
-                    href={post.parentPostUrl}
-                    alt={`Posting ${platformLabel(group.platform)} ${postIndex + 1}`}
-                  />
-                  <CardHeader className="space-y-2 border-b border-border p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <CardTitle className="text-sm">
-                        Posting {postIndex + 1}
-                        {post.author ? ` - ${formatAuthor(post.author)}` : ""}
-                      </CardTitle>
-                      <div className="flex items-center gap-2">
-                        <CommentJobTimer
-                          status={post.status}
-                          startedAt={post.startedAt}
-                          finishedAt={post.finishedAt}
-                        />
-                        <Badge variant="outline">{post.comments.length}/10 komentar</Badge>
-                      </div>
-                    </div>
-                    {post.caption ? (
-                      <p className="line-clamp-3 text-xs leading-5 text-muted-foreground">
-                        {post.caption}
-                      </p>
-                    ) : null}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      {post.query ? (
-                        <span className="text-[11px] text-muted-foreground">
-                          keyword: {post.query}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
-                      <a
-                        href={post.parentPostUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
-                      >
-                        Buka posting
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="max-h-[30rem] space-y-3 overflow-y-auto p-4">
-                    {post.comments.length > 0 ? (
-                      post.comments.map((comment, index) => (
-                        <article
-                          key={`${post.parentPostUrl}-${comment.author}-${index}`}
-                          className="border-b border-border pb-3 last:border-0 last:pb-0"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold">
-                              #{index + 1} {formatAuthor(comment.author)}
-                            </span>
-                            <Badge variant="info">{comment.likes} like</Badge>
-                          </div>
-                          <p className="mt-2 text-xs leading-5 text-foreground">{comment.text}</p>
-                        </article>
-                      ))
-                    ) : (
-                      <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-                        Komentar belum tersedia atau job komentar gagal.
-                      </p>
-                    )}
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </section>
-        );
-      })}
+            </section>
+          );
+        })}
+      </div>
+      {totalPages > 1 ? (
+        <div className="flex items-center justify-end gap-2">
+          <span className="text-xs text-muted-foreground">
+            Halaman {currentPage} dari {totalPages}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={currentPage <= 1}
+            onClick={() => setPage((value) => Math.max(1, value - 1))}
+          >
+            <ChevronLeft className="h-4 w-4" />
+            Sebelumnya
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={currentPage >= totalPages}
+            onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
+          >
+            Berikutnya
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -202,38 +223,6 @@ function formatDuration(milliseconds: number) {
     return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
   }
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
-function PostThumbnail({
-  imageUrl,
-  href,
-  alt,
-}: {
-  imageUrl: string | null;
-  href: string;
-  alt: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  if (!imageUrl || failed) return null;
-
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="relative block aspect-video w-full overflow-hidden bg-muted"
-      aria-label={`Buka ${alt}`}
-    >
-      <Image
-        src={imageUrl}
-        alt={alt}
-        fill
-        unoptimized
-        className="object-cover transition-transform duration-200 hover:scale-[1.02]"
-        onError={() => setFailed(true)}
-      />
-    </a>
-  );
 }
 
 function formatAuthor(author: string) {

@@ -36,9 +36,9 @@ describe("ScrapingAnalysisQueryDto", () => {
 });
 
 describe("ScrapingRunsQueryDto", () => {
-  it("accepts YouTube and the dashboard telemetry page size", async () => {
+  it("accepts an active platform and the dashboard telemetry page size", async () => {
     const input = plainToInstance(ScrapingRunsQueryDto, {
-      platform: "youtube",
+      platform: "instagram",
       page: "1",
       pageSize: "50",
     });
@@ -49,5 +49,20 @@ describe("ScrapingRunsQueryDto", () => {
         forbidNonWhitelisted: true,
       }),
     ).resolves.toHaveLength(0);
+  });
+
+  it("rejects an inactive platform", async () => {
+    const input = plainToInstance(ScrapingRunsQueryDto, {
+      platform: "youtube",
+      page: "1",
+      pageSize: "50",
+    });
+
+    const errors = await validate(input, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+
+    expect(errors.some((error) => error.property === "platform")).toBe(true);
   });
 });

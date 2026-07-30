@@ -6,17 +6,30 @@ import {
   ArrayUnique,
   IsArray,
   IsBoolean,
+  IsDateString,
   IsIn,
   IsInt,
   IsObject,
   IsOptional,
   IsString,
+  IsUrl,
   MaxLength,
   MinLength,
   ValidateNested,
 } from "class-validator";
 
 export const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "news"] as const;
+
+export class RecommendSearchTermsDto {
+  @ApiProperty({
+    example:
+      "https://finance.detik.com/berita-ekonomi-bisnis/d-8595065/mentan-presiden-minta-produksi-gula-digenjot-pabrik-wajib-punya-kebun-tebu",
+  })
+  @IsString()
+  @IsUrl({ protocols: ["http", "https"], require_protocol: true })
+  @MaxLength(2048)
+  url!: string;
+}
 
 export class CreateReportDto {
   @ApiProperty()
@@ -59,6 +72,16 @@ export class StartReportScrapingDto {
   @IsIn(["keyword", "hashtag"])
   mode!: "keyword" | "hashtag";
 
+  @ApiPropertyOptional({
+    enum: ["strict", "broad"],
+    default: "strict",
+    description:
+      "strict mewajibkan konteks lengkap; broad mengambil semua hasil yang cocok dengan aktor/topik utama lalu mengurutkan engagement.",
+  })
+  @IsOptional()
+  @IsIn(["strict", "broad"])
+  relevanceMode?: "strict" | "broad";
+
   @ApiProperty({
     type: [String],
     minItems: 1,
@@ -100,6 +123,16 @@ export class StartReportScrapingDto {
   @IsIn([7, 14, 30])
   lookbackDays?: 7 | 14 | 30;
 
+  @ApiPropertyOptional({ example: "2026-07-01" })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dateFrom?: string;
+
+  @ApiPropertyOptional({ example: "2026-07-15" })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dateTo?: string;
+
   @ApiPropertyOptional({ default: false })
   @IsOptional()
   @IsBoolean()
@@ -112,6 +145,47 @@ export class StartReportScrapingDto {
   @IsOptional()
   @IsObject()
   commentLimits?: Record<string, number>;
+
+  @ApiPropertyOptional({
+    type: "array",
+    description:
+      "Kelompok sinonim wajib. Setiap hasil harus cocok dengan minimal satu istilah dari setiap kelompok.",
+    example: [
+      ["mentan amran", "andi amran sulaiman", "amran sulaiman"],
+      ["pabrik tebu", "pabrik gula", "kebun tebu"],
+    ],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  requiredTermGroups?: string[][];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: "Istilah noise yang membuat hasil ditolak.",
+    example: ["gula darah", "gula aren", "resep", "kuliner"],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsString({ each: true })
+  excludedTerms?: string[];
+
+  @ApiPropertyOptional({
+    type: "object",
+    description: "Query hasil AI yang disesuaikan untuk setiap platform.",
+    additionalProperties: { type: "array", items: { type: "string" } },
+  })
+  @IsOptional()
+  @IsObject()
+  platformQueries?: Record<string, string[]>;
+
+  @ApiPropertyOptional({ maxLength: 2048 })
+  @IsOptional()
+  @IsString()
+  @IsUrl({ protocols: ["http", "https"], require_protocol: true })
+  @MaxLength(2048)
+  recommendationSourceUrl?: string;
 }
 
 export class ScrapingJobReferenceDto {

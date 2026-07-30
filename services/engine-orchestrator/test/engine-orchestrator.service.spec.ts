@@ -169,6 +169,30 @@ describe("EngineOrchestratorService", () => {
     assert.equal(result.kind, "cookies");
   });
 
+  it("returns unsupported without fetching a disabled engine session", async () => {
+    const disabledDefinition: EngineDefinition = {
+      ...definition,
+      platform: "linkedin",
+      displayName: "LinkedIn Engine",
+      enabled: false,
+      baseUrl: "http://127.0.0.1:8200",
+    };
+    const client = new StubClient();
+    client.getSessionStatus = async () => {
+      throw new Error("disabled engine must not be fetched");
+    };
+    const disabledService = new EngineOrchestratorService(
+      new StubRegistry(disabledDefinition),
+      client,
+    );
+
+    const result = await disabledService.getSessionStatus("linkedin");
+
+    assert.equal(result.status, "unsupported");
+    assert.equal(result.supported, false);
+    assert.equal(result.configured, false);
+  });
+
   it("rejects unsupported cancellation before calling the engine", async () => {
     const unsupportedDefinition: EngineDefinition = {
       ...definition,

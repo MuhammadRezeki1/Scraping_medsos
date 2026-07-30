@@ -69,7 +69,7 @@ export function ExecutiveSummary({ item }: ExecutiveSummaryProps) {
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300">
             <Bot className="h-3.5 w-3.5 text-blue-500" />
-            <span>AI: {item.model || "ComboChatBot"}</span>
+            <span>AI: {item.model || "Model provider"}</span>
           </div>
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300">
             <Clock className="h-3.5 w-3.5 text-slate-400" />

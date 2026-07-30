@@ -93,6 +93,6 @@ export const MOCK_DEMO_USERS: MockUserRecord[] = [
     workspaceName: "Primary Intel Operation",
     assignedWorkspaceIds: ["primary-intel"],
     workspaces: [DEMO_WORKSPACES[0]!],
-    permissions: ["dashboard.view", "report.view"],
+    permissions: ["dashboard.view", "report.view", "monitoring.read"],
   },
 ];

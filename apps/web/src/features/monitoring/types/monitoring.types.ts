@@ -30,7 +30,7 @@ export interface MonitoringDashboard {
   };
 }
 
-export type MonitoringScrapingPlatform = "instagram" | "tiktok" | "twitter" | "youtube" | "news";
+export type MonitoringScrapingPlatform = "instagram" | "tiktok" | "twitter" | "news";
 
 export type MonitoringScrapingStatus =
   "created" | "queued" | "running" | "retrying" | "completed" | "failed" | "cancelled";
@@ -117,6 +117,10 @@ export interface ScrapingAnalysisItem {
       postAuthor: string;
       postCaption: string;
       postImageUrl?: string;
+      likesCount?: number;
+      viewsCount?: number;
+      commentsCount?: number;
+      sharesCount?: number;
       comments: Array<{
         author: string;
         text: string;

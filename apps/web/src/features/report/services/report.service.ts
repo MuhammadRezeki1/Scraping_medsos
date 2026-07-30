@@ -10,6 +10,7 @@ import {
   ScrapingBatchResult,
   ScrapingJobReference,
   ScrapingPlatform,
+  SearchTermRecommendation,
   StartScrapingInput,
   StartScrapingResult,
 } from "../types/report.types";
@@ -17,10 +18,8 @@ import {
 export const reportService = {
   getOverview: (workspaceId: string): Promise<ReportOverview> =>
     api.get("/reports", { params: { workspaceId } }),
-  create: (
-    _workspaceId: string,
-    input: CreateReportInput,
-  ): Promise<ReportDetail> => api.post("/reports", input),
+  create: (_workspaceId: string, input: CreateReportInput): Promise<ReportDetail> =>
+    api.post("/reports", input),
   publish: (_workspaceId: string, id: string) =>
     api.post(`/reports/${encodeURIComponent(id)}/publish`),
   generate: (_workspaceId: string, id: string) =>
@@ -33,13 +32,11 @@ export const reportService = {
     }),
   detail: (workspaceId: string, id: string): Promise<ReportDetail> =>
     api.get(`/reports/${encodeURIComponent(id)}`, { params: { workspaceId } }),
-  startScraping: (
-    _workspaceId: string,
-    input: StartScrapingInput,
-  ): Promise<StartScrapingResult> => api.post("/reports/scraping", input),
-  scrapingResults: (
-    jobs: ScrapingJobReference[],
-  ): Promise<ScrapingBatchResult> =>
+  startScraping: (_workspaceId: string, input: StartScrapingInput): Promise<StartScrapingResult> =>
+    api.post("/reports/scraping", input),
+  recommendKeywords: (url: string): Promise<SearchTermRecommendation> =>
+    api.post("/reports/scraping/recommend-keywords", { url }, { timeout: 120_000 }),
+  scrapingResults: (jobs: ScrapingJobReference[]): Promise<ScrapingBatchResult> =>
     api.post("/reports/scraping/results", { jobs }),
   summarizeScraping: (input: {
     context: string;
@@ -69,6 +66,5 @@ export const reportService = {
   generateIntelligence: (input: {
     context: string;
     jobs: ScrapingJobReference[];
-  }): Promise<ReportAiJobTicket> =>
-    api.post("/reports/scraping/intelligence-jobs", input),
+  }): Promise<ReportAiJobTicket> => api.post("/reports/scraping/intelligence-jobs", input),
 };

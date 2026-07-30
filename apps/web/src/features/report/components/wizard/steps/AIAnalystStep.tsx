@@ -82,6 +82,7 @@ export function AIAnalystStep({
 }: AIAnalystStepProps) {
   const { activeWorkspaceId } = useWorkspaceStore();
   const autoStarted = useRef(false);
+  const intelligenceAutoStarted = useRef(false);
   const commentsStarted = useRef(false);
   const timeoutRetryCount = useRef(0);
   const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
@@ -130,9 +131,19 @@ export function AIAnalystStep({
       failed: items.filter((item) => ["failed", "cancelled"].includes(item.status)).length,
     };
   }, [combinedBatchQuery.data]);
+  const searchPending = useMemo(
+    () =>
+      (combinedBatchQuery.data?.items ?? []).filter(
+        (item) =>
+          item.kind !== "comments" && !["completed", "failed", "cancelled"].includes(item.status),
+      ).length,
+    [combinedBatchQuery.data],
+  );
+  const allJobsTerminal = Boolean(combinedBatchQuery.data && combinedBatchQuery.data.pending === 0);
   const commentsReady =
-    !includeTopComments ||
-    Boolean(commentResult && combinedBatchQuery.data && commentProgress.pending === 0);
+    searchPending === 0 &&
+    (!includeTopComments ||
+      Boolean(commentResult && combinedBatchQuery.data && commentProgress.pending === 0));
 
   useEffect(() => {
     if (
@@ -141,7 +152,9 @@ export function AIAnalystStep({
       isCommentsSubmitting ||
       commentResult ||
       commentsError ||
-      jobs.length === 0
+      jobs.length === 0 ||
+      !combinedBatchQuery.data ||
+      searchPending > 0
     ) {
       return;
     }
@@ -160,6 +173,8 @@ export function AIAnalystStep({
     isCommentsSubmitting,
     jobs,
     onEnrichComments,
+    searchPending,
+    combinedBatchQuery.data,
   ]);
 
   useEffect(() => {
@@ -169,13 +184,38 @@ export function AIAnalystStep({
       analysis ||
       combinedJobs.length === 0 ||
       !commentsReady ||
+      !allJobsTerminal ||
       context.trim().length < 3
     ) {
       return;
     }
     autoStarted.current = true;
     onAnalyze({ context, jobs: combinedJobs });
-  }, [analysis, combinedJobs, commentsReady, context, isSubmitting, onAnalyze]);
+  }, [allJobsTerminal, analysis, combinedJobs, commentsReady, context, isSubmitting, onAnalyze]);
+
+  useEffect(() => {
+    if (
+      !canGenerateIntelligence ||
+      intelligenceAutoStarted.current ||
+      !analysis ||
+      intelligenceAnalysis ||
+      isIntelligenceSubmitting ||
+      !allJobsTerminal
+    ) {
+      return;
+    }
+    intelligenceAutoStarted.current = true;
+    onGenerateIntelligence({ context, jobs: combinedJobs });
+  }, [
+    allJobsTerminal,
+    analysis,
+    canGenerateIntelligence,
+    combinedJobs,
+    context,
+    intelligenceAnalysis,
+    isIntelligenceSubmitting,
+    onGenerateIntelligence,
+  ]);
 
   useEffect(() => {
     if (
@@ -219,7 +259,11 @@ export function AIAnalystStep({
             className="gap-2"
             onClick={analyze}
             disabled={
-              isSubmitting || combinedJobs.length === 0 || context.length < 3 || !commentsReady
+              isSubmitting ||
+              combinedJobs.length === 0 ||
+              context.length < 3 ||
+              !commentsReady ||
+              !allJobsTerminal
             }
           >
             {isSubmitting ? (
@@ -234,7 +278,7 @@ export function AIAnalystStep({
               variant="outline"
               className="gap-2"
               onClick={() => onGenerateIntelligence({ context, jobs: combinedJobs })}
-              disabled={!analysis || isIntelligenceSubmitting || !commentsReady}
+              disabled={!analysis || isIntelligenceSubmitting || !commentsReady || !allJobsTerminal}
             >
               {isIntelligenceSubmitting ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />

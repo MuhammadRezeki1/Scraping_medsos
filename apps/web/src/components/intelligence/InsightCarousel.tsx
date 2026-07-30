@@ -96,7 +96,7 @@ export function InsightCarousel({
           <span>
             AI ANALYSIS:{" "}
             <strong className="text-foreground">
-              {metadata?.model || "ComboChatBot"}
+              {metadata?.model || "Model provider"}
             </strong>
           </span>
         </div>

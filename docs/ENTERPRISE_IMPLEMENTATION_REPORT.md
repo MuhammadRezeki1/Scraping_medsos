@@ -60,7 +60,7 @@ RabbitMQ. Host ports are deliberately non-default where local conflicts are
 common:
 
 - PostgreSQL: `55432`
-- Redis: `56379`
+- Redis: `6380`
 - RabbitMQ AMQP: `5673`
 - RabbitMQ management: `15673`
 

@@ -14,7 +14,7 @@ import { SchedulerJobProcessor, type SchedulerQueueMessage } from "./scheduler-j
 @Injectable()
 export class QueueInfrastructureService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(QueueInfrastructureService.name);
-  private readonly redis = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:56379", {
+  private readonly redis = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:6380", {
     lazyConnect: true,
     maxRetriesPerRequest: 1,
     enableOfflineQueue: false,
@@ -127,14 +127,38 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
     try {
       const payload = JSON.parse(message.content.toString("utf8")) as SchedulerQueueMessage;
       await this.processor.process(payload);
-      channel.ack(message);
+      this.safeAck(channel, message);
     } catch (error) {
       this.logger.error(
         `Scheduler queue message failed: ${
           error instanceof Error ? error.message : "unknown error"
         }`,
       );
+      this.safeNack(channel, message);
+    }
+  }
+
+  private safeAck(channel: Channel, message: ConsumeMessage): void {
+    try {
+      channel.ack(message);
+    } catch (error) {
+      this.logger.warn(
+        `Scheduler queue acknowledgement skipped after channel closure: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
+    }
+  }
+
+  private safeNack(channel: Channel, message: ConsumeMessage): void {
+    try {
       channel.nack(message, false, false);
+    } catch (error) {
+      this.logger.warn(
+        `Scheduler queue rejection skipped after channel closure: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
     }
   }
 
@@ -155,7 +179,7 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
   }
 
   private prefetchCount(): number {
-    const configured = Number(process.env.SCHEDULER_QUEUE_CONCURRENCY ?? 4);
-    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 4;
+    const configured = Number(process.env.SCHEDULER_QUEUE_CONCURRENCY ?? 1);
+    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 1;
   }
 }

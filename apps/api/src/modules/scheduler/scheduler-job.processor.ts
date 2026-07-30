@@ -27,6 +27,11 @@ interface ExistingEngineJob {
   engine: { platform: string };
 }
 
+interface SchedulerExecutionOutcome {
+  jobs: SchedulerManagedJob[];
+  commentReferences: ScrapingJobReferenceDto[];
+}
+
 export interface SchedulerQueueMessage {
   schedulerId: string;
   schedulerName?: string;
@@ -46,6 +51,7 @@ export interface SchedulerQueueMessage {
     params?: Record<string, unknown>;
     priority?: number;
     searchType?: "keyword" | "hashtag";
+    relevanceMode?: "strict" | "broad";
     query?: string;
     queries?: string[];
     context?: string;
@@ -93,7 +99,8 @@ export class SchedulerJobProcessor {
     }
 
     try {
-      const jobs = await this.executeEngineJobs(message, execution.engineJobs);
+      const outcome = await this.executeEngineJobs(message, execution.engineJobs);
+      const jobs = outcome.jobs;
       const latestExecution = await this.repository.findExecution(
         message.workspaceId,
         message.executionId,
@@ -110,7 +117,7 @@ export class SchedulerJobProcessor {
             .join("; "),
         );
       }
-      await this.createDailyAnalysisReport(message, jobs);
+      await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
       if (await this.isExecutionCancelled(message)) return;
       await this.repository.markCompleted(
         message.workspaceId,
@@ -155,7 +162,7 @@ export class SchedulerJobProcessor {
   private async executeEngineJobs(
     message: SchedulerQueueMessage,
     existingJobs: ExistingEngineJob[],
-  ) {
+  ): Promise<SchedulerExecutionOutcome> {
     const configuredTasks =
       message.configuration.type === "engine_actor_group"
         ? (message.configuration.tasks ?? [])
@@ -179,12 +186,36 @@ export class SchedulerJobProcessor {
     }
 
     const jobs: SchedulerManagedJob[] = [];
-    for (const task of tasks) {
-      if (await this.isExecutionCancelled(message)) return jobs;
-      jobs.push(await this.executeTask(message, task, existingJobs));
+    const commentReferences: ScrapingJobReferenceDto[] = [];
+    const platformOrder = [...new Set(tasks.map((task) => task.platform))];
+    for (const platform of platformOrder) {
+      const platformJobs: SchedulerManagedJob[] = [];
+      for (const task of tasks.filter((candidate) => candidate.platform === platform)) {
+        if (await this.isExecutionCancelled(message)) {
+          return { jobs, commentReferences };
+        }
+        const job = await this.executeTask(message, task, existingJobs);
+        jobs.push(job);
+        platformJobs.push(job);
+      }
+
+      const searchReferences = platformJobs
+        .filter(
+          (job) =>
+            job.status === "completed" && job.records > 0 && this.isReportPlatform(job.platform),
+        )
+        .map((job) => ({
+          platform: job.platform as "instagram" | "tiktok" | "twitter" | "news",
+          registryJobId: job.registryJobId,
+          query: job.query,
+          kind: "search" as const,
+        }));
+      if (searchReferences.length > 0) {
+        commentReferences.push(...(await this.enrichScheduledComments(message, searchReferences)));
+      }
     }
 
-    return jobs;
+    return { jobs, commentReferences };
   }
 
   private withNewsCoverage(
@@ -398,28 +429,22 @@ export class SchedulerJobProcessor {
     platform: SourcePlatform,
     registryJobId: string,
   ): Promise<SchedulerManagedJob> {
-    const timeoutMs = Math.max(30_000, Number(process.env.SCHEDULER_ENGINE_TIMEOUT_MS ?? 300_000));
-    const deadline = Date.now() + timeoutMs;
+    const warningIntervalMs = Math.max(
+      60_000,
+      Number(process.env.SCHEDULER_ENGINE_TIMEOUT_MS ?? 1_800_000),
+    );
+    let nextWarningAt = Date.now() + warningIntervalMs;
     let state = await this.engines.status(workspaceId, platform, registryJobId);
     while (
       state.status !== "completed" &&
       state.status !== "failed" &&
       state.status !== "cancelled"
     ) {
-      if (Date.now() >= deadline) {
-        try {
-          await this.engines.cancel(workspaceId, userId, platform, registryJobId);
-        } catch {
-          // The engine may have reached a terminal state between the last poll and cancel.
-        }
-        return {
-          ...state,
-          registryJobId,
-          actor: state.actor ?? "unknown",
-          query: this.queryFromParams({ target: state.target }),
-          status: "failed",
-          errorMessage: `Scheduler timed out after ${timeoutMs}ms`,
-        };
+      if (Date.now() >= nextWarningAt) {
+        this.logger.warn(
+          `${platform} job ${registryJobId} belum terminal setelah ${warningIntervalMs}ms; scheduler tetap menunggu agar urutan platform tidak dilanggar`,
+        );
+        nextWarningAt = Date.now() + warningIntervalMs;
       }
       await this.delay(2_000);
       state = await this.engines.status(workspaceId, platform, registryJobId);
@@ -435,6 +460,7 @@ export class SchedulerJobProcessor {
   private async createDailyAnalysisReport(
     message: SchedulerQueueMessage,
     jobs: SchedulerManagedJob[],
+    commentReferences: ScrapingJobReferenceDto[],
   ): Promise<void> {
     if (await this.isExecutionCancelled(message)) return;
     const completedJobs = jobs.filter(
@@ -457,7 +483,6 @@ export class SchedulerJobProcessor {
         ? message.configuration.context.trim()
         : `Analisa harian dari scheduler laporan harian untuk ${queries.join(", ")}.`;
 
-    const commentReferences = await this.enrichScheduledComments(message, searchReferences);
     if (await this.isExecutionCancelled(message)) return;
     const references = [...searchReferences, ...commentReferences];
     const batch = await this.reports.scrapingResults(message.workspaceId, {
@@ -529,6 +554,35 @@ export class SchedulerJobProcessor {
       },
       { schedulerExecutionId: message.executionId },
     );
+    const requestedPosts = Number(enrichment.requestedPosts ?? enrichment.jobs.length);
+    const queuedJobs = Number(enrichment.queuedJobs ?? enrichment.jobs.length);
+    const queueErrors = Array.isArray(enrichment.errors) ? enrichment.errors : [];
+    const expectedSocialCoverage = searchReferences.some(
+      (reference) =>
+        reference.platform === "instagram" ||
+        reference.platform === "tiktok" ||
+        reference.platform === "twitter",
+    );
+    if (expectedSocialCoverage && requestedPosts === 0) {
+      throw new Error(
+        `Tidak ada URL posting valid untuk enrichment komentar ${searchReferences
+          .map((reference) => reference.platform)
+          .join(", ")}`,
+      );
+    }
+    if (queueErrors.length > 0 || queuedJobs < requestedPosts) {
+      const details = queueErrors
+        .map((error) => {
+          const record = this.jsonRecord(error);
+          return String(record?.message ?? "comment actor gagal dibuat");
+        })
+        .join("; ");
+      throw new Error(
+        `Enrichment komentar tidak lengkap (${queuedJobs}/${requestedPosts} job dibuat)${
+          details ? `: ${details}` : ""
+        }`,
+      );
+    }
     const references: ScrapingJobReferenceDto[] = [];
     for (const job of enrichment.jobs) {
       const platform = job.platform;
@@ -556,12 +610,9 @@ export class SchedulerJobProcessor {
     if (references.length === 0) return [];
 
     const timeoutMs = this.commentEnrichmentTimeout(references);
-    const stallTimeoutMs = this.commentEnrichmentStallTimeout();
-    const deadline = Date.now() + timeoutMs;
-    let stallDeadline = Date.now() + stallTimeoutMs;
-    let terminalJobs = -1;
+    let nextWarningAt = Date.now() + timeoutMs;
     let pendingReferences = references;
-    while (Date.now() < deadline) {
+    for (;;) {
       if (await this.isExecutionCancelled(message)) {
         await this.cancelCommentReferences(message, references);
         return [];
@@ -569,7 +620,21 @@ export class SchedulerJobProcessor {
       const batch = await this.reports.scrapingResults(message.workspaceId, {
         jobs: references,
       });
-      if (batch.pending === 0) return references;
+      if (batch.pending === 0) {
+        const failedComments = batch.items.filter((item) =>
+          ["failed", "cancelled"].includes(String(item.status)),
+        );
+        if (failedComments.length > 0) {
+          throw new Error(
+            `Enrichment komentar gagal untuk ${failedComments
+              .map(
+                (item) => `${item.platform}:${String(item.parentPostUrl ?? item.query ?? "post")}`,
+              )
+              .join(", ")}`,
+          );
+        }
+        return references;
+      }
       pendingReferences = batch.items
         .filter((item) => !["completed", "failed", "cancelled"].includes(String(item.status)))
         .map((item) => ({
@@ -579,40 +644,21 @@ export class SchedulerJobProcessor {
           kind: "comments" as const,
           ...(typeof item.parentPostUrl === "string" ? { parentPostUrl: item.parentPostUrl } : {}),
         }));
-      const currentTerminalJobs = batch.completed + batch.failed;
-      if (currentTerminalJobs > terminalJobs) {
-        terminalJobs = currentTerminalJobs;
-        stallDeadline = Date.now() + stallTimeoutMs;
-      } else if (Date.now() >= stallDeadline) {
-        break;
+      if (Date.now() >= nextWarningAt) {
+        this.logger.warn(
+          `Masih menunggu ${pendingReferences.length} job komentar untuk execution ${message.executionId}; platform berikutnya belum akan dijalankan`,
+        );
+        nextWarningAt = Date.now() + timeoutMs;
       }
       await this.delay(2_000);
     }
-    await Promise.allSettled(
-      pendingReferences.map((reference) =>
-        this.engines.cancel(
-          message.workspaceId,
-          message.userId,
-          reference.platform,
-          reference.registryJobId,
-        ),
-      ),
-    );
-    this.logger.warn(
-      `Comment enrichment stopped with ${pendingReferences.length} pending jobs for scheduler execution ${message.executionId}; completed Instagram, TikTok, and Twitter comments will still be analyzed`,
-    );
-    return references;
   }
 
   private scheduledCommentLimits(
     message: SchedulerQueueMessage,
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
     const configured = message.configuration.commentLimits ?? {};
-    const totals: Record<"instagram" | "tiktok" | "twitter", number> = {
-      instagram: 0,
-      tiktok: 0,
-      twitter: 0,
-    };
+    const enabledPlatforms = new Set<"instagram" | "tiktok" | "twitter">();
     for (const task of message.configuration.tasks ?? []) {
       if (
         task.platform !== "instagram" &&
@@ -621,22 +667,18 @@ export class SchedulerJobProcessor {
       ) {
         continue;
       }
-      const requestedPosts = ["max_posts", "limit", "max_results", "count"]
-        .map((field) => Number(task.params[field]))
-        .find((value) => Number.isInteger(value) && value > 0);
-      totals[task.platform] += requestedPosts ?? 0;
+      enabledPlatforms.add(task.platform);
     }
+
+    // The scheduled pipeline has one stable contract per social platform:
+    // rank all discovered posts first, keep the best ten, then collect the ten
+    // most-liked comments for every selected post. Query count must never
+    // multiply this limit because duplicate queries often discover the same post.
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
-        const requestedComments = totals[platform] * 10;
         const configuredComments = Number(configured[platform] ?? 0);
-        const limit =
-          requestedComments > 0
-            ? requestedComments
-            : Number.isInteger(configuredComments)
-              ? configuredComments
-              : 0;
-        return limit >= 10 ? [[platform, limit]] : [];
+        if (!enabledPlatforms.has(platform) && configuredComments < 10) return [];
+        return [[platform, 100]];
       }),
     );
   }
@@ -650,13 +692,17 @@ export class SchedulerJobProcessor {
     for (const reference of references) {
       jobsByPlatform.set(reference.platform, (jobsByPlatform.get(reference.platform) ?? 0) + 1);
     }
-    const longestPlatformQueue = Math.max(1, ...jobsByPlatform.values());
-    return Math.min(Math.max(300_000, longestPlatformQueue * 45_000), 1_800_000);
-  }
-
-  private commentEnrichmentStallTimeout(): number {
-    const configured = Number(process.env.SCHEDULER_COMMENT_STALL_TIMEOUT_MS ?? 300_000);
-    return Number.isFinite(configured) ? Math.min(Math.max(configured, 60_000), 900_000) : 300_000;
+    const estimatedQueueTime = Math.max(
+      0,
+      ...[...jobsByPlatform.entries()].map(([platform, jobs]) => {
+        const perJobMs =
+          platform === "tiktok" ? 150_000 : platform === "instagram" ? 120_000 : 90_000;
+        return jobs * perJobMs;
+      }),
+    );
+    // Engine jobs are serialized per platform to protect scraper sessions. Add
+    // a queue cushion for search jobs already ahead of comment enrichment.
+    return Math.min(Math.max(900_000, estimatedQueueTime + 300_000), 3_600_000);
   }
 
   private async cancelCommentReferences(
@@ -732,6 +778,10 @@ export class SchedulerJobProcessor {
         caption: string;
         url: string;
         imageUrl: string;
+        likesCount: number;
+        viewsCount: number;
+        commentsCount: number;
+        sharesCount: number;
         topComments: Array<Record<string, unknown>>;
       }
     >();
@@ -765,6 +815,10 @@ export class SchedulerJobProcessor {
             typeof result.parentPostImageUrl === "string"
               ? result.parentPostImageUrl
               : (current?.imageUrl ?? ""),
+          likesCount: current?.likesCount ?? 0,
+          viewsCount: current?.viewsCount ?? 0,
+          commentsCount: current?.commentsCount ?? 0,
+          sharesCount: current?.sharesCount ?? 0,
           topComments: [...(current?.topComments ?? []), ...result.topComments]
             .map((comment) => this.jsonRecord(comment))
             .filter((comment): comment is Record<string, unknown> => Boolean(comment))
@@ -819,6 +873,34 @@ export class SchedulerJobProcessor {
             ]),
             url,
             imageUrl: this.mediaImageField(record),
+            likesCount: this.numberField(record, [
+              "likes",
+              "likeCount",
+              "like_count",
+              "likes_count",
+              "favorite_count",
+              "digg_count",
+            ]),
+            viewsCount: this.numberField(record, [
+              "views",
+              "viewCount",
+              "view_count",
+              "play_count",
+              "playCount",
+            ]),
+            commentsCount: this.numberField(record, [
+              "comments",
+              "commentCount",
+              "comment_count",
+              "comments_count",
+              "reply_count",
+            ]),
+            sharesCount: this.numberField(record, [
+              "shares",
+              "shareCount",
+              "share_count",
+              "retweet_count",
+            ]),
             topComments:
               commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
           },
@@ -845,7 +927,33 @@ export class SchedulerJobProcessor {
       }
       sources.set(key, commentSource);
     }
-    return [...sources.values()];
+    const grouped = new Map<string, Array<(typeof extractedSources)[number]>>();
+    for (const source of sources.values()) {
+      const platform = String(source.platform).toLocaleLowerCase();
+      const values = grouped.get(platform) ?? [];
+      values.push(source);
+      grouped.set(platform, values);
+    }
+    return [...grouped.values()].flatMap((platformSources) =>
+      platformSources
+        .sort((left, right) => {
+          const leftHasCommentJob = commentSources.has(
+            `${left.platform}|${this.normalizedSourceUrl(String(left.url))}`,
+          );
+          const rightHasCommentJob = commentSources.has(
+            `${right.platform}|${this.normalizedSourceUrl(String(right.url))}`,
+          );
+          if (leftHasCommentJob !== rightHasCommentJob) {
+            return Number(rightHasCommentJob) - Number(leftHasCommentJob);
+          }
+          const leftEngagement =
+            left.likesCount + left.viewsCount + left.commentsCount + left.sharesCount;
+          const rightEngagement =
+            right.likesCount + right.viewsCount + right.commentsCount + right.sharesCount;
+          return rightEngagement - leftEngagement;
+        })
+        .slice(0, 10),
+    );
   }
 
   private flattenRecords(value: unknown): Array<Record<string, unknown>> {
@@ -876,6 +984,15 @@ export class SchedulerJobProcessor {
       }
     }
     return "";
+  }
+
+  private numberField(record: Record<string, unknown>, keys: string[]): number {
+    const stats = this.jsonRecord(record.stats);
+    for (const key of keys) {
+      const numeric = Number(record[key] ?? stats?.[key]);
+      if (Number.isFinite(numeric) && numeric >= 0) return numeric;
+    }
+    return 0;
   }
 
   private mediaImageField(record: Record<string, unknown>, depth = 0): string {
@@ -1001,7 +1118,7 @@ export class SchedulerJobProcessor {
 
   private isRetryable(message?: string | null): boolean {
     if (!message) return false;
-    return /concurrent|timeout|temporar|network|unavailable|rate.?limit/i.test(message);
+    return /concurrent|timeout|temporar|network|unavailable|rate.?limit|stalled/i.test(message);
   }
 
   private delay(milliseconds: number): Promise<void> {

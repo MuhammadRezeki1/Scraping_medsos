@@ -1,4 +1,4 @@
-import { Shield, Eye, Cpu } from "lucide-react";
+import { Shield, Cpu } from "lucide-react";
 import { LoginForm } from "../../features/auth/components/LoginForm";
 
 export default function LoginPage() {
@@ -30,7 +30,7 @@ export default function LoginPage() {
               Enterprise Operation Portal v1.0
             </span>
             <h2 className="text-3xl font-extrabold tracking-tight leading-tight text-foreground">
-              Platform Intelijen Media Sosial Terpadu & Terenskripsi
+              Platform Media Sosial Terpadu & Terenskripsi
             </h2>
             <p className="text-sm text-muted-foreground leading-relaxed">
               Infrastruktur pengumpulan data, investigasi otomatis, serta analisis sentimen real-time skala enterprise untuk kebutuhan keamanan dan intelijen strategis.
@@ -38,11 +38,6 @@ export default function LoginPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-4 pt-4">
-            <div className="p-3.5 rounded-xl border border-border bg-background/60 backdrop-blur space-y-1">
-              <Eye className="h-5 w-5 text-primary" />
-              <h3 className="text-xs font-bold text-foreground">OSINT Automation</h3>
-              <p className="text-[11px] text-muted-foreground">Pengumpulan bukti digital secara terstruktur</p>
-            </div>
             <div className="p-3.5 rounded-xl border border-border bg-background/60 backdrop-blur space-y-1">
               <Cpu className="h-5 w-5 text-primary" />
               <h3 className="text-xs font-bold text-foreground">AI Intelligence</h3>

@@ -6,6 +6,7 @@ import Image from "next/image";
 import { useState } from "react";
 import { Badge } from "../../../components/ui/badge";
 import { Pagination } from "../../../components/ui/pagination";
+import { SocialTopPostsPanel } from "./SocialTopPostsPanel";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -51,6 +52,32 @@ const CONTENT_FIELDS = [
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isContentRecord(value: unknown, depth = 0): value is JsonRecord {
+  if (!isRecord(value) || depth > 3) return false;
+  if (
+    [
+      "post_id",
+      "tweet_id",
+      "video_id",
+      "comment_id",
+      "shortcode",
+      "url",
+      "permalink",
+      "caption",
+      "description",
+      "text",
+      "full_text",
+      "rawContent",
+      "title",
+    ].some((key) => value[key] !== undefined && value[key] !== null && value[key] !== "")
+  ) {
+    return true;
+  }
+  return ["raw", "post", "video", "tweet", "content"].some((key) =>
+    isContentRecord(value[key], depth + 1),
+  );
 }
 
 function first(record: JsonRecord, names: readonly string[]) {
@@ -220,7 +247,7 @@ function findItems(value: unknown, depth = 0): JsonRecord[] {
   if (Array.isArray(value)) {
     const nested = value.flatMap((item) => findItems(item, depth + 1));
     if (nested.length > 0) return nested;
-    return value.filter(isRecord).map(contentRecord);
+    return value.filter(isContentRecord).map(contentRecord);
   }
   if (!isRecord(value)) return [];
   for (const key of [
@@ -351,6 +378,16 @@ export function EngineResultView({
   return (
     <div className="space-y-5">
       {profile ? <ProfileResult profile={profile} platform={result.platform} /> : null}
+      {!profile &&
+      (result.platform === "instagram" ||
+        result.platform === "tiktok" ||
+        result.platform === "twitter") &&
+      (!resolvedActorId ||
+        ["keyword_search", "hashtag_search", "search", "twitter_search_tweets"].includes(
+          resolvedActorId,
+        )) ? (
+        <SocialTopPostsPanel results={[result]} />
+      ) : null}
       {!profile && items.length > 0 ? (
         <ContentResults
           items={items}
@@ -358,8 +395,13 @@ export function EngineResultView({
           compact={compact}
         />
       ) : null}
-      {!profile && items.length === 0 && isRecord(payload) ? (
+      {!profile && items.length === 0 && isContentRecord(payload) ? (
         <SingleContentResult item={payload} platform={result.platform} />
+      ) : null}
+      {!profile && items.length === 0 && !isContentRecord(payload) ? (
+        <p className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground">
+          Tidak ada konten yang cocok dengan konteks dan rentang tanggal pencarian.
+        </p>
       ) : null}
       {showTechnicalJson ? (
         <details className="border-t border-border pt-4">

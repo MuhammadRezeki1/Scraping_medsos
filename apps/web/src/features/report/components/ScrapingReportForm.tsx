@@ -1,6 +1,18 @@
 "use client";
 
-import { Hash, Instagram, MessageCircle, Music2, Newspaper, Play, Search } from "lucide-react";
+import {
+  Hash,
+  Instagram,
+  Link2,
+  MessageCircle,
+  Music2,
+  Newspaper,
+  Play,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useMemo, useState } from "react";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
@@ -12,7 +24,9 @@ import type {
   ScrapingPlatform,
   StartScrapingInput,
   StartScrapingResult,
+  SearchTermRecommendation,
 } from "../types/report.types";
+import { reportService } from "../services/report.service";
 
 const PLATFORM_OPTIONS: Array<{
   id: ScrapingPlatform;
@@ -44,6 +58,45 @@ function parseQueries(value: string) {
   ];
 }
 
+function socialRecommendationQueries(recommendation: SearchTermRecommendation) {
+  const queues = [
+    recommendation.platformQueries.instagram,
+    recommendation.platformQueries.tiktok,
+    recommendation.platformQueries.twitter,
+  ];
+  const queries: string[] = [];
+  const seen = new Set<string>();
+  for (
+    let index = 0;
+    queries.length < 10 && queues.some((items) => index < items.length);
+    index += 1
+  ) {
+    for (const items of queues) {
+      const query = items[index];
+      const key = query?.toLocaleLowerCase();
+      if (!query || !key || seen.has(key)) continue;
+      seen.add(key);
+      queries.push(query);
+      if (queries.length === 10) break;
+    }
+  }
+  return queries;
+}
+
+function dateInputValue(value: Date) {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function presetDateWindow(days: ScrapingLookbackDays) {
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - (days - 1));
+  return { from: dateInputValue(from), to: dateInputValue(to) };
+}
+
 interface ScrapingReportFormProps {
   investigations: InvestigationItem[];
   canExecute: boolean;
@@ -69,13 +122,30 @@ export function ScrapingReportForm({
   );
   const [investigationId, setInvestigationId] = useState(availableInvestigations[0]?.id ?? "");
   const [mode, setMode] = useState<"keyword" | "hashtag">("keyword");
+  const [relevanceMode, setRelevanceMode] = useState<"strict" | "broad">("strict");
   const [query, setQuery] = useState("");
   const [context, setContext] = useState("");
   const [lookbackDays, setLookbackDays] = useState<ScrapingLookbackDays>(7);
+  const defaultDateWindow = useMemo(() => presetDateWindow(7), []);
+  const [dateFrom, setDateFrom] = useState(defaultDateWindow.from);
+  const [dateTo, setDateTo] = useState(defaultDateWindow.to);
   const [platforms, setPlatforms] = useState<ScrapingPlatform[]>(["instagram"]);
   const [limits, setLimits] = useState<Record<ScrapingPlatform, number>>(DEFAULT_LIMITS);
   const [includeTopComments, setIncludeTopComments] = useState(canEnrichComments);
   const [validationMessage, setValidationMessage] = useState("");
+  const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [recommendation, setRecommendation] = useState<SearchTermRecommendation | null>(null);
+  const recommendationMutation = useMutation({
+    mutationFn: (url: string) => reportService.recommendKeywords(url),
+    onSuccess: (result) => {
+      setRecommendation(result);
+      setMode("keyword");
+      setQuery(socialRecommendationQueries(result).join("\n"));
+      if (!context.trim()) setContext(`Pemantauan isu berdasarkan sumber: ${result.summary}`);
+      setValidationMessage("");
+    },
+  });
   const availablePlatforms = PLATFORM_OPTIONS.filter(
     (platform) => mode === "keyword" || platform.id !== "news",
   );
@@ -119,13 +189,36 @@ export function ScrapingReportForm({
       setValidationMessage("Pilih minimal satu platform.");
       return;
     }
+    if (!dateFrom || !dateTo || dateFrom > dateTo) {
+      setValidationMessage(
+        "Periode tanggal tidak valid. Tanggal mulai harus sebelum tanggal selesai.",
+      );
+      return;
+    }
+    if (dateTo > dateInputValue(new Date())) {
+      setValidationMessage("Tanggal selesai tidak boleh melewati hari ini.");
+      return;
+    }
     setValidationMessage("");
     onSubmit({
       investigationId: selectedInvestigationId,
       mode,
+      relevanceMode,
       queries,
       context: context.trim(),
       lookbackDays,
+      dateFrom,
+      dateTo,
+      ...(recommendation?.requiredTermGroups?.length
+        ? { requiredTermGroups: recommendation.requiredTermGroups }
+        : {}),
+      ...(recommendation?.excludedTerms?.length
+        ? { excludedTerms: recommendation.excludedTerms }
+        : {}),
+      ...(mode === "keyword" && recommendation?.platformQueries
+        ? { platformQueries: recommendation.platformQueries }
+        : {}),
+      ...(recommendation?.sourceUrl ? { recommendationSourceUrl: recommendation.sourceUrl } : {}),
       platforms,
       limits,
       ...(canEnrichComments
@@ -214,11 +307,148 @@ export function ScrapingReportForm({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="scraping-query">{mode === "keyword" ? "Keyword" : "Hashtag"}</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="scraping-query">{mode === "keyword" ? "Keyword" : "Hashtag"}</Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="gap-2"
+                onClick={() => setShowUrlRecommendation((current) => !current)}
+                disabled={!canExecute}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Rekomendasi dari URL
+              </Button>
+            </div>
+            {showUrlRecommendation ? (
+              <div className="space-y-3 rounded-md border border-primary/30 bg-primary/5 p-4">
+                <div>
+                  <p className="text-sm font-semibold">Keyword by URL</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Bot membaca isi berita/postingan lalu membuat frasa pencarian, hashtag, dan
+                    kelompok istilah wajib agar hasil tidak melenceng.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative flex-1">
+                    <Link2 className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                    <input
+                      type="url"
+                      value={sourceUrl}
+                      onChange={(event) => setSourceUrl(event.target.value)}
+                      placeholder="https://contoh.com/berita-atau-postingan"
+                      className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    className="gap-2"
+                    disabled={
+                      recommendationMutation.isPending ||
+                      !/^https?:\/\/\S+$/i.test(sourceUrl.trim())
+                    }
+                    onClick={() => recommendationMutation.mutate(sourceUrl.trim())}
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    {recommendationMutation.isPending ? "Menganalisis..." : "Analisis URL"}
+                  </Button>
+                </div>
+                {recommendationMutation.error ? (
+                  <p className="text-xs text-destructive">{recommendationMutation.error.message}</p>
+                ) : null}
+                {recommendation ? (
+                  <div className="space-y-3 rounded-md border border-border bg-background p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold">
+                          {recommendation.sourceTitle || recommendation.title}
+                        </p>
+                        <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">
+                          {recommendation.summary}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setRecommendation(null)}
+                        aria-label="Hapus rekomendasi"
+                      >
+                        <X className="h-4 w-4 text-muted-foreground" />
+                      </button>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase text-muted-foreground">
+                        Syarat relevansi wajib
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {recommendation.requiredTermGroups.map((group, index) => (
+                          <Badge key={`${index}-${group.join("-")}`} variant="info">
+                            Grup {index + 1}: {group.join(" / ")}
+                          </Badge>
+                        ))}
+                        {recommendation.excludedTerms.length > 0 ? (
+                          <Badge variant="destructive">
+                            Noise ditolak: {recommendation.excludedTerms.join(", ")}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="grid gap-2 md:grid-cols-2">
+                      {(["instagram", "tiktok", "twitter", "news"] as const).map((platform) => (
+                        <div key={platform} className="rounded border border-border p-2">
+                          <p className="text-[10px] font-bold uppercase text-muted-foreground">
+                            {platform === "news" ? "News (query berita)" : platform}
+                          </p>
+                          <div className="mt-1 space-y-1">
+                            {recommendation.platformQueries[platform].map((item) => (
+                              <p key={item} className="break-words font-mono text-[11px]">
+                                {item}
+                              </p>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setMode("keyword");
+                          setQuery(socialRecommendationQueries(recommendation).join("\n"));
+                        }}
+                      >
+                        Gunakan keyword
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setMode("hashtag");
+                          setPlatforms((current) =>
+                            current.filter((platform) => platform !== "news"),
+                          );
+                          setQuery(recommendation.hashtags.join("\n"));
+                        }}
+                      >
+                        Gunakan hashtag
+                      </Button>
+                      <Badge variant={recommendation.degraded ? "warning" : "success"}>
+                        {recommendation.degraded ? "Fallback lokal" : recommendation.model}
+                      </Badge>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <textarea
               id="scraping-query"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setRecommendation(null);
+              }}
               placeholder={
                 mode === "keyword"
                   ? "prabowo, gibran, program makan gratis"
@@ -232,6 +462,43 @@ export function ScrapingReportForm({
             <p className="text-xs text-muted-foreground">
               Pisahkan dengan koma atau baris baru. {parseQueries(query).length}/10 query.
             </p>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Filter relevansi Instagram & TikTok</Label>
+            <div className="grid gap-2 md:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={relevanceMode === "strict"}
+                onClick={() => setRelevanceMode("strict")}
+                className={`rounded-md border p-3 text-left ${
+                  relevanceMode === "strict"
+                    ? "border-primary bg-primary/5"
+                    : "border-border hover:bg-accent/40"
+                }`}
+              >
+                <span className="block text-sm font-semibold">Eksplisit / sangat akurat</span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  Postingan harus cocok dengan aktor dan konteks isu yang dimasukkan.
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={relevanceMode === "broad"}
+                onClick={() => setRelevanceMode("broad")}
+                className={`rounded-md border p-3 text-left ${
+                  relevanceMode === "broad"
+                    ? "border-primary bg-primary/5"
+                    : "border-border hover:bg-accent/40"
+                }`}
+              >
+                <span className="block text-sm font-semibold">Umum / jangkauan luas</span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  Semua postingan yang menyebut aktor/topik utama diambil, lalu diprioritaskan
+                  berdasarkan like, komentar, dan views dalam rentang tanggal.
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -263,7 +530,12 @@ export function ScrapingReportForm({
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:bg-accent"
                   }`}
-                  onClick={() => setLookbackDays(days)}
+                  onClick={() => {
+                    const nextWindow = presetDateWindow(days);
+                    setLookbackDays(days);
+                    setDateFrom(nextWindow.from);
+                    setDateTo(nextWindow.to);
+                  }}
                   disabled={!canExecute}
                   aria-pressed={lookbackDays === days}
                 >
@@ -271,8 +543,38 @@ export function ScrapingReportForm({
                 </button>
               ))}
             </div>
+            <div className="grid max-w-md gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="scraping-date-from">Tanggal mulai</Label>
+                <input
+                  id="scraping-date-from"
+                  type="date"
+                  value={dateFrom}
+                  max={dateTo || dateInputValue(new Date())}
+                  onChange={(event) => setDateFrom(event.target.value)}
+                  disabled={!canExecute}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="scraping-date-to">Tanggal selesai</Label>
+                <input
+                  id="scraping-date-to"
+                  type="date"
+                  value={dateTo}
+                  min={dateFrom}
+                  max={dateInputValue(new Date())}
+                  onChange={(event) => setDateTo(event.target.value)}
+                  disabled={!canExecute}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  required
+                />
+              </div>
+            </div>
             <p className="text-xs text-muted-foreground">
-              Hanya sumber dari {lookbackDays} hari terakhir yang disimpan dan dianalisis.
+              Hanya hasil bertanggal {dateFrom || "—"} sampai {dateTo || "—"} (inklusif) yang
+              disimpan dan dianalisis. Hasil tanpa tanggal atau di luar periode akan dibuang.
             </p>
           </div>
 

@@ -16,6 +16,11 @@ import { EngineRequestError, EngineUnavailableError } from "../../domain/engine/
 
 type JsonRecord = Record<string, unknown>;
 
+function requestTimeoutMs(): number {
+  const configured = Number(process.env.ENGINE_REQUEST_TIMEOUT_MS ?? 120_000);
+  return Number.isFinite(configured) && configured >= 1_000 ? configured : 120_000;
+}
+
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -27,6 +32,18 @@ function unwrap(payload: unknown): JsonRecord {
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function timestampText(value: unknown): string | undefined {
+  const candidate = text(value);
+  if (!candidate) return undefined;
+
+  // PostgreSQL `timestamp` values returned by the Python engines can lose the
+  // original UTC offset during serialization. A timezone-less ISO timestamp
+  // must therefore be treated as UTC instead of the API host's local timezone.
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(candidate)
+    ? `${candidate}Z`
+    : candidate;
 }
 
 function responseMessage(payload: unknown): string | undefined {
@@ -92,9 +109,9 @@ function toJob(definition: EngineDefinition, payload: unknown): EngineJob {
 
   const optional = {
     actor: text(data.actor ?? data.actor_id),
-    createdAt: text(data.created_at ?? data.createdAt ?? timestamps.created_at),
-    startedAt: text(data.started_at ?? data.startedAt ?? timestamps.started_at),
-    finishedAt: text(data.finished_at ?? data.finishedAt ?? timestamps.finished_at),
+    createdAt: timestampText(data.created_at ?? data.createdAt ?? timestamps.created_at),
+    startedAt: timestampText(data.started_at ?? data.startedAt ?? timestamps.started_at),
+    finishedAt: timestampText(data.finished_at ?? data.finishedAt ?? timestamps.finished_at),
     errorCode: text(data.error_code ?? data.errorCode ?? error.code),
     errorMessage: text(data.error_message ?? data.errorMessage ?? error.message),
   };
@@ -399,7 +416,7 @@ export class HttpEngineClient implements EngineClient {
         method,
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(requestTimeoutMs()),
       });
     } catch (error) {
       throw new EngineRequestError(
@@ -459,7 +476,7 @@ export class HttpEngineClient implements EngineClient {
         method,
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(requestTimeoutMs()),
       });
     } catch (error) {
       throw new EngineRequestError(

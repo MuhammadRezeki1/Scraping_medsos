@@ -66,6 +66,18 @@ export class EngineOrchestratorService {
 
   async getSessionStatus(platform: string): Promise<EngineSessionStatus> {
     const definition = this.registry.get(platform);
+    if (!definition.enabled || !definition.baseUrl) {
+      return this.withSessionActors(definition.platform, {
+        platform: definition.platform,
+        supported: false,
+        required: false,
+        kind: "unsupported",
+        configured: false,
+        status: "unsupported",
+        message: `${definition.displayName} belum diaktifkan pada server.`,
+        details: { integrationStatus: definition.integrationStatus },
+      });
+    }
     return this.withSessionActors(
       definition.platform,
       await this.client.getSessionStatus(definition),
@@ -76,7 +88,7 @@ export class EngineOrchestratorService {
     platform: string,
     request: EngineSessionUpdateRequest,
   ): Promise<EngineSessionStatus> {
-    const definition = this.registry.get(platform);
+    const definition = this.registry.requireEnabled(platform);
     return this.withSessionActors(
       definition.platform,
       await this.client.updateSession(definition, request),
@@ -84,7 +96,7 @@ export class EngineOrchestratorService {
   }
 
   async clearSession(platform: string): Promise<EngineSessionStatus> {
-    const definition = this.registry.get(platform);
+    const definition = this.registry.requireEnabled(platform);
     return this.withSessionActors(definition.platform, await this.client.clearSession(definition));
   }
 

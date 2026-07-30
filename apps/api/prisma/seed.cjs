@@ -1,8 +1,22 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { PrismaClient } = require("@prisma/client");
 const { hash: hashSecret } = require("@node-rs/argon2");
+const { randomBytes } = require("node:crypto");
 
 const prisma = new PrismaClient();
+const isProduction = process.env.NODE_ENV === "production";
+const seedDemoUsers = !isProduction || process.env.SIOS_SEED_DEMO_USERS === "true";
+
+if (isProduction && !process.env.SIOS_SEED_OWNER_PASSWORD) {
+  throw new Error("SIOS_SEED_OWNER_PASSWORD is required when seeding production");
+}
+
+function seedPassword(environmentName, developmentFallback) {
+  return (
+    process.env[environmentName] ??
+    (isProduction ? randomBytes(32).toString("base64url") : developmentFallback)
+  );
+}
 
 const sharedReadPermissions = [
   "dashboard.view",
@@ -139,6 +153,7 @@ const rolePermissions = {
     "report.draft.create",
     "scheduler.create",
     "scheduler.update",
+    "scheduler.delete",
     "scheduler.run",
     "scheduler.pause",
     "scheduler.resume",
@@ -180,6 +195,7 @@ const rolePermissions = {
     "scheduler.read",
     "scheduler.create",
     "scheduler.update",
+    "scheduler.delete",
     "scheduler.run",
     "scheduler.pause",
     "scheduler.resume",
@@ -195,6 +211,7 @@ const rolePermissions = {
     "investigation.view.completed",
     "report.read.approved",
     "report.view.approved",
+    "monitoring.read",
     "workspace.read",
     "profile.view",
   ],
@@ -211,7 +228,8 @@ const users = [
     id: "user-owner",
     name: "Owner User",
     email: "owner@sios.local",
-    password: "Owner@123",
+    password: seedPassword("SIOS_SEED_OWNER_PASSWORD", "demosios123!"),
+    active: true,
     role: "Owner",
     defaultWorkspace: "primary-intel",
     workspaces: workspaces.map(({ id }) => id),
@@ -220,7 +238,8 @@ const users = [
     id: "user-admin",
     name: "Administrator User",
     email: "admin@sios.local",
-    password: "Admin@123",
+    password: seedPassword("SIOS_SEED_ADMIN_PASSWORD", "demosios123!"),
+    active: seedDemoUsers,
     role: "Administrator",
     defaultWorkspace: "primary-intel",
     workspaces: workspaces.map(({ id }) => id),
@@ -229,7 +248,8 @@ const users = [
     id: "user-operator",
     name: "Operator User",
     email: "operator@sios.local",
-    password: "Operator@123",
+    password: seedPassword("SIOS_SEED_OPERATOR_PASSWORD", "demosios123!"),
+    active: seedDemoUsers,
     role: "Operator",
     defaultWorkspace: "osint-field",
     workspaces: ["osint-field"],
@@ -238,7 +258,8 @@ const users = [
     id: "user-analyst",
     name: "Analyst User",
     email: "analyst@sios.local",
-    password: "Analyst@123",
+    password: seedPassword("SIOS_SEED_ANALYST_PASSWORD", "demosios123!"),
+    active: seedDemoUsers,
     role: "Analyst",
     defaultWorkspace: "cyber-hub",
     workspaces: ["cyber-hub"],
@@ -247,7 +268,8 @@ const users = [
     id: "user-viewer",
     name: "Viewer User",
     email: "viewer@sios.local",
-    password: "Viewer@123",
+    password: seedPassword("SIOS_SEED_VIEWER_PASSWORD", "demosios123!"),
+    active: seedDemoUsers,
     role: "Viewer",
     defaultWorkspace: "primary-intel",
     workspaces: ["primary-intel"],
@@ -258,9 +280,6 @@ const engines = [
   ["twitter", "Twitter/X Engine", "http://127.0.0.1:8001", "/health", true],
   ["instagram", "Instagram Engine", "http://127.0.0.1:8100", "/api/v1/health", true],
   ["tiktok", "TikTok Engine", "http://127.0.0.1:8601", "/health", true],
-  ["facebook", "Facebook Engine", "http://127.0.0.1:8300", "/api/v1/health", true],
-  ["linkedin", "LinkedIn Engine", "http://127.0.0.1:8200", "/health", false],
-  ["youtube", "YouTube Engine", "http://127.0.0.1:8500", "/health", true],
   ["news", "News Engine", "http://127.0.0.1:8700", "/health", true],
 ];
 
@@ -313,7 +332,7 @@ async function seedWorkspacesAndUsers() {
         name: user.name,
         passwordHash,
         roleId: role.id,
-        active: true,
+        active: user.active,
         deletedAt: null,
       },
       create: {
@@ -322,6 +341,7 @@ async function seedWorkspacesAndUsers() {
         email: user.email,
         passwordHash,
         roleId: role.id,
+        active: user.active,
       },
     });
     await prisma.userWorkspace.deleteMany({ where: { userId: user.id } });

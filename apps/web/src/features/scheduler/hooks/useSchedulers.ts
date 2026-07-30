@@ -2,7 +2,7 @@ import type { SourcePlatform } from "@sios/engine-contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { engineService } from "../../engine/services/engine.service";
 import { schedulerService } from "../services/scheduler.service";
-import type { CreateSchedulerInput } from "../types/scheduler.types";
+import type { CreateSchedulerInput, UpdateSchedulerInput } from "../types/scheduler.types";
 
 export function useSchedulers(workspaceId: string | null) {
   return useQuery({
@@ -59,6 +59,11 @@ export function useSchedulerActions(workspaceId: string) {
   return {
     create: useMutation({
       mutationFn: (input: CreateSchedulerInput) => schedulerService.create(workspaceId, input),
+      onSuccess: invalidate,
+    }),
+    update: useMutation({
+      mutationFn: ({ id, input }: { id: string; input: UpdateSchedulerInput }) =>
+        schedulerService.update(workspaceId, id, input),
       onSuccess: invalidate,
     }),
     remove: useMutation({

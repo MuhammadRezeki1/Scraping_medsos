@@ -1,9 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
-import { ExternalLink, ThumbsUp, MessageSquare, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Eye,
+  MessageSquare,
+  Share2,
+  ThumbsUp,
+} from "lucide-react";
 import { IntelligenceBadge } from "./IntelligenceBadge";
-import { CommentCard } from "./CommentCard";
 
 export interface PostItemData {
   postUrl: string;
@@ -17,6 +24,7 @@ export interface PostItemData {
   }>;
   platform?: string;
   likesCount?: number;
+  viewsCount?: number;
   commentsCount?: number;
   sharesCount?: number;
 }
@@ -82,6 +90,18 @@ export function PostCard({ post, platform, index }: PostCardProps) {
               <MessageSquare className="h-3.5 w-3.5 text-indigo-500" />
               {totalComments}
             </span>
+            {post.viewsCount !== undefined ? (
+              <span className="flex items-center gap-1">
+                <Eye className="h-3.5 w-3.5 text-sky-500" />
+                {post.viewsCount.toLocaleString("id-ID")}
+              </span>
+            ) : null}
+            {post.sharesCount !== undefined ? (
+              <span className="flex items-center gap-1">
+                <Share2 className="h-3.5 w-3.5 text-violet-500" />
+                {post.sharesCount.toLocaleString("id-ID")}
+              </span>
+            ) : null}
           </div>
 
           {post.postUrl && (
@@ -130,17 +150,24 @@ export function PostCard({ post, platform, index }: PostCardProps) {
               Top Engagement Comments ({post.comments.length}):
             </h5>
             {post.comments.length > 0 ? (
-              <div className="grid gap-2.5">
+              <div className="overflow-hidden rounded-lg border border-border bg-card">
                 {post.comments.map((comment, i) => (
-                  <CommentCard
+                  <div
                     key={`${comment.author}-${i}`}
-                    comment={{
-                      author: comment.author,
-                      text: comment.text,
-                      likes: comment.likes,
-                      postUrl: post.postUrl,
-                    }}
-                  />
+                    className="grid gap-2 border-b border-border px-3 py-2.5 last:border-b-0 sm:grid-cols-[2rem_minmax(0,1fr)_auto]"
+                  >
+                    <span className="font-mono text-[11px] font-bold text-primary">#{i + 1}</span>
+                    <div className="min-w-0">
+                      <p className="font-mono text-[11px] font-semibold text-foreground">
+                        @{comment.author.replace(/^@/, "")}
+                      </p>
+                      <p className="mt-0.5 text-xs leading-5 text-foreground">{comment.text}</p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 self-start whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                      <ThumbsUp className="h-3 w-3" />
+                      {Number(comment.likes || 0).toLocaleString("id-ID")} like
+                    </span>
+                  </div>
                 ))}
               </div>
             ) : (

@@ -5,16 +5,8 @@ import {
   OnModuleDestroy,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import {
-  connect,
-  type ChannelModel,
-  type ConfirmChannel,
-  type ConsumeMessage,
-} from "amqplib";
-import {
-  ReportAiJobProcessor,
-  type ReportAiQueueMessage,
-} from "./report-ai-job.processor";
+import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
+import { ReportAiJobProcessor, type ReportAiQueueMessage } from "./report-ai-job.processor";
 
 @Injectable()
 export class ReportAiQueueService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -35,14 +27,10 @@ export class ReportAiQueueService implements OnApplicationBootstrap, OnModuleDes
 
   async publish(message: ReportAiQueueMessage): Promise<void> {
     const channel = await this.ensureChannel();
-    const accepted = channel.sendToQueue(
-      this.queue,
-      Buffer.from(JSON.stringify(message)),
-      {
-        persistent: true,
-        contentType: "application/json",
-      },
-    );
+    const accepted = channel.sendToQueue(this.queue, Buffer.from(JSON.stringify(message)), {
+      persistent: true,
+      contentType: "application/json",
+    });
     if (!accepted) {
       throw new ServiceUnavailableException("AI report queue is saturated");
     }
@@ -77,22 +65,43 @@ export class ReportAiQueueService implements OnApplicationBootstrap, OnModuleDes
     }
   }
 
-  private async consume(
-    channel: ConfirmChannel,
-    message: ConsumeMessage | null,
-  ): Promise<void> {
+  private async consume(channel: ConfirmChannel, message: ConsumeMessage | null): Promise<void> {
     if (!message) return;
     try {
       const payload = JSON.parse(message.content.toString("utf8")) as ReportAiQueueMessage;
       await this.processor.process(payload);
-      channel.ack(message);
+      this.safeAck(channel, message);
     } catch (error) {
       this.logger.error(
         `AI report queue message failed: ${
           error instanceof Error ? error.message : "unknown error"
         }`,
       );
+      this.safeNack(channel, message);
+    }
+  }
+
+  private safeAck(channel: ConfirmChannel, message: ConsumeMessage): void {
+    try {
+      channel.ack(message);
+    } catch (error) {
+      this.logger.warn(
+        `AI report queue acknowledgement skipped after channel closure: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
+    }
+  }
+
+  private safeNack(channel: ConfirmChannel, message: ConsumeMessage): void {
+    try {
       channel.nack(message, false, false);
+    } catch (error) {
+      this.logger.warn(
+        `AI report queue rejection skipped after channel closure: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
     }
   }
 
@@ -111,9 +120,7 @@ export class ReportAiQueueService implements OnApplicationBootstrap, OnModuleDes
   }
 
   private async connectChannel(): Promise<ConfirmChannel> {
-    this.connection = await connect(
-      process.env.RABBITMQ_URL ?? "amqp://sios:sios@127.0.0.1:5673",
-    );
+    this.connection = await connect(process.env.RABBITMQ_URL ?? "amqp://sios:sios@127.0.0.1:5673");
     this.connection.on("close", () => this.handleDisconnect());
     this.connection.on("error", () => undefined);
     this.channel = await this.connection.createConfirmChannel();
@@ -139,7 +146,7 @@ export class ReportAiQueueService implements OnApplicationBootstrap, OnModuleDes
   }
 
   private prefetchCount(): number {
-    const configured = Number(process.env.REPORT_AI_QUEUE_CONCURRENCY ?? 2);
-    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 8) : 2;
+    const configured = Number(process.env.REPORT_AI_QUEUE_CONCURRENCY ?? 1);
+    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 8) : 1;
   }
 }

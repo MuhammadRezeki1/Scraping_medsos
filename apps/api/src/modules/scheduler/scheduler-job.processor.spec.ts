@@ -27,7 +27,83 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
-  it("requests ten comments for every configured post across all scheduler queries", () => {
+  it("does not start the next platform until every comment job for the current platform finishes", async () => {
+    const serialMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        includeTopComments: true,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "instagram",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Amran", max_posts: 10 },
+          },
+          {
+            type: "engine_actor",
+            platform: "tiktok",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Amran", max_posts: 10 },
+          },
+        ],
+      },
+    };
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    let finishInstagramComments!: (value: []) => void;
+    const instagramComments = new Promise<[]>((resolve) => {
+      finishInstagramComments = resolve;
+    });
+    type SerialTask = {
+      type: "engine_actor";
+      platform: "instagram" | "tiktok";
+      actor: string;
+      mode: "sync" | "async";
+      params: Record<string, unknown>;
+      priority?: number;
+    };
+    const executeTask = jest.fn(async (_message: SchedulerQueueMessage, task: SerialTask) => ({
+      jobId: `${task.platform}-external`,
+      registryJobId: `${task.platform}-registry`,
+      platform: task.platform,
+      actor: task.actor,
+      query: String(task.params.keyword),
+      status: "completed",
+      records: 10,
+    }));
+    const enrichScheduledComments = jest
+      .fn()
+      .mockImplementationOnce(async () => instagramComments)
+      .mockResolvedValueOnce([]);
+    const internals = processor as unknown as {
+      executeTask: typeof executeTask;
+      enrichScheduledComments: typeof enrichScheduledComments;
+      executeEngineJobs(value: SchedulerQueueMessage, existing: []): Promise<unknown>;
+    };
+    internals.executeTask = executeTask;
+    internals.enrichScheduledComments = enrichScheduledComments;
+
+    const running = internals.executeEngineJobs(serialMessage, []);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(executeTask).toHaveBeenCalledTimes(1);
+    expect(executeTask.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ platform: "instagram" }),
+    );
+
+    finishInstagramComments([]);
+    await running;
+    expect(executeTask).toHaveBeenCalledTimes(2);
+    expect(executeTask.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ platform: "tiktok" }));
+  });
+
+  it("caps scheduled enrichment at ten posts and ten comments per social platform", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const threeQueryMessage: SchedulerQueueMessage = {
       ...message,
@@ -58,7 +134,52 @@ describe("SchedulerJobProcessor", () => {
       }
     ).scheduledCommentLimits(threeQueryMessage);
 
-    expect(limits).toEqual({ instagram: 600, tiktok: 600, twitter: 600 });
+    expect(limits).toEqual({ instagram: 100, tiktok: 100, twitter: 100 });
+  });
+
+  it("does not mark a scheduled run valid when a required comment job cannot be queued", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reports = {
+      enrichComments: jest.fn(async () => ({
+        requestedPosts: 1,
+        queuedJobs: 0,
+        jobs: [],
+        errors: [{ platform: "tiktok", message: "session unavailable" }],
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, reports as never);
+    const internals = processor as unknown as {
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: Array<{
+          platform: "tiktok";
+          registryJobId: string;
+          query: string;
+          kind: "search";
+        }>,
+      ): Promise<unknown>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        ...message.configuration,
+        includeTopComments: true,
+        commentLimits: { tiktok: 100 },
+      },
+    };
+
+    await expect(
+      internals.enrichScheduledComments(value, [
+        {
+          platform: "tiktok",
+          registryJobId: "search-job",
+          query: "prabowo",
+          kind: "search",
+        },
+      ]),
+    ).rejects.toThrow("Enrichment komentar tidak lengkap");
   });
 
   it("resumes a running engine job after an API restart without dispatching a duplicate", async () => {
@@ -380,7 +501,7 @@ describe("SchedulerJobProcessor", () => {
       "user-1",
       expect.objectContaining({
         investigationId: "investigation-1",
-        commentLimits: { tiktok: 50 },
+        commentLimits: { tiktok: 100 },
       }),
       { schedulerExecutionId: "execution-1" },
     );
@@ -534,5 +655,40 @@ describe("SchedulerJobProcessor", () => {
         }),
       }),
     );
+  });
+
+  it("allows enough time for serialized TikTok and Twitter comment queues", () => {
+    const configuredTimeout = process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS;
+    delete process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS;
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const references = [
+        ...Array.from({ length: 15 }, (_, index) => ({
+          platform: "tiktok",
+          registryJobId: `tiktok-${index}`,
+          query: "prabowo",
+          kind: "comments" as const,
+        })),
+        ...Array.from({ length: 15 }, (_, index) => ({
+          platform: "twitter",
+          registryJobId: `twitter-${index}`,
+          query: "prabowo",
+          kind: "comments" as const,
+        })),
+      ];
+      const timeout = (
+        processor as unknown as {
+          commentEnrichmentTimeout(items: typeof references): number;
+        }
+      ).commentEnrichmentTimeout(references);
+
+      expect(timeout).toBe(2_550_000);
+    } finally {
+      if (configuredTimeout === undefined) {
+        delete process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS;
+      } else {
+        process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS = configuredTimeout;
+      }
+    }
   });
 });

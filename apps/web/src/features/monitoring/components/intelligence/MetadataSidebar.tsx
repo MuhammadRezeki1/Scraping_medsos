@@ -146,7 +146,7 @@ export function MetadataSidebar({
             <Cpu className="h-3.5 w-3.5 text-indigo-500" /> AI Engine
           </span>
           <span className="font-semibold text-blue-600 dark:text-blue-400 truncate max-w-[120px]">
-            {item.model || "ComboChatBot"}
+            {item.model || "Model provider"}
           </span>
         </div>
 

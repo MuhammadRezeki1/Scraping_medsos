@@ -50,63 +50,6 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  linkedin:
-    profiles: ["linkedin"]
-    build:
-      context: ../..
-      dockerfile: engines/wrappers/linkedin-api/Dockerfile
-    container_name: linkedin-engine
-    environment:
-      ENGINE_API_KEY: ${LINKEDIN_ENGINE_API_KEY:?LINKEDIN_ENGINE_API_KEY is required}
-      LINKEDIN_SESSION_PATH: /data/linkedin_session.json
-      LINKEDIN_JOB_DIRECTORY: /data/jobs
-      LINKEDIN_HEADLESS: "true"
-      LINKEDIN_MAX_CONCURRENT_JOBS: "1"
-      LINKEDIN_WARMUP_MIN_SECONDS: "3"
-      LINKEDIN_WARMUP_MAX_SECONDS: "5"
-    ports:
-      - "${LINKEDIN_ENGINE_PORT:-8200}:8200"
-    volumes:
-      - linkedin_engine_data:/data
-    cpus: "1.0"
-    mem_limit: "1536m"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:8200/health'', timeout=5).read()"',
-        ]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 15s
-    restart: unless-stopped
-
-  youtube:
-    build:
-      context: ../..
-      dockerfile: engines/wrappers/youtube-api/Dockerfile
-    container_name: youtube-engine
-    environment:
-      ENGINE_API_KEY: ${YOUTUBE_ENGINE_API_KEY:?YOUTUBE_ENGINE_API_KEY is required}
-      YOUTUBE_ENGINE_SOURCE_PATH: /app/engine
-      YOUTUBE_JOB_DIRECTORY: /data/jobs
-    ports:
-      - "${YOUTUBE_ENGINE_PORT:-8500}:8500"
-    volumes:
-      - youtube_engine_data:/data
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          'node -e "fetch(''http://127.0.0.1:8500/health'').then(r=>{if(!r.ok)process.exit(1)})"',
-        ]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 15s
-    restart: unless-stopped
-
   tiktok-backend:
     build:
       context: ../sources/tiktok/backend
@@ -225,8 +168,6 @@ services:
 volumes:
   twitter_engine_postgres:
   twitter_engine_data:
-  linkedin_engine_data:
-  youtube_engine_data:
   tiktok_engine_session:
   tiktok_engine_output_video:
   tiktok_engine_output_profile:

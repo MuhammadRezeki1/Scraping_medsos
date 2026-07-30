@@ -12,7 +12,12 @@ import { EngineController } from "./presentation/http/engine.controller";
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: [join(__dirname, "../.env"), ".env"],
+      envFilePath: [
+        join(__dirname, "../../../.env"),
+        join(__dirname, "../.env"),
+        "../../.env",
+        ".env",
+      ],
     }),
   ],
   controllers: [EngineController],

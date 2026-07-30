@@ -26,12 +26,7 @@ import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "../../../components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
@@ -39,6 +34,7 @@ import { usePermission } from "../../auth/hooks/usePermission";
 import { useInvestigations } from "../../investigation/hooks/useInvestigations";
 import { useEngines } from "../hooks/useEngines";
 import type { EngineRegistryJob } from "../services/engine.service";
+import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 import { EngineCredentialForm } from "./EngineCredentialForm";
 import { EngineResultView } from "./EngineResultView";
 
@@ -46,21 +42,28 @@ type ParameterValues = Record<string, string | boolean>;
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "retrying", "created"]);
 
-function defaultParameterValue(parameter: ActorParameter): string | boolean {
-  if (parameter.type === "boolean") {
-    return typeof parameter.defaultValue === "boolean"
-      ? parameter.defaultValue
-      : false;
-  }
-  return parameter.defaultValue === undefined
-    ? ""
-    : String(parameter.defaultValue);
+function dateInputValue(value: Date) {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
-function buildParams(
-  actor: EngineActor,
-  values: ParameterValues,
-): Record<string, unknown> {
+function defaultDateWindow() {
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - 6);
+  return { from: dateInputValue(from), to: dateInputValue(to) };
+}
+
+function defaultParameterValue(parameter: ActorParameter): string | boolean {
+  if (parameter.type === "boolean") {
+    return typeof parameter.defaultValue === "boolean" ? parameter.defaultValue : false;
+  }
+  return parameter.defaultValue === undefined ? "" : String(parameter.defaultValue);
+}
+
+function buildParams(actor: EngineActor, values: ParameterValues): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   for (const parameter of actor.parameters) {
     const raw = values[parameter.name] ?? defaultParameterValue(parameter);
@@ -86,16 +89,12 @@ function buildParams(
   return params;
 }
 
-function hasRequiredParameters(
-  actor: EngineActor | undefined,
-  values: ParameterValues,
-): boolean {
+function hasRequiredParameters(actor: EngineActor | undefined, values: ParameterValues): boolean {
   if (!actor) return false;
   return actor.parameters
     .filter((parameter) => parameter.required)
     .every((parameter) => {
-      const value =
-        values[parameter.name] ?? defaultParameterValue(parameter);
+      const value = values[parameter.name] ?? defaultParameterValue(parameter);
       return parameter.type === "boolean" || String(value).trim().length > 0;
     });
 }
@@ -109,13 +108,7 @@ function statusVariant(status: string) {
   return "warning" as const;
 }
 
-function CopyValueButton({
-  value,
-  label,
-}: {
-  value: string;
-  label: string;
-}) {
+function CopyValueButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -153,13 +146,14 @@ export function RoleEngineView() {
   const { can, getAccessLevel } = usePermission();
   const canExecute = can("engine.execute") || can("engine.select");
   const canManageCredentials = can("engine.integration.manage");
-  const [selectedPlatform, setSelectedPlatform] =
-    useState<SourcePlatform>("instagram");
+  const [selectedPlatform, setSelectedPlatform] = useState<SourcePlatform>("instagram");
   const [actorId, setActorId] = useState("");
-  const [parameterValues, setParameterValues] =
-    useState<ParameterValues>({});
+  const [parameterValues, setParameterValues] = useState<ParameterValues>({});
   const [showCredentialForm, setShowCredentialForm] = useState(false);
   const [investigationId, setInvestigationId] = useState("");
+  const initialDateWindow = defaultDateWindow();
+  const [dateFrom, setDateFrom] = useState(initialDateWindow.from);
+  const [dateTo, setDateTo] = useState(initialDateWindow.to);
 
   const {
     enginesQuery,
@@ -172,13 +166,11 @@ export function RoleEngineView() {
     resultMutation,
     enableMutation,
     disableMutation,
+    runtimeStartMutation,
+    runtimeStopMutation,
     credentialMutation,
     revokeCredentialMutation,
-  } = useEngines(
-    activeWorkspaceId,
-    selectedPlatform,
-    canManageCredentials,
-  );
+  } = useEngines(activeWorkspaceId, selectedPlatform, canManageCredentials);
   const investigationsQuery = useInvestigations(activeWorkspaceId);
   const accessLevel = getAccessLevel("engines");
 
@@ -195,7 +187,7 @@ export function RoleEngineView() {
     );
   }
 
-  const engines = enginesQuery.data ?? [];
+  const engines = visibleEngineIntegrations(enginesQuery.data ?? []);
   if (engines.length === 0) {
     return (
       <EmptyState
@@ -207,25 +199,27 @@ export function RoleEngineView() {
   }
 
   const actors = actorsQuery.data ?? [];
-  const selectedActor =
-    actors.find((actor) => actor.actorId === actorId) ?? actors[0];
+  const selectedActor = actors.find((actor) => actor.actorId === actorId) ?? actors[0];
   const selectedActorId = selectedActor?.actorId ?? "";
-  const selectedEngine = engines.find(
-    (engine) => engine.platform === selectedPlatform,
-  );
-  const availableInvestigations = (
-    investigationsQuery.data?.items ?? []
-  ).filter(
+  const requiresDateRange =
+    ((selectedPlatform === "instagram" || selectedPlatform === "tiktok") &&
+      (selectedActorId === "keyword_search" || selectedActorId === "hashtag_search")) ||
+    (selectedPlatform === "twitter" && selectedActorId === "twitter_search_tweets");
+  const validDateRange =
+    !requiresDateRange ||
+    Boolean(dateFrom && dateTo && dateFrom <= dateTo && dateTo <= dateInputValue(new Date()));
+  const selectedEngine = engines.find((engine) => engine.platform === selectedPlatform);
+  const availableInvestigations = (investigationsQuery.data?.items ?? []).filter(
     (item) => item.status !== "completed" && item.status !== "cancelled",
   );
-  const selectedInvestigationId =
-    investigationId || availableInvestigations[0]?.id || "";
+  const selectedInvestigationId = investigationId || availableInvestigations[0]?.id || "";
   const jobs = jobsQuery.data ?? [];
   const credentials = credentialsQuery.data ?? [];
   const canSubmitCrawl = Boolean(
     selectedEngine?.enabled &&
-      selectedInvestigationId &&
-      hasRequiredParameters(selectedActor, parameterValues),
+    selectedInvestigationId &&
+    hasRequiredParameters(selectedActor, parameterValues) &&
+    validDateRange,
   );
   const canReadResults = can("engine.result.read");
 
@@ -243,10 +237,7 @@ export function RoleEngineView() {
     setParameterValues({});
   };
 
-  const setParameter = (
-    parameter: ActorParameter,
-    value: string | boolean,
-  ) => {
+  const setParameter = (parameter: ActorParameter, value: string | boolean) => {
     setParameterValues((current) => ({
       ...current,
       [parameter.name]: value,
@@ -255,13 +246,32 @@ export function RoleEngineView() {
 
   const handleCrawl = () => {
     if (!selectedActor) return;
+    const params = buildParams(selectedActor, parameterValues);
+    if (requiresDateRange) {
+      const from = new Date(`${dateFrom}T00:00:00.000Z`);
+      const to = new Date(`${dateTo}T00:00:00.000Z`);
+      const days = Math.max(1, Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1);
+      const untilExclusive = new Date(to);
+      untilExclusive.setUTCDate(untilExclusive.getUTCDate() + 1);
+      const dateParams: Record<string, unknown> = {
+        date_from: dateFrom,
+        date_to: dateTo,
+        days,
+        lookback_days: days,
+      };
+      if (selectedPlatform === "twitter") {
+        dateParams.since = dateFrom;
+        dateParams.until = dateInputValue(untilExclusive);
+      }
+      Object.assign(params, dateParams);
+    }
     crawlMutation.mutate({
       platform: selectedPlatform,
       request: {
         investigationId: selectedInvestigationId,
         actor: selectedActor.actorId,
         mode: selectedActor.recommendedMode,
-        params: buildParams(selectedActor, parameterValues),
+        params,
         priority: 3,
       },
     });
@@ -277,6 +287,8 @@ export function RoleEngineView() {
     resultMutation.error?.message ||
     enableMutation.error?.message ||
     disableMutation.error?.message ||
+    runtimeStartMutation.error?.message ||
+    runtimeStopMutation.error?.message ||
     credentialMutation.error?.message ||
     revokeCredentialMutation.error?.message;
 
@@ -286,11 +298,10 @@ export function RoleEngineView() {
         <div className="flex items-center gap-3">
           <Cpu className="h-6 w-6 text-primary" />
           <div>
-            <h2 className="text-sm font-bold text-foreground">
-              Engine Registry & Actor Runtime
-            </h2>
+            <h2 className="text-sm font-bold text-foreground">Engine Registry & Actor Runtime</h2>
             <p className="text-xs text-muted-foreground">
-              Access level: {accessLevel} - {jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).length} active jobs
+              Access level: {accessLevel} -{" "}
+              {jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).length} active jobs
             </p>
           </div>
         </div>
@@ -314,9 +325,7 @@ export function RoleEngineView() {
             <Button
               size="sm"
               className="gap-2"
-              onClick={() =>
-                setShowCredentialForm((visible) => !visible)
-              }
+              onClick={() => setShowCredentialForm((visible) => !visible)}
             >
               <KeyRound className="h-3.5 w-3.5" />
               API Key
@@ -325,9 +334,7 @@ export function RoleEngineView() {
         </div>
       </div>
 
-      {latestError ? (
-        <ErrorAlert title="Aksi engine gagal" message={latestError} />
-      ) : null}
+      {latestError ? <ErrorAlert title="Aksi engine gagal" message={latestError} /> : null}
 
       <Card>
         <CardHeader>
@@ -354,9 +361,19 @@ export function RoleEngineView() {
                 </span>
                 <Badge
                   className="mt-2"
-                  variant={engine.enabled ? "success" : "outline"}
+                  variant={
+                    !engine.enabled
+                      ? "outline"
+                      : engine.runtimeStatus === "running"
+                        ? "success"
+                        : "info"
+                  }
                 >
-                  {engine.enabled ? "enabled" : "disabled"}
+                  {!engine.enabled
+                    ? "disabled"
+                    : engine.runtimeStatus === "running"
+                      ? "running"
+                      : "sleeping"}
                 </Badge>
               </button>
             ))}
@@ -383,9 +400,7 @@ export function RoleEngineView() {
       {credentialMutation.data ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">
-              API key berhasil dibuat
-            </CardTitle>
+            <CardTitle className="text-sm">API key berhasil dibuat</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-3 text-xs md:grid-cols-2">
             <div>
@@ -394,10 +409,7 @@ export function RoleEngineView() {
                 <code className="min-w-0 flex-1 overflow-x-auto rounded-md bg-muted p-3">
                   {credentialMutation.data.clientId}
                 </code>
-                <CopyValueButton
-                  value={credentialMutation.data.clientId}
-                  label="Client ID"
-                />
+                <CopyValueButton value={credentialMutation.data.clientId} label="Client ID" />
               </div>
             </div>
             <div>
@@ -406,10 +418,7 @@ export function RoleEngineView() {
                 <code className="min-w-0 flex-1 overflow-x-auto rounded-md bg-muted p-3">
                   {credentialMutation.data.secret}
                 </code>
-                <CopyValueButton
-                  value={credentialMutation.data.secret}
-                  label="API Key"
-                />
+                <CopyValueButton value={credentialMutation.data.secret} label="API Key" />
               </div>
             </div>
           </CardContent>
@@ -446,9 +455,7 @@ export function RoleEngineView() {
                       onClick={() => selectActor(actor.actorId)}
                       className="min-h-24 w-full p-3 pr-12 text-left"
                     >
-                      <span className="block text-xs font-semibold">
-                        {actor.name}
-                      </span>
+                      <span className="block text-xs font-semibold">{actor.name}</span>
                       <span className="mt-1 block font-mono text-[11px] text-primary">
                         {actor.actorId}
                       </span>
@@ -457,10 +464,7 @@ export function RoleEngineView() {
                       </span>
                     </button>
                     <div className="absolute right-2 top-2">
-                      <CopyValueButton
-                        value={actor.actorId}
-                        label={`Actor ID ${actor.name}`}
-                      />
+                      <CopyValueButton value={actor.actorId} label={`Actor ID ${actor.name}`} />
                     </div>
                   </div>
                 ))}
@@ -469,45 +473,67 @@ export function RoleEngineView() {
               {selectedActor && canExecute ? (
                 <div className="border-t border-border pt-5">
                   <div className="mb-4 flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-bold">
-                      Jalankan {selectedActor.name}
-                    </h3>
+                    <h3 className="text-sm font-bold">Jalankan {selectedActor.name}</h3>
                     <Badge variant="info">{selectedActor.actorId}</Badge>
-                    <CopyValueButton
-                      value={selectedActor.actorId}
-                      label="Actor ID"
-                    />
-                    <Badge variant="outline">
-                      {selectedActor.recommendedMode}
-                    </Badge>
+                    <CopyValueButton value={selectedActor.actorId} label="Actor ID" />
+                    <Badge variant="outline">{selectedActor.recommendedMode}</Badge>
                   </div>
                   <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                     {selectedActor.parameters.map((parameter) => (
                       <ActorParameterInput
                         key={parameter.name}
                         parameter={parameter}
-                        value={
-                          parameterValues[parameter.name] ??
-                          defaultParameterValue(parameter)
-                        }
-                        onChange={(value) =>
-                          setParameter(parameter, value)
-                        }
+                        value={parameterValues[parameter.name] ?? defaultParameterValue(parameter)}
+                        onChange={(value) => setParameter(parameter, value)}
                       />
                     ))}
                   </div>
+                  {requiresDateRange ? (
+                    <div className="mt-4 rounded-md border border-border bg-muted/30 p-4">
+                      <Label className="text-xs font-bold uppercase">Periode hasil scraping</Label>
+                      <div className="mt-2 grid gap-3 md:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="engine-date-from" className="text-xs">
+                            Tanggal mulai
+                          </Label>
+                          <Input
+                            id="engine-date-from"
+                            type="date"
+                            value={dateFrom}
+                            max={dateTo || dateInputValue(new Date())}
+                            onChange={(event) => setDateFrom(event.target.value)}
+                            required
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="engine-date-to" className="text-xs">
+                            Tanggal selesai
+                          </Label>
+                          <Input
+                            id="engine-date-to"
+                            type="date"
+                            value={dateTo}
+                            min={dateFrom}
+                            max={dateInputValue(new Date())}
+                            onChange={(event) => setDateTo(event.target.value)}
+                            required
+                          />
+                        </div>
+                      </div>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Engine hanya menyimpan postingan bertanggal {dateFrom}–{dateTo}. Data tanpa
+                        tanggal atau di luar periode akan dibuang.
+                      </p>
+                    </div>
+                  ) : null}
                   <div className="mt-5 flex justify-end">
                     <Button
                       className="gap-2"
                       onClick={handleCrawl}
-                      disabled={
-                        crawlMutation.isPending || !canSubmitCrawl
-                      }
+                      disabled={crawlMutation.isPending || !canSubmitCrawl}
                     >
                       <Play className="h-4 w-4" />
-                      {crawlMutation.isPending
-                        ? "Mengantrekan..."
-                        : "Jalankan Actor"}
+                      {crawlMutation.isPending ? "Mengantrekan..." : "Jalankan Actor"}
                     </Button>
                   </div>
                 </div>
@@ -531,28 +557,29 @@ export function RoleEngineView() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold">{engine.displayName}</span>
                   <Badge variant={engine.enabled ? "success" : "outline"}>
-                    {engine.enabled ? "enabled" : "disabled"}
+                    {engine.enabled ? "auto-start enabled" : "disabled"}
                   </Badge>
-                  <Badge
-                    variant={engine.configured ? "info" : "warning"}
-                  >
+                  <Badge variant={engine.runtimeStatus === "running" ? "success" : "info"}>
+                    {engine.runtimeStatus ?? "unavailable"}
+                  </Badge>
+                  <Badge variant={engine.configured ? "info" : "warning"}>
                     {engine.integrationStatus}
                   </Badge>
                 </div>
                 <p className="mt-1 text-muted-foreground">
                   {engine.platform} - {engine.actorCount ?? 0} actors - {engine.jobs ?? 0} jobs
+                  {engine.idleTimeoutSeconds
+                    ? ` - tidur otomatis setelah ${engine.idleTimeoutSeconds} detik idle`
+                    : ""}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {can("engine.health.view") &&
-                engine.capabilities.health ? (
+                {can("engine.health.view") && engine.capabilities.health ? (
                   <Button
                     size="sm"
                     variant="outline"
                     className="gap-1"
-                    onClick={() =>
-                      healthMutation.mutate(engine.platform)
-                    }
+                    onClick={() => healthMutation.mutate(engine.platform)}
                     disabled={healthMutation.isPending}
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -565,19 +592,38 @@ export function RoleEngineView() {
                     variant="outline"
                     className="gap-1"
                     title={
-                      engine.configured
-                        ? "Enable engine"
-                        : "Engine upstream belum dikonfigurasi"
+                      engine.configured ? "Enable engine" : "Engine upstream belum dikonfigurasi"
                     }
-                    onClick={() =>
-                      enableMutation.mutate(engine.platform)
-                    }
-                    disabled={
-                      enableMutation.isPending || !engine.configured
-                    }
+                    onClick={() => enableMutation.mutate(engine.platform)}
+                    disabled={enableMutation.isPending || !engine.configured}
                   >
                     <Power className="h-3.5 w-3.5" />
-                    {engine.configured ? "Enable" : "Setup required"}
+                    {engine.configured ? "Aktifkan" : "Setup required"}
+                  </Button>
+                ) : null}
+                {can("engine.enable") && engine.enabled && engine.runtimeStatus !== "running" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1"
+                    onClick={() => runtimeStartMutation.mutate(engine.platform)}
+                    disabled={runtimeStartMutation.isPending}
+                  >
+                    <Power className="h-3.5 w-3.5" />
+                    Start
+                  </Button>
+                ) : null}
+                {can("engine.disable") && engine.enabled && engine.runtimeStatus === "running" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1"
+                    onClick={() => runtimeStopMutation.mutate(engine.platform)}
+                    disabled={runtimeStopMutation.isPending}
+                    title="Tidurkan container; auto-start tetap aktif untuk scraping berikutnya"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    Sleep
                   </Button>
                 ) : null}
                 {can("engine.disable") && engine.enabled ? (
@@ -585,13 +631,11 @@ export function RoleEngineView() {
                     size="sm"
                     variant="outline"
                     className="gap-1"
-                    onClick={() =>
-                      disableMutation.mutate(engine.platform)
-                    }
+                    onClick={() => disableMutation.mutate(engine.platform)}
                     disabled={disableMutation.isPending}
                   >
                     <Power className="h-3.5 w-3.5" />
-                    Disable
+                    Nonaktifkan auto-start
                   </Button>
                 ) : null}
               </div>
@@ -600,21 +644,15 @@ export function RoleEngineView() {
           {healthMutation.data ? (
             <div className="rounded-md border border-border p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold capitalize">
-                  {healthMutation.data.platform}
-                </span>
+                <span className="font-semibold capitalize">{healthMutation.data.platform}</span>
                 <Badge variant={healthVariant(healthMutation.data.status)}>
                   {healthMutation.data.status}
                 </Badge>
                 <span className="text-muted-foreground">
-                  {new Date(healthMutation.data.checkedAt).toLocaleString(
-                    "id-ID",
-                  )}
+                  {new Date(healthMutation.data.checkedAt).toLocaleString("id-ID")}
                 </span>
               </div>
-              <p className="mt-2 text-muted-foreground">
-                {healthMessage(healthMutation.data)}
-              </p>
+              <p className="mt-2 text-muted-foreground">{healthMessage(healthMutation.data)}</p>
             </div>
           ) : null}
         </CardContent>
@@ -660,16 +698,10 @@ export function RoleEngineView() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">{credential.name}</span>
-                      <Badge
-                        variant={
-                          credential.active ? "success" : "outline"
-                        }
-                      >
+                      <Badge variant={credential.active ? "success" : "outline"}>
                         {credential.active ? "active" : "revoked"}
                       </Badge>
-                      <Badge variant="info">
-                        {credential.engine?.platform ?? "unknown"}
-                      </Badge>
+                      <Badge variant="info">{credential.engine?.platform ?? "unknown"}</Badge>
                     </div>
                     <div className="mt-1 flex items-center gap-2">
                       <p className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
@@ -681,20 +713,19 @@ export function RoleEngineView() {
                       />
                     </div>
                     <p className="mt-1 text-muted-foreground">
-                      {credential.scope.filter((scope) =>
-                        scope.startsWith("actor.execute:")
-                      ).length} actor scopes
+                      {
+                        credential.scope.filter((scope) => scope.startsWith("actor.execute:"))
+                          .length
+                      }{" "}
+                      actor scopes
                     </p>
                   </div>
-                  {credential.active &&
-                  can("engine.credential.revoke") ? (
+                  {credential.active && can("engine.credential.revoke") ? (
                     <Button
                       size="sm"
                       variant="destructive"
                       className="gap-1"
-                      onClick={() =>
-                        revokeCredentialMutation.mutate(credential.id)
-                      }
+                      onClick={() => revokeCredentialMutation.mutate(credential.id)}
                       disabled={revokeCredentialMutation.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -737,9 +768,7 @@ function ActorParameterInput({
   if (parameter.type === "select") {
     return (
       <div className="space-y-2">
-        <Label htmlFor={`actor-param-${parameter.name}`}>
-          {parameter.label}
-        </Label>
+        <Label htmlFor={`actor-param-${parameter.name}`}>{parameter.label}</Label>
         <select
           id={`actor-param-${parameter.name}`}
           value={String(value)}
@@ -759,9 +788,7 @@ function ActorParameterInput({
   if (parameter.type === "string-list") {
     return (
       <div className="space-y-2 md:col-span-2">
-        <Label htmlFor={`actor-param-${parameter.name}`}>
-          {parameter.label}
-        </Label>
+        <Label htmlFor={`actor-param-${parameter.name}`}>{parameter.label}</Label>
         <textarea
           id={`actor-param-${parameter.name}`}
           value={String(value)}
@@ -776,18 +803,10 @@ function ActorParameterInput({
 
   return (
     <div className="space-y-2">
-      <Label htmlFor={`actor-param-${parameter.name}`}>
-        {parameter.label}
-      </Label>
+      <Label htmlFor={`actor-param-${parameter.name}`}>{parameter.label}</Label>
       <Input
         id={`actor-param-${parameter.name}`}
-        type={
-          parameter.type === "number"
-            ? "number"
-            : parameter.type === "url"
-              ? "url"
-              : "text"
-        }
+        type={parameter.type === "number" ? "number" : parameter.type === "url" ? "url" : "text"}
         required={parameter.required}
         min={parameter.min}
         max={parameter.max}
@@ -821,15 +840,12 @@ function EngineJobs({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          Persistent Job Monitor
-        </CardTitle>
+        <CardTitle className="text-sm">Persistent Job Monitor</CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
         {jobs.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Belum ada job. Job baru akan tersimpan dan tetap tampil setelah
-            refresh.
+            Belum ada job. Job baru akan tersimpan dan tetap tampil setelah refresh.
           </p>
         ) : (
           jobs.slice(0, 30).map((job) => (
@@ -839,26 +855,16 @@ function EngineJobs({
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold capitalize">
-                    {job.platform}
-                  </span>
-                  <Badge variant={statusVariant(job.status)}>
-                    {job.status}
-                  </Badge>
-                  <span className="font-mono text-[11px] text-primary">
-                    {job.actor ?? "actor"}
-                  </span>
+                  <span className="font-semibold capitalize">{job.platform}</span>
+                  <Badge variant={statusVariant(job.status)}>{job.status}</Badge>
+                  <span className="font-mono text-[11px] text-primary">{job.actor ?? "actor"}</span>
                 </div>
                 <p className="mt-1 truncate text-muted-foreground">
                   {job.target} - {job.records} records
                 </p>
-                <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                  {job.jobId}
-                </p>
+                <p className="mt-1 font-mono text-[10px] text-muted-foreground">{job.jobId}</p>
                 {job.errorMessage ? (
-                  <p className="mt-1 text-destructive">
-                    {job.errorMessage}
-                  </p>
+                  <p className="mt-1 text-destructive">{job.errorMessage}</p>
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
@@ -896,12 +902,11 @@ function EngineJobs({
               <h3 className="text-sm font-bold">Hasil scraping</h3>
               <Badge variant="success">{result.status}</Badge>
               <Badge variant="info">{result.platform}</Badge>
-              <span className="font-mono text-[11px] text-muted-foreground">
-                {result.jobId}
-              </span>
+              <span className="font-mono text-[11px] text-muted-foreground">{result.jobId}</span>
             </div>
             <p className="mb-3 text-xs text-muted-foreground">
-              {result.records} records - diambil {new Date(result.retrievedAt).toLocaleString("id-ID")}
+              {result.records} records - diambil{" "}
+              {new Date(result.retrievedAt).toLocaleString("id-ID")}
             </p>
             <EngineResultView result={result} />
           </section>
@@ -911,9 +916,7 @@ function EngineJobs({
   );
 }
 
-function healthVariant(
-  status: EngineHealth["status"],
-): "success" | "warning" | "destructive" {
+function healthVariant(status: EngineHealth["status"]): "success" | "warning" | "destructive" {
   if (status === "healthy") return "success";
   if (status === "degraded") return "warning";
   return "destructive";

@@ -3,12 +3,20 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from "@nestjs/common";
 import { HealthStatus, InvestigationStatus, JobStatus, type Prisma } from "@prisma/client";
-import { getEngineActor, getEngineActors, isSourcePlatform } from "@sios/engine-contracts";
+import {
+  getEngineActor,
+  getEngineActors,
+  isSourcePlatform,
+  type EngineSessionStatus,
+  type SourcePlatform,
+} from "@sios/engine-contracts";
 import { randomBytes } from "node:crypto";
 import { hashPassword } from "../../common/security/password";
+import { AlertService } from "../alert/alert.service";
 import { AuditService } from "../audit/audit.service";
 import type {
   ConfigureEngineDto,
@@ -19,56 +27,83 @@ import type {
 import { EngineOrchestratorClient } from "./engine-orchestrator.client";
 import { EngineQueueService } from "./engine-queue.service";
 import {
+  ENGINE_RESULT_NORMALIZER_VERSION,
   engineResultRecords,
-  hasExplicitLookbackWindow,
   normalizeEngineResult,
 } from "./engine-result-normalizer";
+import {
+  normalizePlatformSearchQuery,
+  normalizeRelevanceMode,
+} from "./engine-search-query";
 import { EngineRepository } from "./engine.repository";
+import { EngineRuntimeService } from "./engine-runtime.service";
+
+const ACTIVE_ENGINE_PLATFORMS = new Set(["twitter", "instagram", "tiktok", "news"]);
+
+function jsonRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
 
 @Injectable()
 export class EngineService {
+  private readonly logger = new Logger(EngineService.name);
+
   constructor(
     private readonly repository: EngineRepository,
     private readonly audit: AuditService,
     private readonly orchestrator: EngineOrchestratorClient,
     private readonly queue: EngineQueueService,
+    private readonly alerts: AlertService,
+    private readonly runtime: EngineRuntimeService,
   ) {}
 
   async list(workspaceId: string) {
-    const [engines, registry] = await Promise.all([
+    const [engines, registry, runtimes] = await Promise.all([
       this.repository.list(workspaceId),
       this.orchestrator.list().catch(() => []),
+      this.runtime.statuses().catch(() => undefined),
     ]);
-    return engines.map((engine) => {
-      const registration = registry.find((item) => item.platform === engine.platform);
-      return {
-        id: engine.id,
-        code: engine.code,
-        platform: engine.platform,
-        displayName: engine.name,
-        type: engine.type.toLowerCase(),
-        version: engine.version,
-        endpoint: engine.endpoint,
-        healthEndpoint: engine.healthEndpoint,
-        status: engine.status.toLowerCase(),
-        enabled: engine.enabled && (engine.configurations[0]?.enabled ?? true),
-        configured: registration?.configured ?? Boolean(engine.endpoint),
-        integrationStatus: registration?.integrationStatus ?? "api-ready",
-        capabilities: registration?.capabilities ?? engine.capabilities,
-        lastHeartbeat: engine.lastHeartbeat?.toISOString() ?? null,
-        latencyMs: engine.latencyMs,
-        metrics: engine.metrics[0] ?? null,
-        jobs: engine._count.jobs,
-        logs: engine._count.logs,
-        actorCount:
-          registration?.actorCount ??
-          (isSourcePlatform(engine.platform) ? getEngineActors(engine.platform).length : 0),
-      };
-    });
+    return engines
+      .filter((engine) => ACTIVE_ENGINE_PLATFORMS.has(engine.platform))
+      .map((engine) => {
+        const registration = registry.find((item) => item.platform === engine.platform);
+        const runtime =
+          runtimes && isSourcePlatform(engine.platform) ? runtimes[engine.platform] : undefined;
+        return {
+          id: engine.id,
+          code: engine.code,
+          platform: engine.platform,
+          displayName: engine.name,
+          type: engine.type.toLowerCase(),
+          version: engine.version,
+          endpoint: engine.endpoint,
+          healthEndpoint: engine.healthEndpoint,
+          status: engine.status.toLowerCase(),
+          enabled:
+            engine.enabled &&
+            (engine.configurations[0]?.enabled ?? true) &&
+            (registration?.enabled ?? true),
+          configured: registration?.configured ?? Boolean(engine.endpoint),
+          integrationStatus: registration?.integrationStatus ?? "api-ready",
+          capabilities: registration?.capabilities ?? engine.capabilities,
+          lastHeartbeat: engine.lastHeartbeat?.toISOString() ?? null,
+          latencyMs: engine.latencyMs,
+          metrics: engine.metrics[0] ?? null,
+          jobs: engine._count.jobs,
+          logs: engine._count.logs,
+          actorCount:
+            registration?.actorCount ??
+            (isSourcePlatform(engine.platform) ? getEngineActors(engine.platform).length : 0),
+          runtimeStatus: runtime?.status ?? "unavailable",
+          idleTimeoutSeconds: runtime?.idleTimeoutSeconds,
+        };
+      });
   }
 
   listActors(platform: string) {
-    if (!isSourcePlatform(platform)) {
+    if (!isSourcePlatform(platform) || !ACTIVE_ENGINE_PLATFORMS.has(platform)) {
       throw new NotFoundException("Engine platform not found");
     }
     return getEngineActors(platform);
@@ -109,7 +144,8 @@ export class EngineService {
         if (
           persisted.externalJobId &&
           persisted.status === JobStatus.COMPLETED &&
-          !this.hasResultPayload(persisted.output)
+          (!this.hasResultPayload(persisted.output) ||
+            !this.hasCurrentNormalizerVersion(persisted.output))
         ) {
           try {
             const result = await this.orchestrator.result(
@@ -140,7 +176,6 @@ export class EngineService {
         if (
           persisted.status === JobStatus.COMPLETED &&
           this.requiresSearchResults(persisted.input) &&
-          !hasExplicitLookbackWindow(persisted.input) &&
           this.hasResultPayload(persisted.output) &&
           engineResultRecords(persisted.output) === 0
         ) {
@@ -158,13 +193,16 @@ export class EngineService {
   }
 
   async detail(workspaceId: string, platform: string) {
+    if (!ACTIVE_ENGINE_PLATFORMS.has(platform)) {
+      throw new NotFoundException("Engine platform not found");
+    }
     const engine = await this.repository.findByPlatform(workspaceId, platform);
     if (!engine) throw new NotFoundException("Engine not found");
     return engine;
   }
 
   async health(workspaceId: string, platform: string) {
-    const engine = await this.requireEnabled(workspaceId, platform);
+    const engine = await this.detail(workspaceId, platform);
     const startedAt = Date.now();
     try {
       const health = await this.orchestrator.health(platform);
@@ -195,7 +233,52 @@ export class EngineService {
 
   async sessionStatus(workspaceId: string, platform: string) {
     await this.detail(workspaceId, platform);
-    return this.orchestrator.sessionStatus(platform);
+    if (platform === "twitter" || platform === "instagram" || platform === "tiktok") {
+      const runtime = await this.runtime.statuses().catch(() => undefined);
+      if (runtime?.[platform]?.status !== "running") {
+        const metadata = await this.repository.sessionMetadata(platform);
+        return this.sleepingSessionStatus(platform, metadata?.value, metadata?.updatedAt);
+      }
+    }
+    const status = await this.orchestrator.sessionStatus(platform);
+    await this.rememberSessionStatus(status);
+    if (status.configured && status.status === "ready") {
+      await this.alerts.resolveEngineSessionAlerts(workspaceId, platform);
+    }
+    return status;
+  }
+
+  private sleepingSessionStatus(
+    platform: SourcePlatform,
+    value?: unknown,
+    storedAt?: Date,
+  ): EngineSessionStatus {
+    const metadata = jsonRecord(value);
+    const configured = metadata?.configured === true;
+    const lastKnownStatus =
+      typeof metadata?.lastKnownStatus === "string" ? metadata.lastKnownStatus : null;
+    const updatedAt =
+      typeof metadata?.updatedAt === "string"
+        ? metadata.updatedAt
+        : storedAt?.toISOString() ?? null;
+    return {
+      platform,
+      supported: true,
+      required: true,
+      kind: "cookies",
+      configured,
+      status: configured ? "configured" : "missing",
+      message: configured
+        ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
+        : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
+      updatedAt,
+      details: {
+        runtimeStatus: "stopped",
+        deferredValidation: true,
+        sessionStored: configured,
+        lastKnownStatus,
+      },
+    };
   }
 
   async updateSession(
@@ -210,15 +293,37 @@ export class EngineService {
       ...(input.label ? { label: input.label } : {}),
       payload: input.payload,
     });
+    await this.rememberSessionStatus(status);
     await this.record(workspaceId, userId, "engine.session.update", platform);
+    if (status.configured && status.status === "ready") {
+      await this.alerts.resolveEngineSessionAlerts(workspaceId, platform, userId);
+    }
     return status;
   }
 
   async clearSession(workspaceId: string, userId: string, platform: string) {
     await this.detail(workspaceId, platform);
     const status = await this.orchestrator.clearSession(platform);
+    await this.rememberSessionStatus(status);
     await this.record(workspaceId, userId, "engine.session.clear", platform);
     return status;
+  }
+
+  private async rememberSessionStatus(status: EngineSessionStatus): Promise<void> {
+    try {
+      await this.repository.saveSessionMetadata(status.platform, {
+        configured: status.configured,
+        kind: status.kind,
+        lastKnownStatus: status.status,
+        updatedAt: status.updatedAt ?? new Date().toISOString(),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Gagal menyimpan metadata session ${status.platform}: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+      );
+    }
   }
 
   async crawl(
@@ -236,10 +341,11 @@ export class EngineService {
     if (!actor) {
       throw new BadRequestException(`Actor ${input.actor} is not registered for ${platform}`);
     }
+    const normalizedInput = this.normalizeSearchInput(platform, input);
     const missingParameters = actor.parameters
       .filter((parameter) => parameter.required)
       .filter((parameter) => {
-        const value = input.params[parameter.name];
+        const value = normalizedInput.params[parameter.name];
         return (
           value === undefined ||
           value === null ||
@@ -254,10 +360,14 @@ export class EngineService {
           .join(", ")}`,
       );
     }
+    this.validateOptionalDateRange(
+      normalizedInput.params.date_from,
+      normalizedInput.params.date_to,
+    );
 
     const investigation = await this.repository.findInvestigation(
       workspaceId,
-      input.investigationId,
+      normalizedInput.investigationId,
     );
     if (!investigation) throw new NotFoundException("Investigation not found");
     if (
@@ -270,12 +380,12 @@ export class EngineService {
     const job = await this.repository.createJob({
       workspaceId,
       engineId: engine.id,
-      investigationId: input.investigationId,
+      investigationId: normalizedInput.investigationId,
       ...(context?.schedulerExecutionId
         ? { schedulerExecutionId: context.schedulerExecutionId }
         : {}),
-      target: this.jobTarget(input),
-      input: input as unknown as Prisma.InputJsonValue,
+      target: this.jobTarget(normalizedInput),
+      input: normalizedInput as unknown as Prisma.InputJsonValue,
       status: JobStatus.QUEUED,
     });
 
@@ -287,12 +397,12 @@ export class EngineService {
           userId,
           platform,
           request: {
-            actor: input.actor,
-            mode: input.mode,
-            params: input.params,
+            actor: normalizedInput.actor,
+            mode: normalizedInput.mode,
+            params: normalizedInput.params,
           },
         },
-        input.priority,
+        normalizedInput.priority,
       );
       await this.record(workspaceId, userId, "engine.queued", job.id);
       return this.serializeJob(job, platform);
@@ -305,12 +415,63 @@ export class EngineService {
     }
   }
 
+  private validateOptionalDateRange(rawFrom: unknown, rawTo: unknown): void {
+    if (rawFrom === undefined && rawTo === undefined) return;
+    if (typeof rawFrom !== "string" || typeof rawTo !== "string") {
+      throw new BadRequestException("Tanggal mulai dan tanggal selesai wajib diisi bersamaan");
+    }
+    const parse = (value: string, label: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        throw new BadRequestException(`${label} harus berformat YYYY-MM-DD`);
+      }
+      const parsed = new Date(`${value}T00:00:00.000Z`);
+      if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+        throw new BadRequestException(`${label} tidak valid`);
+      }
+      return parsed;
+    };
+    const from = parse(rawFrom, "Tanggal mulai");
+    const to = parse(rawTo, "Tanggal selesai");
+    if (from.getTime() > to.getTime()) {
+      throw new BadRequestException("Tanggal mulai tidak boleh melewati tanggal selesai");
+    }
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    if (to.getTime() > today.getTime()) {
+      throw new BadRequestException("Tanggal selesai tidak boleh melewati hari ini");
+    }
+  }
+
+  private normalizeSearchInput(platform: string, input: CrawlEngineDto): CrawlEngineDto {
+    const params = { ...input.params };
+    params.relevance_mode = normalizeRelevanceMode(
+      params.relevance_mode ?? params.search_scope,
+    );
+    if (isSourcePlatform(platform)) {
+      if (typeof params.keyword === "string") {
+        params.keyword = normalizePlatformSearchQuery(platform, params.keyword, "keyword");
+      }
+      if (typeof params.hashtag === "string") {
+        params.hashtag = normalizePlatformSearchQuery(platform, params.hashtag, "hashtag");
+      }
+      if (
+        platform === "twitter" &&
+        input.actor === "twitter_search_tweets" &&
+        typeof params.keyword === "string" &&
+        !/\s-filter:retweets(?:\s|$)/i.test(params.keyword)
+      ) {
+        params.keyword = `${params.keyword.trim()} -filter:retweets`;
+      }
+    }
+    return { ...input, params };
+  }
+
   async status(workspaceId: string, platform: string, jobId: string, expectedActorId?: string) {
     const engine = await this.detail(workspaceId, platform);
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
-    if (job.status === JobStatus.CANCELLED) return this.serializeJob(job, platform);
+    if (this.isTerminal(job.status)) return this.serializeJob(job, platform);
     if (!job.externalJobId) return this.serializeJob(job, platform);
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
@@ -347,7 +508,6 @@ export class EngineService {
     if (
       updated.status === JobStatus.COMPLETED &&
       this.requiresSearchResults(updated.input) &&
-      !hasExplicitLookbackWindow(updated.input) &&
       this.hasResultPayload(updated.output) &&
       engineResultRecords(updated.output) === 0
     ) {
@@ -368,8 +528,10 @@ export class EngineService {
     if (job.status !== JobStatus.COMPLETED) {
       throw new ConflictException("Engine result is available after the job completes");
     }
+    if (job.output !== null) {
+      return normalizeEngineResult(job.output, job.input);
+    }
     if (!job.externalJobId) {
-      if (job.output !== null) return job.output;
       throw new NotFoundException("Engine result is not available");
     }
 
@@ -431,14 +593,30 @@ export class EngineService {
 
   async setEnabled(workspaceId: string, userId: string, platform: string, enabled: boolean) {
     const engine = await this.detail(workspaceId, platform);
+    if (enabled) await this.runtime.start(platform, "workspace-enable");
     const configuration = await this.repository.setEnabled(
       workspaceId,
       engine.id,
       platform,
       enabled,
     );
+    if (!enabled) await this.runtime.stop(platform, "workspace-disable");
     await this.record(workspaceId, userId, enabled ? "engine.enable" : "engine.disable", engine.id);
-    return configuration;
+    return { ...configuration, runtime: this.runtime.state(platform) };
+  }
+
+  async startRuntime(workspaceId: string, userId: string, platform: string) {
+    await this.requireEnabled(workspaceId, platform);
+    const runtime = await this.runtime.start(platform, "manual-control");
+    await this.record(workspaceId, userId, "engine.runtime.start", platform);
+    return runtime;
+  }
+
+  async stopRuntime(workspaceId: string, userId: string, platform: string) {
+    await this.detail(workspaceId, platform);
+    const runtime = await this.runtime.stop(platform, "manual-control");
+    await this.record(workspaceId, userId, "engine.runtime.stop", platform);
+    return runtime;
   }
 
   async createCredential(workspaceId: string, userId: string, input: CreateEngineCredentialDto) {
@@ -518,6 +696,15 @@ export class EngineService {
       output !== null &&
       !Array.isArray(output) &&
       ("result" in output || "retrievedAt" in output)
+    );
+  }
+
+  private hasCurrentNormalizerVersion(output: Prisma.JsonValue | null): boolean {
+    return (
+      typeof output === "object" &&
+      output !== null &&
+      !Array.isArray(output) &&
+      output.normalizerVersion === ENGINE_RESULT_NORMALIZER_VERSION
     );
   }
 

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import { Layers, FileText } from "lucide-react";
+import { ChevronLeft, ChevronRight, Layers, FileText } from "lucide-react";
+import { Button } from "../../../../components/ui/button";
 import { PlatformTabs, PlatformType } from "../intelligence/PlatformTabs";
 import { PlatformSummary } from "../intelligence/PlatformSummary";
 import { PostCard, PostItemData } from "../intelligence/PostCard";
@@ -13,11 +14,10 @@ interface SourceIntelligenceTabProps {
   allPosts: PostItemData[];
 }
 
-export function SourceIntelligenceTab({
-  item,
-  allPosts = [],
-}: SourceIntelligenceTabProps) {
+export function SourceIntelligenceTab({ item, allPosts = [] }: SourceIntelligenceTabProps) {
   const [activePlatformTab, setActivePlatformTab] = useState<PlatformType>("all");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const [filters, setFilters] = useState<FilterState>({
     keyword: "",
     platform: "",
@@ -38,15 +38,11 @@ export function SourceIntelligenceTab({
     let result = [...allPosts];
 
     if (activePlatformTab !== "all") {
-      result = result.filter(
-        (p) => p.platform?.toLowerCase() === activePlatformTab.toLowerCase()
-      );
+      result = result.filter((p) => p.platform?.toLowerCase() === activePlatformTab.toLowerCase());
     }
 
     if (filters.platform) {
-      result = result.filter(
-        (p) => p.platform?.toLowerCase() === filters.platform.toLowerCase()
-      );
+      result = result.filter((p) => p.platform?.toLowerCase() === filters.platform.toLowerCase());
     }
 
     if (filters.keyword) {
@@ -56,10 +52,8 @@ export function SourceIntelligenceTab({
           p.postCaption?.toLowerCase().includes(kw) ||
           p.postAuthor?.toLowerCase().includes(kw) ||
           p.comments?.some(
-            (c) =>
-              c.text?.toLowerCase().includes(kw) ||
-              c.author?.toLowerCase().includes(kw)
-          )
+            (c) => c.text?.toLowerCase().includes(kw) || c.author?.toLowerCase().includes(kw),
+          ),
       );
     }
 
@@ -79,9 +73,7 @@ export function SourceIntelligenceTab({
     const posts =
       activePlatformTab === "all"
         ? allPosts
-        : allPosts.filter(
-            (p) => p.platform?.toLowerCase() === activePlatformTab.toLowerCase()
-          );
+        : allPosts.filter((p) => p.platform?.toLowerCase() === activePlatformTab.toLowerCase());
 
     const postsCount = posts.length;
     const commentsCount = posts.reduce((sum, p) => sum + (p.comments?.length || 0), 0);
@@ -91,12 +83,14 @@ export function SourceIntelligenceTab({
     }, 0);
 
     const narrative =
-      item.sourceOverview?.find((s) =>
-        s.toLowerCase().includes(activePlatformTab.toLowerCase())
-      ) || item.summary;
+      item.sourceOverview?.find((s) => s.toLowerCase().includes(activePlatformTab.toLowerCase())) ||
+      item.summary;
 
     return { postsCount, commentsCount, topEng, narrative };
   }, [allPosts, activePlatformTab, item.sourceOverview, item.summary]);
+  const totalPages = Math.max(1, Math.ceil(filteredPosts.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedPosts = filteredPosts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
     <div className="space-y-6">
@@ -144,14 +138,20 @@ export function SourceIntelligenceTab({
         {/* Filter Bar */}
         <SourceFilter
           filters={filters}
-          onFilterChange={setFilters}
+          onFilterChange={(value) => {
+            setFilters(value);
+            setPage(1);
+          }}
           availablePlatforms={item.platforms || []}
         />
 
         {/* Platform Tabs Navigation */}
         <PlatformTabs
           activeTab={activePlatformTab}
-          onTabChange={setActivePlatformTab}
+          onTabChange={(value) => {
+            setActivePlatformTab(value);
+            setPage(1);
+          }}
           counts={platformCounts}
         />
 
@@ -173,12 +173,12 @@ export function SourceIntelligenceTab({
 
           {filteredPosts.length > 0 ? (
             <div className="grid gap-3">
-              {filteredPosts.map((post, idx) => (
+              {paginatedPosts.map((post, idx) => (
                 <PostCard
                   key={`${post.postAuthor}-${idx}`}
                   post={post}
                   platform={post.platform || activePlatformTab}
-                  index={idx}
+                  index={(currentPage - 1) * pageSize + idx}
                 />
               ))}
             </div>
@@ -187,6 +187,33 @@ export function SourceIntelligenceTab({
               Tidak ada postingan yang sesuai filter platform / pencarian.
             </p>
           )}
+          {totalPages > 1 ? (
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <span className="font-mono text-xs text-muted-foreground">
+                Halaman {currentPage} dari {totalPages}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((value) => Math.max(1, value - 1))}
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Sebelumnya
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={currentPage >= totalPages}
+                onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
+              >
+                Berikutnya
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

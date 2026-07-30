@@ -52,6 +52,23 @@ export class EngineRepository {
     });
   }
 
+  sessionMetadata(platform: string) {
+    return this.prisma.applicationSetting.findUnique({
+      where: { key: this.sessionMetadataKey(platform) },
+      select: { value: true, updatedAt: true },
+    });
+  }
+
+  saveSessionMetadata(platform: string, value: Prisma.InputJsonValue) {
+    const key = this.sessionMetadataKey(platform);
+    return this.prisma.applicationSetting.upsert({
+      where: { key },
+      update: { value, isSecret: false },
+      create: { key, value, isSecret: false },
+      select: { value: true, updatedAt: true },
+    });
+  }
+
   createCredential(data: Prisma.EngineCredentialUncheckedCreateInput) {
     return this.prisma.engineCredential.create({
       data,
@@ -149,6 +166,16 @@ export class EngineRepository {
     });
   }
 
+  countActiveJobs(platform: string, updatedAfter: Date) {
+    return this.prisma.engineJob.count({
+      where: {
+        engine: { platform },
+        status: { in: [JobStatus.RUNNING, JobStatus.RETRYING] },
+        updatedAt: { gte: updatedAfter },
+      },
+    });
+  }
+
   findJob(workspaceId: string, engineId: string, jobId: string) {
     return this.prisma.engineJob.findFirst({
       where: {
@@ -199,5 +226,9 @@ export class EngineRepository {
       errorMessage: message,
       finishedAt: new Date(),
     });
+  }
+
+  private sessionMetadataKey(platform: string): string {
+    return `engine.session.metadata.${platform.toLowerCase()}`;
   }
 }

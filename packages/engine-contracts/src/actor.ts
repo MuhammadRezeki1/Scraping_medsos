@@ -199,6 +199,7 @@ const instagram: EngineActor[] = [
       text("hashtag", "Hashtag", true, "politik"),
       number("max_posts", "Max posts", 60, 300),
       select("sort", "Sort", ["recent", "top"], "recent"),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
     ],
   ),
   actor(
@@ -213,6 +214,7 @@ const instagram: EngineActor[] = [
       number("max_hashtags", "Max hashtags", 3, 10),
       number("per_hashtag_pages", "Pages per hashtag", 1, 5),
       boolean("include_recent", "Include recent", true),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
     ],
   ),
   actor(
@@ -438,6 +440,7 @@ const tiktok: EngineActor[] = [
       text("keyword", "Keyword"),
       number("max_posts", "Max posts", 60, 300),
       number("max_hashtags", "Max hashtags", 5, 10),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
     ],
   ),
   actor(
@@ -446,7 +449,11 @@ const tiktok: EngineActor[] = [
     "Hashtag Search",
     "search",
     "Cari video TikTok berdasarkan hashtag.",
-    [text("hashtag", "Hashtag"), number("max_posts", "Max posts", 60, 300)],
+    [
+      text("hashtag", "Hashtag"),
+      number("max_posts", "Max posts", 60, 300),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
+    ],
   ),
   actor(
     "tiktok",

@@ -35,6 +35,10 @@ export class AlertService {
     });
   }
 
+  resolveEngineSessionAlerts(workspaceId: string, platform: string, actorId?: string) {
+    return this.repository.resolveEngineSessionAlerts(workspaceId, platform, actorId);
+  }
+
   async detail(workspaceId: string, id: string) {
     const alert = await this.repository.findById(workspaceId, id);
     if (!alert) throw new NotFoundException("Alert not found");

@@ -1,0 +1,78 @@
+services:
+  instagram-postgres:
+    image: postgres:16-alpine
+    container_name: sios-instagram-postgres
+    restart: "on-failure:3"
+    mem_limit: "384m"
+    environment:
+      POSTGRES_USER: instagram
+      POSTGRES_PASSWORD: ${INSTAGRAM_DB_PASSWORD:?INSTAGRAM_DB_PASSWORD is required}
+      POSTGRES_DB: instagram
+    volumes:
+      - sios-instagram-postgres:/var/lib/postgresql/data
+      - ../engines/sources/instagram/sql/001_init_instagram_schema.sql:/docker-entrypoint-initdb.d/001_init_instagram_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U instagram -d instagram"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  instagram-redis:
+    image: redis:7.4-alpine
+    container_name: sios-instagram-redis
+    restart: "on-failure:3"
+    mem_limit: "192m"
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    volumes:
+      - sios-instagram-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  instagram-engine:
+    build:
+      context: ../engines/sources/instagram
+    container_name: sios-instagram-engine
+    restart: "on-failure:3"
+    init: true
+    mem_limit: "1536m"
+    pids_limit: 512
+    environment:
+      APP_NAME: Instagram Engine
+      APP_ENV: production
+      API_V1_PREFIX: /api/v1
+      DATABASE_URL: postgresql+asyncpg://instagram:${INSTAGRAM_DB_PASSWORD:?INSTAGRAM_DB_PASSWORD is required}@instagram-postgres:5432/instagram
+      REDIS_URL: redis://instagram-redis:6379/0
+      INSTAGRAM_PUBLIC_ADMIN_KEY: ${INSTAGRAM_PUBLIC_ADMIN_KEY:?INSTAGRAM_PUBLIC_ADMIN_KEY is required}
+      INSTAGRAM_PUBLIC_WEBHOOK_SECRET: ${INSTAGRAM_PUBLIC_WEBHOOK_SECRET:?INSTAGRAM_PUBLIC_WEBHOOK_SECRET is required}
+      APP_ENCRYPTION_KEY: ${INSTAGRAM_APP_ENCRYPTION_KEY:?INSTAGRAM_APP_ENCRYPTION_KEY is required}
+      INSTAGRAM_PUBLIC_JOB_DISPATCH_MODE: inline
+      INSTAGRAM_WEBHOOK_DISPATCH_MODE: inline
+      INSTAGRAM_LOCAL_SCRAPER_ENABLED: "true"
+      INSTAGRAM_ENGINE_DIR: /app/engine_instagram/engine
+      INSTAGRAM_SESSION_FILE: /app/engine_instagram/session/ig_session.json
+    ports:
+      - "127.0.0.1:8100:8100"
+    volumes:
+      - sios-instagram-session:/app/engine_instagram/session
+    depends_on:
+      instagram-postgres:
+        condition: service_healthy
+      instagram-redis:
+        condition: service_healthy
+
+volumes:
+  sios-instagram-postgres:
+  sios-instagram-redis:
+  sios-instagram-session:

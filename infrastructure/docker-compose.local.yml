@@ -2,16 +2,22 @@ services:
   postgres:
     image: postgres:17-alpine
     container_name: sios-local-postgres
+    restart: unless-stopped
+    mem_limit: "512m"
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-sios}
-      POSTGRES_USER: ${POSTGRES_USER:-sios}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sios}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     ports:
-      - "55432:5432"
+      - "127.0.0.1:55432:5432"
     volumes:
       - sios-local-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sios} -d ${POSTGRES_DB:-sios}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,9 +25,20 @@ services:
   redis:
     image: redis:7.4-alpine
     container_name: sios-local-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    mem_limit: "192m"
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
     ports:
-      - "56379:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - sios-local-redis:/data
     healthcheck:
@@ -33,12 +50,14 @@ services:
   rabbitmq:
     image: rabbitmq:4.1-management-alpine
     container_name: sios-local-rabbitmq
+    restart: unless-stopped
+    mem_limit: "512m"
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-sios}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-sios}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
     ports:
-      - "5673:5672"
-      - "15673:15672"
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
     volumes:
       - sios-local-rabbitmq:/var/lib/rabbitmq
     healthcheck:

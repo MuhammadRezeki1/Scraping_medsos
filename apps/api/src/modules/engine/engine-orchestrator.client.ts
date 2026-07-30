@@ -9,6 +9,7 @@ import type {
   EngineSessionStatus,
   EngineSessionUpdateRequest,
 } from "@sios/engine-contracts";
+import { EngineRuntimeService } from "./engine-runtime.service";
 
 function errorMessage(payload: unknown): string {
   if (!payload || typeof payload !== "object") {
@@ -30,10 +31,18 @@ function errorMessage(payload: unknown): string {
   return "Engine Orchestrator request failed";
 }
 
+function requestTimeoutMs(): number {
+  const configured = Number(process.env.ENGINE_REQUEST_TIMEOUT_MS ?? 120_000);
+  return Number.isFinite(configured) && configured >= 1_000 ? configured : 120_000;
+}
+
 @Injectable()
 export class EngineOrchestratorClient {
   private readonly baseUrl =
     process.env.ENGINE_ORCHESTRATOR_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:3200";
+  private readonly internalKey = process.env.ENGINE_ORCHESTRATOR_INTERNAL_KEY?.trim() ?? "";
+
+  constructor(private readonly runtime: EngineRuntimeService) {}
 
   list(): Promise<EngineIntegration[]> {
     return this.request("/api/v1/engines");
@@ -48,10 +57,15 @@ export class EngineOrchestratorClient {
   }
 
   crawl(platform: string, request: CrawlRequest): Promise<EngineJob> {
-    return this.request(`/api/v1/engines/${encodeURIComponent(platform)}/crawl`, {
-      method: "POST",
-      body: request,
-    });
+    return this.engineRequest(
+      platform,
+      `/api/v1/engines/${encodeURIComponent(platform)}/crawl`,
+      {
+        method: "POST",
+        body: request,
+      },
+      "crawl",
+    );
   }
 
   status(platform: string, jobId: string): Promise<EngineJob> {
@@ -74,23 +88,42 @@ export class EngineOrchestratorClient {
     platform: string,
     request: EngineSessionUpdateRequest,
   ): Promise<EngineSessionStatus> {
-    return this.request(`/api/v1/engines/${encodeURIComponent(platform)}/session`, {
-      method: "POST",
-      body: request,
-    });
+    return this.engineRequest(
+      platform,
+      `/api/v1/engines/${encodeURIComponent(platform)}/session`,
+      {
+        method: "POST",
+        body: request,
+      },
+      "session-update",
+    );
   }
 
   clearSession(platform: string): Promise<EngineSessionStatus> {
-    return this.request(`/api/v1/engines/${encodeURIComponent(platform)}/session/clear`, {
-      method: "POST",
-    });
+    return this.engineRequest(
+      platform,
+      `/api/v1/engines/${encodeURIComponent(platform)}/session/clear`,
+      { method: "POST" },
+      "session-clear",
+    );
   }
 
   cancel(platform: string, jobId: string): Promise<EngineJob> {
-    return this.request(
+    return this.engineRequest(
+      platform,
       `/api/v1/engines/${encodeURIComponent(platform)}/cancel/${encodeURIComponent(jobId)}`,
       { method: "POST" },
+      "job-cancel",
     );
+  }
+
+  private engineRequest<T>(
+    platform: string,
+    path: string,
+    options: { method?: string; body?: unknown } | undefined,
+    reason: string,
+  ): Promise<T> {
+    return this.runtime.withEngine(platform, reason, () => this.request<T>(path, options));
   }
 
   private async request<T>(
@@ -101,9 +134,12 @@ export class EngineOrchestratorClient {
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
         method: options?.method ?? "GET",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(this.internalKey ? { "X-SIOS-Internal-Key": this.internalKey } : {}),
+        },
         ...(options?.body ? { body: JSON.stringify(options.body) } : {}),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(requestTimeoutMs()),
       });
     } catch {
       throw new BadGatewayException("Engine Orchestrator is unavailable");

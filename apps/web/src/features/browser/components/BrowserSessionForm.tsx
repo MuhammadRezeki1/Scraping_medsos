@@ -80,7 +80,7 @@ export function BrowserSessionForm({
           </div>
           <div className="space-y-2">
             <Label htmlFor="browser-domain">Target Domain</Label>
-            <Input id="browser-domain" placeholder="facebook.com" {...register("targetDomain")} />
+            <Input id="browser-domain" placeholder="instagram.com" {...register("targetDomain")} />
             {errors.targetDomain ? (
               <p className="text-xs text-destructive">{errors.targetDomain.message}</p>
             ) : null}

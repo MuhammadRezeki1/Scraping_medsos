@@ -146,6 +146,49 @@ export class AlertRepository {
     });
   }
 
+  async resolveEngineSessionAlerts(
+    workspaceId: string,
+    platform: string,
+    actorId?: string,
+  ): Promise<number> {
+    const source = `engine:${platform}`;
+    return this.prisma.$transaction(async (transaction) => {
+      const alerts = await transaction.alert.findMany({
+        where: {
+          workspaceId,
+          source,
+          title: { startsWith: "Perbarui session", mode: "insensitive" },
+          status: {
+            in: [AlertStatus.ACTIVE, AlertStatus.ACKNOWLEDGED, AlertStatus.ESCALATED],
+          },
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      const resolvedAt = new Date();
+      for (const alert of alerts) {
+        await transaction.alert.update({
+          where: { id: alert.id },
+          data: {
+            status: AlertStatus.RESOLVED,
+            resolvedAt,
+            ...(actorId ? { resolvedById: actorId } : {}),
+          },
+        });
+        await transaction.alertHistory.create({
+          data: {
+            workspaceId,
+            alertId: alert.id,
+            status: AlertStatus.RESOLVED,
+            event: "Engine session verified; alert resolved automatically",
+            ...(actorId ? { actorId } : {}),
+          },
+        });
+      }
+      return alerts.length;
+    });
+  }
+
   acknowledge(workspaceId: string | null, id: string, userId: string, detail?: string) {
     return this.prisma.$transaction(async (transaction) => {
       const alert = await transaction.alert.update({

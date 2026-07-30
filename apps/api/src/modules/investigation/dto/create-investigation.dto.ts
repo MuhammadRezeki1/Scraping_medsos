@@ -15,9 +15,9 @@ export class CreateInvestigationDto {
   description?: string;
 
   @ApiProperty({
-    enum: ["twitter", "instagram", "tiktok", "facebook", "linkedin", "youtube", "news"],
+    enum: ["twitter", "instagram", "tiktok", "news"],
   })
-  @IsIn(["twitter", "instagram", "tiktok", "facebook", "linkedin", "youtube", "news"])
+  @IsIn(["twitter", "instagram", "tiktok", "news"])
   platform!: string;
 
   @ApiProperty({ maxLength: 500 })

@@ -19,7 +19,7 @@ export class EngineController {
   @ApiOperation({ summary: "Start a crawl using the canonical SIOS contract" })
   @ApiParam({
     name: "platform",
-    enum: ["twitter", "instagram", "tiktok", "facebook", "linkedin", "youtube", "news"],
+    enum: ["twitter", "instagram", "tiktok", "news"],
   })
   crawl(@Param("platform") platform: string, @Body() request: CrawlEngineDto) {
     return this.orchestrator.crawl(platform, request);
@@ -57,10 +57,7 @@ export class EngineController {
 
   @Post(":platform/session")
   @ApiOperation({ summary: "Update platform session material" })
-  updateSession(
-    @Param("platform") platform: string,
-    @Body() request: EngineSessionUpdateRequest,
-  ) {
+  updateSession(@Param("platform") platform: string, @Body() request: EngineSessionUpdateRequest) {
     return this.orchestrator.updateSession(platform, request);
   }
 

@@ -9,6 +9,10 @@ import type { AuthenticatedUser } from "../../common/types/request-context";
 import { AuditService } from "../audit/audit.service";
 import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
 import { classifyEngineFailure } from "../engine/engine-failure";
+import {
+  normalizePlatformSearchQuery,
+  normalizeRelevanceMode,
+} from "../engine/engine-search-query";
 import { EngineService } from "../engine/engine.service";
 import type {
   CreateReportDto,
@@ -57,12 +61,18 @@ export class ReportService {
 
   async startScraping(workspaceId: string, userId: string, input: StartReportScrapingDto) {
     const queries = this.normalizedQueries(input.queries);
+    const requiredTermGroups = this.normalizedRequiredTermGroups(input.requiredTermGroups);
+    const excludedTerms = this.normalizedExcludedTerms(input.excludedTerms);
+    const platformQueries = this.normalizedPlatformQueries(input.platformQueries);
     const lookbackDays = this.lookbackDays(input.lookbackDays);
+    const dateWindow = this.resolveDateWindow(input.dateFrom, input.dateTo, lookbackDays);
+    const relevanceMode = normalizeRelevanceMode(input.relevanceMode);
     if (input.mode === "hashtag" && input.platforms.includes("news")) {
       throw new BadRequestException("News Engine only supports keyword search");
     }
-    const requests = queries.flatMap((query) =>
-      input.platforms.map((platform) => {
+    const requests = input.platforms.flatMap((platform) => {
+      const selectedQueries = platformQueries[platform] ?? queries;
+      return selectedQueries.map((query) => {
         const limit = input.limits[platform];
         if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 5 || limit > 40) {
           throw new BadRequestException(`Post limit for ${platform} must be between 5 and 40`);
@@ -74,12 +84,21 @@ export class ReportService {
             investigationId: input.investigationId,
             actor: this.scrapingActor(platform, input.mode),
             mode: "async" as const,
-            params: this.scrapingParameters(platform, input.mode, query, limit, lookbackDays),
+            params: this.scrapingParameters(
+              platform,
+              input.mode,
+              query,
+              limit,
+              dateWindow,
+              requiredTermGroups,
+              excludedTerms,
+              relevanceMode,
+            ),
             priority: 3,
           },
         };
-      }),
-    );
+      });
+    });
 
     const jobs: Array<Record<string, unknown>> = [];
     const errors: Array<{
@@ -103,9 +122,16 @@ export class ReportService {
     return {
       investigationId: input.investigationId,
       mode: input.mode,
+      relevanceMode,
       queries,
       context: input.context?.trim() ?? "",
       lookbackDays,
+      dateFrom: dateWindow.from,
+      dateTo: dateWindow.to,
+      requiredTermGroups,
+      excludedTerms,
+      platformQueries,
+      recommendationSourceUrl: input.recommendationSourceUrl?.trim() ?? null,
       includeTopComments: input.includeTopComments === true,
       commentLimits: input.commentLimits ?? {},
       requestedPlatforms: input.platforms.length,
@@ -229,17 +255,20 @@ export class ReportService {
 
   async summarizeScraping(workspaceId: string, userId: string, input: SummarizeReportScrapingDto) {
     const batch = await this.scrapingResults(workspaceId, input);
+    if (batch.pending > 0) {
+      throw new ConflictException(
+        `${batch.pending} job scraping masih berjalan. Summary AI hanya dibuat setelah semua job selesai.`,
+      );
+    }
     const completed = batch.items.filter((item) => item.status === "completed" && item.result);
     if (completed.length === 0) {
       throw new ConflictException("Tidak ada hasil scraping yang dapat dianalisis");
     }
-    const posts = this.balancedAnalysisPosts(batch.items);
+    const posts = this.balancedAnalysisPosts(batch.items, input.context.trim());
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki caption yang dapat dianalisis");
     }
-    const sourceCount = posts.filter((post) =>
-      /^\[(?:SOCIAL_COMMENT|SOCIAL_POST|NEWS_ARTICLE)\b/.test(post),
-    ).length;
+    const sourceCount = this.analysisSourceCount(posts);
     const analysis = await this.ai.summarize({
       context: input.context.trim(),
       sourceCount,
@@ -310,12 +339,12 @@ export class ReportService {
         }
 
         // Every selected post contributes exactly its ten most-liked comments.
-        const maxPosts = Math.max(1, Math.floor(requestedComments / 10));
+        const maxPosts = Math.min(10, Math.max(1, Math.floor(requestedComments / 10)));
         return targets
           .filter((target) => target.platform === platform)
           .sort(
             (left, right) =>
-              right.commentCount - left.commentCount || right.engagement - left.engagement,
+              right.engagement - left.engagement || right.commentCount - left.commentCount,
           )
           .filter(
             (target, index, values) =>
@@ -338,7 +367,7 @@ export class ReportService {
     const queuedByPlatform = new Map<string, number>();
     for (const [targetIndex, target] of selected.entries()) {
       try {
-        const actor = this.commentActor(target.platform, target.url);
+        const actor = this.commentActor(target.platform);
         const job = await this.engines.crawl(
           workspaceId,
           userId,
@@ -348,7 +377,7 @@ export class ReportService {
             actor,
             mode: "async",
             params: this.commentParameters(target.platform, target.url, target.maxComments),
-            priority: 2,
+            priority: 5,
           },
           context,
         );
@@ -398,17 +427,20 @@ export class ReportService {
     input: SummarizeReportScrapingDto,
   ) {
     const batch = await this.scrapingResults(workspaceId, input);
+    if (batch.pending > 0) {
+      throw new ConflictException(
+        `${batch.pending} job scraping masih berjalan. Laporan eksekutif hanya dibuat setelah semua job selesai.`,
+      );
+    }
     const completed = batch.items.filter((item) => item.status === "completed" && item.result);
     if (completed.length === 0) {
       throw new ConflictException("Tidak ada hasil scraping yang dapat menjadi sumber intelijen");
     }
-    const posts = this.balancedAnalysisPosts(batch.items);
+    const posts = this.balancedAnalysisPosts(batch.items, input.context.trim());
     if (posts.length === 0) {
       throw new ConflictException("Hasil scraping tidak memiliki konten yang dapat dianalisis");
     }
-    const sourceCount = posts.filter((post) =>
-      /^\[(?:SOCIAL_COMMENT|SOCIAL_POST|NEWS_ARTICLE)\b/.test(post),
-    ).length;
+    const sourceCount = this.analysisSourceCount(posts);
     const intelligence = await this.ai.generateIntelligence({
       context: input.context.trim(),
       sourceCount,
@@ -591,72 +623,93 @@ export class ReportService {
     mode: StartReportScrapingDto["mode"],
     query: string,
     limit: number,
-    lookbackDays: 7 | 14 | 30,
+    dateWindow: {
+      from: string;
+      to: string;
+      untilExclusive: string;
+      days: number;
+    },
+    requiredTermGroups: string[][],
+    excludedTerms: string[],
+    relevanceMode: "strict" | "broad",
   ): Record<string, unknown> {
-    const dateWindow = this.dateWindow(lookbackDays);
+    const normalizedQuery = normalizePlatformSearchQuery(platform, query, mode);
+    const relevanceParams = {
+      relevance_mode: relevanceMode,
+      ...(requiredTermGroups.length > 0 ? { required_term_groups: requiredTermGroups } : {}),
+      ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
+    };
     if (platform === "twitter") {
       return {
-        keyword: mode === "hashtag" ? `#${query}` : query,
+        keyword: normalizedQuery,
         lang: "id",
         limit,
         product: "Top",
-        lookback_days: lookbackDays,
+        lookback_days: dateWindow.days,
+        date_from: dateWindow.from,
+        date_to: dateWindow.to,
         since: dateWindow.from,
         until: dateWindow.untilExclusive,
+        ...relevanceParams,
       };
     }
     if (platform === "instagram") {
       return mode === "keyword"
         ? {
-            keyword: query,
+            keyword: normalizedQuery,
             max_posts: limit,
             max_hashtags: 3,
             per_hashtag_pages: 1,
             include_recent: true,
-            days: lookbackDays,
+            days: dateWindow.days,
             sort: "recent",
-            lookback_days: lookbackDays,
+            lookback_days: dateWindow.days,
             date_from: dateWindow.from,
             date_to: dateWindow.to,
+            ...relevanceParams,
           }
         : {
-            hashtag: query,
+            hashtag: normalizedQuery,
             max_posts: limit,
-            days: lookbackDays,
+            days: dateWindow.days,
             sort: "recent",
-            lookback_days: lookbackDays,
+            lookback_days: dateWindow.days,
             date_from: dateWindow.from,
             date_to: dateWindow.to,
+            ...relevanceParams,
           };
     }
     if (platform === "news") {
       return {
-        keyword: query,
+        keyword: normalizedQuery,
         max_articles: limit,
         fetch_full_text: false,
         use_playwright: false,
-        lookback_days: lookbackDays,
+        lookback_days: dateWindow.days,
         date_from: dateWindow.from,
         date_to: dateWindow.to,
+        ...relevanceParams,
       };
     }
     return mode === "keyword"
       ? {
-          keyword: query,
+          keyword: normalizedQuery,
           max_posts: limit,
           max_hashtags: 3,
-          days: lookbackDays,
-          lookback_days: lookbackDays,
+          days: dateWindow.days,
+          lookback_days: dateWindow.days,
           date_from: dateWindow.from,
           date_to: dateWindow.to,
+          ...relevanceParams,
         }
       : {
-          hashtag: query,
+          hashtag: normalizedQuery,
           max_posts: limit,
-          days: lookbackDays,
-          lookback_days: lookbackDays,
+          days: dateWindow.days,
+          lookback_days: dateWindow.days,
           date_from: dateWindow.from,
           date_to: dateWindow.to,
+          ...relevanceParams,
         };
   }
 
@@ -678,9 +731,60 @@ export class ReportService {
     return { from: date(from), to: date(now), untilExclusive: date(untilExclusive) };
   }
 
-  private commentActor(platform: "instagram" | "tiktok" | "twitter", url: string): string {
+  private resolveDateWindow(
+    dateFrom: string | undefined,
+    dateTo: string | undefined,
+    lookbackDays: 7 | 14 | 30,
+  ): {
+    from: string;
+    to: string;
+    untilExclusive: string;
+    days: number;
+  } {
+    if (!dateFrom && !dateTo) {
+      return { ...this.dateWindow(lookbackDays), days: lookbackDays };
+    }
+    if (!dateFrom || !dateTo) {
+      throw new BadRequestException("Tanggal mulai dan tanggal selesai wajib diisi bersamaan");
+    }
+    const from = this.parseDateOnly(dateFrom, "Tanggal mulai");
+    const to = this.parseDateOnly(dateTo, "Tanggal selesai");
+    if (from.getTime() > to.getTime()) {
+      throw new BadRequestException("Tanggal mulai tidak boleh melewati tanggal selesai");
+    }
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    if (to.getTime() > today.getTime()) {
+      throw new BadRequestException("Tanggal selesai tidak boleh melewati hari ini");
+    }
+    const untilExclusive = new Date(to);
+    untilExclusive.setUTCDate(untilExclusive.getUTCDate() + 1);
+    const days = Math.max(
+      1,
+      Math.round((untilExclusive.getTime() - from.getTime()) / (24 * 60 * 60 * 1_000)),
+    );
+    return {
+      from: dateFrom,
+      to: dateTo,
+      untilExclusive: untilExclusive.toISOString().slice(0, 10),
+      days,
+    };
+  }
+
+  private parseDateOnly(value: string, label: string): Date {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      throw new BadRequestException(`${label} harus berformat YYYY-MM-DD`);
+    }
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      throw new BadRequestException(`${label} tidak valid`);
+    }
+    return parsed;
+  }
+
+  private commentActor(platform: "instagram" | "tiktok" | "twitter"): string {
     if (platform === "instagram") {
-      return /\/reel(?:s)?\//i.test(url) ? "reels_comments" : "post_comments_only";
+      return "post_comments";
     }
     if (platform === "tiktok") return "video_comments";
     return "twitter_tweet_replies";
@@ -726,6 +830,88 @@ export class ReportService {
     return unique;
   }
 
+  private normalizedRequiredTermGroups(values: string[][] | undefined): string[][] {
+    if (!values) return [];
+    if (!Array.isArray(values) || values.length > 4) {
+      throw new BadRequestException("Kelompok relevansi maksimal 4");
+    }
+    const groups = values.map((group) => {
+      if (!Array.isArray(group)) {
+        throw new BadRequestException("Kelompok relevansi harus berupa daftar istilah");
+      }
+      const terms = [
+        ...new Map(
+          group
+            .filter((term): term is string => typeof term === "string")
+            .map((term) => term.trim().replace(/^#+/, ""))
+            .filter(Boolean)
+            .map((term) => [term.toLocaleLowerCase(), term]),
+        ).values(),
+      ];
+      if (terms.length === 0 || terms.length > 8) {
+        throw new BadRequestException("Setiap kelompok relevansi harus memiliki 1-8 istilah");
+      }
+      if (terms.some((term) => term.length < 2 || term.length > 60)) {
+        throw new BadRequestException("Istilah relevansi harus memiliki 2-60 karakter");
+      }
+      return terms;
+    });
+    return groups;
+  }
+
+  private normalizedExcludedTerms(values: string[] | undefined): string[] {
+    if (!values) return [];
+    if (!Array.isArray(values) || values.length > 30) {
+      throw new BadRequestException("Istilah pengecualian maksimal 30");
+    }
+    const terms = [
+      ...new Map(
+        values
+          .filter((term): term is string => typeof term === "string")
+          .map((term) => term.trim().replace(/^#+/, ""))
+          .filter(Boolean)
+          .map((term) => [term.toLocaleLowerCase(), term]),
+      ).values(),
+    ];
+    if (terms.some((term) => term.length < 2 || term.length > 60)) {
+      throw new BadRequestException("Istilah pengecualian harus memiliki 2-60 karakter");
+    }
+    return terms;
+  }
+
+  private normalizedPlatformQueries(
+    value: Record<string, string[]> | undefined,
+  ): Partial<Record<StartReportScrapingDto["platforms"][number], string[]>> {
+    if (!value) return {};
+    if (typeof value !== "object" || Array.isArray(value)) {
+      throw new BadRequestException("Query platform tidak valid");
+    }
+    const allowed = new Set(["instagram", "tiktok", "twitter", "news"]);
+    const normalized: Partial<Record<StartReportScrapingDto["platforms"][number], string[]>> = {};
+    for (const [platform, rawQueries] of Object.entries(value)) {
+      if (!allowed.has(platform) || !Array.isArray(rawQueries)) {
+        throw new BadRequestException("Query platform tidak valid");
+      }
+      const queries = [
+        ...new Map(
+          rawQueries
+            .filter((query): query is string => typeof query === "string")
+            .map((query) => query.trim())
+            .filter(Boolean)
+            .map((query) => [query.toLocaleLowerCase(), query]),
+        ).values(),
+      ];
+      if (queries.length < 1 || queries.length > 8) {
+        throw new BadRequestException("Setiap platform harus memiliki 1-8 query");
+      }
+      if (queries.some((query) => query.length < 2 || query.length > 300)) {
+        throw new BadRequestException("Query platform harus memiliki 2-300 karakter");
+      }
+      normalized[platform as StartReportScrapingDto["platforms"][number]] = queries;
+    }
+    return normalized;
+  }
+
   private uniqueJobReferences(
     jobs: ReportScrapingResultsDto["jobs"],
   ): ReportScrapingResultsDto["jobs"] {
@@ -749,6 +935,7 @@ export class ReportService {
     query: string,
     value: unknown,
     kind: "search" | "comments" = "search",
+    context = "",
   ): string[] {
     const posts: string[] = [];
     const seen = new Set<unknown>();
@@ -797,6 +984,13 @@ export class ReportService {
         (field) => typeof record[field] === "string" && (record[field] as string).trim().length > 0,
       );
       if (captionField) {
+        const content = String(record[captionField]).trim();
+        if (!this.isAnalysisContentRelevant(content, context)) {
+          Object.values(record).forEach((nested) => {
+            if (typeof nested === "object" && nested !== null) visit(nested, depth + 1);
+          });
+          return;
+        }
         const sourceUrl = ["url", "post_url", "video_url", "tweet_url", "permalink", "source_url"]
           .map((field) => record[field])
           .find((field): field is string => typeof field === "string" && field.trim().length > 0);
@@ -835,6 +1029,7 @@ export class ReportService {
                   : "SOCIAL_POST"
             } | platform=${platform} | query=${query}]`,
             authorField ? `author=${String(record[authorField])}` : "",
+            sourceUrl ? `sourceUrl=${sourceUrl}` : "",
             `${platform === "news" ? "article" : kind === "comments" ? "text" : "caption"}=${String(
               record[captionField],
             ).slice(0, 1200)}`,
@@ -1144,6 +1339,7 @@ export class ReportService {
       kind?: "search" | "comments";
       parentPostUrl?: string;
     }>,
+    context = "",
   ): string[] {
     const commentsByPost = new Map<
       string,
@@ -1151,6 +1347,8 @@ export class ReportService {
     >();
     const socialGroups: string[][] = [];
     const newsGroups: string[][] = [];
+    const acceptedSocialPostUrls = new Set<string>();
+    const knownSocialPostUrls = new Set<string>();
     const coverage = new Map<
       string,
       { posts: number; articles: number; commentGroups: number; comments: number }
@@ -1187,13 +1385,26 @@ export class ReportService {
           });
           continue;
         }
-        const entries = this.analysisPosts(item.platform, item.query, item.result, "search");
+        const entries = this.analysisPosts(
+          item.platform,
+          item.query,
+          item.result,
+          "search",
+          context,
+        );
         const platform = platformCoverage(item.platform);
         if (item.platform === "news") {
           platform.articles += entries.length;
           newsGroups.push(entries);
         } else {
+          for (const target of this.postTargets(item.result)) {
+            knownSocialPostUrls.add(this.normalizedSourceUrl(target.url));
+          }
           platform.posts += entries.length;
+          for (const entry of entries) {
+            const sourceUrl = entry.match(/\bsourceUrl=([^|]+)/)?.[1]?.trim();
+            if (sourceUrl) acceptedSocialPostUrls.add(this.normalizedSourceUrl(sourceUrl));
+          }
           socialGroups.push(entries);
         }
       } catch {
@@ -1203,6 +1414,14 @@ export class ReportService {
 
     const commentGroups = [...commentsByPost.values()]
       .map(({ platform, sourceUrl, comments: values }) => {
+        const normalizedSource = this.normalizedSourceUrl(sourceUrl);
+        if (
+          normalizedSource &&
+          knownSocialPostUrls.has(normalizedSource) &&
+          !acceptedSocialPostUrls.has(normalizedSource)
+        ) {
+          return null;
+        }
         const unique = [
           ...new Map(
             values.map((comment) => [
@@ -1292,6 +1511,45 @@ export class ReportService {
     ].filter((entry, index, all) => all.indexOf(entry) === index);
   }
 
+  private isAnalysisContentRelevant(content: string, context: string): boolean {
+    const normalizedContent = content
+      .normalize("NFKD")
+      .toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const normalizedContext = context
+      .normalize("NFKD")
+      .toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!normalizedContent || !normalizedContext) return true;
+
+    const mbgFoodContext =
+      /\bmbg\b/.test(normalizedContext) &&
+      /\b(makan|makanan|bergizi|gizi|bgn|sekolah|siswa|sppg|dapur)\b/.test(normalizedContext);
+    if (mbgFoodContext) {
+      const foodSignals =
+        /\b(makan(?:an)? bergizi gratis|program mbg|badan gizi nasional|bgn|sppg|dapur|menu|gizi|makanan|sekolah|siswa)\b/;
+      const entertainmentSignals =
+        /\b(boyband|girlband|idol|k[\s-]?pop|musik|lagu|album|konser|fandom|member|debut|comeback)\b/;
+      if (entertainmentSignals.test(normalizedContent) && !foodSignals.test(normalizedContent)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private analysisSourceCount(entries: string[]): number {
+    return entries.reduce(
+      (total, entry) =>
+        total + (entry.match(/^\[(?:SOCIAL_COMMENT|SOCIAL_POST|NEWS_ARTICLE)\b/gm)?.length ?? 0),
+      0,
+    );
+  }
+
   private jsonRecord(value: unknown): Record<string, unknown> | null {
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -1331,7 +1589,7 @@ export class ReportService {
   }
 
   private statusPollConcurrency(): number {
-    const configured = Number(process.env.REPORT_STATUS_POLL_CONCURRENCY ?? 12);
+    const configured = Number(process.env.REPORT_STATUS_POLL_CONCURRENCY ?? 6);
     return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 12;
   }
 

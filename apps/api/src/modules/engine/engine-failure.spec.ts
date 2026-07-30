@@ -14,11 +14,23 @@ describe("classifyEngineFailure", () => {
   it.each([
     "Belum login ke TikTok",
     "Redirect ke login - session expired",
-    "Semua strategy gagal, sesi perlu di-refresh",
     "Twitter has no active accounts",
-    "cookie mungkin expired",
+    "Instagram meminta verifikasi keamanan pada akun/session",
+    "Instagram challenge_required",
   ])("recognizes social session failure: %s", (message) => {
     expect(classifyEngineFailure(message)?.code).toBe("session_required");
+  });
+
+  it.each([
+    "Semua strategy gagal. Hashtag mungkin tidak ada, diblokir, atau sesi perlu di-refresh.",
+    "cookie mungkin expired",
+  ])("does not raise a session alert from an ambiguous scraper suggestion: %s", (message) => {
+    expect(classifyEngineFailure(message)).toEqual(
+      expect.objectContaining({
+        code: "engine_error",
+        requiresSessionUpdate: false,
+      }),
+    );
   });
 
   it("requests a session review and retry for rate limits", () => {

@@ -12,8 +12,16 @@ export interface ExecutiveBriefInput {
   confidence: string;
 }
 
-function numbered(items: string[], limit: number): string {
+function concise(value: string, maxLength: number): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
+function numbered(items: string[], limit: number, itemLength: number): string {
   return items
+    .map((item) => concise(item, itemLength))
+    .filter(Boolean)
     .slice(0, limit)
     .map((item, index) => `${index + 1}. ${item}`)
     .join("\n");
@@ -25,38 +33,26 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     timeStyle: "short",
     timeZone: "Asia/Jakarta",
   }).format(new Date(input.generatedAt));
-  const judgments = numbered(input.keyJudgments, 4) || "Belum ada key judgment.";
-  const actions = numbered(input.priorityActions, 4) || "Belum ada tindakan prioritas.";
+  const executiveSummary =
+    concise(input.executiveSummary || input.situationOverview, 900) ||
+    "Ringkasan eksekutif belum tersedia.";
+  const judgments = numbered(input.keyJudgments, 3, 280);
+  const risk = concise(input.threatAssessment || input.impactAssessment, 450);
+  const actions = numbered(input.priorityActions, 3, 220);
 
   return [
-    `*SIOS EXECUTIVE INTELLIGENCE BRIEF*`,
+    "*SIOS — RINGKASAN EKSEKUTIF*",
     `*${input.title}*`,
     `Waktu: ${generatedAt} WIB`,
     `Confidence: ${input.confidence}`,
     "",
-    "*Kebutuhan Intelijen*",
-    input.context || "Tidak dicantumkan.",
+    "*Ringkasan*",
+    executiveSummary,
+    ...(judgments ? ["", "*Penilaian Kunci*", judgments] : []),
+    ...(risk ? ["", "*Risiko Utama*", risk] : []),
+    ...(actions ? ["", "*Tindakan Prioritas*", actions] : []),
     "",
-    "*Ringkasan Eksekutif*",
-    input.executiveSummary,
-    "",
-    "*Situasi Saat Ini*",
-    input.situationOverview,
-    "",
-    "*Key Judgments*",
-    judgments,
-    "",
-    "*Dampak dan Risiko*",
-    input.impactAssessment,
-    input.threatAssessment ? `Ancaman: ${input.threatAssessment}` : "",
-    "",
-    "*Outlook*",
-    input.outlook,
-    "",
-    "*Tindakan Prioritas*",
-    actions,
-    "",
-    "_Sumber: SIOS Platform, data terbuka lintas media sosial dan berita._",
+    "_Sumber: SIOS Platform — Instagram, TikTok, Twitter/X, dan News._",
   ]
     .filter((line, index, lines) => line !== "" || lines[index - 1] !== "")
     .join("\n")

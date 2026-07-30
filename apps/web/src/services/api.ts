@@ -18,6 +18,12 @@ type RefreshResponse = Pick<
 const baseURL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 let refreshPromise: Promise<RefreshResponse> | null = null;
 
+function refreshFailureInvalidatesSession(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status === 400 || status === 401 || status === 403;
+}
+
 export const api = axios.create({
   baseURL,
   timeout: 10000,
@@ -68,10 +74,15 @@ api.interceptors.response.use(
         useAuthStore.getState().setSession({ ...session, ...refreshed });
         request.headers.Authorization = `Bearer ${refreshed.token}`;
         return api(request);
-      } catch {
-        useAuthStore.getState().logout();
-        useWorkspaceStore.getState().resetWorkspace();
-        if (typeof window !== "undefined") window.location.assign("/login");
+      } catch (refreshError) {
+        if (refreshFailureInvalidatesSession(refreshError)) {
+          useAuthStore.getState().logout();
+          useWorkspaceStore.getState().resetWorkspace();
+          if (typeof window !== "undefined") window.location.assign("/login");
+        }
+        throw new Error(
+          "Layanan autentikasi sementara tidak tersedia. Sesi Anda tetap disimpan; coba lagi setelah koneksi pulih.",
+        );
       }
     }
 

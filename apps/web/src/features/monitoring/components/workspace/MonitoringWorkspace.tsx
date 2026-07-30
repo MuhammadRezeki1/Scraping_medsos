@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Download } from "lucide-react";
+import { Download, FileSpreadsheet } from "lucide-react";
 import { AlertDialog } from "../../../../components/ui/alert-dialog";
 import { Button } from "../../../../components/ui/button";
 import { saveExecutiveReportPdf } from "../../../report/utils/report-pdf";
@@ -37,6 +37,10 @@ export function MonitoringWorkspace({ item, onCopyWA }: MonitoringWorkspaceProps
           postAuthor: p.postAuthor,
           postCaption: p.postCaption,
           ...(p.postImageUrl ? { postImageUrl: p.postImageUrl } : {}),
+          ...(p.likesCount !== undefined ? { likesCount: p.likesCount } : {}),
+          ...(p.viewsCount !== undefined ? { viewsCount: p.viewsCount } : {}),
+          ...(p.commentsCount !== undefined ? { commentsCount: p.commentsCount } : {}),
+          ...(p.sharesCount !== undefined ? { sharesCount: p.sharesCount } : {}),
           comments: p.comments || [],
         });
       }
@@ -57,49 +61,61 @@ export function MonitoringWorkspace({ item, onCopyWA }: MonitoringWorkspaceProps
             Analisis AI dan laporan eksekutif tersimpan
           </p>
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          className="gap-2"
-          onClick={() => {
-            saveExecutiveReportPdf({
-              id: item.id,
-              title: item.title,
-              status: item.source,
-              updatedAt: item.generatedAt || item.createdAt,
-              context: item.context,
-              queries: item.queries,
-              summary: item.summary,
-              sourceOverview: item.sourceOverview,
-              controversialCommentInsights: item.controversialCommentInsights,
-              issues: item.issues,
-              findings: item.findings,
-              recommendations: item.recommendations,
-              sentiment: item.sentiment,
-              sourceCount: item.sourceCount,
-              executiveSummary: item.executiveSummary,
-              situationOverview: item.situationOverview,
-              impactAssessment: item.impactAssessment,
-              outlook: item.outlook,
-              keyJudgments: item.keyJudgments,
-              threatAssessment: item.threatAssessment,
-              indicators: item.indicators,
-              priorityActions: item.priorityActions,
-              confidence: item.confidence,
-              sources: allPosts.map((post) => ({
-                platform: post.platform ?? "unknown",
-                author: post.postAuthor,
-                caption: post.postCaption,
-                url: post.postUrl,
-                topComments: post.comments,
-              })),
-            });
-            setPdfAlertOpen(true);
-          }}
-        >
-          <Download className="h-4 w-4" />
-          Simpan PDF
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            disabled={allPosts.length === 0}
+            onClick={() => saveMonitoringCsv(item.title, allPosts)}
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Simpan CSV
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            onClick={() => {
+              saveExecutiveReportPdf({
+                id: item.id,
+                title: item.title,
+                status: item.source,
+                updatedAt: item.generatedAt || item.createdAt,
+                context: item.context,
+                queries: item.queries,
+                summary: item.summary,
+                sourceOverview: item.sourceOverview,
+                controversialCommentInsights: item.controversialCommentInsights,
+                issues: item.issues,
+                findings: item.findings,
+                recommendations: item.recommendations,
+                sentiment: item.sentiment,
+                sourceCount: item.sourceCount,
+                executiveSummary: item.executiveSummary,
+                situationOverview: item.situationOverview,
+                impactAssessment: item.impactAssessment,
+                outlook: item.outlook,
+                keyJudgments: item.keyJudgments,
+                threatAssessment: item.threatAssessment,
+                indicators: item.indicators,
+                priorityActions: item.priorityActions,
+                confidence: item.confidence,
+                sources: allPosts.map((post) => ({
+                  platform: post.platform ?? "unknown",
+                  author: post.postAuthor,
+                  caption: post.postCaption,
+                  url: post.postUrl,
+                  topComments: post.comments,
+                })),
+              });
+              setPdfAlertOpen(true);
+            }}
+          >
+            <Download className="h-4 w-4" />
+            Simpan PDF
+          </Button>
+        </div>
       </div>
       {/* ── Secondary Workspace Tabs Navigation Header ──────────────────── */}
       <WorkspaceTabs
@@ -160,6 +176,78 @@ export function MonitoringWorkspace({ item, onCopyWA }: MonitoringWorkspaceProps
       />
     </div>
   );
+}
+
+function saveMonitoringCsv(title: string, posts: PostItemData[]) {
+  const quote = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const rows = [
+    [
+      "platform",
+      "post_rank",
+      "post_author",
+      "post_caption",
+      "post_url",
+      "post_views",
+      "post_likes",
+      "post_comments",
+      "post_shares",
+      "comment_rank",
+      "comment_author",
+      "comment",
+      "comment_likes",
+    ],
+  ];
+  const platformRanks = new Map<string, number>();
+  for (const post of posts) {
+    const platform = post.platform || "unknown";
+    const postRank = (platformRanks.get(platform) ?? 0) + 1;
+    platformRanks.set(platform, postRank);
+    const comments = [...(post.comments ?? [])]
+      .sort((left, right) => Number(right.likes ?? 0) - Number(left.likes ?? 0))
+      .slice(0, 10);
+    if (comments.length === 0) {
+      rows.push([
+        platform,
+        String(postRank),
+        post.postAuthor,
+        post.postCaption,
+        post.postUrl,
+        String(post.viewsCount ?? 0),
+        String(post.likesCount ?? 0),
+        String(post.commentsCount ?? 0),
+        String(post.sharesCount ?? 0),
+        "",
+        "",
+        "",
+        "",
+      ]);
+      continue;
+    }
+    comments.forEach((comment, index) => {
+      rows.push([
+        platform,
+        String(postRank),
+        post.postAuthor,
+        post.postCaption,
+        post.postUrl,
+        String(post.viewsCount ?? 0),
+        String(post.likesCount ?? 0),
+        String(post.commentsCount ?? 0),
+        String(post.sharesCount ?? 0),
+        String(index + 1),
+        comment.author,
+        comment.text,
+        String(comment.likes ?? 0),
+      ]);
+    });
+  }
+  const csv = `\uFEFF${rows.map((row) => row.map(quote).join(",")).join("\r\n")}`;
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `${title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "monitoring"}-top-post-comments.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 function commentPosts(

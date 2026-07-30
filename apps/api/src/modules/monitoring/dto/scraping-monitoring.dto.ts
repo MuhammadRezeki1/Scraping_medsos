@@ -1,7 +1,7 @@
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, Matches, Max, Min } from "class-validator";
 
-const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "youtube", "news"] as const;
+const SCRAPING_PLATFORMS = ["instagram", "tiktok", "twitter", "news"] as const;
 
 const SCRAPING_STATUSES = [
   "created",

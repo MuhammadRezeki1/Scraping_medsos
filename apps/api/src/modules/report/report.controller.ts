@@ -1,13 +1,4 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  NotFoundException,
-  Param,
-  Post,
-  Put,
-} from "@nestjs/common";
+import { Body, Controller, Delete, Get, NotFoundException, Param, Post, Put } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { ReportExportFormat } from "@prisma/client";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -19,6 +10,7 @@ import {
   EnrichReportCommentsDto,
   ReportScrapingResultsDto,
   ReportDecisionDto,
+  RecommendSearchTermsDto,
   StartReportScrapingDto,
   SummarizeReportScrapingDto,
   UpdateReportDto,
@@ -26,6 +18,7 @@ import {
 import { ReportService } from "./report.service";
 import { ReportAiJobType } from "@prisma/client";
 import { ReportAiJobService } from "./report-ai-job.service";
+import { ReportKeywordRecommendationService } from "./report-keyword-recommendation.service";
 
 @ApiTags("reports")
 @ApiBearerAuth()
@@ -34,19 +27,18 @@ export class ReportController {
   constructor(
     private readonly service: ReportService,
     private readonly aiJobs: ReportAiJobService,
+    private readonly keywordRecommendations: ReportKeywordRecommendationService,
   ) {}
 
+  @Post("scraping/recommend-keywords")
+  @RequirePermissions("report.create", "report.generate", "engine.execute", "engine.select")
+  recommendKeywords(@Body() input: RecommendSearchTermsDto) {
+    return this.keywordRecommendations.recommend(input.url);
+  }
+
   @Get()
-  @RequirePermissions(
-    "report.read",
-    "report.view",
-    "report.read.approved",
-    "report.view.approved",
-  )
-  list(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
+  @RequirePermissions("report.read", "report.view", "report.read.approved", "report.view.approved")
+  list(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.overview(workspaceId, user);
   }
 
@@ -130,12 +122,7 @@ export class ReportController {
   }
 
   @Get(":id")
-  @RequirePermissions(
-    "report.read",
-    "report.view",
-    "report.read.approved",
-    "report.view.approved",
-  )
+  @RequirePermissions("report.read", "report.view", "report.read.approved", "report.view.approved")
   detail(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,

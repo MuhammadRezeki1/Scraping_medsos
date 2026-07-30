@@ -157,4 +157,7 @@ engines/**/user-data/
 .env.development.local
 .env.production.local
 .env.test.local
+.runtime/
+.tools/
+.cloudflared/
 node_modules

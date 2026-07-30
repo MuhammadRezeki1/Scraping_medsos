@@ -3,6 +3,7 @@ import { AuditModule } from "../audit/audit.module";
 import { EngineModule } from "../engine/engine.module";
 import { ReportModule } from "../report/report.module";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
+import { IpoleksosbudhankamScheduleService } from "./ipoleksosbudhankam-schedule.service";
 import { SchedulerClockService } from "./scheduler-clock.service";
 import { SchedulerController } from "./scheduler.controller";
 import { SchedulerJobProcessor } from "./scheduler-job.processor";
@@ -18,6 +19,7 @@ import { SchedulerService } from "./scheduler.service";
     SchedulerJobProcessor,
     SchedulerClockService,
     QueueInfrastructureService,
+    IpoleksosbudhankamScheduleService,
   ],
 })
 export class SchedulerModule {}

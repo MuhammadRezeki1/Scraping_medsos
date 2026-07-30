@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Code2, Globe } from "lucide-react";
 import { InstagramRenderer } from "./InstagramRenderer";
-import { YoutubeRenderer } from "./YoutubeRenderer";
 import { TwitterRenderer } from "./TwitterRenderer";
 
 interface ActorResultRendererProps {
@@ -19,9 +18,6 @@ export function ActorResultRenderer({ actorName = "", data }: ActorResultRendere
   const renderContent = () => {
     if (normalizedActor.includes("instagram")) {
       return <InstagramRenderer data={data} />;
-    }
-    if (normalizedActor.includes("youtube")) {
-      return <YoutubeRenderer data={data} />;
     }
     if (normalizedActor.includes("twitter") || normalizedActor.includes("x")) {
       return <TwitterRenderer data={data} />;

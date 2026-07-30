@@ -111,6 +111,7 @@ export class SchedulerRepository {
     executionId: string,
     durationMs: number,
     schedulerStatus: SchedulerStatus,
+    nextRunAt: Date | null,
   ) {
     const now = new Date();
     return this.prisma.$transaction([
@@ -147,7 +148,7 @@ export class SchedulerRepository {
       }),
       this.prisma.scheduler.update({
         where: { id: schedulerId, workspaceId },
-        data: { status: schedulerStatus },
+        data: { status: schedulerStatus, nextRunAt },
       }),
       this.prisma.schedulerHistory.create({
         data: {
@@ -159,6 +160,40 @@ export class SchedulerRepository {
         },
       }),
     ]);
+  }
+
+  resetStaleActiveStatus(workspaceId: string, schedulerId: string, nextRunAt: Date | null) {
+    return this.prisma.$transaction(async (transaction) => {
+      const activeExecutions = await transaction.schedulerExecution.count({
+        where: {
+          workspaceId,
+          schedulerId,
+          status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] },
+        },
+      });
+      if (activeExecutions > 0) return false;
+
+      const updated = await transaction.scheduler.updateMany({
+        where: {
+          id: schedulerId,
+          workspaceId,
+          status: { in: [SchedulerStatus.QUEUED, SchedulerStatus.RUNNING] },
+        },
+        data: { status: SchedulerStatus.SCHEDULED, nextRunAt },
+      });
+      if (updated.count === 0) return false;
+
+      await transaction.schedulerHistory.create({
+        data: {
+          workspaceId,
+          schedulerId,
+          event: "Stale scheduler status cleared by operator",
+          status: SchedulerStatus.SCHEDULED,
+          detail: "No queued or running execution remained",
+        },
+      });
+      return true;
+    });
   }
 
   cancelExecutionEngineJobs(workspaceId: string, executionId: string) {
@@ -214,6 +249,17 @@ export class SchedulerRepository {
     return this.prisma.scheduler.update({
       where: { id, workspaceId },
       data: { status: SchedulerStatus.CANCELLED, deletedAt: new Date() },
+    });
+  }
+
+  clearIpoleksSchedule(workspaceId: string, id: string) {
+    return this.prisma.scheduler.update({
+      where: { id, workspaceId },
+      data: {
+        status: SchedulerStatus.PAUSED,
+        nextRunAt: null,
+        deletedAt: null,
+      },
     });
   }
 

@@ -156,7 +156,8 @@ export function ExecutionPreviewCard({
         <div className="flex items-center gap-2">
           <Cpu className="h-4 w-4 text-purple-500" />
           <span>
-            Engine AI: <strong className="text-foreground">ComboChatBot v3.0 OSINT Engine</strong>
+            Engine AI:{" "}
+            <strong className="text-foreground">Mengikuti konfigurasi server</strong>
           </span>
         </div>
       </div>

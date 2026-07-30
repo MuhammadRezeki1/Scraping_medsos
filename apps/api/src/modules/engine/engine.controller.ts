@@ -53,10 +53,7 @@ export class EngineController {
 
   @Get(":platform/session")
   @RequirePermissions("engine.integration.manage")
-  sessionStatus(
-    @CurrentWorkspace() workspaceId: string,
-    @Param("platform") platform: string,
-  ) {
+  sessionStatus(@CurrentWorkspace() workspaceId: string, @Param("platform") platform: string) {
     return this.service.sessionStatus(workspaceId, platform);
   }
 
@@ -103,19 +100,13 @@ export class EngineController {
 
   @Get(":platform")
   @RequirePermissions("engine.read", "engine.view")
-  detail(
-    @CurrentWorkspace() workspaceId: string,
-    @Param("platform") platform: string,
-  ) {
+  detail(@CurrentWorkspace() workspaceId: string, @Param("platform") platform: string) {
     return this.service.detail(workspaceId, platform);
   }
 
   @Get(":platform/health")
   @RequirePermissions("engine.health.view", "engine.view")
-  health(
-    @CurrentWorkspace() workspaceId: string,
-    @Param("platform") platform: string,
-  ) {
+  health(@CurrentWorkspace() workspaceId: string, @Param("platform") platform: string) {
     return this.service.health(workspaceId, platform);
   }
 
@@ -190,5 +181,25 @@ export class EngineController {
     @Param("platform") platform: string,
   ) {
     return this.service.setEnabled(workspaceId, user.id, platform, false);
+  }
+
+  @Post(":platform/runtime/start")
+  @RequirePermissions("engine.enable")
+  startRuntime(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("platform") platform: string,
+  ) {
+    return this.service.startRuntime(workspaceId, user.id, platform);
+  }
+
+  @Post(":platform/runtime/stop")
+  @RequirePermissions("engine.disable")
+  stopRuntime(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("platform") platform: string,
+  ) {
+    return this.service.stopRuntime(workspaceId, user.id, platform);
   }
 }

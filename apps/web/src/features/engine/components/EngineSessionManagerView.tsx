@@ -20,6 +20,7 @@ import { Label } from "../../../components/ui/label";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { useEngineSessions } from "../hooks/useEngineSessions";
+import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
 
@@ -31,7 +32,7 @@ type SessionDialog =
 function statusVariant(
   status: EngineSessionStatus["status"],
 ): "success" | "warning" | "destructive" | "outline" {
-  if (status === "ready" || status === "not-required") return "success";
+  if (status === "ready" || status === "configured" || status === "not-required") return "success";
   if (status === "unsupported") return "outline";
   if (status === "invalid") return "destructive";
   return "warning";
@@ -75,10 +76,14 @@ export function EngineSessionManagerView() {
   const { enginesQuery, actorsQuery, sessionQuery, updateSession, clearSession } =
     useEngineSessions(activeWorkspaceId, selectedPlatform);
   const accessLevel = getAccessLevel("engine-sessions");
+  const engines = useMemo(
+    () => visibleEngineIntegrations(enginesQuery.data ?? []),
+    [enginesQuery.data],
+  );
 
   const selectedEngine = useMemo(
-    () => (enginesQuery.data ?? []).find((engine) => engine.platform === selectedPlatform),
-    [enginesQuery.data, selectedPlatform],
+    () => engines.find((engine) => engine.platform === selectedPlatform),
+    [engines, selectedPlatform],
   );
   const session = sessionQuery.data;
   const latestError =
@@ -110,7 +115,7 @@ export function EngineSessionManagerView() {
   }
 
   const kind = session?.kind ?? "cookies";
-  const sessionManageable = selectedPlatform !== "youtube" && session?.supported !== false;
+  const sessionManageable = session?.supported !== false;
   const canSubmit =
     sessionManageable &&
     session?.required !== false &&
@@ -233,7 +238,7 @@ export function EngineSessionManagerView() {
         </CardHeader>
         <CardContent>
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-6">
-            {(enginesQuery.data ?? []).map((engine) => (
+            {engines.map((engine) => (
               <button
                 key={engine.platform}
                 type="button"

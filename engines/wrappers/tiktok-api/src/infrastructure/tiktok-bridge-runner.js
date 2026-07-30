@@ -265,20 +265,33 @@ export class TikTokBridgeRunner {
   }
 
   async #request(path, options = {}) {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method ?? "GET",
-      headers:
-        options.body === undefined
-          ? { accept: "application/json" }
-          : { accept: "application/json", "content-type": "application/json" },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-      signal: options.signal ?? AbortSignal.timeout(15_000),
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(errorMessage(payload, `TikTok bridge HTTP ${response.status}`));
+    const method = options.method ?? "GET";
+    const attempts = method === "GET" ? 4 : 2;
+    let lastError;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        const response = await fetch(`${this.baseUrl}${path}`, {
+          method,
+          headers:
+            options.body === undefined
+              ? { accept: "application/json" }
+              : { accept: "application/json", "content-type": "application/json" },
+          ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+          signal: options.signal ?? AbortSignal.timeout(30_000),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (response.ok) return payload;
+        const failure = new Error(errorMessage(payload, `TikTok bridge HTTP ${response.status}`));
+        if (response.status < 500 || attempt === attempts) throw failure;
+        lastError = failure;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        lastError = error;
+        if (attempt === attempts) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000 * attempt, 3_000)));
     }
-    return payload;
+    throw lastError ?? new Error("TikTok bridge request failed");
   }
 
   #delay(signal) {

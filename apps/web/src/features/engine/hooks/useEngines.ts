@@ -1,9 +1,6 @@
 import type { SourcePlatform } from "@sios/engine-contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  engineService,
-  type InvestigationCrawlRequest,
-} from "../services/engine.service";
+import { engineService, type InvestigationCrawlRequest } from "../services/engine.service";
 
 export function useEngines(
   workspaceId: string | null,
@@ -84,14 +81,27 @@ export function useEngines(
     },
   });
 
+  const runtimeStartMutation = useMutation({
+    mutationFn: (platform: SourcePlatform) => engineService.startRuntime(platform),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "engines"] });
+    },
+  });
+
+  const runtimeStopMutation = useMutation({
+    mutationFn: (platform: SourcePlatform) => engineService.stopRuntime(platform),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, "engines"] });
+    },
+  });
+
   const credentialMutation = useMutation({
     mutationFn: (input: {
       name: string;
       platform: SourcePlatform;
       actorIds: string[];
       scope: string[];
-    }) =>
-      engineService.createCredential(input),
+    }) => engineService.createCredential(input),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ["workspace", workspaceId, "engine-credentials"],
@@ -119,6 +129,8 @@ export function useEngines(
     resultMutation,
     enableMutation,
     disableMutation,
+    runtimeStartMutation,
+    runtimeStopMutation,
     credentialMutation,
     revokeCredentialMutation,
   };

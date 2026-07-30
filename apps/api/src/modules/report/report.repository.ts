@@ -1,10 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import {
-  ApprovalStatus,
-  ReportExportFormat,
-  ReportStatus,
-  type Prisma,
-} from "@prisma/client";
+import { ApprovalStatus, ReportExportFormat, ReportStatus, type Prisma } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
 
 @Injectable()
@@ -15,9 +10,7 @@ export class ReportRepository {
     const where: Prisma.ReportWhereInput = {
       workspaceId,
       deletedAt: null,
-      ...(approvedOnly
-        ? { status: { in: [ReportStatus.APPROVED, ReportStatus.PUBLISHED] } }
-        : {}),
+      ...(approvedOnly ? { status: { in: [ReportStatus.APPROVED, ReportStatus.PUBLISHED] } } : {}),
     };
     const [reports, total, drafts, approved] = await this.prisma.$transaction([
       this.prisma.report.findMany({
@@ -78,7 +71,7 @@ export class ReportRepository {
         workspaceId,
         id: { in: ids },
         engine: {
-          platform: { in: ["instagram", "facebook", "tiktok", "twitter", "news"] },
+          platform: { in: ["instagram", "tiktok", "twitter", "news"] },
         },
       },
       include: {
@@ -130,8 +123,7 @@ export class ReportRepository {
         where: { id, workspaceId, deletedAt: null },
       });
       const nextVersion = current.currentVersion + 1;
-      const content =
-        data.content ?? (current.content as Prisma.InputJsonValue);
+      const content = data.content ?? (current.content as Prisma.InputJsonValue);
       const report = await transaction.report.update({
         where: { id, workspaceId },
         data: {
@@ -148,21 +140,14 @@ export class ReportRepository {
           version: nextVersion,
           authorId: userId,
           content,
-          ...(data.changeSummary
-            ? { changeSummary: data.changeSummary }
-            : {}),
+          ...(data.changeSummary ? { changeSummary: data.changeSummary } : {}),
         },
       });
       return report;
     });
   }
 
-  approve(
-    workspaceId: string,
-    reportId: string,
-    reviewerId: string,
-    comment?: string,
-  ) {
+  approve(workspaceId: string, reportId: string, reviewerId: string, comment?: string) {
     return this.prisma.$transaction(async (transaction) => {
       const report = await transaction.report.update({
         where: { id: reportId, workspaceId },
@@ -182,12 +167,7 @@ export class ReportRepository {
     });
   }
 
-  setStatus(
-    workspaceId: string,
-    id: string,
-    status: ReportStatus,
-    publishedAt?: Date,
-  ) {
+  setStatus(workspaceId: string, id: string, status: ReportStatus, publishedAt?: Date) {
     return this.prisma.report.update({
       where: { id, workspaceId },
       data: { status, ...(publishedAt ? { publishedAt } : {}) },

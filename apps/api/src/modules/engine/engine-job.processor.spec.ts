@@ -82,7 +82,7 @@ describe("EngineJobProcessor", () => {
     expect(orchestrator.result).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a date-bounded search completed when the selected range has no results", async () => {
+  it("marks a date-bounded search failed when the selected range has no results", async () => {
     const repository = {
       getJob: jest.fn(async () => ({
         id: "bounded-job",
@@ -140,10 +140,210 @@ describe("EngineJobProcessor", () => {
     expect(repository.updateJob).toHaveBeenLastCalledWith(
       "bounded-job",
       expect.objectContaining({
-        status: "COMPLETED",
-        errorMessage: null,
+        status: "FAILED",
+        errorMessage: "Engine search completed without result records",
       }),
     );
     expect(alerts.notifyEngineAction).not.toHaveBeenCalled();
+  });
+
+  it("ignores redelivered queue messages for terminal registry jobs", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "completed-job",
+        status: "COMPLETED",
+        input: { actor: "post_comments", params: { post_url: "https://example.com/post" } },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(),
+      status: jest.fn(),
+      result: jest.fn(),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn() } as never,
+      { notifyEngineAction: jest.fn() } as never,
+    );
+
+    await processor.process({
+      registryJobId: "completed-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "post_comments",
+        mode: "async",
+        params: { post_url: "https://example.com/post", max_comments: 10 },
+      },
+    });
+
+    expect(orchestrator.crawl).not.toHaveBeenCalled();
+    expect(orchestrator.status).not.toHaveBeenCalled();
+  });
+
+  it.each(["COMPLETED", "FAILED", "CANCELLED"] as const)(
+    "ignores queued engine messages from a %s scheduler execution",
+    async (schedulerStatus) => {
+      const repository = {
+        getJob: jest.fn(async () => ({
+          id: "orphaned-scheduler-job",
+          status: "QUEUED",
+          schedulerExecution: { status: schedulerStatus },
+          input: { actor: "keyword_search", params: { keyword: "prabowo" } },
+        })),
+        updateJob: jest.fn(async () => undefined),
+        markJobFailed: jest.fn(async () => undefined),
+      };
+      const orchestrator = {
+        crawl: jest.fn(),
+        status: jest.fn(),
+        result: jest.fn(),
+      };
+      const processor = new EngineJobProcessor(
+        repository as never,
+        orchestrator as never,
+        { record: jest.fn() } as never,
+        { notifyEngineAction: jest.fn() } as never,
+      );
+
+      await processor.process({
+        registryJobId: "orphaned-scheduler-job",
+        workspaceId: "workspace-1",
+        userId: "user-1",
+        platform: "tiktok",
+        request: {
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "prabowo" },
+        },
+      });
+
+      expect(orchestrator.crawl).not.toHaveBeenCalled();
+      expect(repository.updateJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it("resumes a persisted upstream job after queue redelivery instead of duplicating it", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "running-job",
+        status: "RUNNING",
+        externalJobId: "upstream-job",
+        startedAt: new Date(),
+        input: {
+          actor: "twitter_tweet_replies",
+          params: { tweet_id: "123", limit: 10 },
+        },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(),
+      status: jest.fn(async () => ({
+        jobId: "upstream-job",
+        status: "completed",
+        records: 10,
+      })),
+      result: jest.fn(async () => ({
+        jobId: "upstream-job",
+        status: "completed",
+        records: 10,
+        result: [{ content: "reply" }],
+      })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await processor.process({
+      registryJobId: "running-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "twitter",
+      request: {
+        actor: "twitter_tweet_replies",
+        mode: "async",
+        params: { tweet_id: "123", limit: 10 },
+      },
+    });
+
+    expect(orchestrator.crawl).not.toHaveBeenCalled();
+    expect(orchestrator.status).toHaveBeenCalledWith("twitter", "upstream-job");
+    expect(orchestrator.result).toHaveBeenCalledWith("twitter", "upstream-job");
+  });
+
+  it("redispatches an upstream job that stayed queued and never started", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "stalled-job",
+        status: "RUNNING",
+        externalJobId: "stale-upstream-job",
+        startedAt: new Date(),
+        input: {
+          actor: "keyword_search",
+          params: { keyword: "Mentan Amran", max_posts: 10 },
+        },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      status: jest.fn(async () => ({
+        jobId: "stale-upstream-job",
+        status: "queued",
+        records: 0,
+        createdAt: "2026-07-28T00:00:00.000Z",
+      })),
+      cancel: jest.fn(async () => ({
+        jobId: "stale-upstream-job",
+        status: "cancelled",
+        records: 0,
+      })),
+      crawl: jest.fn(async () => ({
+        jobId: "replacement-upstream-job",
+        status: "completed",
+        records: 10,
+      })),
+      result: jest.fn(async () => ({
+        jobId: "replacement-upstream-job",
+        status: "completed",
+        records: 10,
+        result: [{ caption: "Mentan Amran dan kebun tebu" }],
+      })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await processor.process({
+      registryJobId: "stalled-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Mentan Amran", max_posts: 10 },
+      },
+    });
+
+    expect(orchestrator.cancel).toHaveBeenCalledWith("instagram", "stale-upstream-job");
+    expect(orchestrator.crawl).toHaveBeenCalledTimes(1);
+    expect(repository.updateJob).toHaveBeenCalledWith(
+      "stalled-job",
+      expect.objectContaining({ externalJobId: "replacement-upstream-job" }),
+    );
+    expect(orchestrator.result).toHaveBeenCalledWith("instagram", "replacement-upstream-job");
   });
 });

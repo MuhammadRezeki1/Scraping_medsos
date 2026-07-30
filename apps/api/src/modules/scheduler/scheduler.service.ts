@@ -16,6 +16,10 @@ import { getEngineActor, isSourcePlatform, type SourcePlatform } from "@sios/eng
 import { CronExpressionParser } from "cron-parser";
 import { AuditService } from "../audit/audit.service";
 import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
+import {
+  normalizePlatformSearchQuery,
+  normalizeRelevanceMode,
+} from "../engine/engine-search-query";
 import { EngineService } from "../engine/engine.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
@@ -42,10 +46,17 @@ interface EngineActorSchedule {
 interface EngineActorGroupSchedule {
   type: "engine_actor_group";
   searchType?: "keyword" | "hashtag";
+  relevanceMode?: "strict" | "broad";
   query?: string;
   queries?: string[];
   lookbackDays: 7 | 14 | 30;
+  dateFrom?: string;
+  dateTo?: string;
   context?: string;
+  requiredTermGroups?: string[][];
+  excludedTerms?: string[];
+  platformQueries?: Partial<Record<SourcePlatform, string[]>>;
+  recommendationSourceUrl?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
   scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
@@ -54,6 +65,12 @@ interface EngineActorGroupSchedule {
 }
 
 type SchedulerEngineConfiguration = EngineActorSchedule | EngineActorGroupSchedule;
+const ACTIVE_SCHEDULER_PLATFORMS = new Set<SourcePlatform>([
+  "twitter",
+  "instagram",
+  "tiktok",
+  "news",
+]);
 
 @Injectable()
 export class SchedulerService {
@@ -237,10 +254,32 @@ export class SchedulerService {
   }
 
   async stop(workspaceId: string, userId: string, id: string) {
-    await this.detail(workspaceId, id);
+    const scheduler = await this.detail(workspaceId, id);
+    const recurring =
+      scheduler.triggerType === SchedulerTriggerType.CRON ||
+      scheduler.triggerType === SchedulerTriggerType.INTERVAL;
+    let nextRunAt: Date | null = null;
+    if (recurring) {
+      const configuration = this.engineConfiguration(scheduler.configuration);
+      nextRunAt = this.nextRun({
+        triggerType: scheduler.triggerType,
+        ...(scheduler.cronExpression ? { cronExpression: scheduler.cronExpression } : {}),
+        ...(scheduler.intervalSeconds ? { intervalSeconds: scheduler.intervalSeconds } : {}),
+        timezone: configuration.timezone,
+        scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
+      });
+    }
     const execution = await this.repository.findActiveExecution(workspaceId, id);
     if (!execution) {
-      return { stopped: false, cancelledJobs: 0 };
+      const staleStateRecovered = await this.repository.resetStaleActiveStatus(
+        workspaceId,
+        id,
+        nextRunAt,
+      );
+      if (staleStateRecovered) {
+        await this.record(workspaceId, userId, "scheduler.stop", id);
+      }
+      return { stopped: staleStateRecovered, cancelledJobs: 0, staleStateRecovered };
     }
 
     const startedAt = execution.startedAt ?? execution.createdAt;
@@ -250,6 +289,7 @@ export class SchedulerService {
       execution.id,
       Date.now() - startedAt.getTime(),
       SchedulerStatus.SCHEDULED,
+      nextRunAt,
     );
 
     const activeJobs = execution.engineJobs.filter(
@@ -267,9 +307,14 @@ export class SchedulerService {
   }
 
   async remove(workspaceId: string, userId: string, id: string) {
-    await this.detail(workspaceId, id);
+    const existing = await this.detail(workspaceId, id);
     if (await this.repository.findActiveExecution(workspaceId, id)) {
       await this.stop(workspaceId, userId, id);
+    }
+    if (existing.name.startsWith("[IPOLEKSOSBUDHANKAM]")) {
+      const scheduler = await this.repository.clearIpoleksSchedule(workspaceId, id);
+      await this.record(workspaceId, userId, "scheduler.pause", id);
+      return scheduler;
     }
     const scheduler = await this.repository.softDelete(workspaceId, id);
     await this.record(workspaceId, userId, "scheduler.delete", id);
@@ -512,17 +557,36 @@ export class SchedulerService {
       if (value.tasks.length > 40) {
         throw new BadRequestException("Scheduler group supports a maximum of 40 actor tasks");
       }
+      const requiredTermGroups = this.requiredTermGroups(value.requiredTermGroups);
+      const excludedTerms = this.excludedTerms(value.excludedTerms);
+      const platformQueries = this.platformQueries(value.platformQueries);
+      const relevanceMode = normalizeRelevanceMode(value.relevanceMode);
       const tasks = value.tasks.map((task) => {
         if (!task || typeof task !== "object" || Array.isArray(task)) {
           throw new BadRequestException("Scheduler group actor task is invalid");
         }
-        return this.singleEngineConfiguration(task as Record<string, unknown>, timezone);
+        const normalized = this.singleEngineConfiguration(
+          task as Record<string, unknown>,
+          timezone,
+        );
+        return {
+          ...normalized,
+          params: {
+            ...normalized.params,
+            relevance_mode: relevanceMode,
+            ...(requiredTermGroups.length > 0 ? { required_term_groups: requiredTermGroups } : {}),
+            ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
+          },
+        };
       });
+      const dateRange = this.optionalDateRange(value.dateFrom, value.dateTo);
+      const recommendationSourceUrl = this.optionalPublicUrl(value.recommendationSourceUrl);
       return {
         type: "engine_actor_group",
         ...(value.searchType === "keyword" || value.searchType === "hashtag"
           ? { searchType: value.searchType }
           : {}),
+        relevanceMode,
         ...(typeof value.query === "string" && value.query.trim()
           ? { query: value.query.trim() }
           : {}),
@@ -543,8 +607,13 @@ export class SchedulerService {
         ...(typeof value.context === "string" && value.context.trim()
           ? { context: value.context.trim() }
           : {}),
+        ...(requiredTermGroups.length > 0 ? { requiredTermGroups } : {}),
+        ...(excludedTerms.length > 0 ? { excludedTerms } : {}),
+        ...(Object.keys(platformQueries).length > 0 ? { platformQueries } : {}),
+        ...(recommendationSourceUrl ? { recommendationSourceUrl } : {}),
         lookbackDays:
           value.lookbackDays === 14 || value.lookbackDays === 30 ? value.lookbackDays : 7,
+        ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
         includeTopComments: value.includeTopComments === true,
         commentLimits: this.commentLimits(value.commentLimits),
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
@@ -565,8 +634,8 @@ export class SchedulerService {
     if (typeof value.platform !== "string" || !isSourcePlatform(value.platform)) {
       throw new BadRequestException("Scheduler engine platform is invalid");
     }
-    if (value.platform === "facebook") {
-      throw new BadRequestException("Facebook engine is disabled for scheduled reports");
+    if (!ACTIVE_SCHEDULER_PLATFORMS.has(value.platform)) {
+      throw new BadRequestException(`${value.platform} engine is disabled for scheduled reports`);
     }
     if (typeof value.actor !== "string") {
       throw new BadRequestException("Scheduler actor is required");
@@ -578,7 +647,12 @@ export class SchedulerService {
     if (!value.params || typeof value.params !== "object" || Array.isArray(value.params)) {
       throw new BadRequestException("Scheduler actor params must be an object");
     }
-    const params = value.params as Record<string, unknown>;
+    const params = this.normalizedSearchParams(
+      value.platform,
+      value.actor,
+      value.params as Record<string, unknown>,
+    );
+    this.optionalDateRange(params.date_from, params.date_to);
     const missing = actor.parameters
       .filter((parameter) => parameter.required)
       .filter((parameter) => {
@@ -613,6 +687,55 @@ export class SchedulerService {
     };
   }
 
+  private optionalDateRange(rawFrom: unknown, rawTo: unknown): { from: string; to: string } | null {
+    if (rawFrom === undefined && rawTo === undefined) return null;
+    if (typeof rawFrom !== "string" || typeof rawTo !== "string") {
+      throw new BadRequestException("Tanggal mulai dan tanggal selesai wajib diisi bersamaan");
+    }
+    const from = this.parseDateOnly(rawFrom, "Tanggal mulai");
+    const to = this.parseDateOnly(rawTo, "Tanggal selesai");
+    if (from.getTime() > to.getTime()) {
+      throw new BadRequestException("Tanggal mulai tidak boleh melewati tanggal selesai");
+    }
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    if (to.getTime() > today.getTime()) {
+      throw new BadRequestException("Tanggal selesai tidak boleh melewati hari ini");
+    }
+    return { from: rawFrom, to: rawTo };
+  }
+
+  private normalizedSearchParams(
+    platform: SourcePlatform,
+    actor: string,
+    rawParams: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const params = { ...rawParams };
+    const searchType = actor.includes("hashtag") ? "hashtag" : "keyword";
+    const key =
+      searchType === "hashtag"
+        ? "hashtag"
+        : ["keyword", "query", "search", "target"].find(
+            (candidate) => typeof params[candidate] === "string",
+          );
+    if (!key || typeof params[key] !== "string") return params;
+    const normalized = normalizePlatformSearchQuery(platform, params[key], searchType);
+    if (normalized) params[key] = normalized;
+    params.relevance_mode = normalizeRelevanceMode(params.relevance_mode ?? params.search_scope);
+    return params;
+  }
+
+  private parseDateOnly(value: string, label: string): Date {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      throw new BadRequestException(`${label} harus berformat YYYY-MM-DD`);
+    }
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      throw new BadRequestException(`${label} tidak valid`);
+    }
+    return parsed;
+  }
+
   private commentLimits(
     value: unknown,
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
@@ -624,6 +747,98 @@ export class SchedulerService {
         return Number.isInteger(limit) && limit >= 10 && limit <= 4_000 ? [[platform, limit]] : [];
       }),
     );
+  }
+
+  private requiredTermGroups(value: unknown): string[][] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.length > 4) {
+      throw new BadRequestException("Kelompok istilah wajib tidak valid");
+    }
+    return value.map((group) => {
+      if (!Array.isArray(group) || group.length < 1 || group.length > 8) {
+        throw new BadRequestException("Setiap kelompok istilah wajib berisi 1-8 istilah");
+      }
+      const normalized = [
+        ...new Set(
+          group.map((term) => {
+            if (typeof term !== "string") {
+              throw new BadRequestException("Istilah wajib harus berupa teks");
+            }
+            const cleaned = term.trim();
+            if (cleaned.length < 2 || cleaned.length > 60) {
+              throw new BadRequestException("Panjang istilah wajib harus 2-60 karakter");
+            }
+            return cleaned;
+          }),
+        ),
+      ];
+      return normalized;
+    });
+  }
+
+  private excludedTerms(value: unknown): string[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.length > 30) {
+      throw new BadRequestException("Istilah pengecualian tidak valid");
+    }
+    return [
+      ...new Set(
+        value.map((term) => {
+          if (typeof term !== "string") {
+            throw new BadRequestException("Istilah pengecualian harus berupa teks");
+          }
+          const cleaned = term.trim();
+          if (cleaned.length < 2 || cleaned.length > 60) {
+            throw new BadRequestException("Panjang istilah pengecualian harus 2-60 karakter");
+          }
+          return cleaned;
+        }),
+      ),
+    ];
+  }
+
+  private platformQueries(value: unknown): Partial<Record<SourcePlatform, string[]>> {
+    if (value === undefined) return {};
+    const record = this.jsonRecord(value);
+    if (!record) throw new BadRequestException("Query platform tidak valid");
+    const allowed = new Set<SourcePlatform>(["instagram", "tiktok", "twitter", "news"]);
+    const result: Partial<Record<SourcePlatform, string[]>> = {};
+    for (const [platform, rawQueries] of Object.entries(record)) {
+      if (!isSourcePlatform(platform) || !allowed.has(platform) || !Array.isArray(rawQueries)) {
+        throw new BadRequestException("Query platform tidak valid");
+      }
+      const queries = [
+        ...new Set(
+          rawQueries
+            .filter((query): query is string => typeof query === "string")
+            .map((query) => query.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (
+        queries.length < 1 ||
+        queries.length > 8 ||
+        queries.some((query) => query.length < 2 || query.length > 300)
+      ) {
+        throw new BadRequestException("Setiap platform harus memiliki 1-8 query yang valid");
+      }
+      result[platform] = queries;
+    }
+    return result;
+  }
+
+  private optionalPublicUrl(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (typeof value !== "string" || value.length > 2_048) {
+      throw new BadRequestException("URL sumber rekomendasi tidak valid");
+    }
+    try {
+      const parsed = new URL(value);
+      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("invalid protocol");
+      return parsed.toString();
+    } catch {
+      throw new BadRequestException("URL sumber rekomendasi tidak valid");
+    }
   }
 
   private scheduleTimes(value: unknown): Array<{ hour: number; minute: number }> | undefined {

@@ -8,6 +8,7 @@ export type ModuleName =
   | "engines"
   | "reports"
   | "schedulers"
+  | "ipoleksosbudhankam"
   | "monitoring"
   | "alerts"
   | "workspaces"
@@ -136,6 +137,30 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
         "report.export",
       ],
     },
+    schedulers: {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: [
+        "scheduler.read",
+        "scheduler.create",
+        "scheduler.update",
+        "scheduler.delete",
+        "scheduler.run",
+        "scheduler.pause",
+        "scheduler.resume",
+        "scheduler.manage",
+      ],
+    },
+    ipoleksosbudhankam: {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: ["monitoring.read", "scheduler.read", "report.export"],
+    },
+    monitoring: {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: ["monitoring.read", "system.monitor"],
+    },
     settings: {
       accessLevel: "manage",
       canAccess: true,
@@ -194,10 +219,21 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
         "scheduler.read",
         "scheduler.create",
         "scheduler.update",
+        "scheduler.delete",
         "scheduler.run",
         "scheduler.pause",
         "scheduler.resume",
       ],
+    },
+    ipoleksosbudhankam: {
+      accessLevel: "execute",
+      canAccess: true,
+      allowedActions: ["monitoring.read", "scheduler.read", "report.export"],
+    },
+    monitoring: {
+      accessLevel: "monitor",
+      canAccess: true,
+      allowedActions: ["monitoring.read"],
     },
     settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
   },
@@ -246,10 +282,21 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
         "scheduler.read",
         "scheduler.create",
         "scheduler.update",
+        "scheduler.delete",
         "scheduler.run",
         "scheduler.pause",
         "scheduler.resume",
       ],
+    },
+    ipoleksosbudhankam: {
+      accessLevel: "analyze",
+      canAccess: true,
+      allowedActions: ["monitoring.read", "scheduler.read", "report.export"],
+    },
+    monitoring: {
+      accessLevel: "analyze",
+      canAccess: true,
+      allowedActions: ["monitoring.read"],
     },
     settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
   },
@@ -264,6 +311,11 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
     browser: { accessLevel: "none", canAccess: false, allowedActions: [] },
     engines: { accessLevel: "none", canAccess: false, allowedActions: [] },
     reports: { accessLevel: "view", canAccess: true, allowedActions: ["report.view.approved"] },
+    monitoring: {
+      accessLevel: "view",
+      canAccess: true,
+      allowedActions: ["monitoring.read"],
+    },
     settings: { accessLevel: "profile", canAccess: true, allowedActions: ["profile.view"] },
   },
 };
@@ -281,6 +333,7 @@ const MODULE_PERMISSIONS: Record<ModuleName, string[]> = {
   engines: ["engine.read", "engine.view"],
   reports: ["report.read", "report.view", "report.read.approved", "report.view.approved"],
   schedulers: ["scheduler.read"],
+  ipoleksosbudhankam: ["monitoring.read", "system.monitor"],
   monitoring: ["monitoring.read", "system.monitor"],
   alerts: ["alert.read"],
   workspaces: ["workspace.read", "workspace.manage"],

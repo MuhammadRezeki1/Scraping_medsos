@@ -44,9 +44,16 @@ export type ScrapingLookbackDays = 7 | 14 | 30;
 export interface StartScrapingInput {
   investigationId: string;
   mode: "keyword" | "hashtag";
+  relevanceMode: "strict" | "broad";
   queries: string[];
   context: string;
   lookbackDays: ScrapingLookbackDays;
+  dateFrom: string;
+  dateTo: string;
+  requiredTermGroups?: string[][];
+  excludedTerms?: string[];
+  platformQueries?: Partial<Record<ScrapingPlatform, string[]>>;
+  recommendationSourceUrl?: string;
   platforms: ScrapingPlatform[];
   limits: Record<ScrapingPlatform, number>;
   includeTopComments?: boolean;
@@ -64,9 +71,15 @@ export interface ScrapingJobReference {
 export interface StartScrapingResult {
   investigationId: string;
   mode: StartScrapingInput["mode"];
+  relevanceMode: StartScrapingInput["relevanceMode"];
   queries: string[];
   context: string;
   lookbackDays: ScrapingLookbackDays;
+  dateFrom: string;
+  dateTo: string;
+  requiredTermGroups?: string[][];
+  excludedTerms?: string[];
+  recommendationSourceUrl?: string | null;
   includeTopComments: boolean;
   commentLimits: Partial<Record<ScrapingPlatform, number>>;
   requestedPlatforms: number;
@@ -85,6 +98,23 @@ export interface StartScrapingResult {
     message: string;
   }>;
   createdAt: string;
+}
+
+export interface SearchTermRecommendation {
+  sourceUrl: string;
+  sourceTitle: string;
+  sourceDescription: string;
+  title: string;
+  summary: string;
+  queries: string[];
+  hashtags: string[];
+  requiredTermGroups: string[][];
+  excludedTerms: string[];
+  platformQueries: Record<ScrapingPlatform, string[]>;
+  model: string;
+  generatedAt: string;
+  degraded: boolean;
+  providerWarning: string | null;
 }
 
 export interface CommentEnrichmentResult {

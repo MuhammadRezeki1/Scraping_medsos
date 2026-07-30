@@ -325,6 +325,10 @@ export class MonitoringService {
         postAuthor: string;
         postCaption: string;
         postImageUrl: string;
+        likesCount: number;
+        viewsCount: number;
+        commentsCount: number;
+        sharesCount: number;
         comments: Array<{ author: string; text: string; likes: number }>;
       }>
     >();
@@ -357,6 +361,10 @@ export class MonitoringService {
         postAuthor: typeof source.author === "string" ? source.author : "unknown",
         postCaption: typeof source.caption === "string" ? source.caption : "",
         postImageUrl: typeof source.imageUrl === "string" ? source.imageUrl : "",
+        likesCount: this.numberValue(source.likesCount) ?? 0,
+        viewsCount: this.numberValue(source.viewsCount) ?? 0,
+        commentsCount: this.numberValue(source.commentsCount) ?? 0,
+        sharesCount: this.numberValue(source.sharesCount) ?? 0,
         comments: [
           ...new Map(
             postComments
@@ -428,7 +436,7 @@ export class MonitoringService {
 
   private async checkRedis(): Promise<void> {
     const started = Date.now();
-    const redis = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:56379", {
+    const redis = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:6380", {
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,

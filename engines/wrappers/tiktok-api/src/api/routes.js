@@ -74,7 +74,8 @@ export function registerRoutes(app, service, runner) {
   app.post("/session", async (request, reply) => {
     const authError = authorized(request);
     if (authError) return reply.code(authError.status).send({ error: authError.message });
-    return reply.send(sessionResponse(await runner.saveSession(request.body)));
+    await runner.saveSession(request.body);
+    return reply.send(sessionResponse(await runner.sessionStatus()));
   });
 
   app.delete("/session", async (request, reply) => {

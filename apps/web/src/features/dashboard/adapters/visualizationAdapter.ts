@@ -349,7 +349,7 @@ export const visualizationAdapter = {
       instagram: 0,
       tiktok: 0,
       twitter: 0,
-      youtube: 0,
+      news: 0,
     };
 
     if (scrapingRuns && scrapingRuns.length > 0) {
@@ -361,16 +361,17 @@ export const visualizationAdapter = {
           platformCounts.tiktok = (platformCounts.tiktok || 0) + (run.records || 1);
         else if (p.includes("twit") || p.includes("x"))
           platformCounts.twitter = (platformCounts.twitter || 0) + (run.records || 1);
-        else platformCounts.youtube = (platformCounts.youtube || 0) + (run.records || 1);
+        else if (p.includes("news"))
+          platformCounts.news = (platformCounts.news || 0) + (run.records || 1);
       });
     }
 
-    const instaCount = platformCounts.instagram || 420;
-    const tiktokCount = platformCounts.tiktok || 380;
-    const twitterCount = platformCounts.twitter || 610;
-    const ytCount = platformCounts.youtube || 250;
+    const instaCount = platformCounts.instagram ?? 0;
+    const tiktokCount = platformCounts.tiktok ?? 0;
+    const twitterCount = platformCounts.twitter ?? 0;
+    const newsCount = platformCounts.news ?? 0;
 
-    const total = instaCount + tiktokCount + twitterCount + ytCount || 1;
+    const total = instaCount + tiktokCount + twitterCount + newsCount || 1;
 
     return [
       {
@@ -395,11 +396,11 @@ export const visualizationAdapter = {
         color: "#1DA1F2",
       },
       {
-        platform: "YouTube",
-        posts: ytCount,
-        share: Math.round((ytCount / total) * 100),
+        platform: "News",
+        posts: newsCount,
+        share: Math.round((newsCount / total) * 100),
         status: "active",
-        color: "#FF0000",
+        color: "#F59E0B",
       },
     ];
   },
