@@ -1,0 +1,37 @@
+    def _print_comment_line(self, entry: Dict, i: int):
+        if entry["is_hate_speech"]:
+            label = Fore.RED     + "🚨 HATE "
+        elif entry["is_toxic"]:
+            label = Fore.YELLOW  + "⚠️  TOXIC"
+        elif entry["category"] == "POSITIVE":
+            label = Fore.GREEN   + "😊 POS  "
+        elif entry["category"] == "NEGATIVE":
+            label = Fore.MAGENTA + "😞 NEG  "
+        elif entry["category"] == "HUMOR":
+            label = Fore.CYAN    + "😂 HUMOR"
+        else:
+            label = Fore.WHITE   + "💬 NEU  "
+
+        indicators = []
+        if entry.get("is_sarcasm"):   indicators.append("🎭")
+        if entry.get("is_wellwish"):  indicators.append("🙏")
+        ind_str = "".join(indicators)
+
+        preview = entry["text"][:55].replace("\n", " ")
+        likes = entry.get("like_count", 0)
+        likes_str = f" [{likes}❤]" if likes > 0 else ""
+        rc_str = f" 💬{entry['reply_count']}" if entry.get("reply_count", 0) > 0 else ""
+        print(f"{label} #{i:3d} {ind_str} @{entry['username'][:18]}: {preview}{likes_str}{rc_str}")
+
+    def _print_reply_line(self, entry: Dict, j: int):
+        if entry["is_hate_speech"]:   label = Fore.RED     + "🚨"
+        elif entry["is_toxic"]:       label = Fore.YELLOW  + "⚠️"
+        elif entry["category"] == "POSITIVE":  label = Fore.GREEN   + "😊"
+        elif entry["category"] == "NEGATIVE":  label = Fore.MAGENTA + "😞"
+        elif entry["category"] == "HUMOR":     label = Fore.CYAN    + "😂"
+        else:                         label = Fore.WHITE   + "💬"
+
+        preview = entry["text"][:45].replace("\n", " ")
+        likes = entry.get("like_count", 0)
+        likes_str = f" [{likes}❤]" if likes > 0 else ""
+        print(f"        ↳ {label} #{j:2d} @{entry['username'][:15]}: {preview}{likes_str}")

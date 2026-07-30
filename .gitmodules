@@ -1,18 +1,6 @@
-[submodule "engines/sources/twitter"]
-	path = engines/sources/twitter
-	url = https://github.com/MuhammadRezeki1/twitter-engine
-[submodule "engines/sources/instagram"]
-	path = engines/sources/instagram
-	url = https://github.com/MuhammadRezeki1/instagram-engine
-[submodule "engines/sources/tiktok"]
-	path = engines/sources/tiktok
-	url = https://github.com/MuhammadRezeki1/tiktok_scraper
 [submodule "engines/sources/linkedin"]
 	path = engines/sources/linkedin
 	url = https://github.com/rezeki-ux/linlkedin_scraper
 [submodule "engines/sources/youtube"]
 	path = engines/sources/youtube
 	url = https://github.com/rezeki-ux/yt-scraping
-[submodule "engines/sources/facebook"]
-	path = engines/sources/facebook
-	url = https://github.com/MuhammadRezeki1/fb_scraper

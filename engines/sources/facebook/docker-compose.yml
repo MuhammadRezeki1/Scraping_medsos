@@ -1,0 +1,190 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: facebook-engine-postgres
+    environment:
+      POSTGRES_DB: facebook
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - facebook_engine_postgres:/var/lib/postgresql/data
+      - ./backend/db/init/001_init_facebook_public_engine.sql:/docker-entrypoint-initdb.d/001_init_facebook_public_engine.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d facebook"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: facebook-engine-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6381}:6379"
+    volumes:
+      - facebook_engine_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: facebook-engine-backend
+    init: true
+    shm_size: "2gb"
+    environment:
+      TZ: Asia/Jakarta
+      FB_API_HOST: 0.0.0.0
+      FACEBOOK_ENGINE_PORT: 8300
+      FB_PUBLIC_URL: ${FB_PUBLIC_URL:-http://127.0.0.1:8300}
+      FB_HEADLESS: "true"
+      FB_BROWSER_CHANNEL: ""
+      FB_BLOCK_HEAVY_RESOURCES: ${FB_BLOCK_HEAVY_RESOURCES:-true}
+      FB_DEEP_FAST_DETAIL_ENRICH_LIMIT: ${FB_DEEP_FAST_DETAIL_ENRICH_LIMIT:-60}
+      FB_DETAIL_WAIT_SECONDS: ${FB_DETAIL_WAIT_SECONDS:-2.0}
+      FB_ADMIN_KEY: ${FB_ADMIN_KEY:-admin_facebook_local_123456789}
+      FB_INTERNAL_KEY: ${FB_INTERNAL_KEY:-internal_facebook_local_123456789}
+      FB_API_KEY_PEPPER: ${FB_API_KEY_PEPPER:-change-this-long-random-secret}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg2://postgres:postgres@postgres:5432/facebook}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FB_PUBLIC_API_ENABLED: ${FB_PUBLIC_API_ENABLED:-true}
+      FACEBOOK_PUBLIC_JOB_DISPATCH_MODE: ${FACEBOOK_PUBLIC_JOB_DISPATCH_MODE:-bullmq}
+      FACEBOOK_WEBHOOK_DISPATCH_MODE: ${FACEBOOK_WEBHOOK_DISPATCH_MODE:-bullmq}
+      FACEBOOK_BULLMQ_PRODUCER_URL: ${FACEBOOK_BULLMQ_PRODUCER_URL:-http://facebook-bullmq-producer:8400}
+      FB_DEFAULT_QUEUE: ${FB_DEFAULT_QUEUE:-fb_public}
+      FB_HEAVY_QUEUE: ${FB_HEAVY_QUEUE:-fb_heavy}
+      FB_WEBHOOK_QUEUE: ${FB_WEBHOOK_QUEUE:-fb_webhooks}
+      FB_MAINTENANCE_QUEUE: ${FB_MAINTENANCE_QUEUE:-fb_maintenance}
+      FACEBOOK_GLOBAL_MAX_CONCURRENT_JOBS: ${FACEBOOK_GLOBAL_MAX_CONCURRENT_JOBS:-1}
+      FACEBOOK_GLOBAL_MIN_JOB_GAP_SECONDS: ${FACEBOOK_GLOBAL_MIN_JOB_GAP_SECONDS:-45}
+      FACEBOOK_DEFAULT_JOB_TIMEOUT_SECONDS: ${FACEBOOK_DEFAULT_JOB_TIMEOUT_SECONDS:-600}
+      GEMINI_ENABLED: "False"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:5204,http://localhost:5204,http://127.0.0.1:5205,http://localhost:5205}
+    ports:
+      - "${FACEBOOK_ENGINE_PORT:-8300}:8300"
+    volumes:
+      - ./backend/session:/app/backend/session
+      - ./backend/fb_chrome_real_profile:/app/backend/fb_chrome_real_profile
+      - ./backend/output_facebook:/app/backend/output_facebook
+      - ./backend/output_fb_profiles:/app/backend/output_fb_profiles
+      - ./backend/data_fb_profiles:/app/backend/data_fb_profiles
+      - ./backend/fb_deep_jobs:/app/backend/fb_deep_jobs
+      - ./backend/fb_keyword_debug:/app/backend/fb_keyword_debug
+      - ./backend/fb_post_debug:/app/backend/fb_post_debug
+      - ./backend/data_public_engine:/app/backend/data_public_engine
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8300/api/v1/health', timeout=5).read()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  facebook-bullmq-producer:
+    image: node:22-alpine
+    container_name: facebook-bullmq-producer
+    working_dir: /app/queue-worker
+    command: sh -c "npm ci && npm run producer"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FACEBOOK_BULLMQ_PRODUCER_PORT: 8400
+    ports:
+      - "${FACEBOOK_BULLMQ_PRODUCER_PORT:-8400}:8400"
+    volumes:
+      - ./queue-worker:/app/queue-worker
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  facebook-public-worker:
+    image: node:22-alpine
+    container_name: facebook-public-worker
+    working_dir: /app/queue-worker
+    command: sh -c "npm ci && npm run public-worker"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FACEBOOK_ENGINE_BASE_URL: http://backend:8300
+      FB_INTERNAL_KEY: ${FB_INTERNAL_KEY:-internal_facebook_local_123456789}
+      FB_DEFAULT_QUEUE: ${FB_DEFAULT_QUEUE:-fb_public}
+    volumes:
+      - ./queue-worker:/app/queue-worker
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  facebook-heavy-worker:
+    image: node:22-alpine
+    container_name: facebook-heavy-worker
+    working_dir: /app/queue-worker
+    command: sh -c "npm ci && npm run heavy-worker"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FACEBOOK_ENGINE_BASE_URL: http://backend:8300
+      FB_INTERNAL_KEY: ${FB_INTERNAL_KEY:-internal_facebook_local_123456789}
+      FB_HEAVY_QUEUE: ${FB_HEAVY_QUEUE:-fb_heavy}
+    volumes:
+      - ./queue-worker:/app/queue-worker
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  facebook-webhook-worker:
+    image: node:22-alpine
+    container_name: facebook-webhook-worker
+    working_dir: /app/queue-worker
+    command: sh -c "npm ci && npm run webhook-worker"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FACEBOOK_ENGINE_BASE_URL: http://backend:8300
+      FB_INTERNAL_KEY: ${FB_INTERNAL_KEY:-internal_facebook_local_123456789}
+      FB_WEBHOOK_QUEUE: ${FB_WEBHOOK_QUEUE:-fb_webhooks}
+    volumes:
+      - ./queue-worker:/app/queue-worker
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  facebook-maintenance-worker:
+    image: node:22-alpine
+    container_name: facebook-maintenance-worker
+    working_dir: /app/queue-worker
+    command: sh -c "npm ci && npm run maintenance-worker"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      FB_DEFAULT_QUEUE: ${FB_DEFAULT_QUEUE:-fb_public}
+      FB_HEAVY_QUEUE: ${FB_HEAVY_QUEUE:-fb_heavy}
+      FB_WEBHOOK_QUEUE: ${FB_WEBHOOK_QUEUE:-fb_webhooks}
+      FB_MAINTENANCE_QUEUE: ${FB_MAINTENANCE_QUEUE:-fb_maintenance}
+    volumes:
+      - ./queue-worker:/app/queue-worker
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  facebook_engine_postgres:
+  facebook_engine_redis:

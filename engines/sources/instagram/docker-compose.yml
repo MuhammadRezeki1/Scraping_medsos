@@ -1,0 +1,50 @@
+services:
+  instagram-postgres:
+    image: postgres:16
+    container_name: instagram-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: instagram
+    ports:
+      - "5433:5432"
+    volumes:
+      - instagram_postgres_data:/var/lib/postgresql/data
+      - ./sql/001_init_instagram_schema.sql:/docker-entrypoint-initdb.d/001_init_instagram_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d instagram"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  instagram-redis:
+    image: redis:7
+    container_name: instagram-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - instagram_redis_data:/data
+
+  instagram-engine:
+    build: .
+    container_name: instagram-engine
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@instagram-postgres:5432/instagram
+      REDIS_URL: redis://instagram-redis:6379/0
+      INSTAGRAM_ENGINE_DIR: /app/engine_instagram/engine
+    ports:
+      - "8100:8100"
+    depends_on:
+      instagram-postgres:
+        condition: service_healthy
+      instagram-redis:
+        condition: service_started
+
+volumes:
+  instagram_postgres_data:
+  instagram_redis_data:

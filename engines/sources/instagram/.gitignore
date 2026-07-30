@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+engine_instagram/engine/chrome_profile_*/
+engine_instagram/output_instagram/
+engine_instagram/session/*.json

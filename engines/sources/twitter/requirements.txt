@@ -1,0 +1,10 @@
+twscrape[curl]
+fastapi
+uvicorn[standard]
+python-dotenv
+pydantic
+httpx
+redis
+celery
+sqlalchemy
+psycopg[binary]

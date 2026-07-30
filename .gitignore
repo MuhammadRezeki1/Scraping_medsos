@@ -72,9 +72,6 @@ youtube_session.json
 # =========================================================
 # Authentication / Secrets
 # =========================================================
-.env
-.env.*
-!.env.example
 *.pem
 *.key
 *.crt
@@ -153,10 +150,6 @@ engines/**/user-data/
 # =========================================================
 # Local Override
 # =========================================================
-.env.local
-.env.development.local
-.env.production.local
-.env.test.local
 .runtime/
 .tools/
 .cloudflared/

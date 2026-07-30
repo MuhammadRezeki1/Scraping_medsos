@@ -1,0 +1,122 @@
+{
+  "info": {
+    "name": "Twitter Actor Engine",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {"key": "key", "value": "X-API-Key", "type": "string"},
+      {"key": "value", "value": "{{api_key}}", "type": "string"},
+      {"key": "in", "value": "header", "type": "string"}
+    ]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {"name": "Root", "request": {"auth": {"type": "noauth"}, "method": "GET", "url": "{{base_url}}/"}},
+        {"name": "Health", "request": {"auth": {"type": "noauth"}, "method": "GET", "url": "{{base_url}}/health"}}
+      ]
+    },
+    {
+      "name": "Public Actors",
+      "item": [
+        {"name": "List Actors", "request": {"method": "GET", "url": "{{base_url}}/api/v1/public/twitter/actors"}},
+        {"name": "Actor Detail - Search", "request": {"method": "GET", "url": "{{base_url}}/api/v1/public/twitter/actors/twitter_search_tweets"}},
+        {
+          "name": "Run - Search Tweets Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_search_tweets\",\n  \"mode\": \"async\",\n  \"params\": {\"keyword\": \"prabowo\", \"lang\": \"id\", \"limit\": 10, \"product\": \"Latest\"},\n  \"fields\": [\"tweet_id\", \"url\", \"content\", \"author.username\", \"stats.like_count\", \"created_at\", \"scraped_at\"]\n}"},
+            "url": "{{base_url}}/api/v1/public/twitter/actors/run"
+          }
+        },
+        {
+          "name": "Run - Profile Sync",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_profile\",\n  \"mode\": \"sync\",\n  \"params\": {\"username\": \"{{username}}\"},\n  \"fields\": [\"username\", \"display_name\", \"description\", \"followers_count\", \"following_count\", \"verified\", \"scraped_at\"]\n}"},
+            "url": "{{base_url}}/api/v1/public/twitter/actors/run"
+          }
+        },
+        {
+          "name": "Run - Tweet Detail Sync",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_tweet_detail\",\n  \"mode\": \"sync\",\n  \"params\": {\"tweet_id\": \"{{tweet_id}}\"},\n  \"fields\": [\"tweet_id\", \"url\", \"content\", \"author.username\", \"stats.like_count\", \"created_at\", \"scraped_at\"]\n}"},
+            "url": "{{base_url}}/api/v1/public/twitter/actors/run"
+          }
+        },
+        {
+          "name": "Run - Tweet Replies Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_tweet_replies\",\n  \"mode\": \"async\",\n  \"params\": {\"tweet_id\": \"{{tweet_id}}\", \"limit\": 20},\n  \"fields\": [\"reply_tweet_id\", \"content\", \"author.username\", \"stats.like_count\", \"created_at\", \"scraped_at\"]\n}"},
+            "url": "{{base_url}}/api/v1/public/twitter/actors/run"
+          }
+        },
+        {
+          "name": "Run - User Tweets Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_user_tweets\",\n  \"mode\": \"async\",\n  \"params\": {\"username\": \"{{username}}\", \"limit\": 20},\n  \"fields\": [\"tweet_id\", \"content\", \"author.username\", \"stats.like_count\", \"created_at\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        },
+        {
+          "name": "Run - User Media Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_user_media\",\n  \"mode\": \"async\",\n  \"params\": {\"username\": \"{{username}}\", \"limit\": 20},\n  \"fields\": [\"tweet_id\", \"url\", \"content\", \"media\", \"author.username\", \"created_at\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        },
+        {
+          "name": "Run - Followers Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_followers\",\n  \"mode\": \"async\",\n  \"params\": {\"username\": \"{{username}}\", \"limit\": 20},\n  \"fields\": [\"username\", \"display_name\", \"description\", \"followers_count\", \"verified\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        },
+        {
+          "name": "Run - Following Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_following\",\n  \"mode\": \"async\",\n  \"params\": {\"username\": \"{{username}}\", \"limit\": 20},\n  \"fields\": [\"username\", \"display_name\", \"description\", \"followers_count\", \"verified\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        },
+        {
+          "name": "Run - Retweeters Async",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_retweeters\",\n  \"mode\": \"async\",\n  \"params\": {\"tweet_id\": \"{{tweet_id}}\", \"limit\": 20},\n  \"fields\": [\"username\", \"display_name\", \"verified\", \"followers_count\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        },
+        {
+          "name": "Run - Trends Sync",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["const json = pm.response.json();", "if (json.data && json.data.job_id) pm.environment.set('job_id', json.data.job_id);"]}}],
+          "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\n  \"actor\": \"twitter_trends\",\n  \"mode\": \"sync\",\n  \"params\": {\"category\": \"news\", \"limit\": 20},\n  \"fields\": [\"name\", \"tweet_count\", \"category\", \"scraped_at\"]\n}"}, "url": "{{base_url}}/api/v1/public/twitter/actors/run"}
+        }
+      ]
+    },
+    {
+      "name": "Public Jobs",
+      "item": [
+        {"name": "List Jobs", "request": {"method": "GET", "url": "{{base_url}}/api/v1/public/twitter/jobs?limit=50"}},
+        {"name": "Get Job Status", "request": {"method": "GET", "url": "{{base_url}}/api/v1/public/twitter/jobs/{{job_id}}"}},
+        {"name": "Get Job Result", "request": {"method": "GET", "url": "{{base_url}}/api/v1/public/twitter/jobs/{{job_id}}/result"}},
+        {"name": "Retry Job", "request": {"method": "POST", "url": "{{base_url}}/api/v1/public/twitter/jobs/{{job_id}}/retry"}},
+        {"name": "Cancel Job", "request": {"method": "POST", "url": "{{base_url}}/api/v1/public/twitter/jobs/{{job_id}}/cancel"}}
+      ]
+    },
+    {
+      "name": "Internal Scraper",
+      "auth": {"type": "noauth"},
+      "item": [
+        {"name": "Internal Search", "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\"keyword\":\"prabowo\",\"lang\":\"id\",\"limit\":10,\"product\":\"Latest\"}"}, "url": "{{base_url}}/api/v1/twitter/search"}},
+        {"name": "Internal Profile", "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\"username\":\"{{username}}\"}"}, "url": "{{base_url}}/api/v1/twitter/profile"}},
+        {"name": "Internal Tweet Detail", "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\"tweet_id\":\"{{tweet_id}}\"}"}, "url": "{{base_url}}/api/v1/twitter/tweet/detail"}},
+        {"name": "Internal Tweet Replies", "request": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "body": {"mode": "raw", "raw": "{\"tweet_id\":\"{{tweet_id}}\",\"limit\":20}"}, "url": "{{base_url}}/api/v1/twitter/tweet/replies"}},
+        {"name": "Internal User Tweets", "request": {"method": "GET", "url": "{{base_url}}/api/v1/twitter/user/{{username}}/tweets?limit=20"}},
+        {"name": "Internal User Media", "request": {"method": "GET", "url": "{{base_url}}/api/v1/twitter/user/{{username}}/media?limit=20"}}
+      ]
+    }
+  ]
+}

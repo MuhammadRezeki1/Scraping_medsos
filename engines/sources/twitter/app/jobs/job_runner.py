@@ -1,0 +1,167 @@
+from typing import Any
+
+from app.jobs.job_ids import new_delivery_uid
+from app.modules.twitter.actors.registry import get_actor
+from app.modules.twitter.services.twitter_field_selector import select_fields
+from app.modules.twitter.services.twitter_mapper import (
+    infer_item_type,
+    infer_item_uid,
+    normalize_result,
+)
+from app.repositories.job_repository import JobRepository
+from app.repositories.webhook_repository import WebhookRepository
+from app.services.twitter_service import TwitterService
+
+
+class TwitterJobRunner:
+    def __init__(
+        self,
+        job_repository: JobRepository | None = None,
+        twitter_service: TwitterService | None = None,
+        webhook_repository: WebhookRepository | None = None,
+    ) -> None:
+        self.job_repository = job_repository or JobRepository()
+        self.twitter_service = twitter_service or TwitterService()
+        self.webhook_repository = webhook_repository or WebhookRepository()
+
+    async def run(self, job_uid: str) -> dict[str, Any] | None:
+        job = self.job_repository.get_job(job_uid)
+        if not job or job["status"] == "cancelled":
+            return job
+
+        actor = get_actor(job["actor_id"])
+        if not actor:
+            self.job_repository.update_status(
+                job_uid,
+                "failed",
+                error_code="ACTOR_NOT_FOUND",
+                error_message=f"Actor {job['actor_id']} is not registered",
+            )
+            return self.job_repository.get_job(job_uid)
+
+        self.job_repository.update_status(
+            job_uid,
+            "running",
+            progress_message="Job is running",
+        )
+
+        try:
+            raw_items = await self._run_actor(job["actor_id"], job["params"])
+            item_type = infer_item_type(job["actor_id"])
+            mapped_items = [
+                select_fields(normalize_result(job["actor_id"], item), job["requested_fields"])
+                for item in raw_items
+            ]
+            item_uids = [
+                infer_item_uid(job["actor_id"], normalize_result(job["actor_id"], item))
+                for item in raw_items
+            ]
+
+            total = len(mapped_items)
+            self.job_repository.replace_results(
+                job_uid=job_uid,
+                item_type=item_type,
+                raw_items=raw_items,
+                mapped_items=mapped_items,
+                item_uids=item_uids,
+            )
+            self.job_repository.update_progress(
+                job_uid,
+                current=total,
+                total=total,
+                message=f"Scraped {total} item(s)",
+            )
+            self.job_repository.update_status(
+                job_uid,
+                "completed",
+                progress_message="Job completed",
+                total_items=total,
+            )
+            updated_job = self.job_repository.get_job(job_uid)
+            if updated_job and updated_job.get("callback_url"):
+                self._create_webhook_delivery(updated_job, "twitter.job.completed")
+            return updated_job
+        except Exception as exc:  # noqa: BLE001 - persist scraper failures as job state
+            self.job_repository.update_status(
+                job_uid,
+                "failed",
+                progress_message="Job failed",
+                error_code="SCRAPER_FAILED",
+                error_message=str(exc),
+            )
+            failed_job = self.job_repository.get_job(job_uid)
+            if failed_job and failed_job.get("callback_url"):
+                self._create_webhook_delivery(failed_job, "twitter.job.failed")
+            return failed_job
+
+    async def _run_actor(self, actor_id: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if actor_id == "twitter_search_tweets":
+            return await self.twitter_service.search_tweets(
+                keyword=params["keyword"],
+                lang=params.get("lang", "id"),
+                limit=params.get("limit", 20),
+                product=params.get("product", "Latest"),
+                since=params.get("since"),
+                until=params.get("until"),
+            )
+        if actor_id == "twitter_profile":
+            profile = await self.twitter_service.get_profile(params["username"])
+            return [profile] if profile else []
+        if actor_id == "twitter_tweet_detail":
+            tweet = await self.twitter_service.get_tweet_detail(params["tweet_id"])
+            return [tweet] if tweet else []
+        if actor_id == "twitter_tweet_replies":
+            return await self.twitter_service.get_tweet_replies(
+                tweet_id=params["tweet_id"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_user_tweets":
+            return await self.twitter_service.get_user_tweets(
+                username=params["username"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_user_media":
+            return await self.twitter_service.get_user_media(
+                username=params["username"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_followers":
+            return await self.twitter_service.get_followers(
+                username=params["username"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_following":
+            return await self.twitter_service.get_following(
+                username=params["username"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_retweeters":
+            return await self.twitter_service.get_retweeters(
+                tweet_id=params["tweet_id"],
+                limit=params.get("limit", 20),
+            )
+        if actor_id == "twitter_trends":
+            return await self.twitter_service.get_trends(
+                category=params.get("category", "news"),
+                limit=params.get("limit", 20),
+            )
+        raise ValueError(f"Actor {actor_id} is not implemented")
+
+    def _create_webhook_delivery(self, job: dict[str, Any], event: str) -> None:
+        payload = {
+            "event": event,
+            "job_id": job["job_uid"],
+            "actor": job["actor_id"],
+            "status": job["status"],
+            "total_items": job["total_items"],
+            "created_at": job["created_at"],
+            "finished_at": job["finished_at"],
+        }
+        self.webhook_repository.create_delivery(
+            delivery_uid=new_delivery_uid(),
+            client_id=job.get("client_id"),
+            job_id=job["id"],
+            event=event,
+            callback_url=job["callback_url"],
+            payload=payload,
+        )
