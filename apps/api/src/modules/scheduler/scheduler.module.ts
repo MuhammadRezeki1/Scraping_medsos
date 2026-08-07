@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { AuditModule } from "../audit/audit.module";
+import { AdaptiveReliabilityModule } from "../adaptive-reliability/adaptive-reliability.module";
 import { EngineModule } from "../engine/engine.module";
 import { ReportModule } from "../report/report.module";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
@@ -11,7 +12,7 @@ import { SchedulerRepository } from "./scheduler.repository";
 import { SchedulerService } from "./scheduler.service";
 
 @Module({
-  imports: [AuditModule, EngineModule, ReportModule],
+  imports: [AuditModule, AdaptiveReliabilityModule, EngineModule, ReportModule],
   controllers: [SchedulerController],
   providers: [
     SchedulerRepository,

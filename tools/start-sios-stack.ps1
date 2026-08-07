@@ -62,6 +62,44 @@ function Test-HttpEndpoint {
   }
 }
 
+function Start-SiosCloudflareTunnel {
+  $cloudflaredService = Get-Service -Name "Cloudflared" -ErrorAction SilentlyContinue
+  if ($cloudflaredService) {
+    if ($cloudflaredService.Status -ne "Running") {
+      Start-Service -Name $cloudflaredService.Name
+      Write-StartupLog "Started Cloudflared service"
+    }
+    return
+  }
+
+  if (Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue) {
+    Write-StartupLog "Cloudflared process already running"
+    return
+  }
+
+  $cloudflaredExecutable = Join-Path $siosRoot ".tools\cloudflared.exe"
+  $cloudflaredConfig = Join-Path $siosRoot ".runtime\cloudflared\config.yml"
+  $cloudflaredLogDirectory = Join-Path $siosRoot ".runtime\cloudflared"
+  if (
+    -not (Test-Path -LiteralPath $cloudflaredExecutable) -or
+    -not (Test-Path -LiteralPath $cloudflaredConfig)
+  ) {
+    Write-StartupLog "Cloudflared manual configuration is not available"
+    return
+  }
+
+  New-Item -ItemType Directory -Path $cloudflaredLogDirectory -Force | Out-Null
+  $quotedConfig = '"' + $cloudflaredConfig + '"'
+  Start-Process `
+    -FilePath $cloudflaredExecutable `
+    -ArgumentList @("tunnel", "--config", $quotedConfig, "run") `
+    -WorkingDirectory $siosRoot `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $cloudflaredLogDirectory "stdout.log") `
+    -RedirectStandardError (Join-Path $cloudflaredLogDirectory "stderr.log")
+  Write-StartupLog "Started manual Cloudflared tunnel"
+}
+
 if (-not $dockerExecutable) {
   throw "docker.exe was not found"
 }
@@ -71,6 +109,15 @@ if (-not (Test-Path -LiteralPath $nodeExecutable)) {
 
 Set-Location -LiteralPath $siosRoot
 Write-StartupLog "SIOS startup requested"
+
+& $dockerExecutable info *> $null
+if ($LASTEXITCODE -ne 0) {
+  $siosDockerDesktopExecutable = Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"
+  if (Test-Path -LiteralPath $siosDockerDesktopExecutable) {
+    Start-Process -FilePath $siosDockerDesktopExecutable -WindowStyle Hidden
+    Write-StartupLog "Docker Desktop startup requested"
+  }
+}
 
 $dockerReady = $false
 for ($attempt = 1; $attempt -le 180; $attempt += 1) {
@@ -94,39 +141,37 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if ($StartEngines -and -not $SkipEngineRecovery) {
-  $engines = @(
-    @{ Name = "sios-instagram-engine"; Health = "http://127.0.0.1:8100/api/v1/health" },
-    @{ Name = "sios-tiktok-backend"; Health = $null },
-    @{ Name = "sios-tiktok-adapter"; Health = "http://127.0.0.1:8601/health" },
-    @{ Name = "sios-twitter-engine"; Health = "http://127.0.0.1:8001/health" },
-    @{ Name = "sios-news-engine"; Health = "http://127.0.0.1:8700/health" }
+  $engineGroups = @(
+    @{
+      Name = "instagram"
+      ComposeFile = "infrastructure\docker-compose.instagram.local.yml"
+      Services = @("instagram-postgres", "instagram-redis", "instagram-engine")
+    },
+    @{
+      Name = "social"
+      ComposeFile = "infrastructure\docker-compose.social.local.yml"
+      Services = @(
+        "tiktok-backend",
+        "tiktok-adapter",
+        "twitter-postgres",
+        "twitter-redis",
+        "twitter-engine",
+        "news-engine"
+      )
+    }
   )
 
-  foreach ($engine in $engines) {
-    & $dockerExecutable inspect $engine.Name *> $null
+  foreach ($group in $engineGroups) {
+    & $dockerExecutable compose `
+      --env-file (Join-Path $siosRoot ".env") `
+      -f (Join-Path $siosRoot $group.ComposeFile) `
+      up -d --no-build @($group.Services)
     if ($LASTEXITCODE -ne 0) {
-      Write-StartupLog "Container $($engine.Name) is not installed"
-      continue
-    }
-
-    $running = & $dockerExecutable inspect -f "{{.State.Running}}" $engine.Name
-    if ($running -ne "true") {
-      & $dockerExecutable start $engine.Name *> $null
-      Write-StartupLog "Started container $($engine.Name)"
-      continue
-    }
-
-    if ($engine.Health -and -not (Test-HttpEndpoint -Url $engine.Health)) {
-      & $dockerExecutable restart $engine.Name *> $null
-      Write-StartupLog "Restarted unhealthy container $($engine.Name)"
+      Write-StartupLog "Engine group $($group.Name) failed to start; API runtime will retry it on demand"
+    } else {
+      Write-StartupLog "Engine group $($group.Name) dependencies and containers started"
     }
   }
-}
-
-$cloudflared = Get-Service -Name "Cloudflared" -ErrorAction SilentlyContinue
-if ($cloudflared -and $cloudflared.Status -ne "Running") {
-  Start-Service -Name $cloudflared.Name
-  Write-StartupLog "Started Cloudflared service"
 }
 
 Start-NodeService `
@@ -146,6 +191,8 @@ Start-NodeService `
 if ($LASTEXITCODE -ne 0) {
   throw "Web health repair failed"
 }
-Write-StartupLog "Web asset health verified on 3300"
+Write-StartupLog "Web asset health verified on 3000"
+
+Start-SiosCloudflareTunnel
 
 Write-StartupLog "SIOS startup sequence completed"

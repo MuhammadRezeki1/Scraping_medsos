@@ -52,7 +52,7 @@ function dateInputValue(value: Date) {
 function defaultDateWindow() {
   const to = new Date();
   const from = new Date(to);
-  from.setDate(from.getDate() - 6);
+  from.setDate(from.getDate() - 29);
   return { from: dateInputValue(from), to: dateInputValue(to) };
 }
 
@@ -272,7 +272,7 @@ export function RoleEngineView() {
         actor: selectedActor.actorId,
         mode: selectedActor.recommendedMode,
         params,
-        priority: 3,
+        priority: 4,
       },
     });
   };

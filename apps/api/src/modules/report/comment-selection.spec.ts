@@ -1,0 +1,103 @@
+import { selectComments } from "./comment-selection";
+
+describe("comment selection strategy", () => {
+  it("uses Representative by default and applies the requested relevance weights", () => {
+    const result = selectComments(
+      [
+        { id: "viral", username: "viral", text: "Topik lain yang sangat ramai", likes: 10_000 },
+        {
+          id: "relevant",
+          username: "verified",
+          text: "Mahfud MD memberi penjelasan kebijakan",
+          likes: 50,
+          replies: 20,
+          verified: true,
+          creator_reply: true,
+        },
+      ],
+      { keyword: "Mahfud MD", maxCandidates: 100 },
+    );
+
+    expect(result.strategy).toBe("representative");
+    expect(result.selected[0]?.externalId).toBe("relevant");
+  });
+
+  it("supports Top Engagement and Latest Activity ranking", () => {
+    const records = [
+      {
+        id: "popular",
+        text: "Komentar populer tentang kebijakan",
+        likes: 1_000,
+        replies: 100,
+        created_at: "2026-07-01T00:00:00.000Z",
+      },
+      {
+        id: "latest",
+        text: "Komentar terbaru tentang kebijakan",
+        likes: 2,
+        replies: 1,
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    expect(
+      selectComments(records, { strategy: "top_engagement" }).selected[0]?.externalId,
+    ).toBe("popular");
+    expect(
+      selectComments(records, { strategy: "latest_activity" }).selected[0]?.externalId,
+    ).toBe("latest");
+  });
+
+  it("removes empty, emoji-only, spam, and duplicate comments", () => {
+    const result = selectComments([
+      { id: "empty", text: "" },
+      { id: "emoji", text: "🔥🔥🔥" },
+      { id: "spam", text: "promo cuan klik https://spam.example" },
+      { id: "valid", author: "publik", text: "Kebijakan ini perlu dievaluasi" },
+      { id: "duplicate", author: "akun-lain", text: "Kebijakan ini perlu dievaluasi" },
+    ]);
+
+    expect(result.validCandidateCount).toBe(1);
+    expect(result.selected.map((comment) => comment.externalId)).toEqual(["valid"]);
+  });
+
+  it("caps candidates internally at 400 and never returns the full pool to AI", () => {
+    const records = Array.from({ length: 450 }, (_, index) => ({
+      id: `comment-${index}`,
+      author: `user-${index}`,
+      text: `Komentar valid nomor ${index}`,
+      likes: index,
+    }));
+    const result = selectComments(records, { maxCandidates: 999, selectedLimit: 10 });
+
+    expect(result.candidateCount).toBe(400);
+    expect(result.validCandidateCount).toBe(400);
+    expect(result.selected.length).toBeLessThan(400);
+  });
+
+  it("retains all five ranked category outputs", () => {
+    const result = selectComments(
+      [
+        { id: "top", text: "Mahfud MD sangat populer", likes: 900, replies: 40 },
+        {
+          id: "narrative",
+          text: "Namun narasi kebijakan Mahfud MD perlu ditelusuri",
+          replies: 80,
+          thread_depth: 4,
+        },
+        { id: "contrarian", text: "Saya tidak setuju kebijakan Mahfud MD", likes: 20 },
+        { id: "influential", text: "Penjelasan resmi Mahfud MD", verified: true, likes: 30 },
+      ],
+      { strategy: "deep_investigation", keyword: "Mahfud MD" },
+    );
+
+    expect(Object.keys(result.groups).sort()).toEqual(
+      ["contrarian", "influential", "narrative", "representative", "top"].sort(),
+    );
+    expect(result.groups.top.length).toBeGreaterThan(0);
+    expect(result.groups.representative.length).toBeGreaterThan(0);
+    expect(result.groups.narrative.length).toBeGreaterThan(0);
+    expect(result.groups.contrarian.length).toBeGreaterThan(0);
+    expect(result.groups.influential.length).toBeGreaterThan(0);
+  });
+});

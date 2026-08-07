@@ -29,7 +29,7 @@ export function ReportCreateForm({
   defaultTitle = "",
   defaultSummary = "",
   title = "Buat Laporan",
-  submitLabel = "Simpan Draft",
+  submitLabel = "Simpan Laporan Final",
 }: ReportCreateFormProps) {
   const {
     register,

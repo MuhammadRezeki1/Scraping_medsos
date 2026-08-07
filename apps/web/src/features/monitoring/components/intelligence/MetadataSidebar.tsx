@@ -2,15 +2,12 @@
 
 import React, { useState } from "react";
 import {
-  ShieldCheck,
   Activity,
   Layers,
   Cpu,
   Clock,
   Copy,
-  AlertTriangle,
   Radio,
-  FileCheck,
   CheckCircle2,
 } from "lucide-react";
 import { IntelligenceBadge } from "./IntelligenceBadge";
@@ -58,6 +55,9 @@ export function MetadataSidebar({
       threatAssessment: item.threatAssessment,
       priorityActions: item.priorityActions,
       confidence: item.confidence,
+      sourceCount: item.sourceCount,
+      sentiment: item.sentiment,
+      reportUrl: window.location.href,
     });
     await copyText(brief);
     setCopied(true);
@@ -132,15 +132,6 @@ export function MetadataSidebar({
 
       {/* Operational Key Values */}
       <div className="space-y-2.5 font-mono text-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400 flex items-center gap-1.5 text-[11px]">
-            <ShieldCheck className="h-3.5 w-3.5 text-blue-500" /> Confidence
-          </span>
-          <span className="font-bold text-slate-800 dark:text-slate-200">
-            {item.confidence || "87%"}
-          </span>
-        </div>
-
         <div className="flex items-center justify-between">
           <span className="text-slate-400 flex items-center gap-1.5 text-[11px]">
             <Cpu className="h-3.5 w-3.5 text-indigo-500" /> AI Engine

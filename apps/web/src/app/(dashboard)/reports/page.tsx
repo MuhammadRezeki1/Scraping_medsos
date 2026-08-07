@@ -1,20 +1,18 @@
-"use client";
-
 import { PageHeader } from "../../../components/common/PageHeader";
 import { PermissionGuard } from "../../../features/auth/components/PermissionGuard";
+import { RoleVisibilityGuard } from "../../../features/auth/components/RoleVisibilityGuard";
 import { RoleReportView } from "../../../features/report/components/RoleReportView";
-import { useWorkspaceStore } from "../../../stores/workspace.store";
 
 export default function ReportsPage() {
-  const { activeWorkspace } = useWorkspaceStore();
-
   return (
-    <PermissionGuard module="reports">
-      <PageHeader
-        title="Reports"
-        description={`Penyusunan, analisis, dan publikasi laporan intelijen untuk ${activeWorkspace?.name ?? "workspace"}`}
-      />
-      <RoleReportView />
-    </PermissionGuard>
+    <RoleVisibilityGuard blockedRoles={["Administrator", "Analyst"]}>
+      <PermissionGuard module="reports">
+        <PageHeader
+          title="Executive Report"
+          description="Hasil final analisis Schedule Report dan Search Issue, lengkap dengan PDF dan ringkasan WhatsApp."
+        />
+        <RoleReportView />
+      </PermissionGuard>
+    </RoleVisibilityGuard>
   );
 }

@@ -207,8 +207,8 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
   private configuration(gatra: GatraDefinition, minute: number): Prisma.InputJsonValue {
     const timezone = "Asia/Jakarta";
     const common = {
-      lookback_days: 7,
-      relevance_mode: "strict",
+      lookback_days: 30,
+      relevance_mode: "broad",
       excluded_terms: gatra.excludedTerms,
     };
     const tasks = gatra.queries.flatMap((query) => [
@@ -220,9 +220,6 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
         params: {
           keyword: query,
           max_posts: 10,
-          max_hashtags: 3,
-          per_hashtag_pages: 1,
-          include_recent: true,
           ...common,
         },
         priority: 3,
@@ -233,7 +230,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
         platform: "tiktok",
         actor: "keyword_search",
         mode: "async",
-        params: { keyword: query, max_posts: 10, max_hashtags: 3, ...common },
+        params: { keyword: query, max_posts: 10, ...common },
         priority: 3,
         timezone,
       },
@@ -268,7 +265,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
       relevanceMode: "strict",
       query: gatra.queries.join(", "),
       queries: gatra.queries,
-      lookbackDays: 7,
+      lookbackDays: 30,
       context: `[IPOLEKSOSBUDHANKAM:${gatra.key}] ${gatra.context}`,
       excludedTerms: gatra.excludedTerms,
       includeTopComments: true,

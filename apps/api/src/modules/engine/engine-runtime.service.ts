@@ -41,7 +41,7 @@ const RUNTIME_GROUPS: Record<RuntimePlatform, RuntimeGroup> = {
     composeFile: "infrastructure/docker-compose.social.local.yml",
     services: ["twitter-postgres", "twitter-redis", "twitter-engine"],
     primaryContainer: "sios-twitter-engine",
-    healthUrl: "http://127.0.0.1:8001/health",
+    healthUrl: "http://127.0.0.1:8001/",
   },
   news: {
     composeFile: "infrastructure/docker-compose.social.local.yml",
@@ -54,6 +54,10 @@ const RUNTIME_GROUPS: Record<RuntimePlatform, RuntimeGroup> = {
 function configuredNumber(name: string, fallback: number, minimum: number): number {
   const value = Number(process.env[name] ?? fallback);
   return Number.isFinite(value) ? Math.max(minimum, value) : fallback;
+}
+
+export function requiresExclusiveEngineCapacity(reason: string): boolean {
+  return reason !== "session-update" && reason !== "session-clear";
 }
 
 @Injectable()
@@ -144,7 +148,7 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    if (this.singlePlatformMode) {
+    if (this.singlePlatformMode && requiresExclusiveEngineCapacity(reason)) {
       await this.prepareCapacity(supported);
     }
     return this.serialized(supported, async () => {

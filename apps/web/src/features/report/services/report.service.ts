@@ -20,12 +20,8 @@ export const reportService = {
     api.get("/reports", { params: { workspaceId } }),
   create: (_workspaceId: string, input: CreateReportInput): Promise<ReportDetail> =>
     api.post("/reports", input),
-  publish: (_workspaceId: string, id: string) =>
-    api.post(`/reports/${encodeURIComponent(id)}/publish`),
   generate: (_workspaceId: string, id: string) =>
     api.post(`/reports/${encodeURIComponent(id)}/generate`),
-  approve: (_workspaceId: string, id: string) =>
-    api.post(`/reports/${encodeURIComponent(id)}/approve`),
   export: (workspaceId: string, id: string): Promise<ReportExport> =>
     api.get(`/reports/${encodeURIComponent(id)}/export/json`, {
       params: { workspaceId },

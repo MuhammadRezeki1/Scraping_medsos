@@ -9,7 +9,6 @@ import {
   CreateReportDto,
   EnrichReportCommentsDto,
   ReportScrapingResultsDto,
-  ReportDecisionDto,
   RecommendSearchTermsDto,
   StartReportScrapingDto,
   SummarizeReportScrapingDto,
@@ -170,27 +169,6 @@ export class ReportController {
     @Param("id") id: string,
   ) {
     return this.service.generate(workspaceId, user.id, id);
-  }
-
-  @Post(":id/approve")
-  @RequirePermissions("report.approve")
-  approve(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Param("id") id: string,
-    @Body() input: ReportDecisionDto,
-  ) {
-    return this.service.approve(workspaceId, user.id, id, input);
-  }
-
-  @Post(":id/publish")
-  @RequirePermissions("report.publish")
-  publish(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Param("id") id: string,
-  ) {
-    return this.service.publish(workspaceId, user.id, id);
   }
 
   @Post(":id/archive")

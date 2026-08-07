@@ -46,6 +46,7 @@ export function PostCard({ post, platform, index }: PostCardProps) {
     <div className="rounded-xl border border-border bg-card text-card-foreground shadow-xs transition-colors duration-200 hover:border-accent">
       {post.postImageUrl ? (
         <a href={post.postUrl} target="_blank" rel="noreferrer" className="block">
+          {/* eslint-disable-next-line @next/next/no-img-element -- remote media hosts are dynamic */}
           <img
             src={post.postImageUrl}
             alt=""

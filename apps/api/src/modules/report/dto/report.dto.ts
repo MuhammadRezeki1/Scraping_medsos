@@ -240,8 +240,9 @@ export class EnrichReportCommentsDto extends ReportScrapingResultsDto {
 
   @ApiProperty({
     type: "object",
-    additionalProperties: { type: "integer", minimum: 10, maximum: 4000 },
+    additionalProperties: { type: "integer", minimum: 1, maximum: 400 },
   })
   @IsObject()
   commentLimits!: Record<string, number>;
+
 }

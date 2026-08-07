@@ -3,7 +3,7 @@
 Konfigurasi ini mempublikasikan hanya SIOS Web melalui:
 
 ```text
-https://asmorostudio.my.id -> http://127.0.0.1:3300
+https://asmorostudio.my.id -> http://127.0.0.1:3000
 ```
 
 Core API, Engine Orchestrator, database, message broker, cache, dan scraping
@@ -13,7 +13,7 @@ engines tetap hanya dapat diakses dari mesin lokal. Permintaan browser ke
 ## Prasyarat
 
 - Zone `asmorostudio.my.id` aktif di akun Cloudflare.
-- SIOS Web merespons di `http://127.0.0.1:3300`.
+- SIOS Web merespons di `http://127.0.0.1:3000`.
 - Core API merespons di `http://127.0.0.1:3310`.
 - Engine Orchestrator aktif di `http://127.0.0.1:3320`.
 - `cloudflared` sudah terpasang dan akun Cloudflare sudah diautentikasi.

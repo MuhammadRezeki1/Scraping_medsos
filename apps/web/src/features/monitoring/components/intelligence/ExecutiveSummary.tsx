@@ -5,9 +5,6 @@ import {
   ShieldAlert,
   Bot,
   Clock,
-  CheckCircle2,
-  AlertTriangle,
-  Flame,
   ArrowUpRight,
   Sparkles,
   Layers,
@@ -33,12 +30,6 @@ function formatDate(dateStr: string) {
 }
 
 export function ExecutiveSummary({ item }: ExecutiveSummaryProps) {
-  const confidenceTone = item.confidence?.includes("tinggi")
-    ? "success"
-    : item.confidence?.includes("sedang")
-    ? "warning"
-    : "info";
-
   return (
     <section className="relative overflow-hidden rounded-xl border border-slate-300/80 bg-white p-5 dark:border-[#233047] dark:bg-[#111827] shadow-sm transition-all duration-200">
       {/* Top Indicator Line */}
@@ -55,9 +46,6 @@ export function ExecutiveSummary({ item }: ExecutiveSummaryProps) {
               <h2 className="font-mono text-sm font-bold tracking-wider uppercase text-slate-900 dark:text-slate-100">
                 INTELLIGENCE EXECUTIVE SUMMARY PANEL
               </h2>
-              <IntelligenceBadge tone={confidenceTone} size="sm">
-                Confidence {item.confidence || "87%"}
-              </IntelligenceBadge>
             </div>
             <p className="text-xs font-sans text-slate-500 dark:text-slate-400 mt-0.5">
               Ref ID: <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">{item.id}</span>

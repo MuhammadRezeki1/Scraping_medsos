@@ -87,10 +87,44 @@ enum JobStatus {
   CREATED
   QUEUED
   RUNNING
+  PARTIAL_SUCCESS
   COMPLETED
   FAILED
   CANCELLED
   RETRYING
+}
+
+enum ScrapingFailureCode {
+  API_CHANGED
+  ENDPOINT_REMOVED
+  LOGIN_REQUIRED
+  CHECKPOINT
+  RATE_LIMIT
+  NETWORK_ERROR
+  TIMEOUT
+  ACCOUNT_PRIVATE
+  ACCOUNT_NOT_FOUND
+  DOM_CHANGED
+  SELECTOR_NOT_FOUND
+  EMPTY_RESULT
+  UNKNOWN
+}
+
+enum RetrievalLayer {
+  CACHE
+  OFFICIAL_ENDPOINT
+  EMBEDDED_JSON
+  DOM
+  PLATFORM_SEARCH
+  GENERAL_SEARCH
+  LAST_CACHED_DATASET
+}
+
+enum MissionValidationStatus {
+  PENDING
+  VALID
+  PARTIAL
+  INVALID
 }
 
 enum LogLevel {
@@ -169,6 +203,22 @@ enum QueuePriority {
   NORMAL
   HIGH
   HIGHEST
+}
+
+enum DatasetKeywordStatus {
+  WAITING
+  RUNNING
+  COMPLETED
+  RETRY
+  PAUSED
+  CANCELLED
+}
+
+enum DatasetAnalysisStatus {
+  DRAFT
+  PROCESSING
+  COMPLETED
+  FAILED
 }
 
 enum IncidentStatus {
@@ -374,6 +424,10 @@ model Workspace {
   auditLogs            AuditLog[]
   credentials          EngineCredential[]
   engineConfigurations EngineConfiguration[]
+  masterTopics         MasterTopic[]
+  datasetKeywords      DatasetKeyword[]
+  datasetPosts         DatasetPost[]
+  datasetAnalyses      DatasetAnalysis[]
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
   deletedAt            DateTime?
@@ -886,29 +940,37 @@ model EngineMetric {
 }
 
 model EngineJob {
-  id                   String              @id @default(cuid())
+  id                   String               @id @default(cuid())
   workspaceId          String
   engineId             String
   investigationId      String
   schedulerExecutionId String?
   externalJobId        String?
-  status               JobStatus           @default(CREATED)
+  status               JobStatus            @default(CREATED)
   target               String
   input                Json
   output               Json?
   errorMessage         String?
+  correlationId        String?
+  failureCode          ScrapingFailureCode?
+  retryCount           Int                  @default(0)
+  nextRetryAt          DateTime?
+  currentLayer         RetrievalLayer?
+  confidenceScore      Float?
   startedAt            DateTime?
   finishedAt           DateTime?
-  engine               Engine              @relation(fields: [engineId], references: [id], onDelete: Restrict)
-  investigation        Investigation       @relation(fields: [investigationId], references: [id], onDelete: Restrict)
-  schedulerExecution   SchedulerExecution? @relation(fields: [schedulerExecutionId], references: [id], onDelete: SetNull)
-  createdAt            DateTime            @default(now())
-  updatedAt            DateTime            @updatedAt
+  engine               Engine               @relation(fields: [engineId], references: [id], onDelete: Restrict)
+  investigation        Investigation        @relation(fields: [investigationId], references: [id], onDelete: Restrict)
+  schedulerExecution   SchedulerExecution?  @relation(fields: [schedulerExecutionId], references: [id], onDelete: SetNull)
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
 
   @@unique([engineId, externalJobId])
   @@index([workspaceId, status])
   @@index([investigationId])
   @@index([schedulerExecutionId])
+  @@index([correlationId])
+  @@index([failureCode, createdAt])
 }
 
 model EngineLog {
@@ -1114,30 +1176,35 @@ model SchedulerHistory {
 }
 
 model SchedulerExecution {
-  id              String      @id @default(cuid())
-  workspaceId     String
-  schedulerId     String
-  investigationId String
-  runtimeId       String?
-  browserId       String?
-  engineId        String?
-  status          JobStatus   @default(CREATED)
-  attempt         Int         @default(1)
-  startedAt       DateTime?
-  finishedAt      DateTime?
-  durationMs      Int?
-  errorMessage    String?
-  scheduler       Scheduler   @relation(fields: [schedulerId], references: [id], onDelete: Cascade)
-  runtime         Runtime?    @relation(fields: [runtimeId], references: [id], onDelete: SetNull)
-  browser         Browser?    @relation(fields: [browserId], references: [id], onDelete: SetNull)
-  engine          Engine?     @relation(fields: [engineId], references: [id], onDelete: SetNull)
-  engineJobs      EngineJob[]
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  id               String                  @id @default(cuid())
+  workspaceId      String
+  schedulerId      String
+  investigationId  String
+  runtimeId        String?
+  browserId        String?
+  engineId         String?
+  status           JobStatus               @default(CREATED)
+  attempt          Int                     @default(1)
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  durationMs       Int?
+  errorMessage     String?
+  correlationId    String?                 @unique
+  validationStatus MissionValidationStatus @default(PENDING)
+  plannedTargets   Json?
+  progressState    Json?
+  scheduler        Scheduler               @relation(fields: [schedulerId], references: [id], onDelete: Cascade)
+  runtime          Runtime?                @relation(fields: [runtimeId], references: [id], onDelete: SetNull)
+  browser          Browser?                @relation(fields: [browserId], references: [id], onDelete: SetNull)
+  engine           Engine?                 @relation(fields: [engineId], references: [id], onDelete: SetNull)
+  engineJobs       EngineJob[]
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
 
   @@index([workspaceId, status])
   @@index([schedulerId, createdAt])
   @@index([investigationId])
+  @@index([validationStatus, createdAt])
 }
 
 model SchedulerQueue {
@@ -1412,4 +1479,258 @@ model ApplicationSetting {
   isSecret  Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model MasterTopic {
+  id          String            @id @default(cuid())
+  workspaceId String
+  category    String
+  name        String
+  slug        String
+  description String?
+  priority    Int               @default(3)
+  active      Boolean           @default(true)
+  trending    Boolean           @default(false)
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  keywords    DatasetKeyword[]
+  posts       DatasetPost[]
+  analyses    DatasetAnalysis[]
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId, category, active])
+  @@index([workspaceId, priority, trending])
+}
+
+model DatasetKeyword {
+  id                String               @id @default(cuid())
+  workspaceId       String
+  masterTopicId     String
+  keyword           String
+  normalizedKeyword String
+  priority          Int                  @default(3)
+  status            DatasetKeywordStatus @default(WAITING)
+  active            Boolean              @default(true)
+  platformCursor    Int                  @default(0)
+  crawlCount        Int                  @default(0)
+  resultCount       Int                  @default(0)
+  retryCount        Int                  @default(0)
+  lastCrawlAt       DateTime?
+  nextCrawlAt       DateTime?
+  errorMessage      String?
+  workspace         Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  masterTopic       MasterTopic          @relation(fields: [masterTopicId], references: [id], onDelete: Cascade)
+  posts             DatasetPost[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@unique([workspaceId, masterTopicId, normalizedKeyword])
+  @@index([workspaceId, active, status, nextCrawlAt])
+  @@index([workspaceId, priority, updatedAt])
+}
+
+model DatasetPost {
+  id                String            @id @default(cuid())
+  workspaceId       String
+  platform          String
+  externalId        String
+  masterTopicId     String?
+  keywordId         String?
+  sourceUrl         String?
+  thumbnailUrl      String?
+  text              String
+  authorUsername    String?
+  authorDisplayName String?
+  authorAvatarUrl   String?
+  authorProfileUrl  String?
+  authorBio         String?
+  verified          Boolean           @default(false)
+  official          Boolean           @default(false)
+  mediaType         String?
+  language          String?
+  location          String?
+  postedAt          DateTime?
+  likeCount         BigInt            @default(0)
+  commentCount      BigInt            @default(0)
+  viewCount         BigInt            @default(0)
+  shareCount        BigInt            @default(0)
+  bookmarkCount     BigInt            @default(0)
+  quoteCount        BigInt            @default(0)
+  followerCount     BigInt            @default(0)
+  aiTopic           String?
+  aiConfidence      Float?
+  normalizedCaption String?
+  normalizedUrl     String?
+  normalizedAuthor  String?
+  contentHash       String?
+  duplicateOfId     String?
+  retrievalLayer    RetrievalLayer?
+  confidenceScore   Float             @default(0)
+  permanent         Boolean           @default(false)
+  metadata          Json?
+  archivedAt        DateTime?
+  workspace         Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  masterTopic       MasterTopic?      @relation(fields: [masterTopicId], references: [id], onDelete: SetNull)
+  keyword           DatasetKeyword?   @relation(fields: [keywordId], references: [id], onDelete: SetNull)
+  snapshots         DatasetSnapshot[]
+  comments          DatasetComment[]
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@unique([workspaceId, platform, externalId])
+  @@index([workspaceId, platform, postedAt])
+  @@index([workspaceId, masterTopicId, postedAt])
+  @@index([workspaceId, authorUsername])
+  @@index([workspaceId, permanent, archivedAt])
+  @@index([workspaceId, contentHash])
+  @@index([workspaceId, normalizedUrl])
+  @@index([duplicateOfId])
+}
+
+model PlatformHealth {
+  id             String               @id @default(cuid())
+  workspaceId    String?
+  platform       String
+  endpoint       String
+  latencyMs      Int?
+  httpStatus     Int?
+  domStatus      Boolean?
+  loginRequired  Boolean              @default(false)
+  rateLimited    Boolean              @default(false)
+  selectorStatus String?
+  lastSuccess    DateTime?
+  lastFailure    DateTime?
+  availability   Float                @default(0)
+  failureCode    ScrapingFailureCode?
+  detail         Json?
+  checkedAt      DateTime             @default(now())
+
+  @@index([workspaceId, platform, checkedAt])
+  @@index([platform, checkedAt])
+}
+
+model ScrapingTrace {
+  id              String               @id @default(cuid())
+  workspaceId     String
+  correlationId   String
+  executionId     String?
+  engineJobId     String?
+  keyword         String?
+  platform        String?
+  layer           RetrievalLayer?
+  worker          String?
+  retryCount      Int                  @default(0)
+  event           String
+  status          String
+  failureCode     ScrapingFailureCode?
+  confidenceScore Float?
+  detail          Json?
+  createdAt       DateTime             @default(now())
+
+  @@index([workspaceId, correlationId, createdAt])
+  @@index([executionId, createdAt])
+  @@index([platform, failureCode, createdAt])
+}
+
+model AdaptiveMissionMetric {
+  id               String                  @id @default(cuid())
+  workspaceId      String
+  executionId      String                  @unique
+  durationMs       Int?
+  queueTimeMs      Int?
+  retryCount       Int                     @default(0)
+  datasetGrowth    Int                     @default(0)
+  successRate      Float                   @default(0)
+  failureRate      Float                   @default(0)
+  etaSeconds       Int?
+  validationStatus MissionValidationStatus @default(PENDING)
+  platformTargets  Json?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([validationStatus, createdAt])
+}
+
+model WorkerHeartbeat {
+  id            String    @id @default(cuid())
+  workspaceId   String?
+  workerId      String    @unique
+  platform      String?
+  status        String
+  currentTask   String?
+  busySince     DateTime?
+  busyPercent   Float     @default(0)
+  completedJobs Int       @default(0)
+  failedJobs    Int       @default(0)
+  lastSeenAt    DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([workspaceId, status, lastSeenAt])
+  @@index([platform, lastSeenAt])
+}
+
+model DatasetSnapshot {
+  id            String      @id @default(cuid())
+  datasetPostId String
+  likeCount     BigInt      @default(0)
+  commentCount  BigInt      @default(0)
+  viewCount     BigInt      @default(0)
+  shareCount    BigInt      @default(0)
+  bookmarkCount BigInt      @default(0)
+  quoteCount    BigInt      @default(0)
+  followerCount BigInt      @default(0)
+  post          DatasetPost @relation(fields: [datasetPostId], references: [id], onDelete: Cascade)
+  capturedAt    DateTime    @default(now())
+
+  @@index([datasetPostId, capturedAt])
+}
+
+model DatasetComment {
+  id                String      @id @default(cuid())
+  datasetPostId     String
+  externalId        String
+  text              String
+  authorUsername    String?
+  authorDisplayName String?
+  authorAvatarUrl   String?
+  likeCount         BigInt      @default(0)
+  replyCount        BigInt      @default(0)
+  postedAt          DateTime?
+  sentiment         String?
+  stance            String?
+  metadata          Json?
+  post              DatasetPost @relation(fields: [datasetPostId], references: [id], onDelete: Cascade)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  @@unique([datasetPostId, externalId])
+  @@index([datasetPostId, likeCount])
+}
+
+model DatasetAnalysis {
+  id            String                @id @default(cuid())
+  workspaceId   String
+  masterTopicId String?
+  title         String
+  status        DatasetAnalysisStatus @default(DRAFT)
+  datasetFilter Json
+  datasetStep   Json?
+  summaryStep   Json?
+  entityStep    Json?
+  sentimentStep Json?
+  trendStep     Json?
+  networkStep   Json?
+  finalStep     Json?
+  errorMessage  String?
+  createdBy     String
+  workspace     Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  masterTopic   MasterTopic?          @relation(fields: [masterTopicId], references: [id], onDelete: SetNull)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@index([workspaceId, updatedAt])
+  @@index([workspaceId, masterTopicId])
 }

@@ -7,8 +7,8 @@ import { api } from "../../../services/api";
 import { MOCK_DEMO_USERS } from "./mock-user.repo";
 
 class AuthService {
-  async login(credentials: LoginCredentials): Promise<AuthSession> {
-    return api.post("/auth/login", credentials);
+  async login(credentials: LoginCredentials, signal?: AbortSignal): Promise<AuthSession> {
+    return api.post("/auth/login", credentials, signal ? { signal } : undefined);
   }
 
   async loginAsDemoUser(email: string): Promise<AuthSession> {

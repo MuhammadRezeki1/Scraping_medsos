@@ -8,9 +8,10 @@ import { ReportController } from "./report.controller";
 import { ReportRepository } from "./report.repository";
 import { ReportService } from "./report.service";
 import { ReportKeywordRecommendationService } from "./report-keyword-recommendation.service";
+import { SettingsModule } from "../settings/settings.module";
 
 @Module({
-  imports: [EngineModule],
+  imports: [EngineModule, SettingsModule],
   controllers: [ReportController],
   providers: [
     ReportAiService,
@@ -21,6 +22,6 @@ import { ReportKeywordRecommendationService } from "./report-keyword-recommendat
     ReportService,
     ReportKeywordRecommendationService,
   ],
-  exports: [ReportService],
+  exports: [ReportService, ReportAiService],
 })
 export class ReportModule {}

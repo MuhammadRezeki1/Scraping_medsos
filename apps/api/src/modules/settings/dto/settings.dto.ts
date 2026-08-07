@@ -5,10 +5,13 @@ import {
   IsBoolean,
   IsEmail,
   IsObject,
+  IsInt,
   IsOptional,
   IsString,
   MaxLength,
   MinLength,
+  Min,
+  Max,
 } from "class-validator";
 
 export class CreateUserDto {
@@ -84,3 +87,42 @@ export class UpdateSystemSettingsDto {
   @IsObject()
   settings!: Record<string, unknown>;
 }
+
+export class CreateAiRouteDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(80)
+  name!: string;
+
+  @ApiProperty({ example: "https://9router.netkrida.cloud/v1" })
+  @IsString()
+  @MaxLength(300)
+  baseUrl!: string;
+
+  @ApiPropertyOptional({ example: "analyst" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  combo?: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(12)
+  @MaxLength(500)
+  apiKey!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 100 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  priority?: number;
+}
+
+export class UpdateAiRouteDto extends PartialType(CreateAiRouteDto) {}

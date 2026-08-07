@@ -1,10 +1,36 @@
 import {
+  engineResultError,
+  engineResultMatchStatus,
   engineResultRecords,
   hasExplicitLookbackWindow,
   normalizeEngineResult,
 } from "./engine-result-normalizer";
 
 describe("engine result normalizer", () => {
+  it("distinguishes a successful empty search from a source failure", () => {
+    expect(engineResultMatchStatus({ result: { item: { match_status: "NO_MATCH" } } })).toBe(
+      "NO_MATCH",
+    );
+  });
+
+  it("surfaces a technical source failure from a completed Instagram payload", () => {
+    expect(
+      engineResultError({
+        status: "completed",
+        result: [
+          {
+            item: {
+              error: "Feed profil tidak tersedia (HTTP 404)",
+              searched_sources: [
+                { username: "detikcom", error: "Feed profil tidak tersedia (HTTP 404)" },
+              ],
+            },
+          },
+        ],
+      }),
+    ).toBe("Feed profil tidak tersedia (HTTP 404)");
+  });
+
   it("recognizes only supported explicit lookback windows", () => {
     expect(
       hasExplicitLookbackWindow({
@@ -167,7 +193,54 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts.map((item) => item.raw.post_id)).toEqual(["inside"]);
   });
 
-  it("requires one matching synonym from every relevance group", () => {
+  it("synchronizes an Instagram empty state after strict date filtering", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: [
+          {
+            item: {
+              actor: "keyword_search",
+              success: true,
+              error: null,
+              posts: [{ post_id: "undated", caption: "Teddy Indra Wijaya" }],
+              summary: { returned_posts: 1, sources_successful: 1 },
+            },
+          },
+        ],
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Teddy Indra Wijaya",
+          date_from: "2026-07-28",
+          date_to: "2026-08-03",
+        },
+      },
+    ) as {
+      records: number;
+      result: Array<{
+        item: {
+          success: boolean;
+          match_status: string;
+          error: null;
+          posts: unknown[];
+          summary: { returned_posts: number; sources_successful: number };
+        };
+      }>;
+    };
+
+    expect(normalized.records).toBe(0);
+    expect(normalized.result[0]?.item).toMatchObject({
+      success: true,
+      match_status: "NO_MATCH",
+      error: null,
+      posts: [],
+      summary: { returned_posts: 0, sources_successful: 1 },
+    });
+    expect(engineResultError(normalized)).toBeNull();
+  });
+
+  it("keeps every post matching the primary actor without a strict context gate", () => {
     const normalized = normalizeEngineResult(
       {
         result: {
@@ -201,9 +274,9 @@ describe("engine result normalizer", () => {
       result: { posts: Array<{ video_id: string }> };
       relevanceFilter: { strict: boolean };
     };
-    expect(normalized.records).toBe(1);
-    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["exact"]);
-    expect(normalized.relevanceFilter.strict).toBe(true);
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["exact", "wrong-topic"]);
+    expect(normalized.relevanceFilter.strict).toBe(false);
   });
 
   it("rejects lexical noise even when required terms are present", () => {
@@ -238,7 +311,7 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["policy"]);
   });
 
-  it("keeps an anchor plus contextual companion from comma-separated manual queries", () => {
+  it("treats the first manual query as the anchor and context as ranking signals", () => {
     const normalized = normalizeEngineResult(
       {
         result: {
@@ -276,17 +349,152 @@ describe("engine result normalizer", () => {
       };
     };
 
-    expect(normalized.records).toBe(1);
-    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["policy"]);
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual([
+      "policy",
+      "missing-context",
+    ]);
     expect(normalized.relevanceFilter).toMatchObject({
       source: "automatic",
       strict: false,
       anchorRequired: true,
-      minimumGroupMatches: 2,
+      minimumGroupMatches: 1,
     });
   });
 
-  it("slightly relaxes three-group precision while preserving actor and object context", () => {
+  it("keeps official and public accounts in general retrieval", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: {
+          posts: [
+            {
+              post_id: "small-viral",
+              caption: "Prabowo menyampaikan kebijakan terbaru.",
+              owner: { username: "akun_kecil" },
+              like_count: 900_000,
+            },
+            {
+              post_id: "tempo",
+              caption: "Prabowo menyampaikan kebijakan terbaru.",
+              owner: { username: "tempodotco" },
+              like_count: 100,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: { keyword: "prabowo", max_posts: 10 },
+      },
+    ) as {
+      records: number;
+      result: { posts: Array<{ post_id: string }> };
+    };
+
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["small-viral", "tempo"]);
+  });
+
+  it("enforces the configured Indonesian media allowlist when media_only is enabled", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: {
+          posts: [
+            {
+              post_id: "random",
+              caption: "Tukin TNI kembali dibahas.",
+              owner: { username: "akun_random" },
+              like_count: 900_000,
+            },
+            {
+              post_id: "idx",
+              caption: "Tukin TNI kembali dibahas.",
+              owner: { username: "idx_channel" },
+              like_count: 10,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "tukin tni",
+          search_scope: "broad",
+          media_only: true,
+          max_posts: 10,
+        },
+      },
+    ) as {
+      records: number;
+      result: { posts: Array<{ post_id: string }> };
+    };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["idx"]);
+  });
+
+  it("enforces the media sources selected by the scheduler", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: {
+          posts: [
+            {
+              post_id: "tempo",
+              caption: "Mahfud MD berbicara.",
+              owner: { username: "tempodotco" },
+            },
+            {
+              post_id: "kompas",
+              caption: "Mahfud MD berbicara.",
+              owner: { username: "kompascom" },
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Mahfud MD",
+          media_only: true,
+          official_media_accounts: ["kompascom"],
+          max_posts: 10,
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ post_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["kompas"]);
+  });
+
+  it("recognizes official news publisher names while filtering corpus results", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: {
+          articles: [
+            { article_id: "official", title: "Berita nasional", source: "CNN Indonesia" },
+            { article_id: "random", title: "Berita lain", source: "Portal Tidak Dikenal" },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "site:cnnindonesia.com",
+          preserve_unfiltered: true,
+          media_only: true,
+          max_articles: 20,
+        },
+      },
+    ) as {
+      records: number;
+      result: { articles: Array<{ article_id: string }> };
+    };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["official"]);
+  });
+
+  it("keeps actor mentions and uses context as an additional relevance score", () => {
     const normalized = normalizeEngineResult(
       {
         result: {
@@ -325,11 +533,15 @@ describe("engine result normalizer", () => {
       relevanceFilter: { strict: boolean; minimumGroupMatches: number };
     };
 
-    expect(normalized.records).toBe(1);
-    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["actor-object"]);
+    expect(normalized.records).toBe(3);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual([
+      "actor-object",
+      "actor-action",
+      "actor-only",
+    ]);
     expect(normalized.relevanceFilter).toMatchObject({
       strict: false,
-      minimumGroupMatches: 2,
+      minimumGroupMatches: 1,
     });
   });
 
@@ -344,8 +556,7 @@ describe("engine result normalizer", () => {
             raw: {
               card: {
                 title: "Presiden Minta Pabrik Gula Wajib Punya Kebun Tebu",
-                description:
-                  "Mentan Amran mewajibkan pabrik gula rafinasi punya kebun sendiri.",
+                description: "Mentan Amran mewajibkan pabrik gula rafinasi punya kebun sendiri.",
               },
             },
           },
@@ -448,6 +659,252 @@ describe("engine result normalizer", () => {
     ]);
   });
 
+  it("ranks broad TikTok results by the full entity and limits each creator to two posts", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "tiktok",
+        result: {
+          posts: [
+            {
+              video_id: "partial-viral",
+              caption: "Prabowo menyampaikan agenda terbaru",
+              username: "viral",
+              play_count: 9_000_000,
+              like_count: 800_000,
+            },
+            {
+              video_id: "exact-1",
+              caption: "Prabowo Subianto menyampaikan agenda terbaru",
+              username: "creator-a",
+              play_count: 1_000,
+              comment_count: 120,
+            },
+            {
+              video_id: "exact-2",
+              caption: "Pidato Prabowo Subianto hari ini",
+              username: "creator-a",
+              play_count: 900,
+              share_count: 80,
+            },
+            {
+              video_id: "exact-3",
+              caption: "Kegiatan Prabowo Subianto terbaru",
+              username: "creator-a",
+              play_count: 800,
+              like_count: 300,
+            },
+            {
+              video_id: "ordered",
+              caption: "Prabowo hadir bersama para menteri; Subianto lalu memberi arahan",
+              username: "creator-b",
+              play_count: 700,
+              comment_count: 70,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Prabowo Subianto",
+          relevance_mode: "broad",
+          media_only: false,
+          max_posts: 10,
+        },
+      },
+    ) as {
+      result: { posts: Array<{ video_id: string; username: string; ranking_strategy: string }> };
+    };
+
+    expect(normalized.result.posts.map((post) => post.video_id)).not.toContain("partial-viral");
+    expect(normalized.result.posts.filter((post) => post.username === "creator-a")).toHaveLength(2);
+    expect(normalized.result.posts[0]?.ranking_strategy).toBe("tiktok_general_search_v2");
+  });
+
+  it("keeps only original Indonesian tweets and prioritizes active discussion in broad mode", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "twitter",
+        result: {
+          tweets: [
+            {
+              tweet_id: "quote",
+              content: "Gibran Rakabuming dibahas",
+              lang: "id",
+              raw: { quotedTweet: { id: "source" } },
+              stats: { like_count: 50_000 },
+            },
+            {
+              tweet_id: "reply",
+              content: "Gibran Rakabuming dibahas",
+              lang: "id",
+              raw: { inReplyToTweetId: "source" },
+              stats: { like_count: 40_000 },
+            },
+            {
+              tweet_id: "foreign",
+              content: "Gibran Rakabuming public discussion",
+              lang: "en",
+              stats: { reply_count: 5_000 },
+            },
+            {
+              tweet_id: "likes",
+              content: "Gibran Rakabuming dibahas publik",
+              lang: "id",
+              author: { username: "akun-a" },
+              stats: { like_count: 2_000, reply_count: 2 },
+            },
+            {
+              tweet_id: "discussion",
+              content: "Gibran Rakabuming dibahas publik",
+              lang: "id",
+              author: { username: "akun-b" },
+              stats: { like_count: 20, reply_count: 900, quote_count: 150 },
+            },
+          ],
+        },
+      },
+      {
+        actor: "twitter_search_tweets",
+        params: {
+          keyword: "Gibran Rakabuming -filter:retweets",
+          lang: "id",
+          relevance_mode: "broad",
+          media_only: false,
+          limit: 10,
+        },
+      },
+    ) as { result: { tweets: Array<{ tweet_id: string; ranking_strategy: string }> } };
+
+    expect(normalized.result.tweets.map((tweet) => tweet.tweet_id)).toEqual([
+      "discussion",
+      "likes",
+    ]);
+    expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v2");
+  });
+
+  it("drops old zero-engagement noise but retains a newly published post", () => {
+    const normalized = normalizeEngineResult(
+      {
+        result: {
+          posts: [
+            {
+              video_id: "old-zero",
+              caption: "Mahfud MD membahas penegakan hukum",
+              create_time: Math.trunc((Date.now() - 3 * 60 * 60 * 1_000) / 1_000),
+              play_count: 0,
+              like_count: 0,
+              comment_count: 0,
+              share_count: 0,
+            },
+            {
+              video_id: "new-zero",
+              caption: "Mahfud MD membahas penegakan hukum terbaru",
+              create_time: Math.trunc((Date.now() - 30 * 60 * 1_000) / 1_000),
+              play_count: 0,
+              like_count: 0,
+              comment_count: 0,
+              share_count: 0,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: { keyword: "Mahfud MD", max_posts: 10 },
+      },
+    ) as { records: number; result: { posts: Array<{ video_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["new-zero"]);
+  });
+
+  it("validates a general Instagram multi-word query as one dynamic entity", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              post_id: "single-noise",
+              caption: "Panjaitan Wedding berlangsung meriah",
+              like_count: 50_000,
+            },
+            {
+              post_id: "exact",
+              caption: "Luhut Binsar Panjaitan menghadiri rapat kabinet",
+              like_count: 20,
+            },
+            {
+              post_id: "alias",
+              caption: "Pak Luhut membuka rapat koordinasi",
+              like_count: 10,
+            },
+            {
+              post_id: "near",
+              caption: "Luhut hari ini bertemu Binsar dalam rapat",
+              like_count: 5,
+            },
+            { post_id: "weak-single", caption: "Luhut", like_count: 80_000 },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Luhut Binsar Panjaitan",
+          media_only: false,
+          max_posts: 10,
+        },
+      },
+    ) as {
+      records: number;
+      result: {
+        posts: Array<{
+          post_id: string;
+          entity_match_type: string;
+          final_score: number;
+        }>;
+      };
+      entityMatching: { primaryPhrase: string; strategy: string };
+    };
+
+    expect(normalized.records).toBe(3);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual(["exact", "near", "alias"]);
+    expect(normalized.result.posts[0]).toMatchObject({
+      entity_match_type: "exact_phrase",
+    });
+    expect(normalized.entityMatching).toMatchObject({
+      strategy: "dynamic_entity_matching",
+      primaryPhrase: "luhut binsar panjaitan",
+    });
+  });
+
+  it("marks an empty successful News collection as NO_MATCH instead of retryable failure", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          query: "Luhut Binsar Panjaitan",
+          sources: ["google_rss"],
+          items: [],
+          articles: [],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Luhut Binsar Panjaitan",
+          max_articles: 9,
+        },
+      },
+    );
+
+    expect(engineResultRecords(normalized)).toBe(0);
+    expect(engineResultMatchStatus(normalized)).toBe("NO_MATCH");
+    expect(engineResultError(normalized)).toBeNull();
+  });
+
   it("caps News article collections with max_articles", () => {
     const normalized = normalizeEngineResult(
       {
@@ -472,16 +929,20 @@ describe("engine result normalizer", () => {
           video_id: "video-1",
           description: "post caption",
           comments: [
+            { id: "comment-3", text: "third", like_count: 3 },
             { id: "comment-1", text: "first", like_count: 12 },
             { id: "comment-2", text: "second", like_count: 8 },
-            { id: "comment-3", text: "third", like_count: 3 },
           ],
         },
       },
-      { params: { max_comments: 2 } },
+      { actor: "video_comments", params: { max_comments: 2 } },
     ) as { records: number; result: { comments: unknown[] } };
 
     expect(normalized.records).toBe(2);
     expect(normalized.result.comments).toHaveLength(2);
+    expect(normalized.result.comments).toEqual([
+      expect.objectContaining({ id: "comment-1", like_count: 12 }),
+      expect.objectContaining({ id: "comment-2", like_count: 8 }),
+    ]);
   });
 });

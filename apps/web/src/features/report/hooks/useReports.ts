@@ -61,16 +61,8 @@ export function useReportActions(workspaceId: string) {
       mutationFn: (input: CreateReportInput) => reportService.create(workspaceId, input),
       onSuccess: invalidate,
     }),
-    publishMutation: useMutation({
-      mutationFn: (id: string) => reportService.publish(workspaceId, id),
-      onSuccess: invalidate,
-    }),
     generateMutation: useMutation({
       mutationFn: (id: string) => reportService.generate(workspaceId, id),
-      onSuccess: invalidate,
-    }),
-    approveMutation: useMutation({
-      mutationFn: (id: string) => reportService.approve(workspaceId, id),
       onSuccess: invalidate,
     }),
     exportMutation: useMutation({

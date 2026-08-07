@@ -46,7 +46,7 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.listen(
-    Number(process.env.PORT ?? 3200),
+    Number(process.env.ENGINE_ORCHESTRATOR_PORT ?? process.env.PORT ?? 3320),
     process.env.ENGINE_ORCHESTRATOR_HOST ?? "127.0.0.1",
   );
 }

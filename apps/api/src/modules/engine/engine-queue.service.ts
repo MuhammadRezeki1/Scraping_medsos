@@ -7,6 +7,7 @@ import {
 } from "@nestjs/common";
 import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
 import { EngineJobProcessor, type EngineQueueMessage } from "./engine-job.processor";
+import { EngineRepository } from "./engine.repository";
 
 @Injectable()
 export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -19,7 +20,10 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
   private reconnectTimer: NodeJS.Timeout | undefined;
   private shuttingDown = false;
 
-  constructor(private readonly processor: EngineJobProcessor) {}
+  constructor(
+    private readonly processor: EngineJobProcessor,
+    private readonly repository: EngineRepository,
+  ) {}
 
   onApplicationBootstrap(): void {
     void this.startConsumer();
@@ -56,6 +60,7 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
       this.logger.log(
         `Engine queue consumer ready (${this.queue}, concurrency ${this.prefetchCount()})`,
       );
+      await this.recoverQueuedJobs();
     } catch (error) {
       this.logger.warn(
         `Engine queue consumer unavailable: ${error instanceof Error ? error.message : "unknown error"}`,
@@ -64,17 +69,78 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
     }
   }
 
+  private async recoverQueuedJobs(): Promise<void> {
+    const jobs = await this.repository.queuedJobsForRecovery();
+    let recovered = 0;
+    for (const job of jobs) {
+      const input = this.record(job.input);
+      const actor = typeof input.actor === "string" ? input.actor : null;
+      const mode = input.mode === "sync" || input.mode === "async" ? input.mode : null;
+      const params = this.record(input.params);
+      if (!actor || !mode) {
+        this.logger.warn(`Queued engine job ${job.id} cannot be recovered: invalid input`);
+        continue;
+      }
+      await this.publish(
+        {
+          registryJobId: job.id,
+          workspaceId: job.workspaceId,
+          userId: job.investigation.createdBy,
+          platform: job.engine.platform,
+          request: { actor, mode, params },
+        },
+        this.priority(input.priority),
+      );
+      recovered += 1;
+    }
+    if (recovered > 0) {
+      this.logger.log(`Recovered ${recovered} persisted queued engine job(s)`);
+    }
+  }
+
+  private record(value: unknown): Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
+  private priority(value: unknown): number {
+    const number = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(number) ? Math.min(Math.max(Math.trunc(number), 1), 5) : 3;
+  }
+
   private async consume(channel: ConfirmChannel, message: ConsumeMessage | null): Promise<void> {
     if (!message) return;
+    let payload: EngineQueueMessage | undefined;
     try {
-      const payload = JSON.parse(message.content.toString("utf8")) as EngineQueueMessage;
+      payload = JSON.parse(message.content.toString("utf8")) as EngineQueueMessage;
       await this.processor.process(payload);
       this.safeAck(channel, message);
     } catch (error) {
+      const detail = error instanceof Error ? error.message : "unknown error";
       this.logger.error(
-        `Engine queue message failed: ${error instanceof Error ? error.message : "unknown error"}`,
+        `Engine queue message failed: ${detail}`,
       );
-      this.safeNack(channel, message);
+      if (payload) {
+        const persisted = await this.repository.getJob(payload.registryJobId).catch(() => null);
+        const neverStarted =
+          persisted?.status === "QUEUED" &&
+          !persisted.externalJobId &&
+          !persisted.startedAt;
+        if (neverStarted && !message.fields.redelivered) {
+          this.logger.warn(
+            `Engine job ${payload.registryJobId} gagal sebelum mulai; pesan dikembalikan satu kali ke antrean`,
+          );
+          this.safeNack(channel, message, true);
+          return;
+        }
+        if (neverStarted) {
+          await this.repository
+            .markJobFailed(payload.registryJobId, `Engine gagal dimulai setelah retry antrean: ${detail}`)
+            .catch(() => undefined);
+        }
+      }
+      this.safeNack(channel, message, false);
     }
   }
 
@@ -90,9 +156,9 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
     }
   }
 
-  private safeNack(channel: ConfirmChannel, message: ConsumeMessage): void {
+  private safeNack(channel: ConfirmChannel, message: ConsumeMessage, requeue: boolean): void {
     try {
-      channel.nack(message, false, false);
+      channel.nack(message, false, requeue);
     } catch (error) {
       this.logger.warn(
         `Engine queue rejection skipped after channel closure: ${

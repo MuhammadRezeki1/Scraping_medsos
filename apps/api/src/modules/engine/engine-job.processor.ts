@@ -4,8 +4,10 @@ import type { CrawlRequest, EngineJobStatus } from "@sios/engine-contracts";
 import { AlertService } from "../alert/alert.service";
 import { AuditService } from "../audit/audit.service";
 import { classifyEngineFailure } from "./engine-failure";
+import { classifyScrapingFailure } from "../adaptive-reliability/failure-classifier";
 import { EngineOrchestratorClient } from "./engine-orchestrator.client";
-import { engineResultRecords, normalizeEngineResult } from "./engine-result-normalizer";
+import { EngineDatasetIngestionService } from "./engine-dataset-ingestion.service";
+import { normalizeEngineResult } from "./engine-result-normalizer";
 import { EngineRepository } from "./engine.repository";
 import { EngineRuntimeService } from "./engine-runtime.service";
 
@@ -20,7 +22,7 @@ export interface EngineQueueMessage {
 @Injectable()
 export class EngineJobProcessor {
   private readonly logger = new Logger(EngineJobProcessor.name);
-  private readonly platformTails = new Map<string, Promise<void>>();
+  private readonly engineTails = new Map<string, Promise<void>>();
 
   constructor(
     private readonly repository: EngineRepository,
@@ -28,28 +30,42 @@ export class EngineJobProcessor {
     private readonly audit: AuditService,
     private readonly alerts: AlertService,
     private readonly runtime?: EngineRuntimeService,
+    private readonly dataset?: EngineDatasetIngestionService,
   ) {}
 
   async process(message: EngineQueueMessage): Promise<void> {
-    const previous = this.platformTails.get(message.platform) ?? Promise.resolve();
+    // Browser engines share one local runtime budget. Serializing globally keeps
+    // the priority queue ordered (Instagram -> TikTok -> X -> News) and lets the
+    // runtime stop the previous container before starting the next one.
+    const queueKey = "engine-runtime";
+    const previous = this.engineTails.get(queueKey) ?? Promise.resolve();
     let release: () => void = () => {};
     const ownTurn = new Promise<void>((resolve) => {
       release = resolve;
     });
     const tail = previous.catch(() => undefined).then(() => ownTurn);
-    this.platformTails.set(message.platform, tail);
+    this.engineTails.set(queueKey, tail);
 
     await previous.catch(() => undefined);
     try {
       const current = await this.repository.getJob(message.registryJobId);
-      if (
-        !current ||
-        this.isTerminal(current.status) ||
-        (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status))
-      ) {
+      if (!current) return;
+      if (this.isTerminal(current.status)) {
+        if (current.status === JobStatus.COMPLETED && current.output) {
+          await this.dataset?.ingestCompleted({
+            workspaceId: message.workspaceId,
+            platform: message.platform,
+            jobInput: current.input,
+            output: current.output as Prisma.InputJsonValue,
+          });
+        }
         return;
       }
-      await this.cooldown(message.platform);
+      if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
+        await this.cancelOrphanedSchedulerJob(current.id);
+        return;
+      }
+      await this.cooldown();
       if (this.runtime) {
         await this.runtime.withEngine(message.platform, "queued-job", () =>
           this.processJob(message),
@@ -59,19 +75,31 @@ export class EngineJobProcessor {
       }
     } finally {
       release();
-      if (this.platformTails.get(message.platform) === tail) {
-        this.platformTails.delete(message.platform);
+      if (this.engineTails.get(queueKey) === tail) {
+        this.engineTails.delete(queueKey);
       }
     }
   }
 
   private async processJob(message: EngineQueueMessage): Promise<void> {
     const current = await this.repository.getJob(message.registryJobId);
-    if (
-      !current ||
-      this.isTerminal(current.status) ||
-      (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status))
-    ) {
+    if (!current) return;
+    // Scheduler/status polling may win the race and persist COMPLETED while this
+    // queue message is waiting for the global engine cooldown. Ingestion is an
+    // idempotent upsert, so a terminal job must still be copied to Dataset Center.
+    if (this.isTerminal(current.status)) {
+      if (current.status === JobStatus.COMPLETED && current.output) {
+        await this.dataset?.ingestCompleted({
+          workspaceId: message.workspaceId,
+          platform: message.platform,
+          jobInput: current.input,
+          output: current.output as Prisma.InputJsonValue,
+        });
+      }
+      return;
+    }
+    if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
+      await this.cancelOrphanedSchedulerJob(current.id);
       return;
     }
 
@@ -89,7 +117,7 @@ export class EngineJobProcessor {
       let status = this.toJobStatus(result.status);
       await this.repository.updateJob(current.id, {
         externalJobId: result.jobId,
-        status,
+        status: this.registryJobStatus(result.status),
         output: result as unknown as Prisma.InputJsonValue,
         ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
         ...(status === JobStatus.COMPLETED ||
@@ -113,17 +141,6 @@ export class EngineJobProcessor {
       if (status === JobStatus.COMPLETED) {
         const payload = await this.fetchResultWithRetry(message.platform, result.jobId);
         output = normalizeEngineResult(payload, current.input) as Prisma.InputJsonValue;
-        if (
-          this.requiresSearchResults(message.request.actor) &&
-          engineResultRecords(output) === 0
-        ) {
-          status = JobStatus.FAILED;
-          result = {
-            ...result,
-            status: "failed",
-            errorMessage: "Engine search completed without result records",
-          };
-        }
       }
 
       await this.repository.updateJob(current.id, {
@@ -131,9 +148,21 @@ export class EngineJobProcessor {
         status,
         output,
         errorMessage: result.errorMessage ?? null,
+        ...(status === JobStatus.FAILED && result.errorMessage
+          ? { failureCode: classifyScrapingFailure(result.errorMessage).code }
+          : {}),
         finishedAt: new Date(),
       });
+      if (status === JobStatus.COMPLETED) {
+        await this.dataset?.ingestCompleted({
+          workspaceId: message.workspaceId,
+          platform: message.platform,
+          jobInput: current.input,
+          output,
+        });
+      }
       if (status === JobStatus.FAILED) {
+        await this.dataset?.markFailed(message.workspaceId, current.input, result.errorMessage);
         await this.notifyActionRequired(message, result.errorMessage);
       }
       await this.audit.record({
@@ -151,7 +180,14 @@ export class EngineJobProcessor {
     } catch (error) {
       if ((await this.repository.getJob(current.id))?.status === JobStatus.CANCELLED) return;
       const messageText = error instanceof Error ? error.message : "Engine dispatch failed";
-      await this.repository.markJobFailed(current.id, messageText);
+      const failure = classifyScrapingFailure(messageText);
+      await this.repository.updateJob(current.id, {
+        status: JobStatus.FAILED,
+        errorMessage: messageText,
+        failureCode: failure.code,
+        finishedAt: new Date(),
+      });
+      await this.dataset?.markFailed(message.workspaceId, current.input, error);
       await this.notifyActionRequired(message, messageText);
     }
   }
@@ -197,6 +233,14 @@ export class EngineJobProcessor {
       result.status !== "failed" &&
       result.status !== "cancelled"
     ) {
+      if ((await this.repository.getJob(registryJobId))?.status === JobStatus.CANCELLED) {
+        await this.orchestrator.cancel(message.platform, result.jobId).catch(() => undefined);
+        return {
+          ...result,
+          status: "cancelled" as const,
+          finishedAt: new Date().toISOString(),
+        };
+      }
       const upstreamNeverStarted = result.status === "queued" && !result.startedAt;
       if (upstreamNeverStarted && Date.now() - queuedSince >= queuedStallMs) {
         if (recoveryAttempts >= 2) {
@@ -214,7 +258,7 @@ export class EngineJobProcessor {
         pollImmediately = true;
         await this.repository.updateJob(registryJobId, {
           externalJobId: result.jobId,
-          status: this.toJobStatus(result.status),
+          status: this.registryJobStatus(result.status),
           output: result as unknown as Prisma.InputJsonValue,
           errorMessage: result.errorMessage ?? null,
         });
@@ -231,6 +275,12 @@ export class EngineJobProcessor {
       }
       pollImmediately = false;
       result = await this.orchestrator.status(message.platform, result.jobId);
+      await this.repository.updateJob(registryJobId, {
+        status: this.registryJobStatus(result.status),
+        output: result as unknown as Prisma.InputJsonValue,
+        errorMessage: result.errorMessage ?? null,
+        ...(result.startedAt ? { startedAt: new Date(result.startedAt) } : {}),
+      });
       if (result.status !== "queued" || result.startedAt) {
         queuedSince = Date.now();
       }
@@ -242,6 +292,14 @@ export class EngineJobProcessor {
     if (!value) return null;
     const parsed = new Date(value).getTime();
     return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  private async cancelOrphanedSchedulerJob(jobId: string): Promise<void> {
+    await this.repository.updateJob(jobId, {
+      status: JobStatus.CANCELLED,
+      errorMessage: "Eksekusi scheduler induk sudah berakhir",
+      finishedAt: new Date(),
+    });
   }
 
   private async fetchResultWithRetry(platform: string, jobId: string) {
@@ -277,23 +335,29 @@ export class EngineJobProcessor {
       .catch(() => undefined);
   }
 
-  private async cooldown(platform: string): Promise<void> {
-    const configured = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MS ?? 4_000);
-    const milliseconds = Number.isFinite(configured)
-      ? Math.max(0, Math.min(configured, 60_000))
-      : 4_000;
-    if (milliseconds > 0 && this.platformTails.has(platform)) {
+  private async cooldown(): Promise<void> {
+    if (process.env.NODE_ENV === "test") return;
+    const fixed = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MS);
+    const configuredMin = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MIN_MS ?? 30_000);
+    const configuredMax = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MAX_MS ?? 40_000);
+    const minimum = Number.isFinite(configuredMin)
+      ? Math.max(0, Math.min(configuredMin, 60_000))
+      : 30_000;
+    const maximum = Number.isFinite(configuredMax)
+      ? Math.max(minimum, Math.min(configuredMax, 60_000))
+      : 40_000;
+    const milliseconds = Number.isFinite(fixed)
+      ? Math.max(0, Math.min(fixed, 60_000))
+      : minimum + Math.floor(Math.random() * (maximum - minimum + 1));
+    if (milliseconds > 0 && this.engineTails.has("engine-runtime")) {
       await this.delay(milliseconds);
     }
   }
 
   private retryDelay(attempt: number): number {
-    const base = Math.max(1_000, Number(process.env.ENGINE_RETRY_DELAY_MS ?? 5_000));
-    return Math.min(base * attempt, 30_000);
-  }
-
-  private requiresSearchResults(actor: string): boolean {
-    return /search|trending/i.test(actor);
+    if (process.env.NODE_ENV === "test") return 0;
+    const seconds = [30, 120, 300, 900, 1800, 3600];
+    return seconds[Math.min(Math.max(0, attempt - 1), seconds.length - 1)]! * 1_000;
   }
 
   private delay(milliseconds: number): Promise<void> {
@@ -307,9 +371,15 @@ export class EngineJobProcessor {
       : JobStatus.RUNNING;
   }
 
+  private registryJobStatus(status: EngineJobStatus): JobStatus {
+    const mapped = this.toJobStatus(status);
+    return this.isTerminal(mapped) ? mapped : JobStatus.RUNNING;
+  }
+
   private isTerminal(status: JobStatus): boolean {
     return (
       status === JobStatus.COMPLETED ||
+      status === JobStatus.PARTIAL_SUCCESS ||
       status === JobStatus.FAILED ||
       status === JobStatus.CANCELLED
     );

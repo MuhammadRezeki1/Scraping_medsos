@@ -1,19 +1,38 @@
 "use client";
 
-import React, { useState, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
+  AlertTriangle,
+  BrainCircuit,
+  Building2,
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  Hand,
+  Hash,
+  Layers,
+  LocateFixed,
+  Lock,
+  MapPin,
+  Maximize2,
+  MousePointer2,
+  Newspaper,
+  RotateCcw,
+  Search,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  User,
   ZoomIn,
   ZoomOut,
-  RotateCcw,
-  User,
-  Shield,
-  Hash,
-  Server,
-  Layers,
-  Activity,
 } from "lucide-react";
-import type { ActorNetworkData, NetworkNode } from "../adapters/visualizationAdapter";
+import type {
+  ActorNetworkData,
+  NetworkLink,
+  NetworkNode,
+} from "../adapters/visualizationAdapter";
 import { EntityDetailPanel } from "./EntityDetailPanel";
 
 export interface NetworkGraphProps {
@@ -21,393 +40,873 @@ export interface NetworkGraphProps {
   height?: number;
 }
 
-function getNodeColor(type: NetworkNode["type"]) {
-  switch (type) {
-    case "actor":
-      return "#EF4444"; // Person Entity - Red / Orange
-    case "topic":
-      return "#3B82F6"; // Program / Issue Entity - Blue
-    case "keyword":
-      return "#F59E0B"; // Keyword / Hashtag Entity - Amber / Yellow
-    case "platform":
-      return "#10B981"; // Platform Actor - Green
-    default:
-      return "#3B82F6";
+type VisualKind =
+  | "person"
+  | "issue"
+  | "keyword"
+  | "platform"
+  | "media"
+  | "organization"
+  | "government"
+  | "hashtag"
+  | "location"
+  | "news"
+  | "ai";
+
+type PositionedNode = NetworkNode & {
+  vx: number;
+  vy: number;
+  visualKind: VisualKind;
+  radius: number;
+  weight: number;
+};
+
+const VIEWBOX_WIDTH = 1400;
+const VIEWBOX_HEIGHT = 820;
+const MIN_GRAPH_HEIGHT = 700;
+const NODE_STYLE = {
+  person: { label: "Person", color: "#ff3d71", icon: User },
+  issue: { label: "Issue", color: "#3b82f6", icon: AlertTriangle },
+  keyword: { label: "Keyword", color: "#f59e0b", icon: Hash },
+  platform: { label: "Platform", color: "#10b981", icon: Server },
+  media: { label: "Media", color: "#a855f7", icon: Newspaper },
+  organization: { label: "Organization", color: "#06b6d4", icon: Building2 },
+  government: { label: "Government", color: "#eab308", icon: Shield },
+  hashtag: { label: "Hashtag", color: "#f97316", icon: Hash },
+  location: { label: "Location", color: "#ec4899", icon: MapPin },
+  news: { label: "News", color: "#f8fafc", icon: Newspaper },
+  ai: { label: "AI Summary", color: "#34d399", icon: BrainCircuit },
+} satisfies Record<VisualKind, { label: string; color: string; icon: React.ElementType }>;
+
+const EDGE_UNKNOWN = { label: "Unknown", color: "#94a3b8" };
+
+const EDGE_STYLE: Record<string, { label: string; color: string }> = {
+  mention: { label: "Mention", color: "#10b981" },
+  datasource: { label: "Data Source", color: "#10b981" },
+  correlation: { label: "Same Topic", color: "#f59e0b" },
+  threat: { label: "Threat", color: "#ef4444" },
+  reply: { label: "Reply", color: "#3b82f6" },
+  retweet: { label: "Retweet", color: "#06b6d4" },
+  same_keyword: { label: "Same Keyword", color: "#f97316" },
+  media_quote: { label: "Media Quote", color: "#a855f7" },
+  government_relation: { label: "Government", color: "#eab308" },
+  unknown: EDGE_UNKNOWN,
+};
+
+function classifyNode(node: NetworkNode): VisualKind {
+  const label = `${node.label} ${node.categoryLabel ?? ""}`.toLowerCase();
+  if (node.type === "platform") return "platform";
+  if (node.type === "keyword") return label.includes("#") ? "hashtag" : "keyword";
+  if (node.type === "topic") return "issue";
+  if (label.includes("media")) return "media";
+  if (label.includes("news") || label.includes("detik") || label.includes("kompas")) return "media";
+  if (label.includes("polri") || label.includes("tni") || label.includes("kementerian")) {
+    return "government";
   }
+  return "person";
 }
 
-function getEdgeColor(relationType?: string) {
-  switch (relationType) {
-    case "threat":
-      return "#EF4444"; // Potential threat - Red
-    case "correlation":
-      return "#F97316"; // High correlation - Thick Orange
-    case "datasource":
-      return "#10B981"; // Data source - Green
-    case "mention":
-    default:
-      return "#3B82F6"; // Mention - Solid Blue
-  }
+function edgeVisual(link: NetworkLink) {
+  const relation = (link.relationType ?? "mention").toLowerCase();
+  return EDGE_STYLE[relation] ?? EDGE_UNKNOWN;
 }
 
-export function NetworkGraph({ data, height = 360 }: NetworkGraphProps) {
+function compactNumber(value: number) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
+  if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
+  return String(value);
+}
+
+function buildLayout(nodes: NetworkNode[], _links: NetworkLink[]): PositionedNode[] {
+  type Lane = "issues" | "keywords" | "sources" | "context" | "platforms";
+  const laneFor = (kind: VisualKind): Lane => {
+    if (kind === "issue") return "issues";
+    if (kind === "keyword" || kind === "hashtag") return "keywords";
+    if (kind === "platform") return "platforms";
+    if (kind === "media" || kind === "news" || kind === "person") return "sources";
+    return "context";
+  };
+  const laneColumns: Record<Lane, number> = {
+    issues: 5,
+    keywords: 6,
+    sources: 5,
+    context: 5,
+    platforms: 4,
+  };
+  const laneOrder: Lane[] = ["issues", "keywords", "sources", "context", "platforms"];
+  const grouped = new Map<Lane, Array<NetworkNode & { visualKind: VisualKind }>>();
+
+  for (const node of nodes) {
+    const visualKind = classifyNode(node);
+    const lane = laneFor(visualKind);
+    const current = grouped.get(lane) ?? [];
+    current.push({ ...node, visualKind });
+    grouped.set(lane, current);
+  }
+
+  const rowGap = 88;
+  const laneGap = 28;
+  let cursorY = 94;
+  const raw: PositionedNode[] = [];
+  for (const lane of laneOrder) {
+    const entries = grouped.get(lane) ?? [];
+    if (entries.length === 0) continue;
+    const columns = Math.min(laneColumns[lane], entries.length);
+    const rows = Math.ceil(entries.length / columns);
+    entries.forEach((node, index) => {
+      const row = Math.floor(index / columns);
+      const entriesInRow = Math.min(columns, entries.length - row * columns);
+      const column = index % columns;
+      const availableWidth = VIEWBOX_WIDTH - 300;
+      const spacing = entriesInRow > 1 ? availableWidth / (entriesInRow - 1) : 0;
+      const weight = Math.max(1, node.engagement ?? node.mentions ?? node.connections ?? 1);
+      raw.push({
+        ...node,
+        weight,
+        radius: Math.min(48, 26 + Math.sqrt(weight) * 3),
+        vx: entriesInRow === 1 ? VIEWBOX_WIDTH / 2 : 150 + column * spacing,
+        vy: cursorY + row * rowGap,
+      });
+    });
+    cursorY += rows * rowGap + laneGap;
+  }
+
+  const maxY = Math.max(...raw.map((node) => node.vy), 1);
+  if (maxY > VIEWBOX_HEIGHT - 72) {
+    const scale = (VIEWBOX_HEIGHT - 150) / Math.max(maxY - 76, 1);
+    for (const node of raw) node.vy = 76 + (node.vy - 76) * scale;
+  }
+  return raw;
+}
+
+function relationPath(source: PositionedNode, target: PositionedNode, offset: number) {
+  const dx = target.vx - source.vx;
+  const dy = target.vy - source.vy;
+  const midX = (source.vx + target.vx) / 2;
+  const midY = (source.vy + target.vy) / 2;
+  const curve = Math.min(120, Math.max(-120, (dx + dy) * 0.08 + offset));
+  const controlX = midX - dy * 0.12;
+  const controlY = midY + dx * 0.12 + curve;
+  return `M ${source.vx} ${source.vy} Q ${controlX} ${controlY} ${target.vx} ${target.vy}`;
+}
+
+function NetworkNodeCapsule({
+  node,
+  focused,
+  dimmed,
+  hideLabel,
+  selected,
+  onSelect,
+  onExpand,
+  onHover,
+  onLeave,
+}: {
+  node: PositionedNode;
+  focused: boolean;
+  dimmed: boolean;
+  hideLabel: boolean;
+  selected: boolean;
+  onSelect: () => void;
+  onExpand: () => void;
+  onHover: () => void;
+  onLeave: () => void;
+}) {
+  const style = NODE_STYLE[node.visualKind];
+  const Icon = style.icon;
+  const engagementScale = Math.min(28, Math.log10(node.weight + 1) * 9);
+  const width = Math.min(214, Math.max(118, 92 + node.label.length * 5 + engagementScale));
+  const height = 58 + Math.min(12, engagementScale * 0.35);
+
+  return (
+    <g
+      transform={`translate(${node.vx - width / 2} ${node.vy - height / 2})`}
+      opacity={dimmed ? 0.18 : 1}
+      className="transition-opacity duration-300"
+      onMouseEnter={onHover}
+      onMouseLeave={onLeave}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        onExpand();
+      }}
+    >
+      {focused ? (
+        <motion.rect
+          x={-12}
+          y={-12}
+          width={width + 24}
+          height={height + 24}
+          rx={24}
+          fill={style.color}
+          opacity={0.18}
+          animate={{ opacity: [0.14, 0.34, 0.14], scale: [1, 1.04, 1] }}
+          transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+        />
+      ) : null}
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        rx={18}
+        fill="rgba(8, 12, 27, 0.92)"
+        stroke={selected ? style.color : `${style.color}88`}
+        strokeWidth={selected ? 2.2 : 1.2}
+        filter={`url(#glow-${node.visualKind})`}
+      />
+      <rect
+        x={8}
+        y={8}
+        width={42}
+        height={42}
+        rx={14}
+        fill={`${style.color}22`}
+        stroke={`${style.color}55`}
+      />
+      <foreignObject x={17} y={17} width={24} height={24}>
+        <div className="flex h-6 w-6 items-center justify-center" style={{ color: style.color }}>
+          <Icon className="h-5 w-5" />
+        </div>
+      </foreignObject>
+      {!hideLabel ? (
+        <>
+          <text
+            x={60}
+            y={25}
+            fill="var(--text-primary-token)"
+            className="pointer-events-none select-none text-[12px] font-bold"
+          >
+            {node.label.length > 18 ? `${node.label.slice(0, 17)}...` : node.label}
+          </text>
+          <text
+            x={60}
+            y={41}
+            fill="var(--text-secondary-token)"
+            className="pointer-events-none select-none text-[8px] uppercase tracking-[0.18em]"
+          >
+            {style.label} / {node.connections} rel
+          </text>
+        </>
+      ) : null}
+      <g transform={`translate(${width - 36} -9)`}>
+        <rect width={33} height={16} rx={5} fill="rgba(2,6,23,.95)" stroke={style.color} />
+        <text
+          x={16.5}
+          y={11}
+          textAnchor="middle"
+          fill={style.color}
+          className="select-none text-[8px] font-bold"
+        >
+          {node.confidence ?? 88}%
+        </text>
+      </g>
+    </g>
+  );
+}
+
+export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphProps) {
   const [selectedNode, setSelectedNode] = useState<NetworkNode | null>(null);
   const [hoveredNode, setHoveredNode] = useState<NetworkNode | null>(null);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const [searchTerm, setSearchTerm] = useState("");
+  const [hideLabel, setHideLabel] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [showLegend, setShowLegend] = useState(true);
+  const [platformFilter, setPlatformFilter] = useState("all");
+  const [kindFilter, setKindFilter] = useState<"all" | VisualKind>("all");
+  const [interactionMode, setInteractionMode] = useState<"pointer" | "pan">("pointer");
+  const [layoutLocked, setLayoutLocked] = useState(false);
+  const [expandedCluster, setExpandedCluster] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
 
+  const svgRef = useRef<SVGSVGElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const isDragging = useRef(false);
   const dragStart = useRef({ x: 0, y: 0 });
 
   const { nodes = [], links = [] } = data;
-  const width = 650;
-
-  // Active focus node (hovered or selected)
+  const graphHeight = Math.max(height, MIN_GRAPH_HEIGHT);
+  const positionedNodes = useMemo(() => buildLayout(nodes, links), [nodes, links]);
+  const nodeById = useMemo(
+    () => new Map(positionedNodes.map((node) => [node.id, node])),
+    [positionedNodes],
+  );
   const activeFocus = hoveredNode || selectedNode;
+  const normalizedSearch = searchTerm.trim().toLowerCase();
 
-  // Connected nodes map for active focus
-  const connectedNodeIds = new Set<string>();
-  if (activeFocus) {
-    connectedNodeIds.add(activeFocus.id);
-    links.forEach((l) => {
-      if (l.source === activeFocus.id) connectedNodeIds.add(l.target);
-      if (l.target === activeFocus.id) connectedNodeIds.add(l.source);
-    });
-  }
+  const connectedNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!activeFocus && !normalizedSearch) return ids;
+    const focusIds = positionedNodes
+      .filter((node) => {
+        if (activeFocus?.id === node.id) return true;
+        return normalizedSearch ? node.label.toLowerCase().includes(normalizedSearch) : false;
+      })
+      .map((node) => node.id);
+    for (const id of focusIds) ids.add(id);
+    for (const link of links) {
+      if (focusIds.includes(link.source)) ids.add(link.target);
+      if (focusIds.includes(link.target)) ids.add(link.source);
+    }
+    return ids;
+  }, [activeFocus, links, normalizedSearch, positionedNodes]);
 
-  const handleZoomIn = () => setZoomLevel((z) => Math.min(z + 0.2, 2.0));
-  const handleZoomOut = () => setZoomLevel((z) => Math.max(z - 0.2, 0.6));
+  const visibleNodes = useMemo(() => {
+    let filtered = positionedNodes;
+    if (platformFilter !== "all") {
+      const platformIds = positionedNodes
+        .filter(
+          (node) =>
+            node.visualKind === "platform" &&
+            node.label.toLowerCase().includes(platformFilter.toLowerCase()),
+        )
+        .map((node) => node.id);
+      if (platformIds.length > 0) {
+        const allowed = new Set(platformIds);
+        for (const link of links) {
+          if (platformIds.includes(link.source)) allowed.add(link.target);
+          if (platformIds.includes(link.target)) allowed.add(link.source);
+        }
+        filtered = filtered.filter((node) => allowed.has(node.id));
+      }
+    }
+    if (kindFilter !== "all") {
+      filtered = filtered.filter((node) => node.visualKind === kindFilter);
+    }
+    if (expandedCluster && selectedNode) {
+      const cluster = new Set([selectedNode.id]);
+      for (const link of links) {
+        if (link.source === selectedNode.id) cluster.add(link.target);
+        if (link.target === selectedNode.id) cluster.add(link.source);
+      }
+      filtered = filtered.filter((node) => cluster.has(node.id));
+    }
+    return filtered;
+  }, [expandedCluster, kindFilter, links, platformFilter, positionedNodes, selectedNode]);
+
+  const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
+  const selectedConnectedNodes = selectedNode
+    ? nodes.filter(
+        (node) =>
+          node.id !== selectedNode.id &&
+          links.some(
+            (link) =>
+              (link.source === selectedNode.id && link.target === node.id) ||
+              (link.target === selectedNode.id && link.source === node.id),
+          ),
+      )
+    : [];
+
+  const topConnected = [...positionedNodes].sort((a, b) => b.connections - a.connections)[0];
+  const topKeyword = positionedNodes.find((node) => node.visualKind === "keyword");
+  const topMedia = positionedNodes.find((node) => node.visualKind === "media") ?? topConnected;
+  const avgConfidence = positionedNodes.length
+    ? Math.round(
+        positionedNodes.reduce((sum, node) => sum + (node.confidence ?? 88), 0) /
+          positionedNodes.length,
+      )
+    : 0;
+  const totalRelations = links.length;
+  const threatLevel =
+    links.some((link) => link.relationType === "threat") || avgConfidence < 70
+      ? "Elevated"
+      : "Guarded";
+
+  const handleZoomIn = () => setZoomLevel((z) => Math.min(z + 0.18, 2.4));
+  const handleZoomOut = () => setZoomLevel((z) => Math.max(z - 0.18, 0.48));
   const handleReset = () => {
     setZoomLevel(1);
     setPanOffset({ x: 0, y: 0 });
     setSelectedNode(null);
+    setHoveredNode(null);
+    setSearchTerm("");
+    setKindFilter("all");
+    setPlatformFilter("all");
+    setExpandedCluster(false);
+  };
+  const handleFullscreen = () => frameRef.current?.requestFullscreen?.();
+
+  const handleExport = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const serializer = new XMLSerializer();
+    const source = serializer.serializeToString(svg);
+    const svgBlob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(svgBlob);
+    const image = new Image();
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = VIEWBOX_WIDTH;
+      canvas.height = VIEWBOX_HEIGHT;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      context.fillStyle = "#020617";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0);
+      const link = document.createElement("a");
+      link.href = canvas.toDataURL("image/png");
+      link.download = "sios-tactical-intelligence-map.png";
+      link.click();
+      URL.revokeObjectURL(url);
+    };
+    image.onerror = () => URL.revokeObjectURL(url);
+    image.src = url;
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).tagName === "svg" || (e.target as HTMLElement).tagName === "rect") {
-      isDragging.current = true;
-      dragStart.current = { x: e.clientX - panOffset.x, y: e.clientY - panOffset.y };
-    }
+  const handleMouseDown = (event: React.MouseEvent) => {
+    if (interactionMode !== "pan" || layoutLocked) return;
+    const tagName = (event.target as HTMLElement).tagName.toLowerCase();
+    if (tagName !== "svg" && tagName !== "rect") return;
+    isDragging.current = true;
+    dragStart.current = { x: event.clientX - panOffset.x, y: event.clientY - panOffset.y };
   };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (isDragging.current) {
-      setPanOffset({
-        x: e.clientX - dragStart.current.x,
-        y: e.clientY - dragStart.current.y,
-      });
-    }
+  const handleMouseMove = (event: React.MouseEvent) => {
+    if (!isDragging.current) return;
+    setPanOffset({
+      x: event.clientX - dragStart.current.x,
+      y: event.clientY - dragStart.current.y,
+    });
   };
-
   const handleMouseUp = () => {
     isDragging.current = false;
   };
-
-  // Connected nodes array for selected node panel
-  const selectedConnectedNodes = selectedNode
-    ? nodes.filter(
-        (n) =>
-          n.id !== selectedNode.id &&
-          links.some(
-            (l) =>
-              (l.source === selectedNode.id && l.target === n.id) ||
-              (l.target === selectedNode.id && l.source === n.id)
-          )
-      )
-    : [];
+  const handleWheel = (event: React.WheelEvent) => {
+    event.preventDefault();
+    setZoomLevel((current) =>
+      Math.min(2.4, Math.max(0.48, current + (event.deltaY < 0 ? 0.1 : -0.1))),
+    );
+  };
 
   return (
-    <div className="w-full relative flex flex-col items-center select-none overflow-hidden rounded-xl border border-border bg-card/60">
-      {/* Tactical Canvas Header & Zoom Toolbar */}
-      <div className="w-full flex items-center justify-between p-3 border-b border-border/60 bg-muted/20 text-xs font-mono">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="font-bold text-foreground uppercase tracking-widest text-[11px]">
-            TACTICAL INTELLIGENCE MAP
-          </span>
-          <span className="text-[10px] text-muted-foreground hidden sm:inline">
-            ({nodes.length} Nodes · {links.length} Links)
-          </span>
+    <div
+      ref={frameRef}
+      className="relative w-full overflow-hidden rounded-xl border border-border bg-[radial-gradient(circle_at_20%_20%,rgba(6,182,212,.08),transparent_30%),radial-gradient(circle_at_80%_10%,rgba(234,179,8,.08),transparent_28%),rgba(4,8,20,.96)] text-xs"
+    >
+      <div className="relative z-10 border-b border-border/70 bg-background/35 px-4 py-3 backdrop-blur-md">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_18px_rgba(16,185,129,.9)]" />
+              <h3 className="font-mono text-sm font-black uppercase tracking-[0.14em] text-foreground">
+                Intelligence Graph Explorer
+              </h3>
+              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                Entity Linking {avgConfidence}%
+              </span>
+            </div>
+            <p className="mt-1 text-muted-foreground">
+              Actor, media, keyword, issue, and platform relationships from the active dataset.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+            {[
+              ["Nodes", nodes.length],
+              ["Relations", totalRelations],
+              ["Updated", "Live"],
+              ["Confidence", `${avgConfidence}%`],
+              ["Platform", visibleNodes.filter((node) => node.visualKind === "platform").length],
+              ["Threat", threatLevel],
+            ].map(([label, value]) => (
+              <div
+                key={label}
+                className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-right font-mono"
+              >
+                <div className="text-[9px] uppercase tracking-[0.16em] text-muted-foreground">
+                  {label}
+                </div>
+                <div className="mt-1 font-bold text-foreground">{value}</div>
+              </div>
+            ))}
+          </div>
         </div>
 
-        {/* Legend Pills */}
-        <div className="hidden lg:flex items-center gap-3 text-[10px]">
-          <div className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-rose-500" />
-            <span className="text-muted-foreground">Person</span>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-[240px] flex-1 items-center gap-2 rounded-lg border border-border bg-background/70 px-3 py-2">
+            <Search className="h-4 w-4 text-muted-foreground" />
+            <input
+              value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              placeholder="Search entities, for example Prabowo, Detik, or Tukin..."
+              className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+            />
           </div>
-          <div className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-blue-500" />
-            <span className="text-muted-foreground">Issue</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={platformFilter}
+              onChange={(event) => setPlatformFilter(event.target.value)}
+              className="h-9 rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none"
+            >
+              <option value="all">All Platforms</option>
+              <option value="instagram">Instagram</option>
+              <option value="tiktok">TikTok</option>
+              <option value="twitter">Twitter/X</option>
+              <option value="news">News</option>
+            </select>
+            <GraphButton icon={Download} label="Export PNG" onClick={handleExport} />
+            <GraphButton icon={Maximize2} label="Fullscreen" onClick={handleFullscreen} />
+            <GraphButton icon={RotateCcw} label="Reset Layout" onClick={handleReset} />
+            <GraphButton icon={LocateFixed} label="Auto Arrange" onClick={handleReset} />
+            <GraphButton
+              icon={Crosshair}
+              label={focusMode ? "Focus On" : "Focus Off"}
+              active={focusMode}
+              onClick={() => setFocusMode((value) => !value)}
+            />
+            <GraphButton
+              icon={showLegend ? Eye : EyeOff}
+              label="Legend"
+              active={showLegend}
+              onClick={() => setShowLegend((value) => !value)}
+            />
           </div>
-          <div className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-amber-500" />
-            <span className="text-muted-foreground">Keyword</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span className="text-muted-foreground">Platform</span>
-          </div>
-        </div>
-
-        {/* Zoom Controls */}
-        <div className="flex items-center gap-1 bg-background border border-border rounded-lg p-0.5">
-          <button
-            type="button"
-            onClick={handleZoomIn}
-            className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent/20 rounded"
-            title="Zoom In"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleZoomOut}
-            className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent/20 rounded"
-            title="Zoom Out"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent/20 rounded"
-            title="Reset View"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
         </div>
       </div>
 
-      {/* SVG Interactive Canvas */}
-      <div
-        className="w-full relative cursor-grab active:cursor-grabbing overflow-hidden"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-      >
+      <div className="relative" style={{ minHeight: graphHeight }}>
+        <div className="absolute left-3 top-3 z-20 flex flex-col gap-2 rounded-xl border border-border bg-background/75 p-2 shadow-xl backdrop-blur-md">
+          {(
+            [
+              {
+                icon: MousePointer2,
+                label: "Pointer",
+                active: interactionMode === "pointer",
+                onClick: () => setInteractionMode("pointer"),
+              },
+              {
+                icon: Hand,
+                label: "Pan",
+                active: interactionMode === "pan",
+                onClick: () => setInteractionMode("pan"),
+              },
+              { icon: ZoomIn, label: "Zoom In", onClick: handleZoomIn },
+              { icon: ZoomOut, label: "Zoom Out", onClick: handleZoomOut },
+              { icon: LocateFixed, label: "Fit Screen", onClick: handleReset },
+              {
+                icon: Lock,
+                label: layoutLocked ? "Unlock Layout" : "Lock Layout",
+                active: layoutLocked,
+                onClick: () => setLayoutLocked((value) => !value),
+              },
+              {
+                icon: Layers,
+                label: expandedCluster ? "Show All Nodes" : "Expand Selected Cluster",
+                active: expandedCluster,
+                onClick: () => setExpandedCluster((value) => !value),
+              },
+              {
+                icon: hideLabel ? EyeOff : Eye,
+                label: hideLabel ? "Show Label" : "Hide Label",
+                onClick: () => setHideLabel((value) => !value),
+              },
+              {
+                icon: SlidersHorizontal,
+                label: "Filters",
+                active: showFilters,
+                onClick: () => setShowFilters((value) => !value),
+              },
+            ] satisfies Array<{
+              icon: React.ElementType;
+              label: string;
+              active?: boolean;
+              onClick?: () => void;
+            }>
+          ).map(({ icon: Icon, label, active, onClick }) => (
+            <button
+              key={String(label)}
+              type="button"
+              onClick={onClick}
+              className={`flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+                active
+                  ? "border-primary/50 bg-primary/15 text-primary"
+                  : "border-transparent text-muted-foreground hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
+              }`}
+              title={String(label)}
+            >
+              <Icon className="h-4 w-4" />
+            </button>
+          ))}
+        </div>
+
+        {showLegend ? (
+          <div className="absolute right-4 top-4 z-20 grid max-w-sm grid-cols-2 gap-2 rounded-xl border border-border bg-background/75 p-3 font-mono text-[10px] shadow-xl backdrop-blur-md xl:grid-cols-3">
+            {Object.entries(NODE_STYLE).map(([kind, style]) => {
+              const Icon = style.icon;
+              return (
+                <div key={kind} className="flex items-center gap-1.5 text-muted-foreground">
+                  <Icon className="h-3.5 w-3.5" style={{ color: style.color }} />
+                  <span>{style.label}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {showFilters ? (
+          <div className="absolute right-4 top-40 z-20 w-56 rounded-xl border border-border bg-background/90 p-3 shadow-xl backdrop-blur-md">
+            <label className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+              Entity Type
+            </label>
+            <select
+              value={kindFilter}
+              onChange={(event) => setKindFilter(event.target.value as "all" | VisualKind)}
+              className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none"
+            >
+              <option value="all">All Entities</option>
+              {Object.entries(NODE_STYLE).map(([kind, style]) => (
+                <option key={kind} value={kind}>
+                  {style.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-2 text-[10px] leading-4 text-muted-foreground">
+              Select a node, then use Expand Selected Cluster to inspect its direct relationships.
+            </p>
+          </div>
+        ) : null}
+
         <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto max-h-[380px] overflow-visible"
+          ref={svgRef}
+          viewBox={`0 0 ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT}`}
+          className={`h-full min-h-[700px] w-full ${
+            interactionMode === "pan" && !layoutLocked
+              ? "cursor-grab active:cursor-grabbing"
+              : "cursor-default"
+          }`}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onWheel={handleWheel}
+          onClick={() => setSelectedNode(null)}
+          role="img"
+          aria-label="Tactical intelligence relationship graph"
         >
           <defs>
-            <pattern id="tacticalGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-              <path
-                d="M 20 0 L 0 0 0 20"
-                fill="none"
-                stroke="var(--border-default)"
-                strokeWidth="0.4"
-                opacity="0.3"
-              />
+            <pattern id="radar-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+              <path d="M48 0H0V48" fill="none" stroke="rgba(148,163,184,.14)" strokeWidth="1" />
+              <circle cx="2" cy="2" r="1" fill="rgba(34,211,238,.18)" />
             </pattern>
-            <radialGradient id="nodeGlowRed" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#EF4444" stopOpacity="0.5" />
-              <stop offset="100%" stopColor="#EF4444" stopOpacity="0.0" />
+            <radialGradient id="radar-vignette" cx="50%" cy="45%" r="72%">
+              <stop offset="0%" stopColor="rgba(15,23,42,0)" />
+              <stop offset="72%" stopColor="rgba(15,23,42,.22)" />
+              <stop offset="100%" stopColor="rgba(0,0,0,.78)" />
             </radialGradient>
-            <radialGradient id="nodeGlowBlue" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.5" />
-              <stop offset="100%" stopColor="#3B82F6" stopOpacity="0.0" />
-            </radialGradient>
+            {Object.entries(NODE_STYLE).map(([kind, style]) => (
+              <filter key={kind} id={`glow-${kind}`} x="-80%" y="-80%" width="260%" height="260%">
+                <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor={style.color} floodOpacity="0.42" />
+                <feDropShadow dx="0" dy="12" stdDeviation="12" floodColor="#000000" floodOpacity="0.55" />
+              </filter>
+            ))}
+            {Object.entries(EDGE_STYLE).map(([kind, style]) => (
+              <marker
+                key={kind}
+                id={`arrow-${kind}`}
+                markerWidth="10"
+                markerHeight="10"
+                refX="9"
+                refY="3"
+                orient="auto"
+                markerUnits="strokeWidth"
+              >
+                <path d="M0,0 L0,6 L9,3 z" fill={style.color} />
+              </marker>
+            ))}
           </defs>
 
-          {/* Grid Background */}
-          <rect width={width} height={height} fill="url(#tacticalGrid)" />
+          <rect width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} fill="url(#radar-grid)" />
+          <motion.circle
+            cx={VIEWBOX_WIDTH / 2}
+            cy={VIEWBOX_HEIGHT / 2}
+            r="120"
+            fill="none"
+            stroke="rgba(34,211,238,.22)"
+            strokeWidth="1"
+            animate={{ r: [120, 430], opacity: [0.38, 0] }}
+            transition={{ duration: 5.5, repeat: Infinity, ease: "linear" }}
+          />
+          <line x1={VIEWBOX_WIDTH / 2} y1="0" x2={VIEWBOX_WIDTH / 2} y2={VIEWBOX_HEIGHT} stroke="rgba(234,179,8,.12)" />
+          <line x1="0" y1={VIEWBOX_HEIGHT / 2} x2={VIEWBOX_WIDTH} y2={VIEWBOX_HEIGHT / 2} stroke="rgba(234,179,8,.12)" />
+          <rect width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} fill="url(#radar-vignette)" />
 
-          {/* Zoom & Pan Group */}
           <g
-            transform={`translate(${panOffset.x + (width * (1 - zoomLevel)) / 2}, ${
-              panOffset.y + (height * (1 - zoomLevel)) / 2
+            transform={`translate(${panOffset.x + (VIEWBOX_WIDTH * (1 - zoomLevel)) / 2}, ${
+              panOffset.y + (VIEWBOX_HEIGHT * (1 - zoomLevel)) / 2
             }) scale(${zoomLevel})`}
           >
-            {/* Edge Lines */}
-            {links.map((link, idx) => {
-              const sourceNode = nodes.find((n) => n.id === link.source);
-              const targetNode = nodes.find((n) => n.id === link.target);
-
-              if (!sourceNode || !targetNode) return null;
-
-              const isConnected =
-                !activeFocus ||
-                connectedNodeIds.has(sourceNode.id) && connectedNodeIds.has(targetNode.id);
-
-              const strokeColor = getEdgeColor(link.relationType);
-              const isThreat = link.relationType === "threat";
-              const isCorrelation = link.relationType === "correlation";
-
-              const x1 = sourceNode.x || 100;
-              const y1 = sourceNode.y || 100;
-              const x2 = targetNode.x || 200;
-              const y2 = targetNode.y || 200;
-
-              const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2;
+            {links.map((link, index) => {
+              const source = nodeById.get(link.source);
+              const target = nodeById.get(link.target);
+              if (!source || !target) return null;
+              if (!visibleNodeIds.has(source.id) || !visibleNodeIds.has(target.id)) return null;
+              const focused = !activeFocus && !normalizedSearch
+                ? true
+                : connectedNodeIds.has(source.id) && connectedNodeIds.has(target.id);
+              const visual = edgeVisual(link);
+              const path = relationPath(source, target, (index % 5) * 9 - 18);
+              const opacity = focusMode && !focused ? 0.05 : focused ? Math.min(0.9, 0.28 + (link.strength || 1) * 0.24) : 0.13;
+              const marker = Object.entries(EDGE_STYLE).find(([, item]) => item.color === visual.color)?.[0] ?? "unknown";
 
               return (
-                <g key={idx} opacity={isConnected ? 1 : 0.15} className="transition-opacity duration-300">
-                  {/* Base Connection Line */}
-                  <line
-                    x1={x1}
-                    y1={y1}
-                    x2={x2}
-                    y2={y2}
-                    stroke={strokeColor}
-                    strokeWidth={isCorrelation ? 3 : 1.8}
-                    strokeDasharray={isThreat ? "4 4" : "none"}
+                <g key={`${link.source}-${link.target}-${index}`} opacity={opacity}>
+                  <path
+                    id={`edge-${index}`}
+                    d={path}
+                    fill="none"
+                    stroke={visual.color}
+                    strokeWidth={focused ? 2.4 : 1.3}
+                    strokeLinecap="round"
+                    markerEnd={`url(#arrow-${marker})`}
+                    className="transition-all duration-300"
+                    style={{
+                      filter: focused ? `drop-shadow(0 0 7px ${visual.color})` : undefined,
+                    }}
                   />
-
-                  {/* Particle Flow Animation Dots along the edge */}
-                  {isConnected && (
-                    <motion.circle
-                      r="2.5"
-                      fill={strokeColor}
-                      initial={{ cx: x1, cy: y1 }}
-                      animate={{ cx: [x1, x2], cy: [y1, y2] }}
-                      transition={{
-                        duration: 2.5 + (idx % 3) * 0.5,
-                        repeat: Infinity,
-                        ease: "linear",
-                      }}
+                  {focused ? (
+                    <motion.path
+                      d={path}
+                      fill="none"
+                      stroke={visual.color}
+                      strokeWidth="1"
+                      strokeDasharray="10 18"
+                      strokeLinecap="round"
+                      initial={{ strokeDashoffset: 0 }}
+                      animate={{ strokeDashoffset: -80 }}
+                      transition={{ duration: 2.3, repeat: Infinity, ease: "linear" }}
                     />
-                  )}
-
-                  {/* Relationship Text Label */}
-                  {link.label && (
-                    <g transform={`translate(${midX}, ${midY})`}>
-                      <rect
-                        x="-30"
-                        y="-7"
-                        width="60"
-                        height="12"
-                        rx="3"
-                        fill="var(--surface-card)"
-                        stroke="var(--border-default)"
-                        strokeWidth="0.5"
-                        opacity="0.85"
-                      />
-                      <text
-                        x="0"
-                        y="2"
-                        textAnchor="middle"
-                        fill="var(--text-secondary-token)"
-                        className="text-[8px] font-mono select-none font-semibold"
-                      >
+                  ) : null}
+                  {link.label && focused ? (
+                    <text dy="-6" fill={visual.color} className="pointer-events-none text-[9px] font-mono">
+                      <textPath href={`#edge-${index}`} startOffset="48%">
                         {link.label}
-                      </text>
-                    </g>
-                  )}
+                      </textPath>
+                    </text>
+                  ) : null}
                 </g>
               );
             })}
 
-            {/* Nodes */}
-            {nodes.map((node) => {
-              const isSelected = selectedNode?.id === node.id;
-              const isHovered = hoveredNode?.id === node.id;
-              const isConnected = !activeFocus || connectedNodeIds.has(node.id);
-
-              const nodeColor = getNodeColor(node.type);
-              const categoryLabel =
-                node.categoryLabel || node.type.toUpperCase();
-
-              const nx = node.x || 100;
-              const ny = node.y || 100;
-
+            {visibleNodes.map((node) => {
+              const matched = normalizedSearch ? node.label.toLowerCase().includes(normalizedSearch) : false;
+              const focused = selectedNode?.id === node.id || hoveredNode?.id === node.id || matched;
+              const dimmed =
+                (focusMode || normalizedSearch.length > 0 || Boolean(activeFocus)) &&
+                !connectedNodeIds.has(node.id) &&
+                !focused;
               return (
-                <g
+                <NetworkNodeCapsule
                   key={node.id}
-                  onClick={() => setSelectedNode(node)}
-                  onMouseEnter={() => setHoveredNode(node)}
-                  onMouseLeave={() => setHoveredNode(null)}
-                  opacity={isConnected ? 1 : 0.2}
-                  className="cursor-pointer transition-opacity duration-300"
-                >
-                  {/* Glowing Pulse Ring for active/selected nodes */}
-                  {(isSelected || isHovered) && (
-                    <motion.circle
-                      cx={nx}
-                      cy={ny}
-                      r="28"
-                      fill={node.type === "actor" ? "url(#nodeGlowRed)" : "url(#nodeGlowBlue)"}
-                      animate={{ scale: [1, 1.25, 1], opacity: [0.6, 0.9, 0.6] }}
-                      transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-                    />
-                  )}
-
-                  {/* Main Node Shape */}
-                  <motion.circle
-                    cx={nx}
-                    cy={ny}
-                    r={isSelected ? 18 : 14}
-                    fill={nodeColor}
-                    stroke="var(--surface-card)"
-                    strokeWidth="3"
-                    whileHover={{ scale: 1.2 }}
-                    transition={{ type: "spring", stiffness: 350, damping: 22 }}
-                  />
-
-                  {/* Confidence Badge Pill */}
-                  <g transform={`translate(${nx}, ${ny - 22})`}>
-                    <rect
-                      x="-14"
-                      y="-7"
-                      width="28"
-                      height="11"
-                      rx="3"
-                      fill="var(--surface-card)"
-                      stroke={nodeColor}
-                      strokeWidth="0.8"
-                    />
-                    <text
-                      x="0"
-                      y="1.5"
-                      textAnchor="middle"
-                      fill="var(--text-primary-token)"
-                      className="text-[7.5px] font-mono font-bold select-none"
-                    >
-                      {node.confidence || 88}%
-                    </text>
-                  </g>
-
-                  {/* Node Label and Category */}
-                  <text
-                    x={nx}
-                    y={ny + 26}
-                    textAnchor="middle"
-                    fill="var(--text-primary-token)"
-                    className="text-[10px] font-mono font-bold select-none"
-                  >
-                    {node.label}
-                  </text>
-                  <text
-                    x={nx}
-                    y={ny + 37}
-                    textAnchor="middle"
-                    fill="var(--text-secondary-token)"
-                    className="text-[8px] font-mono select-none uppercase tracking-wider"
-                  >
-                    {categoryLabel}
-                  </text>
-                </g>
+                  node={node}
+                  focused={focused}
+                  selected={selectedNode?.id === node.id}
+                  dimmed={dimmed}
+                  hideLabel={hideLabel}
+                  onSelect={() => setSelectedNode(node)}
+                  onExpand={() => {
+                    setSelectedNode(node);
+                    setExpandedCluster(true);
+                  }}
+                  onHover={() => setHoveredNode(node)}
+                  onLeave={() => setHoveredNode(null)}
+                />
               );
             })}
           </g>
         </svg>
 
-        {/* Selected Entity Side Detail Panel */}
         <AnimatePresence>
-          {selectedNode && (
+          {hoveredNode ? (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              className="pointer-events-none absolute bottom-4 left-20 z-30 w-72 rounded-xl border border-border bg-background/90 p-3 shadow-2xl backdrop-blur-md"
+            >
+              <div className="font-bold text-foreground">{hoveredNode.label}</div>
+              <div className="mt-1 text-muted-foreground">
+                {NODE_STYLE[classifyNode(hoveredNode)].label} / Confidence {hoveredNode.confidence ?? 88}%
+              </div>
+              <p className="mt-2 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
+                {hoveredNode.summary ?? "Entity detected in the active intelligence dataset."}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
+                <Metric label="Engagement" value={compactNumber(hoveredNode.engagement ?? hoveredNode.mentions ?? 0)} />
+                <Metric label="Source" value={hoveredNode.source ?? hoveredNode.categoryLabel ?? "Dataset"} />
+                <Metric label="First Seen" value={hoveredNode.firstSeen ?? "Dataset snapshot"} />
+                <Metric label="Last Update" value={hoveredNode.lastUpdate ?? "Live"} />
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {selectedNode ? (
             <EntityDetailPanel
               node={selectedNode}
               onClose={() => setSelectedNode(null)}
               connectedNodes={selectedConnectedNodes}
               onSelectConnectedNode={(nodeId) => {
-                const target = nodes.find((n) => n.id === nodeId);
+                const target = nodes.find((node) => node.id === nodeId);
                 if (target) setSelectedNode(target);
               }}
             />
-          )}
+          ) : null}
         </AnimatePresence>
       </div>
+
+      <div className="grid gap-2 border-t border-border/70 bg-background/40 p-3 font-mono text-[10px] backdrop-blur-md sm:grid-cols-2 lg:grid-cols-7">
+        <Metric label="Top Connected Entity" value={topConnected?.label ?? "-"} />
+        <Metric label="Top Influencer" value={topMedia?.label ?? "-"} />
+        <Metric label="Most Mentioned Keyword" value={topKeyword?.label ?? "-"} />
+        <Metric label="Highest Engagement" value={compactNumber(Math.max(...positionedNodes.map((node) => node.mentions ?? 0), 0))} />
+        <Metric label="Most Active Platform" value={positionedNodes.find((node) => node.visualKind === "platform")?.label ?? "-"} />
+        <Metric label="Most Shared Topic" value={positionedNodes.find((node) => node.visualKind === "issue")?.label ?? "-"} />
+        <Metric label="AI Confidence" value={`${avgConfidence}%`} />
+      </div>
+    </div>
+  );
+}
+
+function GraphButton({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: React.ElementType;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-xs font-bold transition ${
+        active
+          ? "border-primary/60 bg-primary/15 text-primary"
+          : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+      }`}
+      title={label}
+    >
+      <Icon className="h-4 w-4" />
+      <span className="hidden xl:inline">{label}</span>
+    </button>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+      <div className="uppercase tracking-[0.14em] text-muted-foreground">{label}</div>
+      <div className="mt-1 truncate font-bold text-foreground">{value}</div>
     </div>
   );
 }

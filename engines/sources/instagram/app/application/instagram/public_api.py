@@ -105,9 +105,15 @@ class PublicApiService:
         job.progress_current = 0
         job.progress_percentage = 0
         await db.flush()
+        # Publish the running state before the long Playwright operation so
+        # polling clients do not see the job stuck at queued.
+        await db.commit()
 
         try:
             raw = await instagram_scraping_engine.run(job.canonical_actor, job.params)
+            await db.refresh(job)
+            if job.status == "cancelled":
+                return
             self._raise_for_scraper_error(raw)
             mapped = self._map_result(job.actor, raw)
             await self.results.create(
@@ -132,7 +138,9 @@ class PublicApiService:
             await webhook_delivery_service.enqueue_job_completed(db, job, endpoint, callback_url)
         except Exception as exc:
             job.status = "failed"
-            job.error_code = "SCRAPER_FAILED"
+            job.error_code = (
+                "SOURCE_ERROR" if str(exc).startswith("SOURCE_ERROR:") else "SCRAPER_FAILED"
+            )
             job.error_message = str(exc)
             job.finished_at = datetime.now(timezone.utc)
         await db.flush()
@@ -170,12 +178,20 @@ class PublicApiService:
             "has_replies": any(bool(comment.get("replies")) for comment in comments if isinstance(comment, dict)),
             "fetch_note": raw.get("comment_fetch_note", ""),
         }
+        adaptive = raw.get("adaptive_retrieval")
+        if isinstance(adaptive, dict):
+            for comment in comments:
+                if isinstance(comment, dict):
+                    comment.setdefault("adaptive_retrieval", adaptive)
         return {
             "actor": actor,
             "type": "reel_comments" if is_reel else "post_comments",
             media_key: media,
             "summary": summary,
             "comments": comments,
+            "adaptive_retrieval": adaptive if isinstance(adaptive, dict) else None,
+            "comment_ranking": raw.get("comment_ranking"),
+            "ai_sentiment_ready": bool(raw.get("ai_sentiment_ready", comments)),
             "scraped_at": raw.get("scraped_at"),
         }
 
@@ -256,7 +272,8 @@ class PublicApiService:
                 for marker in ("verifikasi keamanan", "challenge", "feedback_required", "session ditolak")
             ):
                 cookie_session_service.mark_blocked(str(message))
-            raise RuntimeError(str(message))
+            prefix = "SOURCE_ERROR: " if raw.get("error_type") == "SOURCE_ERROR" else ""
+            raise RuntimeError(f"{prefix}{message}" if prefix not in str(message) else str(message))
 
     def _item_type(self, actor: str) -> str:
         if actor.startswith("profile"):
@@ -277,6 +294,23 @@ class PublicApiService:
         job = await self.jobs.get_by_uid(db, job_uid)
         if not job or job.client_id != client.id:
             return None
+        return job_to_dict(job)
+
+    async def cancel_job(
+        self,
+        db: AsyncSession,
+        client: InstagramApiClient,
+        job_uid: str,
+    ) -> dict | None:
+        job = await self.jobs.get_by_uid(db, job_uid)
+        if not job or job.client_id != client.id:
+            return None
+        if job.status not in {"completed", "failed", "cancelled"}:
+            job.status = "cancelled"
+            job.error_code = None
+            job.error_message = None
+            job.finished_at = datetime.now(timezone.utc)
+            await db.flush()
         return job_to_dict(job)
 
     async def get_job_results(self, db: AsyncSession, client: InstagramApiClient, job_uid: str) -> list[dict] | None:

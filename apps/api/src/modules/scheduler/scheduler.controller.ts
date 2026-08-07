@@ -83,7 +83,17 @@ export class SchedulerController {
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.run(workspaceId, user.id, id);
+    return this.service.run(workspaceId, user.id, id, true);
+  }
+
+  @Post(":id/refresh")
+  @RequirePermissions("scheduler.run")
+  refresh(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.refresh(workspaceId, user.id, id);
   }
 
   @Post(":id/stop")
@@ -116,6 +126,17 @@ export class SchedulerController {
     @Param("executionId") executionId: string,
   ) {
     return this.service.executionDetail(workspaceId, id, executionId);
+  }
+
+  @Post(":id/executions/:executionId/reanalyze")
+  @RequirePermissions("scheduler.run")
+  reanalyzeExecution(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+    @Param("executionId") executionId: string,
+  ) {
+    return this.service.reanalyzeExecution(workspaceId, user.id, id, executionId);
   }
 
   @Get(":id/queue")

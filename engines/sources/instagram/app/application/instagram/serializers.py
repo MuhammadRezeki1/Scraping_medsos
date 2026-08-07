@@ -208,6 +208,8 @@ def _clean_media_result(actor: str, item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clean_profile_summary(actor: str, item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("type") == "profile_summary" and isinstance(item.get("profile"), dict):
+        return item
     recent_posts = item.get("recent_posts") if isinstance(item.get("recent_posts"), list) else []
     return {
         "actor": actor,
@@ -239,6 +241,8 @@ def _clean_profile_summary(actor: str, item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clean_profile_posts(actor: str, item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("type") == "profile_posts" and isinstance(item.get("profile"), dict):
+        return item
     posts = item.get("posts") if isinstance(item.get("posts"), list) else []
     return {
         "actor": actor,
@@ -281,6 +285,10 @@ def _clean_search_result(actor: str, item: dict[str, Any]) -> dict[str, Any]:
         "scraped_at": item.get("scraped_at"),
         "success": bool(item.get("success", True)),
         "error": item.get("error") or None,
+        "message": item.get("message") or None,
+        "match_status": item.get("match_status") or None,
+        "error_type": item.get("error_type") or None,
+        "source_health": item.get("source_health") if isinstance(item.get("source_health"), list) else [],
     }
     if actor == "hashtag_search":
         payload["summary"].update(
@@ -292,9 +300,11 @@ def _clean_search_result(actor: str, item: dict[str, Any]) -> dict[str, Any]:
         )
         payload["related_hashtags"] = _clean_suggestion_list(item.get("related_hashtags"))
     else:
-        payload["searched_hashtags"] = _clean_suggestion_list(item.get("searched_hashtags"))
-        payload["suggested_hashtags"] = _clean_suggestion_list(item.get("suggested_hashtags"))
-        payload["suggested_users"] = _clean_suggestion_list(item.get("suggested_users"))
+        payload["searched_sources"] = _clean_suggestion_list(item.get("searched_sources"))
+        payload["retrieval_architecture"] = item.get("retrieval_architecture", "")
+        payload["media_accounts_found"] = _clean_suggestion_list(item.get("media_accounts_found"))
+        payload["retrieval_layers"] = item.get("retrieval_layers", [])
+        payload["confidence_score"] = item.get("confidence_score", 0)
     return payload
 
 
@@ -344,6 +354,9 @@ def _clean_comment_result(actor: str, item: dict[str, Any]) -> dict[str, Any]:
             "fetch_note": summary.get("fetch_note", item.get("comment_fetch_note", "")),
         },
         "comments": comments,
+        "adaptive_retrieval": item.get("adaptive_retrieval"),
+        "comment_ranking": item.get("comment_ranking"),
+        "ai_sentiment_ready": bool(item.get("ai_sentiment_ready", comments)),
         "scraped_at": item.get("scraped_at"),
     }
 
@@ -370,6 +383,20 @@ def _clean_comment(comment: dict[str, Any]) -> dict[str, Any]:
         payload["is_reply"] = True
     if comment.get("parent_comment_id"):
         payload["parent_comment_id"] = comment["parent_comment_id"]
+    for key in (
+        "ranking_score",
+        "sample_type",
+        "comment_key",
+        "pinned",
+        "is_pinned",
+        "creator_reply",
+        "is_creator_reply",
+        "verified",
+        "is_verified",
+        "adaptive_retrieval",
+    ):
+        if key in comment:
+            payload[key] = comment[key]
     return payload
 
 
@@ -397,6 +424,7 @@ def _clean_post_item(post: dict[str, Any]) -> dict[str, Any]:
             "username": owner.get("username") or post.get("owner_username") or post.get("ownerUsername", ""),
             "full_name": owner.get("full_name") or post.get("owner_full_name") or post.get("ownerFullName", ""),
             "is_verified": bool(owner.get("is_verified") or post.get("owner_is_verified", False)),
+            "profile_pic_url": owner.get("profile_pic_url") or post.get("owner_profile_pic_url", ""),
         },
     }
     if post.get("rank") is not None:

@@ -16,13 +16,15 @@ Perubahan dari V2:
 import os
 import re
 import json
+import math
 import time
 import random
 import traceback
 import requests
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Tuple
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from colorama import Fore, init
@@ -39,6 +41,16 @@ from ig_fast_config import (
     rate_limit_wait,
     profile_nav_sleep,
 )
+from profile_scraper import InstagramProfileScraper
+from instagram_intelligence import (
+    SourceRegistry,
+    keyword_expansion,
+    log_candidate_pipeline,
+    normalize_text,
+    process_candidate_pipeline,
+    rank_candidates,
+    validate_and_rank,
+)
 
 init(autoreset=True)
 load_dotenv()
@@ -54,6 +66,34 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(CHROME_PROFILE, exist_ok=True)
 
 IG_APP_ID = "936619743392459"
+
+DEFAULT_PRIORITY_MEDIA_ACCOUNTS = [
+    "detikcom", "kompascom", "cnnindonesia", "tempodotco",
+    "tvonenews", "metrotv", "liputan6", "kompastv", "beritasatu",
+    "antara.news", "infobmkg", "kemenkomdigi", "sekretariat.kabinet",
+    "kemhanri", "puspentni", "kumparan", "cnbcindonesia", "bisniscom",
+    "kontannews", "republikaonline", "sindonews", "idx_channel",
+]
+
+OFFICIAL_PROFILE_ALIASES = {
+    "antara.news": "antaranewscom",
+    "kumparan": "kumparancom",
+}
+
+
+def _env_list(name: str, fallback: List[str]) -> List[str]:
+    raw = os.getenv(name, "")
+    values = [item.strip().lower().lstrip("@") for item in raw.split(",") if item.strip()]
+    return values or fallback
+
+
+configured_media_accounts = set(
+    _env_list("INSTAGRAM_PRIORITY_MEDIA_ACCOUNTS", DEFAULT_PRIORITY_MEDIA_ACCOUNTS)
+)
+PRIORITY_MEDIA_ACCOUNTS = (
+    configured_media_accounts & set(DEFAULT_PRIORITY_MEDIA_ACCOUNTS)
+) or set(DEFAULT_PRIORITY_MEDIA_ACCOUNTS)
+SOURCE_REGISTRY = SourceRegistry(allowed_usernames=PRIORITY_MEDIA_ACCOUNTS)
 
 # ── GraphQL query hashes untuk hashtag ────────────────────────────────────
 # Coba beberapa hash — IG kadang rotate
@@ -78,6 +118,7 @@ class InstagramSearchScraper:
         self.page:    Optional[Page]           = None
         self.session: Optional[requests.Session] = None
         self.session_blocked_reason: Optional[str] = None
+        self.source_scan_stats: List[Dict] = []
         os.makedirs(CHROME_PROFILE, exist_ok=True)
         if has_valid_session():
             print(Fore.GREEN + "🍪 Search: login via cookie session")
@@ -188,6 +229,18 @@ class InstagramSearchScraper:
         def block_heavy_resources(route):
             rt  = route.request.resource_type
             url = route.request.url.lower()
+            try:
+                post_data = route.request.post_data or ""
+            except (UnicodeDecodeError, ValueError):
+                post_data = ""
+
+            if (
+                "/graphql/query" in url
+                and "PolarisProfilePostsQuery" in post_data
+            ):
+                route.continue_(url="https://www.instagram.com/api/graphql")
+                return
+
             if rt in ("image", "media", "font"):
                 if "favicon" in url or "icon" in url:
                     route.continue_()
@@ -1056,6 +1109,265 @@ class InstagramSearchScraper:
 
         return out
 
+    @staticmethod
+    def _media_priority_score(post: Dict) -> Tuple[int, int, int, int]:
+        username = str(
+            post.get("owner_username")
+            or post.get("ownerUsername")
+            or ""
+        ).lower().lstrip("@")
+        verified = bool(post.get("owner_is_verified") or post.get("ownerIsVerified"))
+        priority = 2 if username in PRIORITY_MEDIA_ACCOUNTS else (1 if verified else 0)
+        engagement = int(post.get("like_count", 0) or 0) + int(post.get("comment_count", 0) or 0)
+        views = int(post.get("view_count", 0) or 0) + int(post.get("play_count", 0) or 0)
+        return (priority, int(post.get("taken_at", 0) or 0), engagement, views)
+
+    @staticmethod
+    def _caption_matches_keyword(caption: str, keyword: str) -> bool:
+        tokens = [token for token in re.split(r"\W+", keyword.lower()) if len(token) >= 3]
+        if not tokens:
+            return False
+        lower_caption = caption.lower()
+        return any(token in lower_caption for token in tokens)
+
+    def _collect_priority_media_profile_posts(
+        self,
+        keyword: str,
+        expanded_terms: List[str],
+        seen: set,
+        max_posts: int,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        allowed_usernames: Optional[set] = None,
+    ) -> List[Dict]:
+        posts: List[Dict] = []
+        self.source_scan_stats = []
+        profile = InstagramProfileScraper()
+        # Reuse the active search browser. Starting a second Playwright Sync
+        # runtime in the same worker raises an asyncio-loop error.
+        profile.playwright = self.playwright
+        profile.context = self.context
+        profile.page = self.page
+        try:
+            max_sources = min(
+                len(SOURCE_REGISTRY.usernames),
+                int(os.getenv("INSTAGRAM_MAX_PRIORITY_SOURCES", "16")),
+            )
+            posts_per_source = max(
+                12,
+                min(200, int(os.getenv("INSTAGRAM_POSTS_PER_SOURCE", "60"))),
+            )
+            unavailable_streak = 0
+            unavailable_limit = max(
+                1,
+                int(os.getenv("INSTAGRAM_PROFILE_UNAVAILABLE_LIMIT", "3")),
+            )
+            sources = [
+                source for source in SOURCE_REGISTRY.prioritized(keyword)
+                if allowed_usernames is None or source.username in allowed_usernames
+            ]
+            for source in sources[:max_sources]:
+                if len(posts) >= max_posts:
+                    break
+                username = source.username
+                profile_username = OFFICIAL_PROFILE_ALIASES.get(username, username)
+                if profile_username in profile._unavailable_feed_profiles:
+                    self.source_scan_stats.append({
+                        "username": username,
+                        "resolved_username": profile_username,
+                        "status": "blacklisted_endpoint",
+                        "fetched": 0,
+                        "accepted": 0,
+                        "error": "Feed endpoint unavailable earlier in this retrieval run",
+                        "feed_accessible": False,
+                        "latest_post_at": None,
+                        "synchronized_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                    continue
+                profile.prime_profile_user(profile_username, source.user_id)
+                try:
+                    profile_result = profile.scrape_profile_posts(
+                        profile_username,
+                        date_from=date_from,
+                        date_to=date_to,
+                        max_posts=posts_per_source,
+                        include_comments=False,
+                    )
+                except Exception as exc:
+                    self.source_scan_stats.append({
+                        "username": username,
+                        "resolved_username": profile_username,
+                        "status": "error",
+                        "fetched": 0,
+                        "accepted": 0,
+                        "error": str(exc),
+                        "feed_accessible": False,
+                        "latest_post_at": None,
+                        "synchronized_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                    continue
+                accepted_for_source = 0
+                for post in profile_result.get("posts", []):
+                    key = post.get("media_id") or post.get("shortcode")
+                    if not key or key in seen:
+                        continue
+                    candidate = {
+                        **post,
+                        "owner_username": profile_username,
+                        "owner_is_verified": source.verified,
+                        "owner_profile_pic_url": profile_result.get("profile_pic_url", ""),
+                        "source": f"priority_media_profile:{username}",
+                        "media_priority_query": f"{keyword} @{username}",
+                    }
+                    accepted, ranked = validate_and_rank(
+                        candidate,
+                        keyword,
+                        expanded_terms,
+                        SOURCE_REGISTRY,
+                        require_relevance=True,
+                    )
+                    if not accepted:
+                        continue
+                    seen.add(key)
+                    posts.append(ranked)
+                    accepted_for_source += 1
+                    if accepted_for_source >= posts_per_source:
+                        break
+                source_posts = profile_result.get("posts", [])
+                latest_post_at = max(
+                    (
+                        str(post.get("taken_at_iso") or "")
+                        for post in source_posts
+                        if post.get("taken_at_iso")
+                    ),
+                    default=None,
+                )
+                source_pipeline = profile_result.get("pipeline") or {}
+                source_pipeline["keyword_matched"] = accepted_for_source
+                source_pipeline["sorted_engagement"] = accepted_for_source
+                print(
+                    Fore.CYAN
+                    + f"   [PIPELINE][@{profile_username}] Fetch Feed "
+                    + f"({source_pipeline.get('feed_fetched', len(source_posts))} post) -> "
+                    + f"Filter Tanggal ({source_pipeline.get('date_matched', len(source_posts))} post) -> "
+                    + f"Filter Keyword ({accepted_for_source} post) -> "
+                    + f"Sort Engagement ({accepted_for_source} post) -> Simpan Database"
+                )
+                self.source_scan_stats.append({
+                    "username": username,
+                    "resolved_username": profile_username,
+                    "status": str(profile_result.get("source_status") or "unavailable"),
+                    "fetched": len(source_posts),
+                    "accepted": accepted_for_source,
+                    "error": str(profile_result.get("error") or ""),
+                    "feed_accessible": bool(profile_result.get("feed_accessible")),
+                    "latest_post_at": latest_post_at,
+                    "synchronized_at": datetime.now(timezone.utc).isoformat(),
+                    "pipeline": source_pipeline,
+                    "retrieval_layer": profile_result.get("retrieval_layer") or "",
+                    "confidence_score": profile_result.get("confidence_score") or 0,
+                    "retrieval_attempts": profile_result.get("retrieval_attempts") or [],
+                    "debug_artifacts": profile_result.get("debug_artifacts") or {},
+                })
+                source_status = str(profile_result.get("source_status") or "")
+                if source_status == "feed_unavailable":
+                    profile._unavailable_feed_profiles.add(profile_username)
+                    unavailable_streak += 1
+                else:
+                    unavailable_streak = 0
+                if unavailable_streak >= unavailable_limit:
+                    print(
+                        Fore.YELLOW
+                        + f"   Feed profil tidak tersedia pada {unavailable_streak} media "
+                        + "berturut-turut; endpoint diblacklist dan sumber berikutnya dilanjutkan."
+                    )
+                if source_status != "feed_unavailable":
+                    time.sleep(
+                        page_gap_sleep()
+                        if FAST_SEARCH
+                        else random.uniform(2.0, 4.0)
+                    )
+        finally:
+            # The browser belongs to InstagramSearchScraper and is closed by
+            # its context manager after the complete keyword search.
+            profile.playwright = None
+            profile.context = None
+            profile.page = None
+        return posts
+
+    def _collect_official_index_candidates(
+        self,
+        keyword: str,
+        expanded_terms: List[str],
+        seen: set,
+        max_posts: int,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        allowed_usernames: Optional[set] = None,
+    ) -> List[Dict]:
+        """Use Instagram topic indexes only as discovery, then enforce official sources."""
+        normalized = normalize_text(keyword)
+        tokens = [token for token in normalized.split() if len(token) >= 3]
+        seeds = list(dict.fromkeys([*tokens, "".join(tokens)]))[:3]
+        posts: List[Dict] = []
+        from_ts = (
+            int(datetime.strptime(date_from, "%Y-%m-%d").timestamp())
+            if date_from
+            else 0
+        )
+        to_ts = (
+            int(datetime.strptime(date_to, "%Y-%m-%d").timestamp()) + 86399
+            if date_to
+            else 0
+        )
+        fetch_limit = min(100, max(30, max_posts * 3))
+
+        for seed in seeds:
+            if len(posts) >= max_posts:
+                break
+            collected = self._collect_hashtag_posts(
+                seed,
+                fetch_limit,
+                include_top=True,
+                include_recent=True,
+                recent_pages=1,
+            )
+            for post in collected.get("posts", []):
+                username = str(
+                    post.get("owner_username") or post.get("ownerUsername") or ""
+                ).lower().lstrip("@")
+                if username not in SOURCE_REGISTRY.by_username:
+                    continue
+                registered = SOURCE_REGISTRY.by_username[username].username
+                if allowed_usernames is not None and registered not in allowed_usernames:
+                    continue
+                taken_at = int(post.get("taken_at", 0) or 0)
+                if from_ts and (not taken_at or taken_at < from_ts):
+                    continue
+                if to_ts and taken_at > to_ts:
+                    continue
+                key = post.get("media_id") or post.get("shortcode")
+                if not key or key in seen:
+                    continue
+                accepted, ranked = validate_and_rank(
+                    {
+                        **post,
+                        "source": f"official_topic_index:{seed}",
+                        "media_priority_query": f"{keyword} #{seed}",
+                    },
+                    keyword,
+                    expanded_terms,
+                    SOURCE_REGISTRY,
+                    require_relevance=True,
+                )
+                if not accepted:
+                    continue
+                seen.add(key)
+                posts.append(ranked)
+                if len(posts) >= max_posts:
+                    break
+        return posts
+
     # ════════════════════════════════════════════════════════════
     # PARSING HELPERS
     # ════════════════════════════════════════════════════════════
@@ -1066,6 +1378,61 @@ class InstagramSearchScraper:
         s = re.sub(r"\s+", "", s)
         s = re.sub(r"[^0-9A-Za-z_\u00C0-\uFFFF]", "", s)
         return s.lower()
+
+    @staticmethod
+    def _post_is_in_date_window(
+        post: Dict,
+        date_from: Optional[str],
+        date_to: Optional[str],
+    ) -> bool:
+        """Apply the schedule's inclusive WIB window before result ranking/capping."""
+        if not date_from and not date_to:
+            return True
+
+        raw_taken_at = post.get("taken_at") or post.get("takenAt")
+        try:
+            taken_at = int(float(raw_taken_at or 0))
+        except (TypeError, ValueError):
+            taken_at = 0
+
+        if not taken_at:
+            raw_iso = (
+                post.get("taken_at_iso")
+                or post.get("timestamp")
+                or post.get("posted_at")
+            )
+            if raw_iso:
+                try:
+                    parsed = datetime.fromisoformat(str(raw_iso).replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Jakarta"))
+                    taken_at = int(parsed.timestamp())
+                except (TypeError, ValueError):
+                    taken_at = 0
+
+        # A scheduled date filter must never let an undated post consume one of
+        # the limited result slots. The Core API applies the same safety rule.
+        if not taken_at:
+            return False
+
+        jakarta = ZoneInfo("Asia/Jakarta")
+        if date_from:
+            from_ts = int(
+                datetime.strptime(date_from, "%Y-%m-%d")
+                .replace(tzinfo=jakarta)
+                .timestamp()
+            )
+            if taken_at < from_ts:
+                return False
+        if date_to:
+            to_ts = int(
+                datetime.strptime(date_to, "%Y-%m-%d")
+                .replace(tzinfo=jakarta, hour=23, minute=59, second=59)
+                .timestamp()
+            )
+            if taken_at > to_ts:
+                return False
+        return True
 
     @staticmethod
     def _fmt_count(n) -> str:
@@ -1128,6 +1495,7 @@ class InstagramSearchScraper:
             "owner_username":    user.get("username", ""),
             "owner_full_name":   user.get("full_name", ""),
             "owner_is_verified": bool(user.get("is_verified", False)),
+            "owner_profile_pic_url": user.get("profile_pic_url", ""),
             "caption":           caption_text[:500],
             "like_count":        like_count,
             "comment_count":     comment_count,
@@ -1156,6 +1524,7 @@ class InstagramSearchScraper:
             "displayUrl":        thumb,
             "ownerUsername":     user.get("username", ""),
             "ownerFullName":     user.get("full_name", ""),
+            "ownerProfilePicUrl": user.get("profile_pic_url", ""),
             "ownerId":           str(user.get("pk") or user.get("id") or ""),
             "productType":       product_type,
         }
@@ -1215,6 +1584,7 @@ class InstagramSearchScraper:
             "owner_username":    owner.get("username", ""),
             "owner_full_name":   owner.get("full_name", ""),
             "owner_is_verified": bool(owner.get("is_verified", False)),
+            "owner_profile_pic_url": owner.get("profile_pic_url", ""),
             "caption":           caption_text[:500],
             "like_count":        like_count,
             "comment_count":     comment_count,
@@ -1243,6 +1613,7 @@ class InstagramSearchScraper:
             "displayUrl":        thumb,
             "ownerUsername":     owner.get("username", ""),
             "ownerFullName":     owner.get("full_name", ""),
+            "ownerProfilePicUrl": owner.get("profile_pic_url", ""),
             "ownerId":           str(owner.get("id") or ""),
             "productType":       product_type,
         }
@@ -1353,14 +1724,179 @@ class InstagramSearchScraper:
             result["error"] = str(e)
         return result
 
+    def _search_keyword_captions(
+        self,
+        keyword: str,
+        max_posts: int,
+        date_from: Optional[str],
+        date_to: Optional[str],
+        official_media_accounts: Optional[List[str]] = None,
+    ) -> Dict:
+        kw = (keyword or "").strip()
+        result: Dict = {
+            "query": kw,
+            "scraped_at": datetime.now().isoformat(),
+            "scraped_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "success": False,
+            "searched_sources": [],
+            "total_fetched": 0,
+            "posts": [],
+            "error": None,
+        }
+        if not kw:
+            result["error"] = "Keyword kosong"
+            return result
+
+        try:
+            self._ensure_ready()
+            expanded_terms = keyword_expansion(kw)
+            allowed_usernames = (
+                {
+                    SOURCE_REGISTRY.by_username.get(
+                        str(username).lower().lstrip("@"),
+                        None,
+                    ).username
+                    for username in official_media_accounts
+                    if SOURCE_REGISTRY.by_username.get(
+                        str(username).lower().lstrip("@"),
+                        None,
+                    ) is not None
+                }
+                if official_media_accounts
+                else None
+            )
+            seen: set = set()
+            posts = self._collect_official_index_candidates(
+                kw,
+                expanded_terms,
+                seen,
+                max_posts=max_posts,
+                date_from=date_from,
+                date_to=date_to,
+                allowed_usernames=allowed_usernames,
+            )
+            if len(posts) < max_posts:
+                posts.extend(
+                    self._collect_priority_media_profile_posts(
+                        kw,
+                        expanded_terms,
+                        seen,
+                        max_posts=max_posts - len(posts),
+                        date_from=date_from,
+                        date_to=date_to,
+                        allowed_usernames=allowed_usernames,
+                    )
+                )
+            posts = rank_candidates(posts, limit=max_posts)
+
+            feed_succeeded = any(
+                bool(source.get("feed_accessible")) or int(source.get("fetched") or 0) > 0
+                for source in self.source_scan_stats
+            )
+            match_status = "MATCHED" if posts else "NO_MATCH" if feed_succeeded else "SOURCE_ERROR"
+            source_health = [
+                {
+                    "username": source.get("resolved_username") or source.get("username"),
+                    "feed_accessible": bool(source.get("feed_accessible")),
+                    "latest_posts": int(source.get("fetched") or 0),
+                    "matched_posts": int(source.get("accepted") or 0),
+                    "latest_post_at": source.get("latest_post_at"),
+                    "synchronized_at": source.get("synchronized_at"),
+                    "status": source.get("status"),
+                    "error": source.get("error") or None,
+                    "pipeline": source.get("pipeline") or {},
+                }
+                for source in self.source_scan_stats
+            ]
+            result.update({
+                "success": match_status != "SOURCE_ERROR",
+                "match_status": match_status,
+                "error_type": "SOURCE_ERROR" if match_status == "SOURCE_ERROR" else None,
+                "retrieval_architecture": "source_first_caption_only",
+                "expanded_keywords": expanded_terms,
+                "source_registry_size": len(SOURCE_REGISTRY.usernames),
+                "searched_sources": self.source_scan_stats,
+                "source_health": source_health,
+                "media_first": True,
+                "media_accounts_found": sorted({
+                    str(post.get("owner_username") or post.get("ownerUsername") or "")
+                    .lower().lstrip("@")
+                    for post in posts
+                }),
+                "posts": posts,
+                "total_fetched": len(posts),
+                "retrieval_layers": [
+                    {
+                        "layer": "PLATFORM_SEARCH",
+                        "confidence_score": 80,
+                        "records": len(posts),
+                        "success": bool(posts),
+                    },
+                    *[
+                        attempt
+                        for source in self.source_scan_stats
+                        for attempt in source.get("retrieval_attempts", [])
+                    ],
+                ],
+                "confidence_score": max(
+                    [80 if posts else 0]
+                    + [
+                        int(source.get("confidence_score") or 0)
+                        for source in self.source_scan_stats
+                    ]
+                ),
+            })
+            if match_status == "SOURCE_ERROR":
+                result["error"] = "SOURCE_ERROR: seluruh feed Instagram gagal diambil"
+            elif match_status == "NO_MATCH":
+                result["error"] = None
+                result["message"] = "NO_MATCH: feed berhasil diambil tetapi keyword tidak ditemukan"
+            print(Fore.GREEN + f"\n'{kw}': {len(posts)} post caption dari media registry")
+        except Exception as exc:
+            traceback.print_exc()
+            result["error"] = str(exc)
+        return result
+
     def search_keyword(
         self,
         keyword: str,
-        max_posts: int          = 60,
-        max_hashtags: int       = 3,
-        per_hashtag_pages: int  = 1,
-        include_recent: bool    = True,
+        max_posts: int = 60,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        media_only: bool = True,
+        official_media_accounts: Optional[List[str]] = None,
     ) -> Dict:
+        if media_only:
+            return self._search_keyword_captions(
+                keyword,
+                max_posts,
+                date_from,
+                date_to,
+                official_media_accounts,
+            )
+        return self._legacy_search_keyword_hashtags(
+            keyword,
+            max_posts=max_posts,
+            max_hashtags=5,
+            per_hashtag_pages=2,
+            include_recent=True,
+            date_from=date_from,
+            date_to=date_to,
+            media_only=False,
+        )
+
+    def _legacy_search_keyword_hashtags(
+        self,
+        keyword: str,
+        max_posts: int = 60,
+        max_hashtags: int = 3,
+        per_hashtag_pages: int = 1,
+        include_recent: bool = True,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        media_only: bool = True,
+    ) -> Dict:
+        """Legacy implementation retained for old CLI data, not public keyword jobs."""
         result: Dict = {
             "query": keyword,
             "scraped_at": datetime.now().isoformat(),
@@ -1380,6 +1916,31 @@ class InstagramSearchScraper:
         print(Fore.CYAN + "=" * 70)
         try:
             self._ensure_ready()
+            expanded_terms = keyword_expansion(kw)
+            result.update({
+                "retrieval_architecture": "source_first" if media_only else "public_discovery",
+                "expanded_keywords": expanded_terms,
+                "source_registry_size": len(SOURCE_REGISTRY.usernames),
+            })
+            seen: set = set()
+            # Strict mode reads the selected media registry. General mode starts
+            # from public discovery, so random/public creators can compete on
+            # relevance and quality instead of being displaced by media brands.
+            agg: List[Dict] = []
+            if media_only:
+                agg = self._collect_priority_media_profile_posts(
+                    kw,
+                    expanded_terms,
+                    seen,
+                    max_posts=max_posts,
+                    date_from=date_from,
+                    date_to=date_to,
+                )
+                result["searched_hashtags"].append({
+                    "hashtag": "trusted_source_registry",
+                    "method": "source_first_profile_posts",
+                    "fetched": len(agg),
+                })
             # Jangan ubah daftar keyword berkoma menjadi satu hashtag raksasa.
             # Untuk frasa "Mentan Amran pabrik tebu", cari kombinasi semantik
             # (#mentanamran dan #pabriktebu), kemudian relevansi akhir difilter
@@ -1389,29 +1950,6 @@ class InstagramSearchScraper:
                 for part in re.split(r"[,;\n]+", kw)
                 if part.strip()
             ]
-            normalized_query = " ".join(re.findall(r"[A-Za-z0-9]+", kw)).lower()
-            priority_seeds: List[str] = []
-            if "amran" in normalized_query:
-                priority_seeds.append("mentan amran")
-            # Policy coverage around sugar + sugarcane is commonly published
-            # under #pabrikgula even when the natural-language query says
-            # "industri gula". Include that high-signal expansion before
-            # generic role or single-word suggestions consume max_hashtags.
-            if "gula" in normalized_query and "tebu" in normalized_query:
-                priority_seeds.append("pabrik gula")
-            for topic_seed in (
-                "pabrik gula",
-                "kebun tebu",
-                "industri gula",
-                "produksi gula",
-                "swasembada gula",
-            ):
-                if topic_seed in normalized_query and topic_seed not in priority_seeds:
-                    priority_seeds.append(topic_seed)
-                    break
-            if "amran sulaiman" in normalized_query:
-                priority_seeds.append("amran sulaiman")
-
             primary_seeds: List[str] = []
             secondary_seeds: List[str] = []
             for part in parts or [kw]:
@@ -1425,7 +1963,7 @@ class InstagramSearchScraper:
                 elif len(words) >= 2:
                     secondary_seeds.append(" ".join(words))
                 secondary_seeds.extend(word for word in words if len(word) >= 5)
-            search_seeds = [*priority_seeds, *primary_seeds, *secondary_seeds]
+            search_seeds = [*primary_seeds, *secondary_seeds]
 
             deduped_seeds: List[str] = []
             seen_seeds: set = set()
@@ -1470,67 +2008,242 @@ class InstagramSearchScraper:
                     break
 
             result["suggested_hashtags"] = suggested_hashtags[:20]
-            result["suggested_users"] = suggested_users[:10]
-            if not candidate_tags:
-                result["error"] = "Tidak ada hashtag relevan ditemukan."
+            if media_only:
+                media_suggestions = [
+                    user for user in suggested_users
+                    if str(user.get("username", "")).lower().lstrip("@") in PRIORITY_MEDIA_ACCOUNTS
+                ]
+                result["suggested_users"] = [*media_suggestions, *suggested_users][:15]
+            else:
+                result["suggested_users"] = suggested_users[:15]
+            if not candidate_tags and not agg:
+                result["success"] = True
+                result["match_status"] = "NO_MATCH"
+                result["message"] = "NO_MATCH: discovery berhasil tetapi tidak ada kandidat relevan"
                 return result
 
             chosen = candidate_tags[:max_hashtags]
             print(Fore.CYAN + f"   🏷️  Hashtag dipilih: {', '.join('#'+t for t in chosen)}")
 
-            seen: set = set()
-            agg:  List[Dict] = []
             collection_errors: List[str] = []
+            adaptive_ranked: Optional[List[Dict]] = None
+            adaptive_stats: Dict[str, object] = {}
 
-            for idx, tag in enumerate(chosen, 1):
-                print(Fore.CYAN + f"\n   [{idx}/{len(chosen)}] #{tag}...")
-                collected = self._collect_hashtag_posts(
-                    tag, max_posts=max_posts,
-                    include_top=True, include_recent=include_recent,
-                    recent_pages=per_hashtag_pages,
+            trusted_target = min(
+                max_posts,
+                int(os.getenv("INSTAGRAM_TRUSTED_RESULT_TARGET", "20")),
+            )
+            fallback_tags = chosen if not media_only or len(agg) < trusted_target else []
+            if not media_only and fallback_tags:
+                batch_size = max(1, int(os.getenv("INSTAGRAM_CANDIDATE_BATCH_SIZE", "20")))
+                max_candidates = min(
+                    100,
+                    max(batch_size, int(os.getenv("INSTAGRAM_MAX_CANDIDATES", "100"))),
                 )
-                result["searched_hashtags"].append({
-                    "hashtag": tag,
-                    "method":  collected.get("method", ""),
-                    "fetched": len(collected["posts"]),
-                })
-                if collected.get("error"):
-                    collection_errors.append(str(collected["error"]))
-                for p in collected["posts"]:
-                    key = p["media_id"] or p["shortcode"]
-                    if key in seen:
+                batch_number = 0
+                while len(agg) < max_candidates:
+                    batch_number += 1
+                    target_total = min(max_candidates, batch_number * batch_size)
+                    per_tag_limit = max(1, math.ceil(target_total / len(fallback_tags)))
+                    before_batch = len(agg)
+
+                    for idx, tag in enumerate(fallback_tags, 1):
+                        print(
+                            Fore.CYAN
+                            + f"\n   [batch {batch_number} | {idx}/{len(fallback_tags)}] #{tag}..."
+                        )
+                        collected = self._collect_hashtag_posts(
+                            tag,
+                            max_posts=per_tag_limit,
+                            include_top=True,
+                            include_recent=include_recent,
+                            recent_pages=per_hashtag_pages,
+                        )
+                        posts = collected.get("posts", [])
+                        result["searched_hashtags"].append({
+                            "hashtag": tag,
+                            "method": collected.get("method", ""),
+                            "fetched": len(posts),
+                        })
+                        if collected.get("error"):
+                            collection_errors.append(str(collected["error"]))
+                        for post in posts:
+                            key = (
+                                post.get("media_id")
+                                or post.get("shortcode")
+                                or post.get("id")
+                                or "|".join(
+                                    (
+                                        normalize_text(post.get("owner_username")),
+                                        normalize_text(post.get("caption"))[:160],
+                                    )
+                                )
+                            )
+                            if not key or key in seen:
+                                continue
+                            seen.add(key)
+                            agg.append({**post, "hashtag": tag})
+                            if len(agg) >= max_candidates:
+                                break
+                        if len(agg) >= max_candidates:
+                            break
+                        if idx < len(fallback_tags):
+                            time.sleep(
+                                page_gap_sleep()
+                                if FAST_SEARCH
+                                else random.uniform(2.5, 4.5)
+                            )
+
+                    adaptive_ranked, adaptive_stats = process_candidate_pipeline(
+                        agg,
+                        kw,
+                        expanded_terms,
+                        SOURCE_REGISTRY,
+                        limit=max_posts,
+                        date_from=date_from,
+                        date_to=date_to,
+                    )
+                    log_candidate_pipeline(kw, batch_number, adaptive_stats)
+                    if len(adaptive_ranked) >= max_posts:
+                        break
+                    if len(agg) == before_batch or target_total >= max_candidates:
+                        break
+            else:
+                for idx, tag in enumerate(fallback_tags, 1):
+                    print(Fore.CYAN + f"\n   [{idx}/{len(chosen)}] #{tag}...")
+                    collected = self._collect_hashtag_posts(
+                        tag, max_posts=max_posts,
+                        include_top=True, include_recent=include_recent,
+                        recent_pages=per_hashtag_pages,
+                    )
+                    result["searched_hashtags"].append({
+                        "hashtag": tag,
+                        "method":  collected.get("method", ""),
+                        "fetched": len(collected["posts"]),
+                    })
+                    if collected.get("error"):
+                        collection_errors.append(str(collected["error"]))
+                    for p in collected["posts"]:
+                        if not self._post_is_in_date_window(p, date_from, date_to):
+                            continue
+                        key = p["media_id"] or p["shortcode"]
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        agg.append({**p, "hashtag": tag})
+                    if idx < len(fallback_tags):
+                        time.sleep(page_gap_sleep() if FAST_SEARCH else random.uniform(2.5, 4.5))
+
+            media_queries: List[str] = []
+            if media_only:
+                for username in [user.get("username", "") for user in result["suggested_users"]]:
+                    clean_username = str(username).lower().lstrip("@")
+                    if clean_username in PRIORITY_MEDIA_ACCOUNTS:
+                        media_queries.append(f"{kw} @{clean_username}")
+                for source in SOURCE_REGISTRY.prioritized(kw)[:12]:
+                    media_queries.append(f"{kw} @{source.username}")
+
+            for media_query in dict.fromkeys(media_queries):
+                if len(agg) >= max_posts * 2:
+                    break
+                try:
+                    direct = self._topsearch(media_query)
+                except Exception:
+                    continue
+                suggested_hashtags.extend(direct.get("hashtags", []))
+                suggested_users.extend(direct.get("users", []))
+                for tag in [
+                    item.get("name")
+                    for item in direct.get("hashtags", [])[:2]
+                    if item.get("name")
+                ]:
+                    normalized_tag = self._normalize_hashtag(tag)
+                    if not normalized_tag or normalized_tag in seen_tags:
                         continue
-                    seen.add(key)
-                    agg.append({**p, "hashtag": tag})
-                if idx < len(chosen):
-                    time.sleep(page_gap_sleep() if FAST_SEARCH else random.uniform(2.5, 4.5))
+                    seen_tags.add(normalized_tag)
+                    collected = self._collect_hashtag_posts(
+                        normalized_tag,
+                        max_posts=max(10, max_posts // 2),
+                        include_top=True,
+                        include_recent=include_recent,
+                        recent_pages=per_hashtag_pages,
+                    )
+                    added = 0
+                    for p in collected["posts"]:
+                        if not self._post_is_in_date_window(p, date_from, date_to):
+                            continue
+                        key = p["media_id"] or p["shortcode"]
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        agg.append({**p, "hashtag": normalized_tag, "media_priority_query": media_query})
+                        added += 1
+                    result["searched_hashtags"].append({
+                        "hashtag": normalized_tag,
+                        "method": f"media_priority:{collected.get('method', '')}",
+                        "fetched": added,
+                    })
 
             if not agg and collection_errors:
                 result["error"] = (
                     self.session_blocked_reason
                     or "Semua strategy pencarian Instagram gagal mengambil postingan."
                 )
+                result["error_type"] = "SOURCE_ERROR"
+                result["match_status"] = "SOURCE_ERROR"
                 return result
 
-            agg.sort(
-                # The Core API applies the requested date window after the
-                # scrape. Keep recent candidates ahead of evergreen high-
-                # engagement posts so a 7/14/30-day search is not emptied
-                # before that filter gets a chance to evaluate the content.
-                key=lambda x: (
-                    x.get("taken_at", 0),
-                    x.get("like_count", 0),
-                    x.get("comment_count", 0),
-                ),
-                reverse=True,
-            )
-            agg = agg[:max_posts]
-            for i, p in enumerate(agg, 1):
-                p["rank"] = i
+            if adaptive_ranked is not None:
+                agg = adaptive_ranked
+                result["semantic_rejected_count"] = int(
+                    adaptive_stats.get("rejected_exact_phrase", 0)
+                ) + int(adaptive_stats.get("rejected_semantic", 0))
+            else:
+                validated_posts: List[Dict] = []
+                rejected_count = 0
+                for post in agg:
+                    if not self._post_is_in_date_window(post, date_from, date_to):
+                        rejected_count += 1
+                        continue
+                    accepted, ranked = validate_and_rank(
+                        post,
+                        kw,
+                        expanded_terms,
+                        SOURCE_REGISTRY,
+                    )
+                    if accepted:
+                        validated_posts.append(ranked)
+                    else:
+                        rejected_count += 1
+                agg = validated_posts
+                result["semantic_rejected_count"] = rejected_count
+
+            trusted_posts = [
+                post for post in agg
+                if post.get("source_category") != "UNKNOWN"
+            ]
+            if media_only and trusted_posts:
+                agg = trusted_posts
+                result["media_first"] = True
+                result["media_accounts_found"] = sorted({
+                    str(post.get("owner_username") or post.get("ownerUsername") or "")
+                    .lower().lstrip("@")
+                    for post in trusted_posts
+                })
+            elif media_only:
+                result["media_first"] = False
+                result["media_fallback_reason"] = (
+                    "Tidak ada posting akun media prioritas yang cocok dengan keyword."
+                )
+
+            agg = rank_candidates(agg, limit=max_posts)
 
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
             result["success"]       = True
+            result["match_status"]  = "MATCHED" if agg else "NO_MATCH"
+            if not agg:
+                result["message"] = "NO_MATCH: kandidat berhasil diambil tetapi tidak cocok dengan keyword"
             print(Fore.GREEN + f"\n✅ '{kw}': {len(agg)} post dari {len(chosen)} hashtag")
         except Exception as e:
             traceback.print_exc()
@@ -1576,9 +2289,7 @@ class InstagramSearchScraper:
                     continue
                 raw = input("Max posts [60]: ").strip()
                 mp  = int(raw) if raw.isdigit() else 60
-                raw = input("Max hashtags [3]: ").strip()
-                mh  = int(raw) if raw.isdigit() else 3
-                res = self.search_keyword(kw, max_posts=mp, max_hashtags=mh)
+                res = self.search_keyword(kw, max_posts=mp)
                 self._save(res, f"search_kw_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
             elif choice == "3":
                 q = input("Query: ").strip()

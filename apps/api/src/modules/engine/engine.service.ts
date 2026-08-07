@@ -29,16 +29,28 @@ import { EngineQueueService } from "./engine-queue.service";
 import {
   ENGINE_RESULT_NORMALIZER_VERSION,
   engineResultRecords,
+  engineResultMatchStatus,
   normalizeEngineResult,
+  engineResultError,
 } from "./engine-result-normalizer";
-import {
-  normalizePlatformSearchQuery,
-  normalizeRelevanceMode,
-} from "./engine-search-query";
+import { normalizePlatformSearchQuery, normalizeRelevanceMode } from "./engine-search-query";
 import { EngineRepository } from "./engine.repository";
 import { EngineRuntimeService } from "./engine-runtime.service";
+import { EngineDatasetIngestionService } from "./engine-dataset-ingestion.service";
 
 const ACTIVE_ENGINE_PLATFORMS = new Set(["twitter", "instagram", "tiktok", "news"]);
+
+export function jakartaCalendarDate(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const value = (type: "year" | "month" | "day") =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
 
 function jsonRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -57,6 +69,7 @@ export class EngineService {
     private readonly queue: EngineQueueService,
     private readonly alerts: AlertService,
     private readonly runtime: EngineRuntimeService,
+    private readonly dataset?: EngineDatasetIngestionService,
   ) {}
 
   async list(workspaceId: string) {
@@ -173,19 +186,6 @@ export class EngineService {
             persisted = { ...persisted, ...updated };
           }
         }
-        if (
-          persisted.status === JobStatus.COMPLETED &&
-          this.requiresSearchResults(persisted.input) &&
-          this.hasResultPayload(persisted.output) &&
-          engineResultRecords(persisted.output) === 0
-        ) {
-          const updated = await this.repository.updateJob(job.id, {
-            status: JobStatus.FAILED,
-            errorMessage: "Engine search completed without result records",
-            finishedAt: persisted.finishedAt ?? new Date(),
-          });
-          persisted = { ...persisted, ...updated };
-        }
         return persisted;
       }),
     );
@@ -260,7 +260,7 @@ export class EngineService {
     const updatedAt =
       typeof metadata?.updatedAt === "string"
         ? metadata.updatedAt
-        : storedAt?.toISOString() ?? null;
+        : (storedAt?.toISOString() ?? null);
     return {
       platform,
       supported: true,
@@ -331,7 +331,19 @@ export class EngineService {
     userId: string,
     platform: string,
     input: CrawlEngineDto,
-    context?: { schedulerExecutionId?: string },
+    context?: {
+      schedulerExecutionId?: string;
+      correlationId?: string;
+      retryCount?: number;
+      schedulerTaskKey?: string;
+      currentLayer?: Prisma.EngineJobUncheckedCreateInput["currentLayer"];
+      confidenceScore?: number;
+      commentSelection?: {
+        strategy: "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
+        keyword: string;
+        maxCandidates: number;
+      };
+    },
   ) {
     const engine = await this.requireEnabled(workspaceId, platform);
     if (!isSourcePlatform(platform)) {
@@ -365,11 +377,38 @@ export class EngineService {
       normalizedInput.params.date_to,
     );
 
-    const investigation = await this.repository.findInvestigation(
+    if (context?.schedulerExecutionId && context.schedulerTaskKey) {
+      const existing = await this.repository.findSchedulerTaskJob(
+        workspaceId,
+        engine.id,
+        context.schedulerExecutionId,
+        context.schedulerTaskKey,
+      );
+      if (existing) {
+        const terminalFailure =
+          existing.status === JobStatus.FAILED || existing.status === JobStatus.CANCELLED;
+        const newerRetry =
+          terminalFailure &&
+          context.retryCount !== undefined &&
+          context.retryCount > existing.retryCount;
+        if (!newerRetry) return this.serializeJob(existing, platform);
+      }
+    }
+
+    let investigation = await this.repository.findInvestigation(
       workspaceId,
       normalizedInput.investigationId,
     );
     if (!investigation) throw new NotFoundException("Investigation not found");
+    if (investigation.status === InvestigationStatus.DRAFT) {
+      const readyInvestigation = await this.repository.readyInvestigation(
+        workspaceId,
+        normalizedInput.investigationId,
+      );
+      if (!readyInvestigation) throw new NotFoundException("Investigation not found");
+      investigation = readyInvestigation;
+      await this.record(workspaceId, userId, "investigation.ready", investigation.id);
+    }
     if (
       investigation.status !== InvestigationStatus.RUNNING &&
       investigation.status !== InvestigationStatus.READY
@@ -384,8 +423,18 @@ export class EngineService {
       ...(context?.schedulerExecutionId
         ? { schedulerExecutionId: context.schedulerExecutionId }
         : {}),
+      ...(context?.correlationId ? { correlationId: context.correlationId } : {}),
+      ...(context?.retryCount !== undefined ? { retryCount: context.retryCount } : {}),
+      ...(context?.currentLayer ? { currentLayer: context.currentLayer } : {}),
+      ...(context?.confidenceScore !== undefined
+        ? { confidenceScore: context.confidenceScore }
+        : {}),
       target: this.jobTarget(normalizedInput),
-      input: normalizedInput as unknown as Prisma.InputJsonValue,
+      input: {
+        ...normalizedInput,
+        ...(context?.schedulerTaskKey ? { schedulerTaskKey: context.schedulerTaskKey } : {}),
+        ...(context?.commentSelection ? { commentSelection: context.commentSelection } : {}),
+      } as unknown as Prisma.InputJsonValue,
       status: JobStatus.QUEUED,
     });
 
@@ -435,24 +484,36 @@ export class EngineService {
     if (from.getTime() > to.getTime()) {
       throw new BadRequestException("Tanggal mulai tidak boleh melewati tanggal selesai");
     }
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
-    if (to.getTime() > today.getTime()) {
+    // Input ini tanggal kalender pengguna, jadi batas "hari ini" harus mengikuti WIB.
+    // Membandingkan dengan tengah malam UTC menolak tanggal hari ini pada pukul 00.00-06.59 WIB.
+    if (rawTo > jakartaCalendarDate()) {
       throw new BadRequestException("Tanggal selesai tidak boleh melewati hari ini");
     }
   }
 
   private normalizeSearchInput(platform: string, input: CrawlEngineDto): CrawlEngineDto {
     const params = { ...input.params };
-    params.relevance_mode = normalizeRelevanceMode(
-      params.relevance_mode ?? params.search_scope,
-    );
+    const isCommentActor = /comment|repl(?:y|ies)/i.test(input.actor);
+    if (!isCommentActor) {
+      params.lookback_days ??= 30;
+      params.days ??= 30;
+    }
+    params.relevance_mode = normalizeRelevanceMode(params.relevance_mode ?? params.search_scope);
     if (isSourcePlatform(platform)) {
       if (typeof params.keyword === "string") {
         params.keyword = normalizePlatformSearchQuery(platform, params.keyword, "keyword");
       }
       if (typeof params.hashtag === "string") {
         params.hashtag = normalizePlatformSearchQuery(platform, params.hashtag, "hashtag");
+      }
+      if (
+        ["instagram", "tiktok", "twitter"].includes(platform) &&
+        (input.actor === "keyword_search" || input.actor === "twitter_search_tweets")
+      ) {
+        params.media_only =
+          typeof params.media_only === "boolean"
+            ? params.media_only
+            : params.relevance_mode === "strict";
       }
       if (
         platform === "twitter" &&
@@ -462,8 +523,76 @@ export class EngineService {
       ) {
         params.keyword = `${params.keyword.trim()} -filter:retweets`;
       }
+      if (
+        platform === "twitter" &&
+        input.actor === "twitter_search_tweets" &&
+        typeof params.keyword === "string"
+      ) {
+        params.product = params.product ?? "Top";
+        if (params.media_only === true) {
+          params.keyword = this.withTwitterPriorityMedia(
+            params.keyword,
+            Array.isArray(params.official_media_accounts)
+              ? params.official_media_accounts.filter(
+                  (value): value is string => typeof value === "string",
+                )
+              : [],
+          );
+        }
+      }
     }
     return { ...input, params };
+  }
+
+  private withTwitterPriorityMedia(keyword: string, selectedSources: string[] = []): string {
+    const allowedSources = new Set([
+      "detikcom",
+      "kompascom",
+      "cnnindonesia",
+      "tempodotco",
+      "liputan6dotcom",
+      "kumparan",
+      "antaranews",
+      "metro_tv",
+      "tvonenews",
+      "cnbcindonesia",
+      "bisniscom",
+      "kontannews",
+      "republikaonline",
+      "beritasatu",
+      "sindonews",
+      "idx_channel",
+    ]);
+    const requestedSources = [...keyword.matchAll(/\bfrom:([a-z0-9_]+)\b/gi)].map((match) =>
+      match[1]!.toLowerCase(),
+    );
+    if (
+      requestedSources.length > 0 &&
+      requestedSources.every((source) => allowedSources.has(source))
+    ) {
+      return keyword;
+    }
+    const topicKeyword = keyword
+      .replace(/\([^)]*\bfrom:[^)]*\)/gi, " ")
+      .replace(/\bfrom:[a-z0-9_]+\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const broadTopic = this.toTwitterBroadTopic(topicKeyword);
+    const selected = selectedSources
+      .map((source) => source.trim().toLowerCase().replace(/^@/, ""))
+      .filter((source) => allowedSources.has(source));
+    const sources = selected.length > 0 ? [...new Set(selected)] : [...allowedSources];
+    const mediaQuery = `(${sources.map((source) => `from:${source}`).join(" OR ")})`;
+    return `${broadTopic} ${mediaQuery}`;
+  }
+
+  private toTwitterBroadTopic(keyword: string): string {
+    if (/\b(?:OR|AND)\b|[()]/i.test(keyword)) return keyword.trim();
+    const tokens = keyword.match(/"[^"]+"|\S+/g) ?? [];
+    const operators = tokens.filter((token) => token.startsWith("-") || token.includes(":"));
+    const terms = tokens.filter((token) => !operators.includes(token));
+    if (terms.length <= 1) return `(${keyword.trim()})`;
+    return `(${terms.join(" OR ")})${operators.length > 0 ? ` ${operators.join(" ")}` : ""}`;
   }
 
   async status(workspaceId: string, platform: string, jobId: string, expectedActorId?: string) {
@@ -471,7 +600,10 @@ export class EngineService {
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
-    if (this.isTerminal(job.status)) return this.serializeJob(job, platform);
+    if (this.isTerminal(job.status)) {
+      await this.ingestTerminalResult(workspaceId, platform, job);
+      return this.serializeJob(job, platform);
+    }
     if (!job.externalJobId) return this.serializeJob(job, platform);
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
@@ -505,18 +637,7 @@ export class EngineService {
         });
       }
     }
-    if (
-      updated.status === JobStatus.COMPLETED &&
-      this.requiresSearchResults(updated.input) &&
-      this.hasResultPayload(updated.output) &&
-      engineResultRecords(updated.output) === 0
-    ) {
-      updated = await this.repository.updateJob(job.id, {
-        status: JobStatus.FAILED,
-        errorMessage: "Engine search completed without result records",
-        finishedAt: updated.finishedAt ?? new Date(),
-      });
-    }
+    await this.ingestTerminalResult(workspaceId, platform, updated);
     return this.serializeJob(updated, platform);
   }
 
@@ -525,6 +646,7 @@ export class EngineService {
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
+    await this.ingestTerminalResult(workspaceId, platform, job);
     if (job.status !== JobStatus.COMPLETED) {
       throw new ConflictException("Engine result is available after the job completes");
     }
@@ -559,9 +681,6 @@ export class EngineService {
     this.assertJobActor(job.input, expectedActorId);
     if (this.isTerminal(job.status) && !options?.force) return this.serializeJob(job, platform);
 
-    if (job.externalJobId) {
-      await this.orchestrator.cancel(platform, job.externalJobId);
-    }
     if (this.isTerminal(job.status)) {
       await this.record(workspaceId, userId, "engine.cancel", job.id);
       return this.serializeJob(job, platform);
@@ -569,7 +688,18 @@ export class EngineService {
     const cancelled = await this.repository.updateJob(job.id, {
       status: JobStatus.CANCELLED,
       finishedAt: new Date(),
+      errorMessage: null,
     });
+    await this.dataset?.markCancelled(workspaceId, job.input);
+    if (job.externalJobId) {
+      await this.orchestrator.cancel(platform, job.externalJobId).catch((error: unknown) => {
+        this.logger.warn(
+          `Upstream cancel ${platform}/${job.externalJobId} gagal: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      });
+    }
     await this.record(workspaceId, userId, "engine.cancel", cancelled.id);
     return this.serializeJob(cancelled, platform);
   }
@@ -708,18 +838,6 @@ export class EngineService {
     );
   }
 
-  private requiresSearchResults(input: Prisma.JsonValue): boolean {
-    if (
-      typeof input !== "object" ||
-      input === null ||
-      Array.isArray(input) ||
-      typeof input.actor !== "string"
-    ) {
-      return false;
-    }
-    return /search|trending/i.test(input.actor);
-  }
-
   private jobTarget(input: CrawlEngineDto): string {
     for (const key of [
       "target",
@@ -782,11 +900,30 @@ export class EngineService {
       records,
       target: job.target,
       investigationId: job.investigationId,
-      errorMessage: job.errorMessage,
+      errorMessage: job.errorMessage ?? engineResultError(job.output),
+      matchStatus: engineResultMatchStatus(job.output),
       createdAt: job.createdAt.toISOString(),
       startedAt: job.startedAt?.toISOString() ?? null,
       finishedAt: job.finishedAt?.toISOString() ?? null,
     };
+  }
+
+  private async ingestTerminalResult(
+    workspaceId: string,
+    platform: string,
+    job: {
+      status: JobStatus;
+      input: Prisma.JsonValue;
+      output: Prisma.JsonValue | null;
+    },
+  ): Promise<void> {
+    if (job.status !== JobStatus.COMPLETED || !job.output) return;
+    await this.dataset?.ingestCompleted({
+      workspaceId,
+      platform,
+      jobInput: job.input,
+      output: job.output as Prisma.InputJsonValue,
+    });
   }
 
   private record(workspaceId: string, userId: string, action: string, resourceId: string) {

@@ -7,8 +7,12 @@ const ACTORS = {
     path: "/api/search/keyword",
     body: (params) => ({
       keyword: requiredText(params, "keyword"),
-      max_posts: boundedNumber(params.max_posts, 60, 1, 300),
-      max_hashtags: boundedNumber(params.max_hashtags, 5, 1, 10),
+      // The Core API still caps the final normalized result to the user's
+      // max_posts value. The upstream pool is deliberately larger so date,
+      // semantic and duplicate filters run before the requested Top-N is cut.
+      max_posts: discoveryPoolLimit(params),
+      media_only: typeof params.media_only === "boolean" ? params.media_only : true,
+      official_media_accounts: optionalList(params.official_media_accounts),
     }),
   },
   hashtag_search: {
@@ -49,10 +53,17 @@ const ACTORS = {
     background: true,
   },
   video_comments: {
-    path: "/api/scrape/video",
+    path: "/api/scrape/video/checkpoint",
     body: (params) => ({
       url: requiredText(params, "post_url"),
-      max_comments: boundedNumber(params.max_comments, 100, 1, 500),
+      batch_size: 20,
+      max_total: boundedNumber(params.adaptive_maximum, 60, 20, 60),
+      sort_type: 0,
+      cooldown_min: boundedNumber(params.cooldown_min, 4, 3, 30),
+      cooldown_max: boundedNumber(params.cooldown_max, 8, 4, 45),
+      analyze_sentiment: false,
+      adaptive: params.adaptive !== false,
+      confidence_threshold: boundedDecimal(params.confidence_threshold, 0.92, 0.5, 1),
     }),
     background: true,
   },
@@ -77,7 +88,7 @@ const ACTORS = {
       sort_type: boundedNumber(params.sort_type, 0, 0, 5),
       cooldown_min: boundedNumber(params.cooldown_min, 10, 0, 300),
       cooldown_max: boundedNumber(params.cooldown_max, 20, 0, 600),
-      analyze_sentiment: params.analyze_sentiment !== false,
+      analyze_sentiment: false,
     }),
     background: true,
   },
@@ -108,10 +119,31 @@ function requiredList(params, name) {
   return values;
 }
 
+function optionalList(value) {
+  return Array.isArray(value)
+    ? value
+        .map(String)
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : [];
+}
+
 function boundedNumber(value, fallback, minimum, maximum) {
   const parsed = Number(value ?? fallback);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(Math.max(Math.trunc(parsed), minimum), maximum);
+}
+
+function boundedDecimal(value, fallback, minimum, maximum) {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, minimum), maximum);
+}
+
+function discoveryPoolLimit(params) {
+  const requested = boundedNumber(params.max_posts, 60, 1, 300);
+  const fallback = Math.min(120, Math.max(20, requested * 4));
+  return boundedNumber(params.discovery_candidate_limit, fallback, requested, 300);
 }
 
 function unwrap(payload) {
@@ -134,6 +166,16 @@ function records(result) {
     if (Array.isArray(result[key])) return result[key].length;
   }
   return 1;
+}
+
+function withoutSentiment(value) {
+  if (Array.isArray(value)) return value.map(withoutSentiment);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !key.toLowerCase().includes("sentiment"))
+      .map(([key, nested]) => [key, withoutSentiment(nested)]),
+  );
 }
 
 export class TikTokBridgeRunner {
@@ -175,11 +217,12 @@ export class TikTokBridgeRunner {
           upstreamJobId,
           deep: definition.deep === true,
         });
-        return definition.deep
+        const result = definition.deep
           ? this.#pollDeep(upstreamJobId, controller.signal)
           : this.#pollJob(upstreamJobId, controller.signal);
+        return withoutSentiment(await result);
       }
-      return data;
+      return withoutSentiment(data);
     } finally {
       this.controllers.delete(jobId);
       this.upstreamJobs.delete(jobId);

@@ -13,14 +13,56 @@ import {
   UpdateRolePermissionsDto,
   UpdateSystemSettingsDto,
   UpdateUserDto,
+  CreateAiRouteDto,
+  UpdateAiRouteDto,
 } from "./dto/settings.dto";
 import { SettingsService } from "./settings.service";
+import { AiRoutingService } from "./ai-routing.service";
 
 @ApiTags("settings")
 @ApiBearerAuth()
 @Controller()
 export class SettingsController {
-  constructor(private readonly service: SettingsService) {}
+  constructor(
+    private readonly service: SettingsService,
+    private readonly aiRouting: AiRoutingService,
+  ) {}
+
+  @Get("ai-routing")
+  @RequirePermissions("system.manage", "settings.full")
+  aiRoutes() {
+    return this.aiRouting.list();
+  }
+
+  @Post("ai-routing")
+  @RequirePermissions("system.manage", "settings.full")
+  createAiRoute(@Body() input: CreateAiRouteDto) {
+    return this.aiRouting.create(input);
+  }
+
+  @Put("ai-routing/:id")
+  @RequirePermissions("system.manage", "settings.full")
+  updateAiRoute(@Param("id") id: string, @Body() input: UpdateAiRouteDto) {
+    return this.aiRouting.update(id, input);
+  }
+
+  @Delete("ai-routing/:id")
+  @RequirePermissions("system.manage", "settings.full")
+  deleteAiRoute(@Param("id") id: string) {
+    return this.aiRouting.remove(id);
+  }
+
+  @Post("ai-routing/:id/test")
+  @RequirePermissions("system.manage", "settings.full")
+  testAiRoute(@Param("id") id: string) {
+    return this.aiRouting.test(id);
+  }
+
+  @Post("ai-routing/:id/discover")
+  @RequirePermissions("system.manage", "settings.full")
+  discoverAiRouteCombos(@Param("id") id: string) {
+    return this.aiRouting.discover(id);
+  }
 
   @Get("settings")
   @RequirePermissions(

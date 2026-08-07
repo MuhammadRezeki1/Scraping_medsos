@@ -3,6 +3,7 @@ import type {
   ScrapingAnalysisItem,
   ScrapingRunItem,
 } from "../../monitoring/types/monitoring.types";
+import type { DashboardDatasetTelemetry } from "../types/dashboard.types";
 
 export interface SocialPulsePoint {
   label: string;
@@ -30,13 +31,18 @@ export interface NetworkNode {
   id: string;
   label: string;
   type: "actor" | "keyword" | "platform" | "topic";
-  categoryLabel?: "PERSON" | "POLICY ISSUE" | "KEYWORD" | "PLATFORM";
+  categoryLabel?: "PERSON" | "MEDIA" | "POLICY ISSUE" | "KEYWORD" | "PLATFORM";
   confidence?: number;
   riskLevel?: "High" | "Medium" | "Low";
   mentions?: number;
   status?: "Active" | "Idle";
   connections: number;
   sentiment?: string;
+  summary?: string;
+  engagement?: number;
+  source?: string;
+  firstSeen?: string;
+  lastUpdate?: string;
   x?: number;
   y?: number;
 }
@@ -46,7 +52,7 @@ export interface NetworkLink {
   target: string;
   strength: number;
   label?: string;
-  relationType?: "mention" | "correlation" | "threat" | "datasource";
+  relationType?: "mention" | "correlation" | "threat" | "datasource" | "same_keyword";
 }
 
 export interface ActorNetworkData {
@@ -82,7 +88,7 @@ export interface PlatformPulsePoint {
 }
 
 export interface PlatformPulseData {
-  id: "instagram" | "tiktok" | "twitter";
+  id: "instagram" | "tiktok" | "twitter" | "news";
   displayName: string;
   color: string;
   records: number;
@@ -92,6 +98,189 @@ export interface PlatformPulseData {
 }
 
 export const visualizationAdapter = {
+  getDatasetPlatformIntelligence(dataset?: DashboardDatasetTelemetry): PlatformPulseData[] {
+    if (!dataset) return [];
+    const platformMeta = {
+      instagram: { displayName: "Instagram", color: "#E1306C" },
+      tiktok: { displayName: "TikTok", color: "#00F2FE" },
+      twitter: { displayName: "Twitter / X", color: "#1DA1F2" },
+      news: { displayName: "News", color: "#F59E0B" },
+    };
+    return dataset.platforms.map((item) => {
+      const bucketLabels = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"];
+      const hourlyPoints = dataset.hourly?.find(
+        (platform) => platform.platform === item.platform,
+      )?.points;
+      const timeSeries =
+        hourlyPoints && hourlyPoints.length > 0
+          ? bucketLabels.map((label) => {
+              const point = hourlyPoints.find((candidate) => candidate.label === label);
+              return {
+                label,
+                records: point?.records ?? 0,
+                jobs: point?.jobs ?? 0,
+                failures: point?.failures ?? 0,
+              };
+            })
+          : bucketLabels.map((label) => ({ label, records: 0, jobs: 0, failures: 0 }));
+      const previous = timeSeries.slice(0, 3).reduce((sum, point) => sum + point.records, 0);
+      const current = timeSeries.slice(3).reduce((sum, point) => sum + point.records, 0);
+      const growth =
+        previous === 0 ? (current > 0 ? 100 : 0) : Math.round(((current - previous) / previous) * 100);
+      return {
+        id: item.platform,
+        displayName: platformMeta[item.platform].displayName,
+        color: platformMeta[item.platform].color,
+        records: item.count,
+        trend: `${growth > 0 ? "+" : ""}${growth}%`,
+        activeJobs: dataset.totals.activeJobs,
+        timeSeries,
+      };
+    });
+  },
+
+  getDatasetPlatformStats(dataset?: DashboardDatasetTelemetry): PlatformStat[] {
+    if (!dataset) return [];
+    const labels = {
+      instagram: { platform: "Instagram", color: "#E1306C" },
+      tiktok: { platform: "TikTok", color: "#00F2FE" },
+      twitter: { platform: "Twitter / X", color: "#1DA1F2" },
+      news: { platform: "News", color: "#F59E0B" },
+    };
+    const total = Math.max(
+      1,
+      dataset.platforms.reduce((sum, item) => sum + item.count, 0),
+    );
+    return dataset.platforms.map((item) => ({
+      platform: labels[item.platform].platform,
+      posts: item.count,
+      share: Math.round((item.count / total) * 100),
+      status: item.count > 0 ? "active" : "idle",
+      color: labels[item.platform].color,
+    }));
+  },
+
+  getDatasetActorNetwork(dataset?: DashboardDatasetTelemetry): ActorNetworkData {
+    if (!dataset) return { nodes: [], links: [] };
+    const nodes: NetworkNode[] = [];
+    const links: NetworkLink[] = [];
+    const topTopics = dataset.topics.filter((topic) => topic.posts > 0).slice(0, 5);
+    const topKeywords = (dataset.keywords ?? [])
+      .filter((keyword) => keyword.posts > 0)
+      .slice(0, 16);
+    const topSources = dataset.sources.slice(0, 8);
+
+    for (const [index, topic] of topTopics.entries()) {
+      nodes.push({
+        id: `topic-${topic.id}`,
+        label: topic.name,
+        type: "topic",
+        categoryLabel: "POLICY ISSUE",
+        confidence: topic.trending ? 90 : 72,
+        riskLevel: topic.priority >= 5 ? "High" : "Medium",
+        mentions: topic.posts,
+        status: "Active",
+        connections: topSources.length,
+        x: 120 + index * 90,
+        y: 120,
+      });
+    }
+
+    for (const keyword of topKeywords) {
+      const keywordId = `keyword-${keyword.id}`;
+      nodes.push({
+        id: keywordId,
+        label: keyword.keyword,
+        type: "keyword",
+        categoryLabel: "KEYWORD",
+        confidence: Math.min(98, 70 + keyword.priority * 4),
+        riskLevel: keyword.priority >= 5 ? "High" : "Medium",
+        mentions: keyword.posts,
+        status: "Active",
+        connections: 1,
+      });
+      const topicId = `topic-${keyword.masterTopicId}`;
+      if (topTopics.some((topic) => topic.id === keyword.masterTopicId)) {
+        links.push({
+          source: keywordId,
+          target: topicId,
+          strength: Math.min(1, 0.45 + keyword.posts / Math.max(1, dataset.totals.posts)),
+          label: "keyword",
+          relationType: "same_keyword",
+        });
+      } else {
+        const source = topSources[links.length % Math.max(1, topSources.length)];
+        if (source) {
+          links.push({
+            source: keywordId,
+            target: `source-${source.platform}-${source.source}`,
+            strength: 0.45,
+            label: "keyword source",
+            relationType: "same_keyword",
+          });
+        }
+      }
+    }
+
+    for (const [index, source] of topSources.entries()) {
+      const sourceId = `source-${source.platform}-${source.source}`;
+      nodes.push({
+        id: sourceId,
+        label: source.displayName,
+        type: "actor",
+        categoryLabel: "MEDIA",
+        confidence: 88,
+        riskLevel: source.comments > 100 ? "High" : "Medium",
+        mentions: source.posts,
+        engagement: source.comments + source.posts,
+        source: source.displayName,
+        summary: `${source.posts} records connected to the active intelligence dataset.`,
+        status: "Active",
+        connections: Math.max(1, topTopics.length),
+        x: 80 + (index % 4) * 140,
+        y: 230 + Math.floor(index / 4) * 80,
+      });
+      const topic = topTopics[index % Math.max(1, topTopics.length)];
+      if (topic) {
+        links.push({
+          source: `topic-${topic.id}`,
+          target: sourceId,
+          strength: Math.min(1, 0.4 + source.posts / Math.max(1, dataset.totals.posts)),
+          label: source.platform,
+          relationType: "datasource",
+        });
+      }
+    }
+
+    for (const platform of dataset.platforms) {
+      const platformId = `platform-${platform.platform}`;
+      nodes.push({
+        id: platformId,
+        label: platform.platform === "twitter" ? "Twitter / X" : platform.platform,
+        type: "platform",
+        categoryLabel: "PLATFORM",
+        confidence: 99,
+        riskLevel: "Low",
+        mentions: platform.count,
+        status: platform.count > 0 ? "Active" : "Idle",
+        connections: topSources.filter((source) => source.platform === platform.platform).length,
+        x: 120 + nodes.length * 60,
+        y: 360,
+      });
+      for (const source of topSources.filter((item) => item.platform === platform.platform).slice(0, 2)) {
+        links.push({
+          source: platformId,
+          target: `source-${source.platform}-${source.source}`,
+          strength: 0.6,
+          label: "platform",
+          relationType: "datasource",
+        });
+      }
+    }
+
+    return { nodes, links };
+  },
+
   getPlatformIntelligence(scrapingRuns?: ScrapingRunItem[]): PlatformPulseData[] {
     const platformOrder = ["instagram", "tiktok", "twitter"] as const;
     const platforms: Record<(typeof platformOrder)[number], PlatformPulseData> = {
@@ -251,7 +440,7 @@ export const visualizationAdapter = {
 
   getSocialPulse(
     scrapingRuns?: ScrapingRunItem[],
-    analysisItems?: ScrapingAnalysisItem[],
+    _analysisItems?: ScrapingAnalysisItem[],
   ): SocialPulsePoint[] {
     if (!scrapingRuns || scrapingRuns.length === 0) {
       // Default baseline derived telemetry
@@ -343,7 +532,7 @@ export const visualizationAdapter = {
 
   getPlatformStats(
     scrapingRuns?: ScrapingRunItem[],
-    analysisItems?: ScrapingAnalysisItem[],
+    _analysisItems?: ScrapingAnalysisItem[],
   ): PlatformStat[] {
     const platformCounts: Record<string, number> = {
       instagram: 0,
@@ -407,7 +596,7 @@ export const visualizationAdapter = {
 
   getActorNetwork(
     scrapingRuns?: ScrapingRunItem[],
-    analysisItems?: ScrapingAnalysisItem[],
+    _analysisItems?: ScrapingAnalysisItem[],
   ): ActorNetworkData {
     const nodes: NetworkNode[] = [
       {
@@ -602,7 +791,7 @@ export const visualizationAdapter = {
     }
 
     return [
-      { service: "SIOS API Gateway", status: "HEALTHY", latencyMs: 8, lastHeartbeat: "Just now" },
+      { service: "O.M.E.G.A API Gateway", status: "HEALTHY", latencyMs: 8, lastHeartbeat: "Just now" },
       {
         service: "Playwright Scraping Engine",
         status: "HEALTHY",

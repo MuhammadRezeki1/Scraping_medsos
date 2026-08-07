@@ -28,6 +28,9 @@ class TwitterTweetDetailInput(BaseModel):
 class TwitterTweetRepliesInput(BaseModel):
     tweet_id: str = Field(..., min_length=1)
     limit: int = Field(default=20, ge=1, le=500)
+    adaptive: bool = True
+    batch_size: int = Field(default=20, ge=20, le=20)
+    confidence_threshold: float = Field(default=0.92, ge=0.5, le=1.0)
 
 
 class TwitterUserTweetsInput(BaseModel):

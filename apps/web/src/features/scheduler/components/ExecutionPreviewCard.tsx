@@ -8,7 +8,6 @@ import type { DailyScheduleSlot } from "../types/scheduler.types";
 
 interface ExecutionPreviewCardProps {
   name: string;
-  investigationTitle?: string | undefined;
   searchType: "keyword" | "hashtag";
   queryText: string;
   selectedPlatforms: SourcePlatform[];
@@ -23,7 +22,6 @@ interface ExecutionPreviewCardProps {
 
 export function ExecutionPreviewCard({
   name,
-  investigationTitle,
   searchType,
   queryText,
   selectedPlatforms,
@@ -41,9 +39,10 @@ export function ExecutionPreviewCard({
     .filter(Boolean).length;
 
   const estimatedJobsPerRun = queryCount * selectedPlatforms.length;
-  const estimatedPostsPerRun = estimatedJobsPerRun * maxItems;
+  const estimatedPostsPerRun = selectedPlatforms.length * maxItems;
   const estimatedCommentsPerRun = selectedPlatforms.reduce(
-    (total, platform) => total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0)),
+    (total, platform) =>
+      total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0) * maxItems),
     0,
   );
 
@@ -94,9 +93,7 @@ export function ExecutionPreviewCard({
           <span className="font-mono text-xs font-bold text-foreground truncate block mt-1">
             {name || "Belum ada nama"}
           </span>
-          <span className="font-sans text-[11px] text-muted-foreground block">
-            Inv: {investigationTitle || "Belum dipilih"}
-          </span>
+          <span className="font-sans text-[11px] text-muted-foreground block">Workspace aktif</span>
         </div>
 
         {/* Search & Platforms */}
@@ -147,7 +144,7 @@ export function ExecutionPreviewCard({
             Analisis Komentar:{" "}
             <strong className="text-foreground">
               {includeTopComments
-                ? `AKTIF (hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} komentar, maks 10/post)`
+                ? `AKTIF (budget hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} kandidat; AI memilih Top 10/post)`
                 : "NONAKTIF"}
             </strong>
           </span>
@@ -156,8 +153,7 @@ export function ExecutionPreviewCard({
         <div className="flex items-center gap-2">
           <Cpu className="h-4 w-4 text-purple-500" />
           <span>
-            Engine AI:{" "}
-            <strong className="text-foreground">Mengikuti konfigurasi server</strong>
+            Engine AI: <strong className="text-foreground">Mengikuti konfigurasi server</strong>
           </span>
         </div>
       </div>

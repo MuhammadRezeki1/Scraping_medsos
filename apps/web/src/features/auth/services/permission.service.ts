@@ -8,12 +8,17 @@ export type ModuleName =
   | "engines"
   | "reports"
   | "schedulers"
+  | "adaptive-reliability"
   | "ipoleksosbudhankam"
+  | "dataset-center"
+  | "analysis-workflow"
+  | "issue-monitoring"
   | "monitoring"
   | "alerts"
   | "workspaces"
   | "access-control"
   | "engine-sessions"
+  | "ai-routing"
   | "settings";
 
 export type AccessLevel =
@@ -124,6 +129,11 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
       canAccess: true,
       allowedActions: ["engine.integration.manage"],
     },
+    "ai-routing": {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: ["system.manage", "settings.full"],
+    },
     reports: {
       accessLevel: "audit",
       canAccess: true,
@@ -150,6 +160,11 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
         "scheduler.resume",
         "scheduler.manage",
       ],
+    },
+    "adaptive-reliability": {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: ["scheduler.read", "system.monitor", "engine.health.view"],
     },
     ipoleksosbudhankam: {
       accessLevel: "manage",
@@ -333,12 +348,17 @@ const MODULE_PERMISSIONS: Record<ModuleName, string[]> = {
   engines: ["engine.read", "engine.view"],
   reports: ["report.read", "report.view", "report.read.approved", "report.view.approved"],
   schedulers: ["scheduler.read"],
+  "adaptive-reliability": ["scheduler.read", "system.monitor", "engine.health.view"],
   ipoleksosbudhankam: ["monitoring.read", "system.monitor"],
   monitoring: ["monitoring.read", "system.monitor"],
   alerts: ["alert.read"],
   workspaces: ["workspace.read", "workspace.manage"],
   "access-control": ["role.manage", "permission.manage"],
   "engine-sessions": ["engine.integration.manage"],
+  "ai-routing": ["system.manage", "settings.full"],
+  "dataset-center": ["monitoring.read", "system.monitor"],
+  "analysis-workflow": ["monitoring.read", "report.view", "report.create"],
+  "issue-monitoring": ["monitoring.read", "report.view", "report.create"],
   settings: ["settings.full", "settings.personal", "settings.organization.view", "profile.view"],
 };
 
@@ -347,8 +367,13 @@ class PermissionService {
     if (!role) {
       return { accessLevel: "none", canAccess: false, allowedActions: [] };
     }
+    const alias =
+      module === "dataset-center" || module === "analysis-workflow" || module === "issue-monitoring"
+        ? "monitoring"
+        : module;
     return (
-      ROLE_FEATURE_MATRIX[role]?.[module] ?? {
+      ROLE_FEATURE_MATRIX[role]?.[module] ??
+      ROLE_FEATURE_MATRIX[role]?.[alias] ?? {
         accessLevel: "none",
         canAccess: false,
         allowedActions: [],
@@ -361,7 +386,13 @@ class PermissionService {
     module: ModuleName,
     profilePermissions?: string[],
   ): boolean {
-    const configuredPermission = role ? ROLE_FEATURE_MATRIX[role]?.[module] : undefined;
+    const alias =
+      module === "dataset-center" || module === "analysis-workflow" || module === "issue-monitoring"
+        ? "monitoring"
+        : module;
+    const configuredPermission = role
+      ? (ROLE_FEATURE_MATRIX[role]?.[module] ?? ROLE_FEATURE_MATRIX[role]?.[alias])
+      : undefined;
     if (configuredPermission?.canAccess === false) return false;
     if (profilePermissions) {
       return (

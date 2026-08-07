@@ -83,8 +83,9 @@ class SearchHashtagRequest(BaseModel):
 
 class SearchKeywordRequest(BaseModel):
     keyword: str
-    max_posts: int    = 60
-    max_hashtags: int = 5
+    max_posts: int = 60
+    media_only: bool = True
+    official_media_accounts: list[str] = []
 
 class DeepHashtagRequest(BaseModel):
     hashtag: str
@@ -197,11 +198,13 @@ def _run_search_subprocess(script: str, timeout: int, tag: str) -> dict:
     ) as f:
         f.write(full_script)
         script_path = f.name
+    result_path = f"{script_path}.result.json"
 
     try:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        env["SIOS_SEARCH_RESULT_FILE"] = result_path
 
         proc = _run_isolated_python(
             script_path,
@@ -219,22 +222,37 @@ def _run_search_subprocess(script: str, timeout: int, tag: str) -> dict:
             tail = (proc.stderr or "")[-1500:]
             raise RuntimeError(f"Search engine exit {proc.returncode}.\n{tail}")
 
+        if os.path.isfile(result_path):
+            try:
+                with open(result_path, "r", encoding="utf-8") as result_file:
+                    return json.load(result_file)
+            except (OSError, json.JSONDecodeError) as error:
+                print(f"[{tag}] result file tidak valid: {error}")
+
         # Ambil JSON dari stdout (scan dari baris terakhir ke atas)
         for line in reversed(proc.stdout.strip().splitlines()):
             line = line.strip()
             if not line:
                 continue
+            if line.startswith("__SIOS_JSON__"):
+                line = line[len("__SIOS_JSON__"):]
             try:
                 return json.loads(line)
             except json.JSONDecodeError:
                 continue
 
-        raise RuntimeError("Tidak ada JSON valid dari search engine.")
+        stdout_tail = (proc.stdout or "")[-2000:]
+        stderr_tail = (proc.stderr or "")[-1500:]
+        raise RuntimeError(
+            "Tidak ada JSON valid dari search engine. "
+            f"stdout_tail={stdout_tail!r}; stderr_tail={stderr_tail!r}"
+        )
     finally:
-        try:
-            os.unlink(script_path)
-        except OSError:
-            pass
+        for path in (script_path, result_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 # ============================================================================
 # WRAPPERS
@@ -247,7 +265,10 @@ import json
 from tiktok_search_scraper import TikTokSearchScraper
 with TikTokSearchScraper() as scraper:
     result = scraper.discover({json.dumps(query)})
-    print(json.dumps(result, ensure_ascii=False, default=str))
+    payload = json.dumps(result, ensure_ascii=False, default=str)
+    with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
+        output.write(payload)
+    print("__SIOS_JSON__" + payload, flush=True)
 """
     return _run_search_subprocess(script, timeout=120, tag="tt-discover")
 
@@ -260,12 +281,20 @@ with TikTokSearchScraper() as scraper:
         {json.dumps(hashtag)},
         max_posts={int(max_posts)},
     )
-    print(json.dumps(result, ensure_ascii=False, default=str))
+    payload = json.dumps(result, ensure_ascii=False, default=str)
+    with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
+        output.write(payload)
+    print("__SIOS_JSON__" + payload, flush=True)
 """
     timeout = max(180, 120 + (max_posts // 10) * 15)
     return _run_search_subprocess(script, timeout=timeout, tag="tt-hashtag")
 
-def _run_search_keyword(keyword: str, max_posts: int, max_hashtags: int) -> dict:
+def _run_search_keyword(
+    keyword: str,
+    max_posts: int,
+    media_only: bool = True,
+    official_media_accounts: Optional[list[str]] = None,
+) -> dict:
     script = f"""
 import json
 from tiktok_search_scraper import TikTokSearchScraper
@@ -273,11 +302,15 @@ with TikTokSearchScraper() as scraper:
     result = scraper.search_keyword(
         {json.dumps(keyword)},
         max_posts={int(max_posts)},
-        max_hashtags={int(max_hashtags)},
+        media_only={bool(media_only)},
+        official_media_accounts={json.dumps(official_media_accounts or [])},
     )
-    print(json.dumps(result, ensure_ascii=False, default=str))
+    payload = json.dumps(result, ensure_ascii=False, default=str)
+    with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
+        output.write(payload)
+    print("__SIOS_JSON__" + payload, flush=True)
 """
-    timeout = max(300, 120 + max_hashtags * 90)
+    timeout = max(360, 120 + max_posts * 2)
     return _run_search_subprocess(script, timeout=timeout, tag="tt-keyword")
 
 # ============================================================================
@@ -360,10 +393,14 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 
 @tiktok_search_router.post("/api/search/keyword")
 def search_keyword_endpoint(req: SearchKeywordRequest):
-    max_posts    = max(1, min(req.max_posts, 300))
-    max_hashtags = max(1, min(req.max_hashtags, 10))
+    max_posts = max(1, min(req.max_posts, 300))
     try:
-        result = _run_search_keyword(req.keyword, max_posts, max_hashtags)
+        result = _run_search_keyword(
+            req.keyword,
+            max_posts,
+            req.media_only,
+            req.official_media_accounts,
+        )
         if result.get("success"):
             fn = f"tt_search_kw_{_sanitize(req.keyword)[:40]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             _local_save_json(result, fn)

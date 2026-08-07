@@ -135,7 +135,6 @@ export function ReportingStep({
                   <p className="text-xs font-semibold text-muted-foreground">
                     Laporan eksekutif untuk pimpinan
                   </p>
-                  <Badge variant="info">Confidence: {intelligenceAnalysis.confidence}</Badge>
                 </div>
                 <p className="text-sm leading-6">{intelligenceAnalysis.executiveSummary}</p>
                 <p className="text-sm leading-6">

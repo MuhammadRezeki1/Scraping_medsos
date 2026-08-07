@@ -1,10 +1,22 @@
-import { Injectable, Logger } from "@nestjs/common";
-import { JobStatus, SchedulerStatus } from "@prisma/client";
+import { Injectable, Logger, Optional } from "@nestjs/common";
+import { JobStatus, RetrievalLayer, SchedulerStatus, type Prisma } from "@prisma/client";
 import type { SourcePlatform } from "@sios/engine-contracts";
-import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
+import {
+  engineResultMatchStatus,
+  engineResultRecords,
+  normalizeEngineResult,
+} from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
+import {
+  buildDynamicEntityProfile,
+  normalizeEntityText,
+  scoreDynamicEntityCandidate,
+} from "../engine/dynamic-entity-matcher";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import { ReportService } from "../report/report.service";
+import { PrismaService } from "../../database/prisma.service";
+import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
+import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
 import { SchedulerRepository } from "./scheduler.repository";
 
 interface SchedulerManagedJob {
@@ -16,9 +28,11 @@ interface SchedulerManagedJob {
   status: string;
   records: number;
   errorMessage?: string | null;
+  matchStatus?: string | null;
 }
 
 interface ExistingEngineJob {
+  id: string;
   externalJobId: string | null;
   status: JobStatus;
   input: unknown;
@@ -41,6 +55,10 @@ export interface SchedulerQueueMessage {
   executionId: string;
   queueId: string;
   recurring: boolean;
+  manualRun?: boolean;
+  missionType?: "immediate" | "dataset_empty" | "scheduled" | "manual_refresh";
+  missionPriority?: "CRITICAL" | "HIGH" | "NORMAL" | "LOW";
+  queuePriority?: number;
   maxRetries: number;
   retryDelaySeconds: number;
   configuration: {
@@ -54,9 +72,16 @@ export interface SchedulerQueueMessage {
     relevanceMode?: "strict" | "broad";
     query?: string;
     queries?: string[];
+    lookbackDays?: 7 | 14 | 30;
+    dateFrom?: string;
+    dateTo?: string;
     context?: string;
+    requiredTermGroups?: string[][];
     includeTopComments?: boolean;
+    targetPerPlatform?: number;
     commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+    commentSelectionStrategy?:
+      "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
     tasks?: {
       type: "engine_actor";
       platform: SourcePlatform;
@@ -67,7 +92,10 @@ export interface SchedulerQueueMessage {
     }[];
   };
   queuedAt: string;
+  correlationId?: string;
 }
+
+type SchedulerActorTask = NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number];
 
 @Injectable()
 export class SchedulerJobProcessor {
@@ -77,6 +105,8 @@ export class SchedulerJobProcessor {
     private readonly repository: SchedulerRepository,
     private readonly engines: EngineService,
     private readonly reports: ReportService,
+    @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly reliability?: AdaptiveReliabilityService,
   ) {}
 
   async process(message: SchedulerQueueMessage): Promise<void> {
@@ -89,6 +119,7 @@ export class SchedulerJobProcessor {
     }
 
     const startedAt = execution.startedAt ?? new Date();
+    const correlationId = message.correlationId ?? `mission-${message.executionId}`;
     if (execution.status === JobStatus.QUEUED) {
       await this.repository.markRunning(
         message.workspaceId,
@@ -98,8 +129,83 @@ export class SchedulerJobProcessor {
       );
     }
 
+    await this.preemptAutomaticCollectorJobs(message);
+
+    const configuredPlatforms = this.configuredPlatforms(message);
+    await this.updateMissionProgress(
+      message.workspaceId,
+      message.executionId,
+      {
+        progress: 0,
+        currentPlatform: null,
+        currentTask: "Menyiapkan mission",
+        worker: null,
+        updatedAt: new Date().toISOString(),
+      },
+      Object.fromEntries(
+        configuredPlatforms.map((platform) => [
+          platform,
+          Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))) *
+            Math.max(1, this.queries(message, []).length),
+        ]),
+      ),
+    );
+
+    await this.reliability
+      ?.trace({
+        workspaceId: message.workspaceId,
+        correlationId,
+        executionId: message.executionId,
+        event: "MISSION_RUNNING",
+        status: "running",
+        detail: { missionType: message.missionType, priority: message.missionPriority },
+      })
+      .catch(() => undefined);
+    await this.reliability
+      ?.worker(message.workspaceId, "busy", {
+        currentTask: `Mission ${message.schedulerName ?? message.schedulerId}`,
+      })
+      .catch(() => undefined);
+
+    const preloadedSources = this.prisma
+      ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(() => [])
+      : [];
+    const preloadedCounts = preloadedSources.reduce<Record<string, number>>((totals, source) => {
+      const platform = String(source.platform ?? "unknown");
+      totals[platform] = (totals[platform] ?? 0) + 1;
+      return totals;
+    }, {});
+    await this.updateMissionProgress(message.workspaceId, message.executionId, {
+      progress: preloadedSources.length > 0 ? 5 : 1,
+      currentPlatform: null,
+      currentTask:
+        preloadedSources.length > 0
+          ? `Dataset Center: ${preloadedSources.length} posting cocok ditemukan`
+          : "Dataset Center belum mencukupi; menyiapkan engine",
+      worker: "Dataset Center",
+      datasets: preloadedCounts,
+      updatedAt: new Date().toISOString(),
+    });
+    await this.reliability
+      ?.trace({
+        workspaceId: message.workspaceId,
+        correlationId,
+        executionId: message.executionId,
+        layer: RetrievalLayer.CACHE,
+        event: "DATASET_PREFLIGHT",
+        status: preloadedSources.length > 0 ? "completed" : "empty",
+        detail: { records: preloadedSources.length, counts: preloadedCounts },
+      })
+      .catch(() => undefined);
+
+    let missionSucceeded: boolean | undefined;
     try {
-      const outcome = await this.executeEngineJobs(message, execution.engineJobs);
+      const outcome = await this.executeEngineJobs(
+        message,
+        execution.engineJobs,
+        preloadedCounts,
+        preloadedSources,
+      );
       const jobs = outcome.jobs;
       const latestExecution = await this.repository.findExecution(
         message.workspaceId,
@@ -110,15 +216,125 @@ export class SchedulerJobProcessor {
       }
       const failed = jobs.filter((job) => job.status !== "completed");
       const completed = jobs.filter((job) => job.status === "completed");
-      if (completed.length === 0) {
+      const jobCounts = jobs.reduce<Record<string, number>>((totals, job) => {
+        if (job.records > 0) {
+          totals[job.platform] = (totals[job.platform] ?? 0) + job.records;
+        }
+        return totals;
+      }, {});
+      const storedSources = this.prisma
+        ? await this.datasetSourcesForSchedule(message, this.queries(message, jobs))
+        : [];
+      // Validate the same reconciled, per-keyword bounded source set that is
+      // sent to the report. Dataset ingestion is asynchronous, so validating
+      // only the persisted snapshot can incorrectly report News (or a second
+      // keyword) as missing even though its engine job already completed.
+      const validationReferences = completed
+        .filter((job) => this.isReportPlatform(job.platform))
+        .map((job) => ({
+          platform: job.platform as "instagram" | "tiktok" | "twitter" | "news",
+          registryJobId: job.registryJobId,
+          query: job.query,
+          kind: "search" as const,
+        }));
+      let reconciledSources = storedSources;
+      if (validationReferences.length > 0) {
+        const validationBatch = await this.reports
+          .scrapingResults(message.workspaceId, { jobs: validationReferences })
+          .catch(() => null);
+        if (validationBatch) {
+          reconciledSources = this.limitSourcesForSchedule(
+            message,
+            this.queries(message, jobs),
+            this.mergeReportSources(this.extractSources(validationBatch.items), storedSources),
+          );
+        }
+      }
+      const counts =
+        reconciledSources.length > 0
+          ? reconciledSources.reduce<Record<string, number>>((totals, source) => {
+              const platform = String(source.platform ?? "unknown");
+              totals[platform] = (totals[platform] ?? 0) + 1;
+              return totals;
+            }, {})
+          : jobCounts;
+      const configuredTarget =
+        Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))) *
+        Math.max(1, this.queries(message, jobs).length);
+      const validation = this.reliability
+        ? await this.reliability.validateAndRecord(
+            message.workspaceId,
+            message.executionId,
+            counts,
+            configuredTarget,
+            startedAt,
+            new Date(message.queuedAt),
+            Math.max(
+              0,
+              jobs.length - new Set(jobs.map((job) => `${job.platform}|${job.query}`)).size,
+            ),
+          )
+        : {
+            status: failed.length === 0 ? ("VALID" as const) : ("INVALID" as const),
+            reasons: failed.map((job) => `${job.platform}:${job.errorMessage ?? job.status}`),
+          };
+      if (storedSources.length === 0 && jobs.every((job) => job.records <= 0)) {
         throw new Error(
           failed
             .map((job) => `${job.platform}:${job.status} ${job.errorMessage ?? "without result"}`)
             .join("; "),
         );
       }
+      if (validation.status === "INVALID") {
+        throw new Error(`Dataset validation gagal: ${validation.reasons.join("; ")}`);
+      }
+      if (validation.status === "PARTIAL") {
+        const detail = `Partial Success: ${validation.reasons.join("; ")}`;
+        await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
+        if (await this.isExecutionCancelled(message)) return;
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          progress: 100,
+          currentPlatform: "completed",
+          currentTask: "Misi selesai dengan cakupan parsial",
+          worker: "Completed",
+          datasets: counts,
+          retryCount: 0,
+          synchronizedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+        await this.repository.markPartialSuccess(
+          message.workspaceId,
+          message.schedulerId,
+          message.executionId,
+          message.queueId,
+          Date.now() - startedAt.getTime(),
+          message.recurring,
+          detail,
+        );
+        await this.reliability
+          ?.trace({
+            workspaceId: message.workspaceId,
+            correlationId,
+            executionId: message.executionId,
+            event: "MISSION_PARTIAL_SUCCESS",
+            status: "partial_success",
+            detail: { counts, reasons: validation.reasons },
+          })
+          .catch(() => undefined);
+        return;
+      }
       await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
       if (await this.isExecutionCancelled(message)) return;
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress: 100,
+        currentPlatform: "completed",
+        currentTask: "Misi selesai",
+        worker: "Completed",
+        datasets: counts,
+        retryCount: 0,
+        synchronizedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
       await this.repository.markCompleted(
         message.workspaceId,
         message.schedulerId,
@@ -130,6 +346,7 @@ export class SchedulerJobProcessor {
           `Engine jobs, comment enrichment, and analysis completed: ${completed
             .map((job) => `${job.platform}:${job.records}`)
             .join(", ")}`,
+          `Dataset Center: ${storedSources.length} posting`,
           ...(failed.length > 0
             ? [
                 `failed: ${failed
@@ -139,6 +356,17 @@ export class SchedulerJobProcessor {
             : []),
         ].join("; "),
       );
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          event: "MISSION_COMPLETED",
+          status: "completed",
+          detail: { counts },
+        })
+        .catch(() => undefined);
+      missionSucceeded = true;
     } catch (error) {
       const latestExecution = await this.repository.findExecution(
         message.workspaceId,
@@ -147,6 +375,7 @@ export class SchedulerJobProcessor {
       if (!latestExecution || latestExecution.status === JobStatus.CANCELLED) {
         return;
       }
+      missionSucceeded = false;
       await this.repository.markExecutionFailed(
         message.workspaceId,
         message.schedulerId,
@@ -156,14 +385,34 @@ export class SchedulerJobProcessor {
         Date.now() - startedAt.getTime(),
         message.recurring,
       );
+      const classification = this.reliability?.classify(error);
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          event: "MISSION_FAILED",
+          status: "failed",
+          ...(classification ? { failureCode: classification.code } : {}),
+          detail: { error: error instanceof Error ? error.message : String(error) },
+        })
+        .catch(() => undefined);
+    } finally {
+      await this.reliability
+        ?.worker(message.workspaceId, "idle", {
+          ...(missionSucceeded !== undefined ? { success: missionSucceeded } : {}),
+        })
+        .catch(() => undefined);
     }
   }
 
   private async executeEngineJobs(
     message: SchedulerQueueMessage,
     existingJobs: ExistingEngineJob[],
+    preloadedCounts: Record<string, number> = {},
+    preloadedSources: Array<Record<string, unknown>> = [],
   ): Promise<SchedulerExecutionOutcome> {
-    const configuredTasks =
+    const configuredTasks: SchedulerActorTask[] =
       message.configuration.type === "engine_actor_group"
         ? (message.configuration.tasks ?? [])
         : [
@@ -179,7 +428,13 @@ export class SchedulerJobProcessor {
             },
           ];
 
-    const tasks = this.withNewsCoverage(message, configuredTasks);
+    // Scheduler keywords are authoritative user input. A phrase separated by
+    // spaces remains one query; only comma-separated entries created by the
+    // scheduler form become separate queries. Do not auto-expand variants.
+    const tasks = this.withDynamicDateWindow(
+      message,
+      this.withNewsCoverage(message, configuredTasks),
+    );
 
     if (tasks.length === 0) {
       throw new Error("Scheduler group does not contain any actor tasks");
@@ -187,48 +442,195 @@ export class SchedulerJobProcessor {
 
     const jobs: SchedulerManagedJob[] = [];
     const commentReferences: ScrapingJobReferenceDto[] = [];
-    const platformOrder = [...new Set(tasks.map((task) => task.platform))];
-    for (const platform of platformOrder) {
-      const platformJobs: SchedulerManagedJob[] = [];
-      for (const task of tasks.filter((candidate) => candidate.platform === platform)) {
-        if (await this.isExecutionCancelled(message)) {
-          return { jobs, commentReferences };
+    const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
+    const pendingCommentStoredSources: Array<Record<string, unknown>> = [];
+    const enrichedDatasetUrls = new Set<string>();
+    const platformOrder: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
+    const queryOrder = [
+      ...new Set(
+        tasks.map((task) =>
+          String(
+            task.params.schedule_query ??
+              task.params.keyword ??
+              task.params.hashtag ??
+              task.params.query ??
+              task.params.target ??
+              "",
+          ).trim(),
+        ),
+      ),
+    ];
+    // Satu keyword harus menuntaskan Instagram -> TikTok -> Twitter -> News
+    // sebelum worker berpindah ke keyword berikutnya.
+    for (const query of queryOrder) {
+      for (const platform of platformOrder) {
+        const platformJobs: SchedulerManagedJob[] = [];
+        const matchingTasks = tasks.filter(
+          (candidate) =>
+            candidate.platform === platform &&
+            String(
+              candidate.params.schedule_query ??
+                candidate.params.keyword ??
+                candidate.params.hashtag ??
+                candidate.params.query ??
+                candidate.params.target ??
+                "",
+            ).trim() === query,
+        );
+        const target = Math.max(
+          1,
+          Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
+        );
+        const querySources = preloadedSources.filter(
+          (source) =>
+            String(source.platform ?? "") === platform &&
+            this.sourceMatchesScheduledQuery(source, query),
+        );
+        // Compatibility fallback for isolated processor tests that only pass
+        // aggregate counts. Runtime always passes the concrete source list.
+        const availableForQuery =
+          querySources.length > 0
+            ? querySources.length
+            : queryOrder.length === 1
+              ? (preloadedCounts[platform] ?? 0)
+              : 0;
+        if (matchingTasks.length > 0 && availableForQuery >= target) {
+          const completedPlatforms = platformOrder.filter(
+            (candidate) =>
+              preloadedSources.filter(
+                (source) =>
+                  String(source.platform ?? "") === candidate &&
+                  this.sourceMatchesScheduledQuery(source, query),
+              ).length >= target ||
+              (queryOrder.length === 1 && (preloadedCounts[candidate] ?? 0) >= target),
+          ).length;
+          await this.updateMissionProgress(message.workspaceId, message.executionId, {
+            progress: Math.min(
+              90,
+              Math.max(5, Math.round((completedPlatforms / platformOrder.length) * 90)),
+            ),
+            currentPlatform: platform,
+            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
+            worker: "Dataset Center",
+            datasets: preloadedCounts,
+            updatedAt: new Date().toISOString(),
+          });
+          if (platform !== "news") {
+            const storedSocialSources = querySources.slice(0, target).filter((source) => {
+              const sourcePlatform = String(source.platform ?? "");
+              const url = String(source.url ?? "");
+              if (sourcePlatform !== platform || !url || enrichedDatasetUrls.has(url)) return false;
+              enrichedDatasetUrls.add(url);
+              return true;
+            });
+            if (storedSocialSources.length > 0) {
+              pendingCommentStoredSources.push(...storedSocialSources);
+            }
+          }
+          continue;
         }
-        const job = await this.executeTask(message, task, existingJobs);
-        jobs.push(job);
-        platformJobs.push(job);
-      }
+        for (const task of matchingTasks) {
+          if (await this.isExecutionCancelled(message)) {
+            return { jobs, commentReferences };
+          }
+          const job = await this.executeTask(message, task, existingJobs);
+          jobs.push(job);
+          platformJobs.push(job);
+        }
 
-      const searchReferences = platformJobs
-        .filter(
-          (job) =>
-            job.status === "completed" && job.records > 0 && this.isReportPlatform(job.platform),
-        )
-        .map((job) => ({
-          platform: job.platform as "instagram" | "tiktok" | "twitter" | "news",
-          registryJobId: job.registryJobId,
-          query: job.query,
-          kind: "search" as const,
-        }));
-      if (searchReferences.length > 0) {
-        commentReferences.push(...(await this.enrichScheduledComments(message, searchReferences)));
+        const searchReferences = platformJobs
+          .filter(
+            (job) =>
+              job.status === "completed" && job.records > 0 && this.isReportPlatform(job.platform),
+          )
+          .map((job) => ({
+            platform: job.platform as "instagram" | "tiktok" | "twitter" | "news",
+            registryJobId: job.registryJobId,
+            query: job.query,
+            kind: "search" as const,
+          }));
+        if (searchReferences.length > 0) {
+          pendingCommentSearchReferences.push(...searchReferences);
+        }
       }
     }
+
+    if (
+      this.reliability &&
+      message.configuration.type === "engine_actor_group" &&
+      queryOrder.length === 1
+    ) {
+      const configuredTarget = Math.max(
+        1,
+        Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
+      );
+      const stored = await this.datasetSourcesForSchedule(message, queryOrder);
+      const counts = stored.reduce<Record<string, number>>((totals, source) => {
+        const platform = String(source.platform ?? "unknown");
+        totals[platform] = (totals[platform] ?? 0) + 1;
+        return totals;
+      }, {});
+      const additions = redistributeAdaptiveTarget(
+        counts,
+        configuredTarget,
+        await this.reliability.currentHealth(message.workspaceId),
+      );
+      for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+        const addition = additions[platform] ?? 0;
+        if (addition <= 0) continue;
+        const sourceTask = tasks.find((task) => task.platform === platform);
+        if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
+        const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
+        const recoveryTask = {
+          ...sourceTask,
+          params: {
+            ...sourceTask.params,
+            ...(sourceTask.params.max_posts === undefined
+              ? {}
+              : { max_posts: currentLimit + addition }),
+            ...(sourceTask.params.max_articles === undefined
+              ? {}
+              : { max_articles: currentLimit + addition }),
+            ...(sourceTask.params.limit === undefined ? {} : { limit: currentLimit + addition }),
+            asre_adaptive_recovery: true,
+            asre_compensation_target: addition,
+          },
+        };
+        const recovery = await this.executeTask(message, recoveryTask, existingJobs);
+        jobs.push(recovery);
+        if (
+          recovery.status === "completed" &&
+          recovery.records > 0 &&
+          this.isReportPlatform(recovery.platform)
+        ) {
+          pendingCommentSearchReferences.push({
+            platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
+            registryJobId: recovery.registryJobId,
+            query: recovery.query,
+            kind: "search",
+          });
+        }
+      }
+    }
+
+    // Collection is completed for every configured platform first. Comment
+    // enrichment then runs as one explicit phase before analysis and the
+    // executive report, so platform switching cannot leave a report half built.
+    commentReferences.push(
+      ...(await this.enrichScheduledComments(
+        message,
+        pendingCommentSearchReferences,
+        pendingCommentStoredSources,
+      )),
+    );
 
     return { jobs, commentReferences };
   }
 
   private withNewsCoverage(
     message: SchedulerQueueMessage,
-    tasks: Array<{
-      type: "engine_actor";
-      platform: SourcePlatform;
-      actor: string;
-      mode: "sync" | "async";
-      params: Record<string, unknown>;
-      priority?: number;
-    }>,
-  ) {
+    tasks: SchedulerActorTask[],
+  ): SchedulerActorTask[] {
     if (
       message.configuration.type !== "engine_actor_group" ||
       tasks.some((task) => task.platform === "news")
@@ -267,6 +669,35 @@ export class SchedulerJobProcessor {
     ];
   }
 
+  private withDynamicDateWindow(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): SchedulerActorTask[] {
+    if (message.configuration.type !== "engine_actor_group") return tasks;
+
+    const lookbackDays = 7;
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const dateTo = nowWib.toISOString().slice(0, 10);
+    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
+    const dateFrom = nowWib.toISOString().slice(0, 10);
+    const twitterUntil = new Date(`${dateTo}T00:00:00.000Z`);
+    twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
+
+    return tasks.map((task) => ({
+      ...task,
+      params: {
+        ...task.params,
+        date_from: dateFrom,
+        date_to: dateTo,
+        lookback_days: lookbackDays,
+        days: lookbackDays,
+        ...(task.platform === "twitter"
+          ? { since: dateFrom, until: twitterUntil.toISOString().slice(0, 10) }
+          : {}),
+      },
+    }));
+  }
+
   private async executeTask(
     message: SchedulerQueueMessage,
     task: {
@@ -279,6 +710,10 @@ export class SchedulerJobProcessor {
     existingJobs: ExistingEngineJob[],
   ): Promise<SchedulerManagedJob> {
     const matchingJobs = existingJobs.filter((job) => this.matchesTask(job, task));
+    const configuredTarget = Number(message.configuration.targetPerPlatform ?? 1);
+    const minimumTarget = Number.isFinite(configuredTarget)
+      ? Math.max(1, Math.trunc(configuredTarget))
+      : 1;
     let latest =
       matchingJobs.length > 0
         ? await this.resumeExistingJob(message, task.platform, matchingJobs.at(-1)!)
@@ -287,20 +722,99 @@ export class SchedulerJobProcessor {
     const retryDelaySeconds = Number.isFinite(message.retryDelaySeconds)
       ? Math.max(1, message.retryDelaySeconds)
       : 30;
-    if (latest?.status === "completed" && latest.records > 0) return latest;
+    let previousInsufficientRecords =
+      matchingJobs
+        .filter((job) => job.status === JobStatus.COMPLETED)
+        .map((job) => engineResultRecords(normalizeEngineResult(job.output, job.input)))
+        .at(-2) ?? null;
+    if (latest?.status === "completed" && latest.matchStatus === "NO_MATCH") return latest;
+    if (latest?.status === "completed" && latest.records >= minimumTarget) return latest;
     if (latest?.status === "completed") {
-      return {
+      if (latest.records > 0 && previousInsufficientRecords === latest.records) {
+        return this.lastCachedFallback(
+          message,
+          task,
+          {
+            ...latest,
+            status: "failed",
+            errorMessage: `Cakupan tidak bertambah setelah retry (${latest.records}/${minimumTarget} posting)`,
+          },
+          minimumTarget,
+        );
+      }
+      previousInsufficientRecords = latest.records;
+      latest = {
         ...latest,
         status: "failed",
-        errorMessage: "Engine search completed without result records",
+        errorMessage: `Target belum terpenuhi (${latest.records}/${minimumTarget} posting)`,
       };
     }
-    if (latest && !this.isRetryable(latest.errorMessage)) return latest;
+    const latestClassification = this.reliability?.classify(latest?.errorMessage);
+    if (
+      latest &&
+      !latest.errorMessage?.startsWith("Target belum terpenuhi") &&
+      (latestClassification
+        ? !latestClassification.retryable || latestClassification.platformOffline
+        : !this.isRetryable(latest.errorMessage))
+    ) {
+      return this.lastCachedFallback(message, task, latest, minimumTarget);
+    }
 
     for (let attempt = matchingJobs.length; attempt <= maxRetries; attempt += 1) {
-      if (attempt > 0) {
-        await this.delay(retryDelaySeconds * 1000);
+      const correlationId = message.correlationId ?? `mission-${message.executionId}`;
+      const query = this.queryFromParams(task.params);
+      const configuredPlatforms = this.configuredPlatforms(message);
+      const platformIndex = Math.max(0, configuredPlatforms.indexOf(task.platform));
+      const progress = Math.min(
+        90,
+        Math.round((platformIndex / Math.max(1, configuredPlatforms.length)) * 90),
+      );
+      if (await this.isExecutionCancelled(message)) {
+        throw new Error("Scheduler execution cancelled before engine dispatch");
       }
+      if (attempt > 0) {
+        const retryWaitMs = this.reliability?.retryDelayMs(attempt) ?? retryDelaySeconds * 1000;
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          progress,
+          currentPlatform: task.platform,
+          currentTask: `Menunggu retry ${attempt}/${maxRetries} ${task.platform} (${Math.ceil(retryWaitMs / 1000)} detik)`,
+          worker: "Retry Controller",
+          retryCount: attempt,
+          retryAt: new Date(Date.now() + retryWaitMs).toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+        await this.delay(retryWaitMs);
+        if (await this.isExecutionCancelled(message)) {
+          throw new Error("Scheduler execution cancelled during retry backoff");
+        }
+      }
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress,
+        currentPlatform: task.platform,
+        currentTask: `${task.actor}: ${query}`,
+        worker: `${task.platform}-engine`,
+        retryCount: attempt,
+        updatedAt: new Date().toISOString(),
+      });
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          keyword: query,
+          platform: task.platform,
+          layer: RetrievalLayer.CACHE,
+          retryCount: attempt,
+          event: attempt > 0 ? "TASK_RETRY" : "TASK_PREPARING",
+          status: attempt > 0 ? "retry" : "preparing",
+        })
+        .catch(() => undefined);
+      await this.reliability
+        ?.worker(message.workspaceId, attempt > 0 ? "retry" : "busy", {
+          platform: task.platform,
+          currentTask: `${task.actor}: ${query}`,
+        })
+        .catch(() => undefined);
       const job = await this.engines.crawl(
         message.workspaceId,
         message.userId,
@@ -310,15 +824,30 @@ export class SchedulerJobProcessor {
           actor: task.actor,
           mode: task.mode,
           params: task.params,
-          ...(task.priority ? { priority: task.priority } : {}),
+          priority: Math.min(
+            5,
+            Math.max(1, Math.trunc(message.queuePriority ?? task.priority ?? 3)),
+          ),
         },
-        { schedulerExecutionId: message.executionId },
+        {
+          schedulerExecutionId: message.executionId,
+          correlationId,
+          retryCount: attempt,
+          schedulerTaskKey: this.schedulerTaskKey(task),
+          currentLayer: RetrievalLayer.OFFICIAL_ENDPOINT,
+          ...(this.reliability
+            ? {
+                confidenceScore: this.reliability.confidence(RetrievalLayer.OFFICIAL_ENDPOINT),
+              }
+            : {}),
+        },
       );
       latest = await this.waitForTerminal(
-        message.workspaceId,
-        message.userId,
+        message,
         task.platform,
         job.jobId,
+        `${task.actor}: ${query}`,
+        attempt,
       );
       latest = {
         ...latest,
@@ -326,20 +855,222 @@ export class SchedulerJobProcessor {
         query: this.queryFromParams(task.params),
       };
       latest = this.capManagedJobRecords(latest, task.params);
-      if (latest.status === "completed" && latest.records > 0) return latest;
+      if (latest.status === "completed" && latest.matchStatus === "NO_MATCH") {
+        return latest;
+      }
+      // targetPerPlatform is a collection cap/coverage goal, not proof that the
+      // source failed. If an exhaustive engine run returns fewer real matches,
+      // accept them immediately and let mission validation describe the partial
+      // coverage. Retrying an identical successful search only blocks the queue.
+      if (latest.status === "completed" && latest.records > 0) {
+        await this.reliability
+          ?.trace({
+            workspaceId: message.workspaceId,
+            correlationId,
+            executionId: message.executionId,
+            engineJobId: latest.registryJobId,
+            keyword: query,
+            platform: task.platform,
+            layer: RetrievalLayer.OFFICIAL_ENDPOINT,
+            retryCount: attempt,
+            event: latest.records >= minimumTarget ? "TASK_COMPLETED" : "TASK_PARTIAL_COMPLETED",
+            status: "completed",
+            confidenceScore: this.reliability.confidence(RetrievalLayer.OFFICIAL_ENDPOINT),
+            detail: { records: latest.records, target: minimumTarget },
+          })
+          .catch(() => undefined);
+        return latest;
+      }
       if (latest.status === "completed") {
-        return {
+        const completedFailure = this.reliability?.classify(latest.errorMessage);
+        const insufficient = {
           ...latest,
           status: "failed",
-          errorMessage: "Engine search completed without result records",
+          errorMessage:
+            latest.errorMessage ??
+            `Target belum terpenuhi (${latest.records}/${minimumTarget} posting)`,
         };
+        if (latest.records > 0 && previousInsufficientRecords === latest.records) {
+          return this.lastCachedFallback(
+            message,
+            task,
+            {
+              ...insufficient,
+              errorMessage: `Cakupan tidak bertambah setelah retry (${latest.records}/${minimumTarget} posting)`,
+            },
+            minimumTarget,
+          );
+        }
+        previousInsufficientRecords = latest.records;
+        if (
+          latest.errorMessage &&
+          (completedFailure
+            ? !completedFailure.retryable || completedFailure.platformOffline
+            : !this.isRetryable(latest.errorMessage))
+        ) {
+          return this.lastCachedFallback(message, task, insufficient, minimumTarget);
+        }
+        if (attempt === maxRetries) {
+          return this.lastCachedFallback(message, task, insufficient, minimumTarget);
+        }
+        latest = insufficient;
+        continue;
       }
-      if (!this.isRetryable(latest.errorMessage) || attempt === maxRetries) {
-        return latest;
+      const classification = this.reliability?.classify(latest.errorMessage);
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          engineJobId: latest.registryJobId,
+          keyword: query,
+          platform: task.platform,
+          retryCount: attempt,
+          event: "TASK_FAILED",
+          status: "failed",
+          ...(classification ? { failureCode: classification.code } : {}),
+          detail: { error: latest.errorMessage, records: latest.records },
+        })
+        .catch(() => undefined);
+      if (
+        (classification
+          ? !classification.retryable || classification.platformOffline
+          : !this.isRetryable(latest.errorMessage)) ||
+        attempt === maxRetries
+      ) {
+        return this.lastCachedFallback(message, task, latest, minimumTarget);
       }
     }
     if (!latest) throw new Error(`${task.platform}:${task.actor} did not start`);
-    return latest;
+    return this.lastCachedFallback(message, task, latest, minimumTarget);
+  }
+
+  private configuredPlatforms(message: SchedulerQueueMessage): SourcePlatform[] {
+    const order: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
+    if (message.configuration.type === "engine_actor") {
+      return message.configuration.platform ? [message.configuration.platform] : [];
+    }
+    const selected = new Set((message.configuration.tasks ?? []).map((task) => task.platform));
+    return order.filter((platform) => selected.has(platform));
+  }
+
+  private async updateMissionProgress(
+    workspaceId: string,
+    executionId: string,
+    progressState: Prisma.InputJsonObject,
+    plannedTargets?: Prisma.InputJsonObject,
+  ): Promise<void> {
+    // Keep processor-compatible repository doubles used by older integrations while
+    // persisting progress whenever the current repository supports it.
+    const update = this.repository.updateMissionProgress;
+    if (typeof update !== "function") return;
+    await update.call(this.repository, workspaceId, executionId, progressState, plannedTargets);
+  }
+
+  private async preemptAutomaticCollectorJobs(message: SchedulerQueueMessage): Promise<void> {
+    if (!this.prisma) return;
+    const active = await this.prisma.engineJob.findMany({
+      where: {
+        workspaceId: message.workspaceId,
+        schedulerExecutionId: null,
+        status: {
+          in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING],
+        },
+      },
+      select: {
+        id: true,
+        input: true,
+        engine: { select: { platform: true } },
+      },
+    });
+    const automatic = active.filter((job) => {
+      const params = this.jsonRecord(this.jsonRecord(job.input)?.params);
+      return typeof params?.dataset_keyword_id === "string";
+    });
+    if (automatic.length === 0) return;
+    this.logger.log(
+      `Mission ${message.executionId} mendahului ${automatic.length} job collector otomatis`,
+    );
+    await Promise.allSettled(
+      automatic.map((job) =>
+        this.engines.cancel(
+          message.workspaceId,
+          message.userId,
+          job.engine.platform,
+          job.id,
+          undefined,
+          { force: true },
+        ),
+      ),
+    );
+  }
+
+  private async lastCachedFallback(
+    message: SchedulerQueueMessage,
+    task: {
+      platform: SourcePlatform;
+      actor: string;
+      params: Record<string, unknown>;
+    },
+    failed: SchedulerManagedJob,
+    target: number,
+  ): Promise<SchedulerManagedJob> {
+    if (!this.prisma || !this.reliability) return failed;
+    const correlationId = message.correlationId ?? `mission-${message.executionId}`;
+    const query = this.queryFromParams(task.params);
+    await this.reliability
+      .trace({
+        workspaceId: message.workspaceId,
+        correlationId,
+        executionId: message.executionId,
+        keyword: query,
+        platform: task.platform,
+        layer: RetrievalLayer.GENERAL_SEARCH,
+        event: "LAYER_GENERAL_SEARCH_UNAVAILABLE",
+        status: "waiting",
+        detail: {
+          reason: "General search connector is not configured; continue to last cached dataset",
+        },
+      })
+      .catch(() => undefined);
+    const from = this.validDate(message.configuration.dateFrom, new Date(0));
+    const to = this.validDate(message.configuration.dateTo, new Date(), true);
+    const records = await this.prisma.datasetPost.count({
+      where: {
+        workspaceId: message.workspaceId,
+        platform: task.platform,
+        official: true,
+        archivedAt: null,
+        postedAt: { gte: from, lte: to },
+        text: { contains: query, mode: "insensitive" },
+      },
+    });
+    await this.reliability
+      .trace({
+        workspaceId: message.workspaceId,
+        correlationId,
+        executionId: message.executionId,
+        keyword: query,
+        platform: task.platform,
+        layer: RetrievalLayer.LAST_CACHED_DATASET,
+        event: records > 0 ? "LAST_CACHE_RECOVERED" : "LAST_CACHE_EMPTY",
+        status: records > 0 ? "completed" : "failed",
+        confidenceScore: this.reliability.confidence(RetrievalLayer.LAST_CACHED_DATASET),
+        detail: { records, target, previousError: failed.errorMessage },
+      })
+      .catch(() => undefined);
+    if (records <= 0) return failed;
+    return {
+      ...failed,
+      jobId: `cache-${message.executionId}-${task.platform}`,
+      registryJobId: `cache-${message.executionId}-${task.platform}`,
+      status: "completed",
+      records: Math.min(records, target),
+      errorMessage:
+        records >= target
+          ? null
+          : `Last cached dataset dipakai (${records}/${target}); menunggu adaptive compensation`,
+    };
   }
 
   private async resumeExistingJob(
@@ -347,13 +1078,13 @@ export class SchedulerJobProcessor {
     platform: SourcePlatform,
     job: ExistingEngineJob,
   ): Promise<SchedulerManagedJob> {
-    const jobId = job.externalJobId;
-    if (jobId && (job.status === JobStatus.QUEUED || job.status === JobStatus.RUNNING)) {
+    const jobId = job.externalJobId ?? job.id;
+    if (job.status === JobStatus.QUEUED || job.status === JobStatus.RUNNING) {
       const latest = await this.waitForTerminal(
-        message.workspaceId,
-        message.userId,
+        message,
         platform,
         jobId,
+        `${this.inputActor(job.input)}: ${this.queryFromInput(job.input)}`,
       );
       return {
         ...latest,
@@ -362,14 +1093,15 @@ export class SchedulerJobProcessor {
       };
     }
     return {
-      jobId: jobId ?? "unknown",
-      registryJobId: jobId ?? "unknown",
+      jobId,
+      registryJobId: job.id,
       platform,
       actor: this.inputActor(job.input),
       query: this.queryFromInput(job.input),
       status: job.status.toLowerCase(),
       records: engineResultRecords(normalizeEngineResult(job.output, job.input)),
       errorMessage: job.errorMessage,
+      matchStatus: engineResultMatchStatus(job.output),
     };
   }
 
@@ -402,11 +1134,48 @@ export class SchedulerJobProcessor {
       typeof job.input === "object" && job.input !== null && !Array.isArray(job.input)
         ? (job.input as Record<string, unknown>)
         : null;
+    if (job.engine.platform !== task.platform || input?.actor !== task.actor) return false;
+    const expectedKey = this.schedulerTaskKey(task);
+    if (typeof input.schedulerTaskKey === "string") {
+      return input.schedulerTaskKey === expectedKey;
+    }
+
+    const jobParams = this.jsonRecord(input.params) ?? {};
+    const expectedIdentity = this.taskQueryIdentity(task.params);
+    const persistedIdentity = this.taskQueryIdentity(jobParams);
     return (
-      job.engine.platform === task.platform &&
-      input?.actor === task.actor &&
-      this.stableJson(input.params) === this.stableJson(task.params)
+      persistedIdentity === expectedIdentity || persistedIdentity.startsWith(`${expectedIdentity} `)
     );
+  }
+
+  private schedulerTaskKey(task: {
+    platform: SourcePlatform;
+    actor: string;
+    mode?: "sync" | "async";
+    params: Record<string, unknown>;
+  }): string {
+    return this.stableJson({
+      platform: task.platform,
+      actor: task.actor,
+      mode: task.mode ?? "async",
+      params: task.params,
+    });
+  }
+
+  private taskQueryIdentity(params: Record<string, unknown>): string {
+    for (const key of [
+      "schedule_query_variant",
+      "schedule_query",
+      "keyword",
+      "hashtag",
+      "target",
+    ] as const) {
+      const value = params[key];
+      if (typeof value === "string" && value.trim()) {
+        return value.trim().replace(/^#+/, "").toLocaleLowerCase();
+      }
+    }
+    return "scheduled-query";
   }
 
   private stableJson(value: unknown): string {
@@ -424,17 +1193,24 @@ export class SchedulerJobProcessor {
   }
 
   private async waitForTerminal(
-    workspaceId: string,
-    userId: string,
+    message: SchedulerQueueMessage,
     platform: SourcePlatform,
     registryJobId: string,
+    currentTask = "scheduled collection",
+    retryCount = 0,
   ): Promise<SchedulerManagedJob> {
     const warningIntervalMs = Math.max(
       60_000,
       Number(process.env.SCHEDULER_ENGINE_TIMEOUT_MS ?? 1_800_000),
     );
     let nextWarningAt = Date.now() + warningIntervalMs;
-    let state = await this.engines.status(workspaceId, platform, registryJobId);
+    const configuredPlatforms = this.configuredPlatforms(message);
+    const platformIndex = Math.max(0, configuredPlatforms.indexOf(platform));
+    const platformSpan = 90 / Math.max(1, configuredPlatforms.length);
+    const platformStart = Math.round(platformIndex * platformSpan);
+    const platformEnd = Math.round((platformIndex + 1) * platformSpan);
+    let pollCount = 0;
+    let state = await this.engines.status(message.workspaceId, platform, registryJobId);
     while (
       state.status !== "completed" &&
       state.status !== "failed" &&
@@ -446,8 +1222,27 @@ export class SchedulerJobProcessor {
         );
         nextWarningAt = Date.now() + warningIntervalMs;
       }
+      pollCount += 1;
+      // Long-running source scans (especially Instagram's official-media pass)
+      // should keep advancing visibly without exhausting their whole platform
+      // segment in the first few seconds. Timestamp still synchronizes every
+      // poll; the integer percentage advances about every eight seconds.
+      const withinPlatformProgress = Math.max(1, Math.floor(pollCount / 4));
+      const liveProgress = Math.min(
+        Math.max(platformStart, platformEnd - 1),
+        platformStart + withinPlatformProgress,
+      );
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress: liveProgress,
+        currentPlatform: platform,
+        currentTask,
+        worker: `${platform}-engine`,
+        retryCount,
+        synchronizedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
       await this.delay(2_000);
-      state = await this.engines.status(workspaceId, platform, registryJobId);
+      state = await this.engines.status(message.workspaceId, platform, registryJobId);
     }
     return {
       ...state,
@@ -464,9 +1259,11 @@ export class SchedulerJobProcessor {
   ): Promise<void> {
     if (await this.isExecutionCancelled(message)) return;
     const completedJobs = jobs.filter(
-      (job) => job.status === "completed" && job.records > 0 && this.isReportPlatform(job.platform),
+      (job) => job.records > 0 && this.isReportPlatform(job.platform),
     );
-    if (completedJobs.length === 0) return;
+    const queries = this.queries(message, completedJobs);
+    const storedSources = await this.datasetSourcesForSchedule(message, queries);
+    if (completedJobs.length === 0 && storedSources.length === 0) return;
 
     const searchReferences: ScrapingJobReferenceDto[] = jobs
       .filter((job) => this.isReportPlatform(job.platform))
@@ -477,31 +1274,14 @@ export class SchedulerJobProcessor {
         kind: "search" as const,
       }));
     const searchType = this.searchType(message);
-    const queries = this.queries(message, completedJobs);
     const context =
       typeof message.configuration.context === "string" && message.configuration.context.trim()
         ? message.configuration.context.trim()
-        : `Analisa harian dari scheduler laporan harian untuk ${queries.join(", ")}.`;
+        : `Analisa otomatis dari pantauan issue harian untuk ${queries.join(", ")}.`;
 
     if (await this.isExecutionCancelled(message)) return;
     const references = [...searchReferences, ...commentReferences];
-    const batch = await this.reports.scrapingResults(message.workspaceId, {
-      jobs: references,
-    });
-    const analysis = await this.reports.summarizeScraping(message.workspaceId, message.userId, {
-      context,
-      jobs: references,
-    });
-    const intelligence = await this.reports.generateIntelligence(
-      message.workspaceId,
-      message.userId,
-      {
-        context,
-        jobs: references,
-      },
-    );
-
-    const title = `Laporan Harian - ${message.schedulerName ?? "Scheduler"} - ${new Intl.DateTimeFormat(
+    const title = `Pantau Issue Harian - ${message.schedulerName ?? "Scheduler"} - ${new Intl.DateTimeFormat(
       "id-ID",
       {
         dateStyle: "medium",
@@ -509,12 +1289,96 @@ export class SchedulerJobProcessor {
         timeZone: "Asia/Jakarta",
       },
     ).format(new Date())}`;
+    const analysisStartedAt = Date.now();
+    await this.updateMissionProgress(message.workspaceId, message.executionId, {
+      progress: 97,
+      currentPlatform: "report",
+      currentTask: "Menyusun analisis dan laporan eksekutif",
+      worker: "Report AI",
+      retryCount: 0,
+      synchronizedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const databaseAnalyzer = (
+      this.reports as ReportService & {
+        analyzeDatabaseSources?: ReportService["analyzeDatabaseSources"];
+      }
+    ).analyzeDatabaseSources;
+    // A scheduled report must include records produced by this execution
+    // immediately. Relying on Dataset Center alone created a race with async
+    // ingestion: the engine jobs were completed, but the report could still
+    // omit the second keyword (and commonly News) until a later refresh.
+    // Scraper endpoints and request flow stay unchanged; this only reconciles
+    // already completed job results with the persisted Dataset Center view.
+    const batch = await this.reports.scrapingResults(message.workspaceId, {
+      jobs: references,
+    });
+    const freshSources = this.extractSources(batch.items);
+    const sources = await this.withDatasetPostIds(
+      message.workspaceId,
+      this.limitSourcesForSchedule(
+        message,
+        queries,
+        this.mergeReportSources(freshSources, storedSources),
+      ),
+    );
+    let generated;
+    if (typeof databaseAnalyzer === "function") {
+      generated = await this.withMissionHeartbeat(
+        databaseAnalyzer.call(this.reports, context, title, sources),
+        message,
+        {
+          progress: 97,
+          currentTask: "Menyusun analisis dan laporan eksekutif",
+          worker: "Report AI",
+        },
+      );
+    } else {
+      // Compatibility path for isolated legacy unit doubles. Runtime production
+      // always uses analyzeDatabaseSources and therefore reads only Database.
+      generated = await this.withMissionHeartbeat(
+        (async () => {
+          return {
+            analysis: await this.reports.summarizeScraping(message.workspaceId, message.userId, {
+              context,
+              jobs: references,
+            }),
+            intelligence: await this.reports.generateIntelligence(
+              message.workspaceId,
+              message.userId,
+              {
+                context,
+                jobs: references,
+              },
+            ),
+            whatsapp: { text: "" },
+          };
+        })(),
+        message,
+        {
+          progress: 97,
+          currentTask: "Menyusun analisis dan laporan eksekutif",
+          worker: "Report AI",
+        },
+      );
+    }
+    const analysisDurationMs = Date.now() - analysisStartedAt;
+
+    await this.updateMissionProgress(message.workspaceId, message.executionId, {
+      progress: 99,
+      currentPlatform: "report",
+      currentTask: "Menyimpan laporan eksekutif",
+      worker: "Report Writer",
+      retryCount: 0,
+      synchronizedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
 
     await this.reports.create(message.workspaceId, message.userId, {
       investigationId: message.investigationId,
       title,
       content: {
-        summary: analysis.summary,
+        summary: generated.analysis.summary,
         scraping: {
           source: "scheduler",
           schedulerId: message.schedulerId,
@@ -525,9 +1389,17 @@ export class SchedulerJobProcessor {
           jobs: references,
           generatedBy: "scheduler",
         },
-        aiAnalysis: analysis,
-        intelligenceAnalysis: intelligence,
-        sources: this.extractSources(batch.items),
+        aiAnalysis: generated.analysis,
+        intelligenceAnalysis: generated.intelligence,
+        whatsappSummary: generated.whatsapp.text,
+        processingMetrics: {
+          queuedAt: message.queuedAt,
+          reportStartedAt: new Date(analysisStartedAt).toISOString(),
+          reportFinishedAt: new Date().toISOString(),
+          analysisDurationMs,
+          totalDurationMs: Math.max(0, Date.now() - Date.parse(message.queuedAt)),
+        },
+        sources,
       },
     });
   }
@@ -535,6 +1407,7 @@ export class SchedulerJobProcessor {
   private async enrichScheduledComments(
     message: SchedulerQueueMessage,
     searchReferences: ScrapingJobReferenceDto[],
+    storedSources: Array<Record<string, unknown>> = [],
   ): Promise<ScrapingJobReferenceDto[]> {
     if (await this.isExecutionCancelled(message)) return [];
     if (
@@ -544,32 +1417,89 @@ export class SchedulerJobProcessor {
       return [];
     }
     const commentLimits = this.scheduledCommentLimits(message);
-    const enrichment = await this.reports.enrichComments(
-      message.workspaceId,
-      message.userId,
-      {
-        investigationId: message.investigationId,
-        jobs: searchReferences,
-        commentLimits,
-      },
-      { schedulerExecutionId: message.executionId },
-    );
+    const maxPostsPerPlatform = this.scheduledPostLimits(message);
+    const queueContext = {
+      schedulerExecutionId: message.executionId,
+      maxPostsPerPlatform,
+      commentBudgetsPerPost: commentLimits,
+      commentSelectionStrategy: message.configuration.commentSelectionStrategy ?? "representative",
+      ...(message.queuePriority !== undefined
+        ? { priority: Math.min(5, Math.max(1, Math.trunc(message.queuePriority))) }
+        : {}),
+    };
+    const emptyEnrichment: Awaited<ReturnType<ReportService["enrichComments"]>> = {
+      requestedPosts: 0,
+      queuedJobs: 0,
+      jobs: [],
+      errors: [],
+      createdAt: new Date().toISOString(),
+    };
+    const datasetEnricher = (
+      this.reports as ReportService & {
+        enrichDatasetComments?: ReportService["enrichDatasetComments"];
+      }
+    ).enrichDatasetComments;
+    let enrichment: Awaited<ReturnType<ReportService["enrichComments"]>> = emptyEnrichment;
+    if (typeof datasetEnricher === "function") {
+      let freshSources: Array<Record<string, unknown>> = [];
+      if (searchReferences.length > 0) {
+        const batch = await this.reports
+          .scrapingResults(message.workspaceId, { jobs: searchReferences })
+          .catch(() => null);
+        if (batch) freshSources = this.extractSources(batch.items);
+      }
+      const combinedSources = this.limitSourcesForSchedule(
+        message,
+        this.queries(message, []),
+        this.mergeReportSources(freshSources, storedSources),
+      );
+      if (combinedSources.length > 0) {
+        enrichment = await datasetEnricher.call(
+          this.reports,
+          message.workspaceId,
+          message.userId,
+          {
+            investigationId: message.investigationId,
+            sources: combinedSources,
+            // Queue all selected social records once. ReportService keeps the
+            // resulting jobs grouped by platform, avoiding repeated browser
+            // engine cold-starts while retaining the same URL endpoints.
+            maxPostsPerPlatform: Math.max(
+              1,
+              ...(["instagram", "tiktok", "twitter"] as const).map(
+                (platform) =>
+                  combinedSources.filter((source) => source.platform === platform).length,
+              ),
+            ),
+            commentBudgetsPerPost: commentLimits,
+          },
+          queueContext,
+        );
+      }
+    } else if (searchReferences.length > 0) {
+      // Compatibility path for older integrations that do not yet expose the
+      // Dataset Center enrichment method.
+      enrichment = await this.reports.enrichComments(
+        message.workspaceId,
+        message.userId,
+        {
+          investigationId: message.investigationId,
+          jobs: searchReferences,
+          commentLimits,
+        },
+        queueContext,
+      );
+    }
     const requestedPosts = Number(enrichment.requestedPosts ?? enrichment.jobs.length);
     const queuedJobs = Number(enrichment.queuedJobs ?? enrichment.jobs.length);
     const queueErrors = Array.isArray(enrichment.errors) ? enrichment.errors : [];
-    const expectedSocialCoverage = searchReferences.some(
+    const expectedSocialCoverage = [...searchReferences, ...storedSources].some(
       (reference) =>
         reference.platform === "instagram" ||
         reference.platform === "tiktok" ||
         reference.platform === "twitter",
     );
-    if (expectedSocialCoverage && requestedPosts === 0) {
-      throw new Error(
-        `Tidak ada URL posting valid untuk enrichment komentar ${searchReferences
-          .map((reference) => reference.platform)
-          .join(", ")}`,
-      );
-    }
+    if (expectedSocialCoverage && requestedPosts === 0) return [];
     if (queueErrors.length > 0 || queuedJobs < requestedPosts) {
       const details = queueErrors
         .map((error) => {
@@ -625,15 +1555,20 @@ export class SchedulerJobProcessor {
           ["failed", "cancelled"].includes(String(item.status)),
         );
         if (failedComments.length > 0) {
-          throw new Error(
-            `Enrichment komentar gagal untuk ${failedComments
+          this.logger.warn(
+            `Enrichment komentar dilewati untuk ${failedComments
               .map(
                 (item) => `${item.platform}:${String(item.parentPostUrl ?? item.query ?? "post")}`,
               )
-              .join(", ")}`,
+              .join(", ")}. Dataset utama tetap diproses.`,
           );
         }
-        return references;
+        const failedIds = new Set(
+          failedComments
+            .map((item) => item.registryJobId)
+            .filter((id): id is string => typeof id === "string" && id.length > 0),
+        );
+        return references.filter((reference) => !failedIds.has(reference.registryJobId));
       }
       pendingReferences = batch.items
         .filter((item) => !["completed", "failed", "cancelled"].includes(String(item.status)))
@@ -644,6 +1579,20 @@ export class SchedulerJobProcessor {
           kind: "comments" as const,
           ...(typeof item.parentPostUrl === "string" ? { parentPostUrl: item.parentPostUrl } : {}),
         }));
+      const pendingPlatform = pendingReferences[0]?.platform ?? "comments";
+      const completedComments = references.length - pendingReferences.length;
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress: Math.min(
+          96,
+          91 + Math.round((completedComments / Math.max(1, references.length)) * 5),
+        ),
+        currentPlatform: pendingPlatform,
+        currentTask: `Mengambil komentar ${pendingPlatform === "twitter" ? "X / Twitter" : pendingPlatform} (${completedComments}/${references.length} selesai)`,
+        worker: `${pendingPlatform}-comment-worker`,
+        retryCount: 0,
+        synchronizedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
       if (Date.now() >= nextWarningAt) {
         this.logger.warn(
           `Masih menunggu ${pendingReferences.length} job komentar untuk execution ${message.executionId}; platform berikutnya belum akan dijalankan`,
@@ -670,15 +1619,36 @@ export class SchedulerJobProcessor {
       enabledPlatforms.add(task.platform);
     }
 
-    // The scheduled pipeline has one stable contract per social platform:
-    // rank all discovered posts first, keep the best ten, then collect the ten
-    // most-liked comments for every selected post. Query count must never
-    // multiply this limit because duplicate queries often discover the same post.
+    // commentLimits is the per-post candidate ceiling. Endpoint actors remain
+    // unchanged; selection and ranking happen only after results are returned.
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const configuredComments = Number(configured[platform] ?? 0);
-        if (!enabledPlatforms.has(platform) && configuredComments < 10) return [];
-        return [[platform, 100]];
+        if (!enabledPlatforms.has(platform)) return [];
+        return [[platform, Math.min(400, Math.max(1, configuredComments || 100))]];
+      }),
+    );
+  }
+
+  private scheduledPostLimits(
+    message: SchedulerQueueMessage,
+  ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
+    const configuredTarget = Math.trunc(Number(message.configuration.targetPerPlatform ?? 0));
+    return Object.fromEntries(
+      (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
+        const tasks = (message.configuration.tasks ?? []).filter(
+          (task) => task.platform === platform,
+        );
+        if (tasks.length === 0) return [];
+        const taskTarget = tasks.reduce(
+          (total, task) =>
+            total + Math.max(1, this.requestedResultLimit(task.params) ?? (configuredTarget || 1)),
+          0,
+        );
+        // Each task represents one schedule keyword. Limits therefore add up
+        // per platform; using configuredTarget here silently discarded every
+        // keyword after the first one.
+        return [[platform, Math.min(400, Math.max(1, taskTarget))]];
       }),
     );
   }
@@ -756,16 +1726,142 @@ export class SchedulerJobProcessor {
   }
 
   private queries(message: SchedulerQueueMessage, jobs: SchedulerManagedJob[]): string[] {
-    if (
-      message.configuration.type === "engine_actor_group" &&
-      Array.isArray(message.configuration.queries)
-    ) {
-      return message.configuration.queries
+    if (message.configuration.type === "engine_actor_group") {
+      const configured = Array.isArray(message.configuration.queries)
+        ? message.configuration.queries
+        : [message.configuration.query];
+      const queries = configured
         .filter((query): query is string => typeof query === "string")
         .map((query) => query.trim().replace(/^#+/, ""))
         .filter(Boolean);
+      if (queries.length > 0) return queries;
     }
     return [...new Set(jobs.map((job) => job.query.trim().replace(/^#+/, "")).filter(Boolean))];
+  }
+
+  private mergeMatchedQueries(left: unknown, right: unknown): string[] {
+    const values = [...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]
+      .map((value) => String(value).trim())
+      .filter(Boolean);
+    const unique = new Map<string, string>();
+    for (const value of values) {
+      const normalized = value.toLocaleLowerCase("id-ID");
+      if (!unique.has(normalized)) unique.set(normalized, value);
+    }
+    return [...unique.values()];
+  }
+
+  private sourceMatchesScheduledQuery(source: Record<string, unknown>, query: string): boolean {
+    const normalizedQuery = query.trim().toLocaleLowerCase("id-ID");
+    if (!normalizedQuery) return false;
+    const matchedQueries = Array.isArray(source.matchedQueries)
+      ? source.matchedQueries.map(String)
+      : [String(source.query ?? "")];
+    return matchedQueries.some(
+      (candidate) => candidate.trim().toLocaleLowerCase("id-ID") === normalizedQuery,
+    );
+  }
+
+  private limitSourcesForSchedule(
+    message: SchedulerQueueMessage,
+    queries: string[],
+    sources: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const configuredQueries = queries.map((query) => query.trim()).filter(Boolean);
+    if (configuredQueries.length === 0) return [];
+    const target = Math.max(
+      1,
+      Math.min(400, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))),
+    );
+    const configuredPlatforms = new Set<string>([
+      ...this.configuredPlatforms(message),
+      ...sources.map((source) => String(source.platform ?? "").toLocaleLowerCase()).filter(Boolean),
+    ]);
+    const canonicalized: Array<Record<string, unknown>> = sources.flatMap<Record<string, unknown>>(
+      (source) => {
+        const platform = String(source.platform ?? "").toLocaleLowerCase();
+        if (!configuredPlatforms.has(platform)) return [];
+        const candidates = (
+          Array.isArray(source.matchedQueries) ? source.matchedQueries : [source.query]
+        )
+          .map((value) => String(value ?? "").trim())
+          .filter(Boolean);
+        const sourceText = [source.author, source.caption, source.title, source.query]
+          .map((value) => String(value ?? ""))
+          .join(" ");
+        const matchedQueries = configuredQueries.filter((query) => {
+          const normalizedQuery = normalizeEntityText(query);
+          const attributedByJob = candidates.some((candidate) => {
+            const normalizedCandidate = normalizeEntityText(
+              candidate.replace(/\s+-filter:[^\s]+/gi, ""),
+            );
+            return normalizedCandidate === normalizedQuery;
+          });
+          if (attributedByJob) return true;
+          const profile = buildDynamicEntityProfile(query);
+          if (!profile) return false;
+          return scoreDynamicEntityCandidate(
+            sourceText,
+            profile,
+            this.sourceEngagementScore(source),
+          ).accepted;
+        });
+        if (matchedQueries.length === 0) return [];
+        return [
+          {
+            ...source,
+            platform,
+            query: matchedQueries.join(", "),
+            matchedQueries,
+          },
+        ];
+      },
+    );
+
+    const selected = new Map<string, Record<string, unknown>>();
+    for (const platform of configuredPlatforms) {
+      for (const query of configuredQueries) {
+        const candidates = canonicalized
+          .filter(
+            (source) =>
+              source.platform === platform &&
+              Array.isArray(source.matchedQueries) &&
+              source.matchedQueries.some(
+                (candidate) =>
+                  normalizeEntityText(String(candidate)) === normalizeEntityText(query),
+              ),
+          )
+          .sort(
+            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
+          )
+          .slice(0, target);
+        for (const source of candidates) {
+          const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
+          const current = selected.get(key);
+          const matchedQueries = this.mergeMatchedQueries(
+            Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
+            [query],
+          );
+          selected.set(key, {
+            ...(current ?? source),
+            ...source,
+            query: matchedQueries.join(", "),
+            matchedQueries,
+          });
+        }
+      }
+    }
+    return [...selected.values()];
+  }
+
+  private sourceEngagementScore(source: Record<string, unknown>): number {
+    const raw =
+      Number(source.likesCount ?? source.likes ?? 0) +
+      Number(source.commentsCount ?? source.comments ?? 0) +
+      Number(source.viewsCount ?? source.views ?? 0) +
+      Number(source.sharesCount ?? source.shares ?? 0);
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(100, Math.log10(raw + 1) * 20);
   }
 
   private extractSources(items: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
@@ -774,10 +1870,12 @@ export class SchedulerJobProcessor {
       {
         platform: string;
         query: string;
+        matchedQueries: string[];
         author: string;
         caption: string;
         url: string;
         imageUrl: string;
+        postedAt: string;
         likesCount: number;
         viewsCount: number;
         commentsCount: number;
@@ -799,26 +1897,36 @@ export class SchedulerJobProcessor {
       if (parentPostUrl && Array.isArray(result?.topComments)) {
         const key = `${platform}|${this.normalizedSourceUrl(parentPostUrl)}`;
         const current = commentSources.get(key);
+        const rawCaption =
+          typeof result.parentPostCaption === "string"
+            ? result.parentPostCaption
+            : (current?.caption ?? "");
+        const embedded = this.embeddedEngagement(rawCaption);
         commentSources.set(key, {
           platform,
           query: typeof item.query === "string" ? item.query : (current?.query ?? ""),
+          matchedQueries: this.mergeMatchedQueries(
+            current?.matchedQueries,
+            typeof item.query === "string" ? [item.query] : [],
+          ),
           author:
             typeof result.parentPostAuthor === "string"
               ? result.parentPostAuthor
               : (current?.author ?? ""),
-          caption:
-            typeof result.parentPostCaption === "string"
-              ? result.parentPostCaption
-              : (current?.caption ?? ""),
+          caption: embedded.caption,
           url: parentPostUrl,
           imageUrl:
             typeof result.parentPostImageUrl === "string"
               ? result.parentPostImageUrl
               : (current?.imageUrl ?? ""),
-          likesCount: current?.likesCount ?? 0,
-          viewsCount: current?.viewsCount ?? 0,
-          commentsCount: current?.commentsCount ?? 0,
-          sharesCount: current?.sharesCount ?? 0,
+          postedAt:
+            typeof result.parentPostPostedAt === "string"
+              ? result.parentPostPostedAt
+              : (current?.postedAt ?? ""),
+          likesCount: current?.likesCount || embedded.likesCount,
+          viewsCount: current?.viewsCount || embedded.viewsCount,
+          commentsCount: current?.commentsCount || embedded.commentsCount,
+          sharesCount: current?.sharesCount || embedded.sharesCount,
           topComments: [...(current?.topComments ?? []), ...result.topComments]
             .map((comment) => this.jsonRecord(comment))
             .filter((comment): comment is Record<string, unknown> => Boolean(comment))
@@ -840,6 +1948,7 @@ export class SchedulerJobProcessor {
       const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
       const records = this.flattenRecords(result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
+        if (platform === "twitter" && !this.isOfficialOriginalTwitterRecord(record)) return [];
         const url = this.stringField(record, [
           "url",
           "postUrl",
@@ -852,10 +1961,14 @@ export class SchedulerJobProcessor {
           "link",
         ]);
         if (!url) return [];
+        const embedded = this.embeddedEngagement(
+          this.stringField(record, ["caption", "text", "content", "description", "title"]),
+        );
         return [
           {
             platform,
             query,
+            matchedQueries: query ? [query] : [],
             author: this.stringField(record, [
               "author",
               "username",
@@ -864,55 +1977,70 @@ export class SchedulerJobProcessor {
               "name",
               "source",
             ]),
-            caption: this.stringField(record, [
-              "caption",
-              "text",
-              "content",
-              "description",
-              "title",
-            ]),
+            caption: embedded.caption,
             url,
             imageUrl: this.mediaImageField(record),
-            likesCount: this.numberField(record, [
-              "likes",
-              "likeCount",
-              "like_count",
-              "likes_count",
-              "favorite_count",
-              "digg_count",
+            postedAt: this.stringField(record, [
+              "postedAt",
+              "posted_at",
+              "publishedAt",
+              "published_at",
+              "createdAt",
+              "created_at",
+              "date",
             ]),
-            viewsCount: this.numberField(record, [
-              "views",
-              "viewCount",
-              "view_count",
-              "play_count",
-              "playCount",
-            ]),
-            commentsCount: this.numberField(record, [
-              "comments",
-              "commentCount",
-              "comment_count",
-              "comments_count",
-              "reply_count",
-            ]),
-            sharesCount: this.numberField(record, [
-              "shares",
-              "shareCount",
-              "share_count",
-              "retweet_count",
-            ]),
+            likesCount:
+              this.numberField(record, [
+                "likes",
+                "likeCount",
+                "like_count",
+                "likes_count",
+                "favorite_count",
+                "digg_count",
+              ]) || embedded.likesCount,
+            viewsCount:
+              this.numberField(record, [
+                "views",
+                "viewCount",
+                "view_count",
+                "play_count",
+                "playCount",
+              ]) || embedded.viewsCount,
+            commentsCount:
+              this.numberField(record, [
+                "comments",
+                "commentCount",
+                "comment_count",
+                "comments_count",
+                "reply_count",
+              ]) || embedded.commentsCount,
+            sharesCount:
+              this.numberField(record, ["shares", "shareCount", "share_count", "retweet_count"]) ||
+              embedded.sharesCount,
             topComments:
               commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
           },
         ];
       });
     });
-    const sources = new Map(
-      extractedSources.map((source) => [
-        `${source.platform}|${this.normalizedSourceUrl(String(source.url))}`,
-        source,
-      ]),
-    );
+    const sources = new Map<string, (typeof extractedSources)[number]>();
+    for (const source of extractedSources) {
+      const key = `${source.platform}|${this.normalizedSourceUrl(String(source.url))}`;
+      const current = sources.get(key);
+      sources.set(key, {
+        ...(current ?? source),
+        ...source,
+        likesCount: Math.max(Number(current?.likesCount ?? 0), Number(source.likesCount ?? 0)),
+        commentsCount: Math.max(
+          Number(current?.commentsCount ?? 0),
+          Number(source.commentsCount ?? 0),
+        ),
+        viewsCount: Math.max(Number(current?.viewsCount ?? 0), Number(source.viewsCount ?? 0)),
+        sharesCount: Math.max(Number(current?.sharesCount ?? 0), Number(source.sharesCount ?? 0)),
+        query: this.mergeMatchedQueries(current?.matchedQueries, source.matchedQueries).join(", "),
+        matchedQueries: this.mergeMatchedQueries(current?.matchedQueries, source.matchedQueries),
+      });
+    }
     for (const [key, commentSource] of commentSources) {
       const existing = sources.get(key);
       if (existing) {
@@ -921,6 +2049,14 @@ export class SchedulerJobProcessor {
           author: String(existing.author || commentSource.author),
           caption: String(existing.caption || commentSource.caption),
           imageUrl: String(existing.imageUrl || commentSource.imageUrl),
+          query: this.mergeMatchedQueries(
+            existing.matchedQueries,
+            commentSource.matchedQueries,
+          ).join(", "),
+          matchedQueries: this.mergeMatchedQueries(
+            existing.matchedQueries,
+            commentSource.matchedQueries,
+          ),
           topComments: commentSource.topComments,
         });
         continue;
@@ -935,25 +2071,296 @@ export class SchedulerJobProcessor {
       grouped.set(platform, values);
     }
     return [...grouped.values()].flatMap((platformSources) =>
-      platformSources
-        .sort((left, right) => {
-          const leftHasCommentJob = commentSources.has(
-            `${left.platform}|${this.normalizedSourceUrl(String(left.url))}`,
-          );
-          const rightHasCommentJob = commentSources.has(
-            `${right.platform}|${this.normalizedSourceUrl(String(right.url))}`,
-          );
-          if (leftHasCommentJob !== rightHasCommentJob) {
-            return Number(rightHasCommentJob) - Number(leftHasCommentJob);
-          }
-          const leftEngagement =
-            left.likesCount + left.viewsCount + left.commentsCount + left.sharesCount;
-          const rightEngagement =
-            right.likesCount + right.viewsCount + right.commentsCount + right.sharesCount;
-          return rightEngagement - leftEngagement;
-        })
-        .slice(0, 10),
+      platformSources.sort((left, right) => {
+        const leftHasCommentJob = commentSources.has(
+          `${left.platform}|${this.normalizedSourceUrl(String(left.url))}`,
+        );
+        const rightHasCommentJob = commentSources.has(
+          `${right.platform}|${this.normalizedSourceUrl(String(right.url))}`,
+        );
+        if (leftHasCommentJob !== rightHasCommentJob) {
+          return Number(rightHasCommentJob) - Number(leftHasCommentJob);
+        }
+        const leftEngagement =
+          left.likesCount + left.viewsCount + left.commentsCount + left.sharesCount;
+        const rightEngagement =
+          right.likesCount + right.viewsCount + right.commentsCount + right.sharesCount;
+        return rightEngagement - leftEngagement;
+      }),
     );
+  }
+
+  private async datasetSourcesForSchedule(
+    message: SchedulerQueueMessage,
+    queries: string[],
+  ): Promise<Array<Record<string, unknown>>> {
+    if (!this.prisma) return [];
+    const baseQuery = String(message.configuration.query ?? queries[0] ?? "").trim();
+    const searchTerms = (queries.length > 0 ? queries : [baseQuery])
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .filter((value, index, values) => values.indexOf(value) === index);
+    if (searchTerms.length === 0) return [];
+
+    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
+      ? Number(message.configuration.lookbackDays)
+      : 7;
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const dateTo = nowWib.toISOString().slice(0, 10);
+    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
+    const dateFrom = nowWib.toISOString().slice(0, 10);
+    const from = new Date(`${dateFrom}T00:00:00.000+07:00`);
+    const to = new Date(`${dateTo}T23:59:59.999+07:00`);
+
+    const maximumPerPlatform = Math.max(
+      1,
+      Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
+    );
+    const selected = new Map<string, Record<string, unknown>>();
+    for (const searchTerm of searchTerms) {
+      const entityProfile = buildDynamicEntityProfile(searchTerm);
+      const discoveryTerms = [
+        searchTerm,
+        ...(entityProfile?.aliases ?? []),
+        ...(entityProfile?.tokens ?? []),
+      ]
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .slice(0, 18);
+      // Query independently so targetPerPlatform is enforced for every
+      // keyword, not once across a comma-separated schedule.
+      const candidates = await this.prisma.datasetPost.findMany({
+        where: {
+          workspaceId: message.workspaceId,
+          ...(message.configuration.relevanceMode === "strict" ? { official: true } : {}),
+          archivedAt: null,
+          sourceUrl: { not: null },
+          platform: { in: ["instagram", "tiktok", "twitter", "news"] },
+          postedAt: { gte: from, lte: to },
+          OR: discoveryTerms.flatMap((term) => [
+            { text: { contains: term, mode: "insensitive" as const } },
+            {
+              keyword: {
+                is: { keyword: { contains: term, mode: "insensitive" as const } },
+              },
+            },
+          ]),
+        },
+        include: {
+          keyword: { select: { keyword: true } },
+          comments: {
+            orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
+            take: 35,
+          },
+        },
+        orderBy: [
+          { likeCount: "desc" },
+          { commentCount: "desc" },
+          { viewCount: "desc" },
+          { postedAt: "desc" },
+        ],
+        take: Math.min(320, maximumPerPlatform * 16),
+      });
+      const perPlatform = new Map<string, number>();
+      for (const post of candidates) {
+        if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) continue;
+        if (entityProfile) {
+          const storedKeyword = normalizeEntityText(post.keyword?.keyword ?? "");
+          const upstreamEntityMatch = discoveryTerms.some(
+            (term) => normalizeEntityText(term) === storedKeyword,
+          );
+          const relevance = scoreDynamicEntityCandidate(
+            `${post.text} ${post.authorDisplayName ?? ""} ${post.authorUsername ?? ""}`,
+            entityProfile,
+            Math.min(100, Math.log10(Number(post.likeCount) + 1) * 25),
+            upstreamEntityMatch ? 85 : 0,
+          );
+          if (!relevance.accepted) continue;
+        }
+        const currentCount = perPlatform.get(post.platform) ?? 0;
+        if (currentCount >= maximumPerPlatform) continue;
+        perPlatform.set(post.platform, currentCount + 1);
+        const key = `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`;
+        const current = selected.get(key);
+        const matchedQueries = this.mergeMatchedQueries(
+          Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
+          [searchTerm],
+        );
+        selected.set(key, {
+          ...(current ?? {}),
+          datasetPostId: post.id,
+          platform: post.platform,
+          query: matchedQueries.join(", "),
+          matchedQueries,
+          author: post.authorDisplayName ?? post.authorUsername ?? "",
+          caption: post.text,
+          url: post.sourceUrl ?? "",
+          imageUrl: post.thumbnailUrl ?? "",
+          postedAt: post.postedAt?.toISOString() ?? "",
+          likesCount: Number(post.likeCount),
+          viewsCount: Number(post.viewCount),
+          commentsCount: Number(post.commentCount),
+          sharesCount: Number(post.shareCount),
+          topComments: post.comments.map((comment) => {
+            const metadata = this.jsonRecord(comment.metadata);
+            const selection = this.jsonRecord(metadata?.commentSelection);
+            return {
+              author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+              text: comment.text,
+              likes: Number(comment.likeCount),
+              replies: Number(comment.replyCount),
+              postedAt: comment.postedAt?.toISOString() ?? "",
+              selectionScore: Number(selection?.score ?? 0),
+              selectionStrategy: String(selection?.strategy ?? "representative"),
+              selectionCategories: Array.isArray(selection?.categories)
+                ? selection.categories.map(String)
+                : ["representative"],
+            };
+          }),
+        });
+      }
+    }
+    return [...selected.values()];
+  }
+
+  private mergeReportSources(
+    freshSources: Array<Record<string, unknown>>,
+    storedSources: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const merged = new Map<string, Record<string, unknown>>();
+    for (const source of [...storedSources, ...freshSources]) {
+      const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
+      const url = String(source.url ?? "");
+      if (!url) continue;
+      const key = `${platform}|${this.normalizedSourceUrl(url)}`;
+      const current = merged.get(key);
+      merged.set(key, {
+        ...(current ?? {}),
+        ...source,
+        datasetPostId: source.datasetPostId ?? current?.datasetPostId,
+        author: source.author || current?.author || "",
+        caption: source.caption || current?.caption || "",
+        imageUrl: source.imageUrl || current?.imageUrl || "",
+        postedAt: source.postedAt || current?.postedAt || "",
+        likesCount: Math.max(Number(current?.likesCount ?? 0), Number(source.likesCount ?? 0)),
+        commentsCount: Math.max(
+          Number(current?.commentsCount ?? 0),
+          Number(source.commentsCount ?? 0),
+        ),
+        viewsCount: Math.max(Number(current?.viewsCount ?? 0), Number(source.viewsCount ?? 0)),
+        sharesCount: Math.max(Number(current?.sharesCount ?? 0), Number(source.sharesCount ?? 0)),
+        query: this.mergeMatchedQueries(
+          Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
+          Array.isArray(source.matchedQueries)
+            ? source.matchedQueries.map(String)
+            : [String(source.query ?? "")],
+        ).join(", "),
+        matchedQueries: this.mergeMatchedQueries(
+          Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
+          Array.isArray(source.matchedQueries)
+            ? source.matchedQueries.map(String)
+            : [String(source.query ?? "")],
+        ),
+        topComments:
+          Array.isArray(source.topComments) && source.topComments.length > 0
+            ? source.topComments
+            : Array.isArray(current?.topComments)
+              ? current.topComments
+              : [],
+      });
+    }
+    const grouped = new Map<string, Array<Record<string, unknown>>>();
+    for (const source of merged.values()) {
+      const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
+      grouped.set(platform, [...(grouped.get(platform) ?? []), source]);
+    }
+    return [...grouped.values()].flatMap((sources) =>
+      sources.sort((left, right) => this.sourceEngagement(right) - this.sourceEngagement(left)),
+    );
+  }
+
+  private async withDatasetPostIds(
+    workspaceId: string,
+    sources: Array<Record<string, unknown>>,
+  ): Promise<Array<Record<string, unknown>>> {
+    if (!this.prisma) return sources;
+    const urls = sources.map((source) => String(source.url ?? "")).filter(Boolean);
+    if (urls.length === 0) return sources;
+    const externalIds = urls.flatMap((url) => {
+      const match = url.match(/\/(?:status|video|p|reel|reels)\/([^/?#]+)/i)?.[1];
+      return match ? [match] : [];
+    });
+    const posts = await this.prisma.datasetPost.findMany({
+      where: {
+        workspaceId,
+        archivedAt: null,
+        OR: [
+          { sourceUrl: { in: urls } },
+          ...(externalIds.length > 0 ? [{ externalId: { in: externalIds } }] : []),
+        ],
+      },
+      include: {
+        keyword: { select: { keyword: true } },
+        comments: { orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }], take: 10 },
+      },
+      orderBy: { updatedAt: "desc" },
+    });
+    const byUrl = new Map(
+      posts
+        .filter((post) => post.sourceUrl)
+        .map((post) => [
+          `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`,
+          post,
+        ]),
+    );
+    return sources.map((source) => {
+      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+      const post = byUrl.get(`${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`);
+      if (!post) return source;
+      return {
+        ...source,
+        datasetPostId: post.id,
+        author: post.authorDisplayName ?? post.authorUsername ?? source.author ?? "",
+        caption: post.text || source.caption || "",
+        url: post.sourceUrl ?? source.url ?? "",
+        imageUrl: post.thumbnailUrl ?? source.imageUrl ?? "",
+        postedAt: post.postedAt?.toISOString() ?? source.postedAt ?? "",
+        likesCount: Number(post.likeCount),
+        commentsCount: Number(post.commentCount),
+        viewsCount: Number(post.viewCount),
+        sharesCount: Number(post.shareCount),
+        matchedQueries: this.mergeMatchedQueries(
+          source.matchedQueries,
+          post.keyword?.keyword ? [post.keyword.keyword] : [],
+        ),
+        topComments:
+          post.comments.length > 0
+            ? post.comments.map((comment) => ({
+                author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+                text: comment.text,
+                likes: Number(comment.likeCount),
+              }))
+            : source.topComments,
+      };
+    });
+  }
+
+  private sourceEngagement(source: Record<string, unknown>): number {
+    return (
+      Number(source.likesCount ?? 0) +
+      Number(source.commentsCount ?? 0) +
+      Number(source.viewsCount ?? 0) +
+      Number(source.sharesCount ?? 0)
+    );
+  }
+
+  private validDate(value: unknown, fallback: Date, endOfDay = false): Date {
+    if (typeof value !== "string" || !value.trim()) return fallback;
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return fallback;
+    if (endOfDay && /^\d{4}-\d{2}-\d{2}$/.test(value)) parsed.setHours(23, 59, 59, 999);
+    return parsed;
   }
 
   private flattenRecords(value: unknown): Array<Record<string, unknown>> {
@@ -986,6 +2393,45 @@ export class SchedulerJobProcessor {
     return "";
   }
 
+  private isOfficialOriginalTwitterRecord(record: Record<string, unknown>): boolean {
+    const text = this.stringField(record, ["text", "full_text", "rawContent", "content"]);
+    const retweeted =
+      record.retweeted === true ||
+      record.isRetweet === true ||
+      record.is_retweet === true ||
+      /^RT\s+@/i.test(text);
+    if (retweeted) return false;
+
+    const author = this.stringField(record, [
+      "username",
+      "author",
+      "screen_name",
+      "user",
+      "account",
+    ])
+      .replace(/^@/, "")
+      .toLocaleLowerCase();
+    const officialMedia = new Set([
+      "detikcom",
+      "kompascom",
+      "cnnindonesia",
+      "tempodotco",
+      "liputan6dotcom",
+      "kumparan",
+      "antaranews",
+      "metro_tv",
+      "tvonenews",
+      "cnbcindonesia",
+      "bisniscom",
+      "kontannews",
+      "republikaonline",
+      "beritasatu",
+      "sindonews",
+      "idx_channel",
+    ]);
+    return officialMedia.has(author);
+  }
+
   private numberField(record: Record<string, unknown>, keys: string[]): number {
     const stats = this.jsonRecord(record.stats);
     for (const key of keys) {
@@ -993,6 +2439,70 @@ export class SchedulerJobProcessor {
       if (Number.isFinite(numeric) && numeric >= 0) return numeric;
     }
     return 0;
+  }
+
+  private embeddedEngagement(value: string): {
+    caption: string;
+    likesCount: number;
+    commentsCount: number;
+    viewsCount: number;
+    sharesCount: number;
+  } {
+    const empty = {
+      caption: value,
+      likesCount: 0,
+      commentsCount: 0,
+      viewsCount: 0,
+      sharesCount: 0,
+    };
+    const prefix = value.match(/^\s*(.{1,160}?)\s*[–—-]\s*(.+)$/s);
+    if (!prefix) return empty;
+
+    const metrics = { likesCount: 0, commentsCount: 0, viewsCount: 0, sharesCount: 0 };
+    const metricPattern =
+      /([\d.,]+\s*(?:k|m|b|rb|ribu|jt|juta|miliar)?)\s*(likes?|suka|comments?|komentar|views?|tayangan|shares?|bagikan)\b/gi;
+    let matches = 0;
+    for (const match of (prefix[1] ?? "").matchAll(metricPattern)) {
+      const amount = this.compactMetric(match[1] ?? "");
+      const label = (match[2] ?? "").toLocaleLowerCase();
+      if (/like|suka/.test(label)) metrics.likesCount = amount;
+      else if (/comment|komentar/.test(label)) metrics.commentsCount = amount;
+      else if (/view|tayangan/.test(label)) metrics.viewsCount = amount;
+      else if (/share|bagikan/.test(label)) metrics.sharesCount = amount;
+      matches += 1;
+    }
+    if (matches === 0) return empty;
+
+    let caption = (prefix[2] ?? value).trim();
+    caption = caption.match(/^[\w.]+\s+on\s+[^:]+:\s*(.+)$/is)?.[1]?.trim() ?? caption;
+    if (
+      caption.length >= 2 &&
+      caption[0] === caption[caption.length - 1] &&
+      (caption[0] === '"' || caption[0] === "'")
+    ) {
+      caption = caption.slice(1, -1).trim();
+    }
+    return { caption, ...metrics };
+  }
+
+  private compactMetric(value: string): number {
+    const normalized = value.trim().toLocaleLowerCase().replace(/\s+/g, "");
+    const suffix = normalized.match(/(miliar|juta|ribu|rb|jt|[kmb])$/)?.[1] ?? "";
+    const multiplier = ["k", "rb", "ribu"].includes(suffix)
+      ? 1_000
+      : ["m", "jt", "juta"].includes(suffix)
+        ? 1_000_000
+        : ["b", "miliar"].includes(suffix)
+          ? 1_000_000_000
+          : 1;
+    let digits = suffix ? normalized.slice(0, -suffix.length) : normalized;
+    if (multiplier > 1) {
+      digits = digits.replace(",", ".").replace(/\.(?=.*\.)/g, "");
+    } else {
+      digits = digits.replace(/[.,](?=\d{3}(?:\D|$))/g, "").replace(",", ".");
+    }
+    const parsed = Number(digits) * multiplier;
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
   }
 
   private mediaImageField(record: Record<string, unknown>, depth = 0): string {
@@ -1081,9 +2591,12 @@ export class SchedulerJobProcessor {
   private normalizedSourceUrl(value: string): string {
     try {
       const url = new URL(value);
-      url.hash = "";
-      url.search = "";
-      return url.toString().replace(/\/+$/, "").toLocaleLowerCase();
+      let host = url.hostname.toLocaleLowerCase("id-ID").replace(/^www\./, "");
+      if (host === "twitter.com" || host === "mobile.twitter.com") host = "x.com";
+      let path = url.pathname.replace(/\/+$/, "").toLocaleLowerCase("id-ID");
+      path = path.match(/\/(?:p|reel|reels|video|status)\/[^/]+/i)?.[0] ?? path;
+      path = path.replace(/^\/reels\//, "/reel/");
+      return `${host}${path}`;
     } catch {
       return value
         .trim()
@@ -1119,6 +2632,43 @@ export class SchedulerJobProcessor {
   private isRetryable(message?: string | null): boolean {
     if (!message) return false;
     return /concurrent|timeout|temporar|network|unavailable|rate.?limit|stalled/i.test(message);
+  }
+
+  private async withMissionHeartbeat<T>(
+    work: Promise<T>,
+    message: SchedulerQueueMessage,
+    state: { progress: number; currentTask: string; worker: string },
+  ): Promise<T> {
+    const settled: Promise<{ type: "complete"; value: T } | { type: "error"; error: unknown }> =
+      work.then(
+        (value) => ({ type: "complete" as const, value }),
+        (error: unknown) => ({ type: "error" as const, error }),
+      );
+
+    for (;;) {
+      let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+      const heartbeat = new Promise<{ type: "heartbeat" }>((resolve) => {
+        heartbeatTimer = setTimeout(() => resolve({ type: "heartbeat" }), 2_000);
+      });
+      const outcome = await Promise.race([settled, heartbeat]);
+      if (outcome.type === "complete") {
+        if (heartbeatTimer) clearTimeout(heartbeatTimer);
+        return outcome.value;
+      }
+      if (outcome.type === "error") {
+        if (heartbeatTimer) clearTimeout(heartbeatTimer);
+        throw outcome.error;
+      }
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress: state.progress,
+        currentPlatform: "report",
+        currentTask: state.currentTask,
+        worker: state.worker,
+        retryCount: 0,
+        synchronizedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
   }
 
   private delay(milliseconds: number): Promise<void> {

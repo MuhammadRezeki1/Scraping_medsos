@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import sys
@@ -43,11 +44,12 @@ class InstagramScrapingEngine:
                     include_comments = self._truthy(params.get("include_comments"), default=False)
                     max_comments = self._bounded_int(params.get("max_comments_per_post"), default=10, minimum=0, maximum=100)
                     max_replies = self._bounded_int(params.get("max_replies_per_comment"), default=5, minimum=0, maximum=50)
+                    date_from, date_to = self._date_range(params)
                     with InstagramProfileScraper() as scraper:
                         return scraper.scrape_profile_posts(
                             username,
-                            date_from=params.get("date_from"),
-                            date_to=params.get("date_to"),
+                            date_from=date_from,
+                            date_to=date_to,
                             max_posts=max_posts,
                             include_comments=include_comments,
                             max_comments_per_post=max_comments,
@@ -80,31 +82,20 @@ class InstagramScrapingEngine:
                     from search_scraper import InstagramSearchScraper
 
                     keyword = str(params.get("keyword") or "").strip()
-                    required_groups = params.get("required_term_groups")
-                    if isinstance(required_groups, list):
-                        focused_terms = [
-                            str(group[0]).strip()
-                            for group in required_groups[:3]
-                            if isinstance(group, list) and group and str(group[0]).strip()
-                        ]
-                        if len(focused_terms) >= 2:
-                            keyword = ", ".join(focused_terms)
                     max_posts = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=300)
-                    max_hashtags = self._bounded_int(params.get("max_hashtags"), default=3, minimum=1, maximum=6)
-                    per_hashtag_pages = self._bounded_int(
-                        params.get("per_hashtag_pages"),
-                        default=1 if max_posts <= 100 else 2,
-                        minimum=1,
-                        maximum=5,
-                    )
-                    include_recent = self._truthy(params.get("include_recent"), default=True)
+                    date_from, date_to = self._date_range(params)
+                    media_only = self._truthy(params.get("media_only"), default=False)
+                    official_media_accounts = params.get("official_media_accounts")
+                    if not isinstance(official_media_accounts, list):
+                        official_media_accounts = []
                     with InstagramSearchScraper() as scraper:
                         return scraper.search_keyword(
                             keyword,
                             max_posts=max_posts,
-                            max_hashtags=max_hashtags,
-                            per_hashtag_pages=per_hashtag_pages,
-                            include_recent=include_recent,
+                            date_from=date_from,
+                            date_to=date_to,
+                            media_only=media_only,
+                            official_media_accounts=official_media_accounts,
                         )
 
                 if actor in {"post_stats", "reels_stats"}:
@@ -139,7 +130,26 @@ class InstagramScrapingEngine:
                     max_comments = self._bounded_int(params.get("max_comments"), default=80, minimum=1, maximum=1000)
                     max_replies = self._bounded_int(params.get("max_replies_per_comment"), default=20, minimum=0, maximum=100)
                     include_replies = actor in {"post_comments", "post_comments_with_replies", "reels_comments_with_replies"}
+                    adaptive = self._truthy(params.get("adaptive"), default=False)
+                    batch_size = self._bounded_int(
+                        params.get("batch_size"), default=20, minimum=20, maximum=20
+                    )
+                    confidence_threshold = self._bounded_float(
+                        params.get("confidence_threshold"),
+                        default=0.92,
+                        minimum=0.5,
+                        maximum=1.0,
+                    )
                     with InstagramScraperV16() as scraper:
+                        if adaptive:
+                            return scraper.scrape_adaptive_comments(
+                                post_url,
+                                batch_size=batch_size,
+                                max_total=min(max_comments, 80),
+                                confidence_threshold=confidence_threshold,
+                                include_replies=include_replies,
+                                max_replies_per_comment=max_replies,
+                            )
                         return scraper.scrape_post_comments(
                             post_url,
                             max_comments,
@@ -191,12 +201,42 @@ class InstagramScrapingEngine:
             value = default
         return max(minimum, min(value, maximum))
 
+    def _bounded_float(
+        self,
+        raw: Any,
+        *,
+        default: float,
+        minimum: float,
+        maximum: float,
+    ) -> float:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = default
+        return max(minimum, min(value, maximum))
+
     def _truthy(self, raw: Any, *, default: bool) -> bool:
         if raw is None:
             return default
         if isinstance(raw, bool):
             return raw
         return str(raw).strip().lower() in {"1", "true", "yes", "y", "on"}
+
+    def _date_range(self, params: dict[str, Any]) -> tuple[str, str]:
+        date_from = str(params.get("date_from") or params.get("dateFrom") or "").strip()
+        date_to = str(params.get("date_to") or params.get("dateTo") or "").strip()
+        lookback_days = self._bounded_int(
+            params.get("lookback_days") or params.get("lookbackDays"),
+            default=30,
+            minimum=1,
+            maximum=365,
+        )
+        today = datetime.now(timezone.utc).date()
+        if not date_to:
+            date_to = today.isoformat()
+        if not date_from:
+            date_from = (today - timedelta(days=lookback_days - 1)).isoformat()
+        return date_from, date_to
 
     def _normalize_username(self, raw: Any) -> str:
         value = str(raw or "").strip()

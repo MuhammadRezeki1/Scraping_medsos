@@ -1,0 +1,112 @@
+import type { SourcePlatform } from "@sios/engine-contracts";
+import {
+  ASRE_RETRY_SECONDS,
+  normalizedSimilarity,
+  planAdaptiveTasks,
+  redistributeAdaptiveTarget,
+  validateMissionDataset,
+} from "./adaptive-planner";
+import { classifyScrapingFailure } from "./failure-classifier";
+
+const tasks = (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map(
+  (platform) => ({ platform, actor: "keyword_search" }),
+);
+
+describe("Adaptive Scraping & Reliability integration contracts", () => {
+  it("classifies Platform Offline", () => {
+    const result = classifyScrapingFailure(new Error("ECONNREFUSED platform offline"));
+    expect(result.code).toBe("NETWORK_ERROR");
+    expect(result.platformOffline).toBe(true);
+  });
+
+  it("classifies Feed 404 without treating the mission as an unknown error", () => {
+    expect(classifyScrapingFailure("Feed profile HTTP 404")).toEqual({
+      code: "ENDPOINT_REMOVED",
+      retryable: false,
+      platformOffline: false,
+    });
+    expect(classifyScrapingFailure("Feed user HTTP 400")).toEqual({
+      code: "API_CHANGED",
+      retryable: false,
+      platformOffline: false,
+    });
+  });
+
+  it("classifies DOM Changed", () => {
+    expect(classifyScrapingFailure("DOM changed on profile grid").code).toBe("DOM_CHANGED");
+  });
+
+  it("uses the required exponential Retry schedule", () => {
+    expect(ASRE_RETRY_SECONDS).toEqual([30, 120, 300, 900, 1800, 3600]);
+  });
+
+  it("Planner preserves the keyword platform contract", () => {
+    const plan = planAdaptiveTasks(tasks, 5, [
+      { platform: "instagram", availability: 20 },
+      { platform: "news", availability: 100 },
+    ]);
+    expect(plan.map((item) => item.platform)).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
+    expect(plan.every((item) => item.target === 5)).toBe(true);
+  });
+
+  it("Duplicate detects fuzzy cross-platform captions", () => {
+    expect(
+      normalizedSimilarity(
+        "Menteri Bahlil bertemu Presiden Prabowo di Istana Negara",
+        "Menteri Bahlil bertemu Presiden Prabowo, di Istana Negara!",
+      ),
+    ).toBeGreaterThanOrEqual(0.92);
+  });
+
+  it("Health Monitor signals login and rate-limit failures", () => {
+    expect(classifyScrapingFailure("HTTP 401 login required").code).toBe("LOGIN_REQUIRED");
+    expect(classifyScrapingFailure("HTTP 429 too many requests").code).toBe("RATE_LIMIT");
+  });
+
+  it("Adaptive Target redistributes missing total to healthy platforms", () => {
+    const additions = redistributeAdaptiveTarget(
+      { instagram: 2, tiktok: 5, twitter: 5, news: 5 },
+      5,
+      [
+        { platform: "news", availability: 100 },
+        { platform: "twitter", availability: 90 },
+      ],
+    );
+    expect(Object.values(additions).reduce((sum, value) => sum + value, 0)).toBe(3);
+    expect((additions.news ?? 0) + (additions.twitter ?? 0)).toBeGreaterThan(0);
+  });
+
+  it("Validation preserves real partial coverage when one platform is unavailable", () => {
+    const validation = validateMissionDataset(
+      { instagram: 0, tiktok: 8, twitter: 7, news: 5 },
+      5,
+    );
+    expect(validation.status).toBe("PARTIAL");
+    expect(validation.missingPlatforms).toContain("instagram");
+  });
+
+  it("Validation accepts redistributed coverage when every platform has data", () => {
+    const validation = validateMissionDataset(
+      { instagram: 3, tiktok: 6, twitter: 9, news: 6 },
+      5,
+    );
+    expect(validation.status).toBe("VALID");
+    expect(validation.missingPlatforms).toEqual([]);
+    expect(validation.total).toBeGreaterThanOrEqual(validation.requiredTotal);
+  });
+
+  it("Validation rejects a completely empty mission", () => {
+    expect(validateMissionDataset({}, 5).status).toBe("INVALID");
+  });
+
+  it("Worker Queue exposes Critical to Low planning metadata", () => {
+    const plan = planAdaptiveTasks(tasks, 5);
+    expect(plan[0]?.retryStrategy).toEqual([30, 120, 300, 900, 1800, 3600]);
+    expect(plan.every((item) => item.minimum === 1)).toBe(true);
+  });
+});

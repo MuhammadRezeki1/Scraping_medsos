@@ -1,3 +1,5 @@
+name: sios-core
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -9,7 +11,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - sios-local-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -55,6 +57,9 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
+      # Multi-platform schedules may legitimately exceed RabbitMQ's default
+      # delivery timeout. Prevent a valid mission from being requeued midway.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-rabbit consumer_timeout ${RABBITMQ_CONSUMER_TIMEOUT_MS:-14400000}"
     ports:
       - "127.0.0.1:5673:5672"
       - "127.0.0.1:15673:15672"
@@ -68,5 +73,11 @@ services:
 
 volumes:
   sios-local-postgres:
+    name: infrastructure_sios-local-postgres
+    external: true
   sios-local-redis:
+    name: infrastructure_sios-local-redis
+    external: true
   sios-local-rabbitmq:
+    name: infrastructure_sios-local-rabbitmq
+    external: true

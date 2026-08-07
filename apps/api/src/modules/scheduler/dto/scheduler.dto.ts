@@ -13,9 +13,10 @@ import {
 } from "class-validator";
 
 export class CreateSchedulerDto {
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  investigationId!: string;
+  investigationId?: string;
 
   @ApiProperty()
   @IsString()
@@ -32,10 +33,7 @@ export class CreateSchedulerDto {
   cronExpression?: string;
 
   @ApiPropertyOptional()
-  @ValidateIf(
-    (input: CreateSchedulerDto) =>
-      input.triggerType === SchedulerTriggerType.INTERVAL,
-  )
+  @ValidateIf((input: CreateSchedulerDto) => input.triggerType === SchedulerTriggerType.INTERVAL)
   @IsInt()
   @Min(30)
   intervalSeconds?: number;

@@ -20,8 +20,10 @@ import time
 import random
 import traceback
 import requests
+from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional, Any
+from urllib.parse import parse_qs
 from cookie_injector import inject_cookies_sync, has_valid_session
 from ig_fast_config import (
     FAST_SEARCH,
@@ -33,7 +35,13 @@ from ig_fast_config import (
 
 from dotenv import load_dotenv
 from colorama import Fore, init
-from playwright.sync_api import sync_playwright, Page, BrowserContext, TimeoutError as PlaywrightTimeout
+from playwright.sync_api import (
+    sync_playwright,
+    Page,
+    BrowserContext,
+    Error as PlaywrightError,
+    TimeoutError as PlaywrightTimeout,
+)
 
 init(autoreset=True)
 load_dotenv()
@@ -43,6 +51,7 @@ HEADLESS    = os.getenv("HEADLESS", "true").lower() == "true"
 PROXY       = os.getenv("PROXY", "")
 PROFILE_DIR = os.getenv("PROFILE_DIR", "chrome_profile_playwright")
 CHROME_PROFILE = os.path.join(os.getcwd(), PROFILE_DIR)
+DEBUG_ARTIFACT_DIR = Path(os.getenv("INSTAGRAM_DEBUG_ARTIFACT_DIR", "output/debug/instagram"))
 
 
 def _empty_profile_fields(username: str) -> Dict[str, Any]:
@@ -80,6 +89,15 @@ class InstagramProfileScraper:
         self.session: Optional[requests.Session] = None
         self.playwright = None
         self._last_scan_count = 0
+        self._profile_user_cache: Dict[str, Dict[str, Any]] = {}
+        self._profile_graphql_nodes: Dict[str, List[Dict[str, Any]]] = {}
+        self._profile_response_capture_installed = False
+        self._profile_response_capture_callback = None
+        self._profile_response_capture_page: Optional[Page] = None
+        self._closing = False
+        self._unavailable_feed_profiles: set[str] = set()
+        self._feed_endpoint_unavailable = False
+        self._feed_endpoint_status = 0
 
         os.makedirs(CHROME_PROFILE, exist_ok=True)
         if has_valid_session():
@@ -92,6 +110,15 @@ class InstagramProfileScraper:
 
     def __exit__(self, *_):
         self.close()
+
+    def prime_profile_user(self, username: str, user_id: str) -> None:
+        normalized_username = username.strip().lstrip("@").lower()
+        normalized_id = str(user_id or "").strip()
+        if normalized_username and normalized_id.isdigit():
+            self._profile_user_cache[normalized_username] = {
+                "username": normalized_username,
+                "id": normalized_id,
+            }
 
     # ════════════════════════════════════════════════════════════════════════
     # ASSERT HELPERS
@@ -172,6 +199,8 @@ class InstagramProfileScraper:
         if self.context:
             return
 
+        self._closing = False
+
         print(Fore.CYAN + "\n🌐 Membuka browser (Playwright)...")
         self.context = self._build_context()
         self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
@@ -179,6 +208,18 @@ class InstagramProfileScraper:
         def block_heavy(route):
             rt = route.request.resource_type
             url = route.request.url.lower()
+            try:
+                post_data = route.request.post_data or ""
+            except (UnicodeDecodeError, ValueError):
+                post_data = ""
+
+            if (
+                "/graphql/query" in url
+                and "PolarisProfilePostsQuery" in post_data
+            ):
+                route.continue_(url="https://www.instagram.com/api/graphql")
+                return
+
             if rt in ["image", "media", "font"]:
                 if "favicon" in url or "icon" in url:
                     route.continue_()
@@ -228,13 +269,28 @@ class InstagramProfileScraper:
                 pass
 
     def close(self):
+        self._closing = True
         try:
+            capture_page = getattr(self, "_profile_response_capture_page", None)
+            capture_callback = getattr(
+                self, "_profile_response_capture_callback", None
+            )
+            if capture_page is not None and capture_callback is not None:
+                try:
+                    capture_page.remove_listener("response", capture_callback)
+                except PlaywrightError:
+                    # The page may already have been closed by idle shutdown.
+                    pass
+            self._profile_response_capture_installed = False
+            self._profile_response_capture_callback = None
+            self._profile_response_capture_page = None
             if self.session:
                 self.session.close()
                 self.session = None
             if self.context:
                 self.context.close()
                 self.context = None
+            self.page = None
             if self.playwright:
                 self.playwright.stop()
                 self.playwright = None
@@ -288,33 +344,29 @@ class InstagramProfileScraper:
 
     def _get_user_id(self, username: str) -> str:
         page = self._assert_page()
+        target_username = username.strip().lstrip("@").lower()
 
-        try:
-            user_id = page.evaluate(r"""() => {
-                const scripts = Array.from(document.querySelectorAll('script[type="application/json"]'));
-                for (const s of scripts) {
-                    try {
-                        const data = JSON.parse(s.textContent);
-                        const str = JSON.stringify(data);
-                        const m = str.match(/"id":"(\d+)","username":"[^"]+"/);
-                        if (m) return m[1];
-                        const m2 = str.match(/"user_id":"(\d+)"/);
-                        if (m2) return m2[1];
-                    } catch(e) {}
-                }
-                if (window._sharedData && window._sharedData.entry_data) {
-                    const pd = window._sharedData.entry_data.ProfilePage;
-                    if (pd && pd[0] && pd[0].graphql && pd[0].graphql.user) {
-                        return pd[0].graphql.user.id;
-                    }
-                }
-                return "";
-            }""")
-            if user_id:
-                return user_id
-        except Exception as e:
-            print(Fore.YELLOW + f"   ⚠️  Gagal ambil user_id dari page: {e}")
+        def accept_user(user: Any) -> str:
+            if not isinstance(user, dict):
+                return ""
+            returned_username = str(user.get("username") or "").lower()
+            uid = str(user.get("id") or user.get("pk") or user.get("user_id") or "")
+            if not uid.isdigit() or returned_username != target_username:
+                return ""
+            cache = getattr(self, "_profile_user_cache", {})
+            cache[target_username] = user
+            self._profile_user_cache = cache
+            return uid
 
+        cached_user = getattr(self, "_profile_user_cache", {}).get(
+            target_username, {}
+        )
+        cached_id = accept_user(cached_user)
+        if cached_id:
+            return cached_id
+
+        # Resolve the requested profile first. Page JSON also contains
+        # recommended users, so taking its first ID can target the wrong feed.
         try:
             sess = self._assert_session()
             resp = sess.get(
@@ -323,12 +375,115 @@ class InstagramProfileScraper:
                 timeout=15,
             )
             if resp.status_code == 200:
-                data = resp.json()
-                uid = data.get("data", {}).get("user", {}).get("id", "")
+                user = resp.json().get("data", {}).get("user", {})
+                uid = accept_user(user)
                 if uid:
                     return uid
         except Exception as e:
-            print(Fore.YELLOW + f"   ⚠️  Fallback user_id gagal: {e}")
+            print(Fore.YELLOW + f"   ⚠️  Profile API user_id gagal: {e}")
+
+        # web_profile_info is frequently rate-limited while Top Search remains
+        # available. Only accept an exact username match from its user results.
+        try:
+            sess = self._assert_session()
+            resp = sess.get(
+                "https://www.instagram.com/web/search/topsearch/",
+                params={"query": username},
+                timeout=15,
+            )
+            if resp.status_code == 200 and "json" in resp.headers.get("content-type", ""):
+                for entry in resp.json().get("users", []):
+                    user = entry.get("user", {})
+                    uid = accept_user(user)
+                    if uid:
+                        return uid
+        except Exception as e:
+            print(Fore.YELLOW + f"   ⚠️  Top Search user_id gagal: {e}")
+
+        # Retry through the authenticated browser. Instagram can return an HTML
+        # challenge to requests.Session while accepting the same request from
+        # the active browser context.
+        try:
+            result = page.evaluate(r"""(targetUsername) => {
+                return (async () => {
+                    try {
+                        const response = await fetch(
+                            `/api/v1/users/web_profile_info/?username=${encodeURIComponent(targetUsername)}`,
+                            {
+                                credentials: "include",
+                                headers: {
+                                    "Accept": "*/*",
+                                    "X-IG-App-ID": "936619743392459",
+                                    "X-ASBD-ID": "129477",
+                                    "X-Requested-With": "XMLHttpRequest",
+                                },
+                            },
+                        );
+                        const contentType = response.headers.get("content-type") || "";
+                        if (!response.ok || !contentType.includes("json")) {
+                            return {ok: false, status: response.status};
+                        }
+                        const payload = await response.json();
+                        return {
+                            ok: true,
+                            status: response.status,
+                            user: payload?.data?.user || null,
+                        };
+                    } catch (error) {
+                        return {ok: false, status: 0, error: String(error)};
+                    }
+                })();
+            }""", target_username)
+            if isinstance(result, dict) and result.get("ok"):
+                uid = accept_user(result.get("user"))
+                if uid:
+                    return uid
+        except Exception as e:
+            print(Fore.YELLOW + f"   Browser Profile API user_id gagal: {e}")
+
+        try:
+            user_id = page.evaluate(r"""(targetUsername) => {
+                const target = String(targetUsername || "").toLowerCase();
+                const findUser = (value, depth = 0) => {
+                    if (!value || depth > 12 || typeof value !== "object") return "";
+                    if (!Array.isArray(value)) {
+                        const candidate = String(value.username || "").toLowerCase();
+                        const id = value.id || value.pk || value.user_id;
+                        if (candidate === target && id && /^\d+$/.test(String(id))) {
+                            return String(id);
+                        }
+                    }
+                    for (const nested of Object.values(value)) {
+                        const found = findUser(nested, depth + 1);
+                        if (found) return found;
+                    }
+                    return "";
+                };
+                const scripts = Array.from(document.querySelectorAll('script[type="application/json"]'));
+                for (const s of scripts) {
+                    try {
+                        const data = JSON.parse(s.textContent);
+                        const found = findUser(data);
+                        if (found) return found;
+                    } catch(e) {}
+                }
+                if (window._sharedData && window._sharedData.entry_data) {
+                    const pd = window._sharedData.entry_data.ProfilePage;
+                    const user = pd && pd[0] && pd[0].graphql && pd[0].graphql.user;
+                    if (
+                        user &&
+                        String(user.username || "").toLowerCase() === target &&
+                        user.id
+                    ) {
+                        return String(user.id);
+                    }
+                }
+                return "";
+            }""", target_username)
+            if user_id:
+                return user_id
+        except Exception as e:
+            print(Fore.YELLOW + f"   ⚠️  Gagal ambil user_id dari page: {e}")
 
         return ""
 
@@ -486,7 +641,7 @@ class InstagramProfileScraper:
                 "views":      node.get("video_view_count", 0) or 0,
                 "is_video":   node.get("is_video", False),
                 "taken_at":   node.get("taken_at_timestamp", 0),
-                "caption":    self._extract_caption(node)[:200],
+                "caption":    self._extract_caption(node),
                 "url":        f"https://www.instagram.com/p/{node.get('shortcode', '')}/",
                 "thumbnail_url": node.get("thumbnail_src") or node.get("display_url") or "",
             })
@@ -917,63 +1072,557 @@ class InstagramProfileScraper:
     # SCRAPE_PROFILE_POSTS — FEED USER + FILTER TANGGAL
     # ════════════════════════════════════════════════════════════════════════
 
-    def _fetch_user_feed_page(self, user_id: str, max_id: Optional[str] = None) -> Dict:
+    def _fetch_user_feed_page(
+        self,
+        user_id: str,
+        max_id: Optional[str] = None,
+        username: Optional[str] = None,
+    ) -> Dict:
         """Fetch satu halaman feed user via CDP."""
+        # A browser-context (CDP) 404 does not mean the same public endpoint is
+        # unavailable to the requests session. Keep this circuit breaker local
+        # to CDP so the REST fallback still gets a chance to run.
+        if getattr(self, "_feed_endpoint_unavailable", False):
+            return {
+                "_http_status": int(getattr(self, "_feed_endpoint_status", 404) or 404),
+                "_endpoint_blacklisted": True,
+            }
         page = self._assert_page()
         try:
             result = page.evaluate(r"""(params) => {
-                const { userId, maxId } = params;
+                const { userId, username, maxId } = params;
                 return (async () => {
                     try {
-                        let url = `https://i.instagram.com/api/v1/feed/user/${userId}/?count=12`;
-                        if (maxId) url += `&max_id=${encodeURIComponent(maxId)}`;
-                        const resp = await fetch(url, {
-                            method: 'GET',
-                            credentials: 'include',
-                            headers: {
-                                'X-IG-App-ID': '936619743392459',
-                                'X-ASBD-ID': '129477',
-                                'X-Requested-With': 'XMLHttpRequest',
-                                'Accept': '*/*',
-                            }
-                        });
-                        const status = resp.status;
-                        const data   = await resp.json().catch(() => null);
-                        return { ok: true, status, data };
+                        const targets = [];
+                        if (userId) targets.push(encodeURIComponent(userId));
+                        if (username) {
+                            targets.push(`${encodeURIComponent(username)}/username`);
+                        }
+
+                        let lastResult = { ok: true, status: 404, data: null, url: "", body: "" };
+                        for (const target of targets) {
+                            let url = `https://i.instagram.com/api/v1/feed/user/${target}/?count=12`;
+                            if (maxId) url += `&max_id=${encodeURIComponent(maxId)}`;
+                            const resp = await fetch(url, {
+                                method: 'GET',
+                                credentials: 'include',
+                                headers: {
+                                    'X-IG-App-ID': '936619743392459',
+                                    'X-ASBD-ID': '129477',
+                                    'X-Requested-With': 'XMLHttpRequest',
+                                    'Accept': '*/*',
+                                }
+                            });
+                            const status = resp.status;
+                            const body = await resp.text().catch(() => "");
+                            let data = null;
+                            try { data = body ? JSON.parse(body) : null; } catch (error) {}
+                            lastResult = {
+                                ok: true,
+                                status,
+                                data,
+                                url: resp.url || url,
+                                body: body.slice(0, 4000),
+                            };
+                            if (status === 200) return lastResult;
+                        }
+                        return lastResult;
                     } catch(e) {
                         return { ok: false, error: e.toString() };
                     }
                 })();
-            }""", {"userId": user_id, "maxId": max_id})
+            }""", {"userId": user_id, "username": username, "maxId": max_id})
 
             if not result.get("ok"):
                 print(Fore.YELLOW + f"   ⚠️  Feed CDP error: {result.get('error')}")
-                return {}
+                return {"_fetch_error": str(result.get("error") or "cdp_error")}
             if result.get("status") != 200:
-                print(Fore.YELLOW + f"   ⚠️  Feed HTTP {result.get('status')}")
-                return {}
-            return result.get("data") or {}
+                print(Fore.YELLOW + f"   Feed URL: {result.get('url')}")
+                print(Fore.YELLOW + f"   Feed HTTP {result.get('status')} body={str(result.get('body') or '')[:800]}")
+                status = int(result.get("status") or 0)
+                if status in {400, 404}:
+                    self._feed_endpoint_unavailable = True
+                    self._feed_endpoint_status = status
+                failure = {"_http_status": status}
+                if result.get("url"):
+                    failure["_feed_url"] = str(result.get("url"))
+                if result.get("body"):
+                    failure["_response_body"] = str(result.get("body"))[:4000]
+                return failure
+            data = result.get("data") or {}
+            return data
 
         except Exception as e:
             print(Fore.YELLOW + f"   ⚠️  _fetch_user_feed_page error: {e}")
             return {}
 
-    def _fetch_user_feed_page_rest(self, user_id: str, max_id: Optional[str] = None) -> Dict:
+    def _fetch_user_feed_page_rest(
+        self,
+        user_id: str,
+        max_id: Optional[str] = None,
+        username: Optional[str] = None,
+    ) -> Dict:
         """Fallback REST untuk _fetch_user_feed_page."""
         try:
             sess = self._assert_session()
-            url = f"https://i.instagram.com/api/v1/feed/user/{user_id}/"
             params: Dict[str, Any] = {"count": 12}
             if max_id:
                 params["max_id"] = max_id
-            resp = sess.get(url, params=params, timeout=15)
-            if resp.status_code != 200:
-                print(Fore.YELLOW + f"   ⚠️  Feed REST HTTP {resp.status_code}")
-                return {}
-            return resp.json()
+
+            targets = [user_id] if user_id else []
+            if username:
+                targets.append(f"{username}/username")
+
+            last_status = 404
+            for target in targets:
+                url = f"https://i.instagram.com/api/v1/feed/user/{target}/"
+                print(Fore.CYAN + f"   Feed REST URL: {url} params={params}")
+                resp = sess.get(url, params=params, timeout=15)
+                last_status = resp.status_code
+                if resp.status_code == 200:
+                    return resp.json()
+
+            # Browser cookies can be challenged or redirected even though the
+            # public feed endpoint remains healthy. Retry once without any
+            # inherited cookies before declaring the profile feed unavailable.
+            public_headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 Chrome/140 Safari/537.36"
+                ),
+                "X-IG-App-ID": "936619743392459",
+                "X-ASBD-ID": "129477",
+                "Accept": "*/*",
+            }
+            for target in targets:
+                url = f"https://i.instagram.com/api/v1/feed/user/{target}/"
+                print(Fore.CYAN + f"   Feed Public REST URL: {url} params={params}")
+                resp = requests.get(
+                    url,
+                    params=params,
+                    headers=public_headers,
+                    timeout=15,
+                )
+                last_status = resp.status_code
+                if resp.status_code == 200:
+                    return resp.json()
+
+            response_body = resp.text[:4000] if "resp" in locals() else ""
+            response_url = str(resp.url) if "resp" in locals() else ""
+            print(Fore.YELLOW + f"   Feed REST HTTP {last_status} URL={response_url} body={response_body[:800]}")
+            return {
+                "_http_status": last_status,
+                "_feed_url": response_url,
+                "_response_body": response_body,
+            }
         except Exception as e:
             print(Fore.YELLOW + f"   ⚠️  _fetch_user_feed_page_rest error: {e}")
             return {}
+
+    @staticmethod
+    def _media_nodes_from_graphql(payload: Any) -> List[Dict[str, Any]]:
+        nodes: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def visit(value: Any, depth: int = 0) -> None:
+            if depth > 24:
+                return
+            if isinstance(value, dict):
+                shortcode = str(value.get("shortcode") or value.get("code") or "")
+                media_like = shortcode and (
+                    value.get("image_versions2")
+                    or value.get("display_url")
+                    or value.get("thumbnail_src")
+                    or value.get("caption")
+                    or value.get("edge_media_to_caption")
+                )
+                if media_like and shortcode not in seen:
+                    seen.add(shortcode)
+                    nodes.append(value)
+                for nested in value.values():
+                    visit(nested, depth + 1)
+            elif isinstance(value, list):
+                for nested in value:
+                    visit(nested, depth + 1)
+
+        visit(payload)
+        return nodes
+
+    def _install_profile_response_capture(self) -> None:
+        if getattr(self, "_profile_response_capture_installed", False):
+            return
+        page = self._assert_page()
+
+        def capture(response: Any) -> None:
+            if getattr(self, "_closing", False):
+                return
+            try:
+                if (
+                    "/api/v1/users/web_profile_info/" in response.url
+                    and response.status == 200
+                ):
+                    payload = response.json()
+                    user = payload.get("data", {}).get("user", {})
+                    username = str(user.get("username") or "").lower()
+                    user_id = str(user.get("id") or user.get("pk") or "")
+                    if username and user_id.isdigit():
+                        cache = getattr(self, "_profile_user_cache", {})
+                        cache[username] = user
+                        self._profile_user_cache = cache
+                    return
+
+                body = response.request.post_data or ""
+                if "PolarisProfilePostsQuery" not in body or response.status != 200:
+                    return
+                form = parse_qs(body)
+                variables = json.loads((form.get("variables") or ["{}"])[0])
+                username = str(variables.get("username") or "").lower()
+                if not username:
+                    return
+                captured = self._media_nodes_from_graphql(response.json())
+                if not captured:
+                    return
+                cache = getattr(self, "_profile_graphql_nodes", {})
+                current = cache.setdefault(username, [])
+                known = {
+                    str(node.get("shortcode") or node.get("code") or "")
+                    for node in current
+                }
+                current.extend(
+                    node
+                    for node in captured
+                    if str(node.get("shortcode") or node.get("code") or "") not in known
+                )
+                self._profile_graphql_nodes = cache
+            except (
+                UnicodeDecodeError,
+                ValueError,
+                TypeError,
+                json.JSONDecodeError,
+                PlaywrightError,
+            ):
+                # A response callback can race with a normal page/context close.
+                return
+
+        page.on("response", capture)
+        self._profile_response_capture_callback = capture
+        self._profile_response_capture_page = page
+        self._profile_response_capture_installed = True
+
+    def _fetch_profile_dom_posts(
+        self,
+        username: str,
+        max_posts: int,
+        profile_pic_url: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Fallback for accounts where Instagram returns 404 for feed/user."""
+        page = self._assert_page()
+        collected: Dict[str, Dict[str, Any]] = {}
+        max_scrolls = max(1, min(5, (max_posts + 11) // 12))
+
+        for _ in range(max_scrolls):
+            items = page.evaluate(
+                r"""(owner) => Array.from(document.querySelectorAll(
+                    'a[href*="/p/"], a[href*="/reel/"]'
+                )).map((anchor) => {
+                    const href = anchor.getAttribute("href") || "";
+                    const image = anchor.querySelector("img");
+                    const match = href.match(/\/(?:p|reel)\/([^/?#]+)/);
+                    return {
+                        shortcode: match ? match[1] : "",
+                        url: href.startsWith("http")
+                            ? href
+                            : `https://www.instagram.com${href}`,
+                        caption: image ? (image.getAttribute("alt") || "") : "",
+                        thumbnail_url: image
+                            ? (image.currentSrc || image.getAttribute("src") || "")
+                            : "",
+                        media_type: href.includes("/reel/") ? "VIDEO" : "PHOTO",
+                        product_type: href.includes("/reel/") ? "clips" : "",
+                        owner: owner,
+                    };
+                }).filter((item) => item.shortcode && item.url)""",
+                {
+                    "username": username,
+                    "profile_pic_url": profile_pic_url,
+                },
+            )
+            for item in items or []:
+                shortcode = str(item.get("shortcode") or "")
+                if shortcode and shortcode not in collected:
+                    item["media_id"] = shortcode
+                    item["like_count"] = 0
+                    item["comment_count"] = 0
+                    item["view_count"] = 0
+                    item["play_count"] = 0
+                    item["taken_at"] = 0
+                    item["taken_at_iso"] = ""
+                    collected[shortcode] = item
+            if len(collected) >= max_posts:
+                break
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            time.sleep(random.uniform(1.0, 1.8))
+
+        posts = list(collected.values())[:max_posts]
+        if posts:
+            print(Fore.GREEN + f"   DOM fallback: {len(posts)} post tile dari @{username}")
+        else:
+            print(Fore.YELLOW + f"   DOM fallback kosong untuk @{username}")
+            self._save_dom_debug_artifacts(username, "selector_not_found")
+        return posts
+
+    def _save_dom_debug_artifacts(self, username: str, reason: str) -> Dict[str, str]:
+        """Persist HTML and screenshot for one-pass diagnosis of DOM failures."""
+        page = self._assert_page()
+        DEBUG_ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        safe_username = re.sub(r"[^a-zA-Z0-9_.-]", "_", username)
+        prefix = DEBUG_ARTIFACT_DIR / f"{timestamp}-{safe_username}-{reason}"
+        html_path = prefix.with_suffix(".html")
+        screenshot_path = prefix.with_suffix(".png")
+        metadata_path = prefix.with_suffix(".json")
+        artifacts: Dict[str, str] = {}
+        try:
+            html_path.write_text(page.content(), encoding="utf-8")
+            artifacts["html"] = str(html_path.resolve())
+        except Exception as error:
+            artifacts["html_error"] = str(error)
+        try:
+            page.screenshot(path=str(screenshot_path), full_page=True)
+            artifacts["screenshot"] = str(screenshot_path.resolve())
+        except Exception as error:
+            artifacts["screenshot_error"] = str(error)
+        metadata_path.write_text(
+            json.dumps(
+                {
+                    "username": username,
+                    "reason": reason,
+                    "url": page.url,
+                    "saved_at": datetime.now().isoformat(),
+                    "artifacts": artifacts,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        artifacts["metadata"] = str(metadata_path.resolve())
+        self._last_debug_artifacts = artifacts
+        print(Fore.YELLOW + f"   DOM debug artifacts: {artifacts}")
+        return artifacts
+
+    def _fetch_cached_profile_posts(
+        self,
+        username: str,
+        max_posts: int,
+        profile_pic_url: str = "",
+        ts_from: int = 0,
+        ts_to: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Convert timeline media already returned by web_profile_info."""
+        cache = getattr(self, "_profile_user_cache", {})
+        user = cache.get(username.lower()) or {}
+        if not user:
+            return []
+
+        profile = self._normalize_user(user)
+        avatar = (
+            profile.get("profile_pic_url_hd")
+            or profile.get("profile_pic_url")
+            or profile_pic_url
+            or ""
+        )
+        posts: List[Dict[str, Any]] = []
+        for raw in profile.get("recent_posts") or []:
+            taken_at = int(raw.get("taken_at") or 0)
+            if ts_to and taken_at and taken_at > ts_to:
+                continue
+            if ts_from and taken_at and taken_at < ts_from:
+                continue
+
+            shortcode = str(raw.get("shortcode") or "")
+            if not shortcode:
+                continue
+            media_type = str(raw.get("media_type") or "IMAGE")
+            posts.append(
+                {
+                    "media_id": str(raw.get("id") or shortcode),
+                    "shortcode": shortcode,
+                    "url": str(raw.get("url") or ""),
+                    "caption": str(raw.get("caption") or ""),
+                    "media_type": media_type,
+                    "product_type": "clips" if raw.get("is_video") else "",
+                    "like_count": int(raw.get("likes") or 0),
+                    "comment_count": int(raw.get("comments") or 0),
+                    "view_count": int(raw.get("views") or 0),
+                    "play_count": int(raw.get("views") or 0),
+                    "taken_at": taken_at,
+                    "taken_at_iso": (
+                        datetime.utcfromtimestamp(taken_at).isoformat() + "Z"
+                        if taken_at
+                        else ""
+                    ),
+                    "thumbnail_url": str(raw.get("thumbnail_url") or ""),
+                    "is_video": bool(raw.get("is_video")),
+                    "owner": {
+                        "username": username,
+                        "profile_pic_url": avatar,
+                    },
+                    "comments": [],
+                    "comments_fetched": 0,
+                }
+            )
+            if len(posts) >= max_posts:
+                break
+
+        if posts:
+            print(
+                Fore.GREEN
+                + f"   Profile API cache: {len(posts)} post dari @{username}"
+            )
+        return posts
+
+    def _fetch_profile_embedded_posts(
+        self,
+        username: str,
+        max_posts: int,
+        profile_pic_url: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Read server-rendered profile media from Instagram JSON script tags."""
+        page = self._assert_page()
+        page_nodes = page.evaluate(
+            r"""(targetUsername) => {
+                const target = String(targetUsername || "").toLowerCase();
+                const output = [];
+                const seen = new Set();
+                const mediaLike = (value) => Boolean(
+                    value &&
+                    typeof value === "object" &&
+                    (value.shortcode || value.code) &&
+                    (
+                        value.display_url ||
+                        value.thumbnail_src ||
+                        value.image_versions2 ||
+                        value.edge_media_to_caption ||
+                        value.caption
+                    )
+                );
+                const collectMedia = (value, depth = 0) => {
+                    if (!value || typeof value !== "object" || depth > 20) return;
+                    if (mediaLike(value)) {
+                        const code = String(value.shortcode || value.code || "");
+                        if (code && !seen.has(code)) {
+                            seen.add(code);
+                            output.push(value);
+                        }
+                    }
+                    for (const nested of Object.values(value)) {
+                        collectMedia(nested, depth + 1);
+                    }
+                };
+                const findTargetUser = (value, depth = 0) => {
+                    if (!value || typeof value !== "object" || depth > 20) return;
+                    if (
+                        !Array.isArray(value) &&
+                        String(value.username || "").toLowerCase() === target
+                    ) {
+                        collectMedia(value);
+                    }
+                    for (const nested of Object.values(value)) {
+                        findTargetUser(nested, depth + 1);
+                    }
+                };
+                for (const script of document.querySelectorAll(
+                    "script[type='application/json']"
+                )) {
+                    try {
+                        findTargetUser(JSON.parse(script.textContent || ""));
+                    } catch (error) {}
+                }
+                return output;
+            }""",
+            username,
+        )
+        nodes = [
+            *getattr(self, "_profile_graphql_nodes", {}).get(username.lower(), []),
+            *(page_nodes or []),
+        ]
+        posts: List[Dict[str, Any]] = []
+        seen_shortcodes: set[str] = set()
+        for node in nodes or []:
+            shortcode = str(node.get("shortcode") or node.get("code") or "")
+            if not shortcode or shortcode in seen_shortcodes:
+                continue
+            seen_shortcodes.add(shortcode)
+            caption = self._extract_caption(node)
+            if not caption:
+                raw_caption = node.get("caption")
+                caption = (
+                    str(raw_caption.get("text") or "")
+                    if isinstance(raw_caption, dict)
+                    else str(raw_caption or "")
+                )
+            taken_at = int(
+                node.get("taken_at_timestamp") or node.get("taken_at") or 0
+            )
+            image_candidates = (
+                (node.get("image_versions2") or {}).get("candidates") or []
+            )
+            thumbnail = (
+                node.get("thumbnail_src")
+                or node.get("display_url")
+                or (image_candidates[0].get("url") if image_candidates else "")
+                or ""
+            )
+            likes = (
+                (node.get("edge_liked_by") or {}).get("count")
+                or (node.get("edge_media_preview_like") or {}).get("count")
+                or node.get("like_count")
+                or 0
+            )
+            comments = (
+                (node.get("edge_media_to_comment") or {}).get("count")
+                or node.get("comment_count")
+                or 0
+            )
+            media_type = self._map_media_type(node)
+            posts.append(
+                {
+                    "media_id": str(node.get("id") or node.get("pk") or shortcode),
+                    "shortcode": shortcode,
+                    "url": (
+                        f"https://www.instagram.com/reel/{shortcode}/"
+                        if media_type == "VIDEO"
+                        else f"https://www.instagram.com/p/{shortcode}/"
+                    ),
+                    "caption": caption,
+                    "media_type": media_type,
+                    "product_type": node.get("product_type") or "",
+                    "like_count": int(likes or 0),
+                    "comment_count": int(comments or 0),
+                    "view_count": int(
+                        node.get("video_view_count") or node.get("view_count") or 0
+                    ),
+                    "play_count": int(node.get("play_count") or 0),
+                    "taken_at": taken_at,
+                    "taken_at_iso": (
+                        datetime.utcfromtimestamp(taken_at).isoformat() + "Z"
+                        if taken_at
+                        else ""
+                    ),
+                    "thumbnail_url": thumbnail,
+                    "is_video": media_type == "VIDEO",
+                    "owner": {
+                        "username": username,
+                        "profile_pic_url": profile_pic_url,
+                    },
+                }
+            )
+            if len(posts) >= max_posts:
+                break
+        if posts:
+            print(Fore.GREEN + f"   Embedded JSON fallback: {len(posts)} post")
+        return posts
 
     @staticmethod
     def _normalize_feed_item(item: Dict) -> Dict:
@@ -1176,6 +1825,15 @@ class InstagramProfileScraper:
             "total_posts":   0,
             "posts":         [],
             "error":         "",
+            "source_status": "pending",
+            "retrieval_layer": "",
+            "confidence_score": 0,
+            "retrieval_attempts": [],
+            "debug_artifacts": {},
+            "pipeline": {
+                "feed_fetched": 0,
+                "date_matched": 0,
+            },
         }
 
         # Parse filter tanggal → unix timestamp
@@ -1203,15 +1861,34 @@ class InstagramProfileScraper:
         try:
             self.initialize_browser()
             self._build_requests_session()
+            self._install_profile_response_capture()
 
             print(Fore.CYAN + "\n📡 Mengambil user_id...")
             page = self._assert_page()
-            page.goto(f"https://www.instagram.com/{username}/")
-            time.sleep(random.uniform(4, 6))
+            page.goto(
+                f"https://www.instagram.com/{username}/",
+                wait_until=goto_wait_until(),
+                timeout=goto_timeout_ms(),
+            )
+            time.sleep(profile_nav_sleep())
             self._close_popups()
 
             if "challenge" in page.url:
                 raise RuntimeError("Challenge terdeteksi — buka akun manual di browser dulu")
+
+            try:
+                result["profile_pic_url"] = page.locator(
+                    'meta[property="og:image"]'
+                ).get_attribute("content") or ""
+            except Exception:
+                result["profile_pic_url"] = ""
+            if not result["profile_pic_url"]:
+                try:
+                    result["profile_pic_url"] = page.locator(
+                        f'img[alt*="{username}"][alt*="profile picture"]'
+                    ).first.get_attribute("src") or ""
+                except Exception:
+                    result["profile_pic_url"] = ""
 
             user_id = self._get_user_id(username)
             if not user_id:
@@ -1219,6 +1896,14 @@ class InstagramProfileScraper:
                 return result
 
             print(Fore.GREEN + f"✅ User ID: {user_id}")
+            cached_user = getattr(self, "_profile_user_cache", {}).get(username, {})
+            cached_avatar = (
+                cached_user.get("profile_pic_url_hd")
+                or cached_user.get("profile_pic_url")
+                or ""
+            )
+            if cached_avatar:
+                result["profile_pic_url"] = cached_avatar
 
             # ── PAGINATION ────────────────────────────────────────────────
             all_posts: List[Dict[str, Any]] = []
@@ -1232,12 +1917,99 @@ class InstagramProfileScraper:
                 page_num += 1
 
                 # Fetch satu halaman feed
-                data = self._fetch_user_feed_page(user_id, max_id)
-                if not data:
+                data = self._fetch_user_feed_page(user_id, max_id, username)
+                cdp_status = int(data.get("_http_status", 0) or 0)
+                result["retrieval_attempts"].append({
+                    "layer": "OFFICIAL_ENDPOINT",
+                    "method": "cdp_feed",
+                    "url": str(data.get("_feed_url") or ""),
+                    "http_status": cdp_status or 200,
+                    "response_body": str(data.get("_response_body") or "")[:4000],
+                    "success": bool(data and not cdp_status and not data.get("_fetch_error")),
+                })
+                if not data or data.get("_fetch_error") or cdp_status:
                     print(Fore.YELLOW + "   ↩️  CDP gagal, coba REST...")
-                    data = self._fetch_user_feed_page_rest(user_id, max_id)
+                    data = self._fetch_user_feed_page_rest(user_id, max_id, username)
+                    result["retrieval_attempts"].append({
+                        "layer": "OFFICIAL_ENDPOINT",
+                        "method": "rest_feed",
+                        "url": str(data.get("_feed_url") or ""),
+                        "http_status": int(data.get("_http_status", 0) or 200),
+                        "response_body": str(data.get("_response_body") or "")[:4000],
+                        "success": bool(data and not data.get("_http_status")),
+                    })
 
-                if not data:
+                rest_status = int(data.get("_http_status", 0) or 0)
+                # CDP and REST are independent transports. A CDP 404 must not
+                # override a successful REST payload.
+                if rest_status in {400, 404}:
+                    endpoint_status = rest_status or cdp_status
+                    self._unavailable_feed_profiles.add(username)
+                    print(
+                        Fore.YELLOW
+                        + f"   Feed user tidak tersedia ({endpoint_status}); "
+                        + "lanjutkan fallback cache, embedded, dan DOM."
+                    )
+                    remaining = max_posts - len(all_posts)
+                    cached_posts = self._fetch_cached_profile_posts(
+                        username,
+                        remaining,
+                        str(result.get("profile_pic_url") or ""),
+                        ts_from,
+                        ts_to,
+                    )
+                    all_posts.extend(cached_posts)
+                    result["retrieval_attempts"].append({
+                        "layer": "CACHE", "records": len(cached_posts), "success": bool(cached_posts)
+                    })
+                    if cached_posts and not result["retrieval_layer"]:
+                        result["retrieval_layer"] = "CACHE"
+                        result["confidence_score"] = 70
+                    remaining = max_posts - len(all_posts)
+                    embedded = self._fetch_profile_embedded_posts(
+                        username,
+                        remaining,
+                        str(result.get("profile_pic_url") or ""),
+                    )
+                    all_posts.extend(embedded)
+                    result["retrieval_attempts"].append({
+                        "layer": "EMBEDDED_JSON", "records": len(embedded), "success": bool(embedded)
+                    })
+                    if embedded and not result["retrieval_layer"]:
+                        result["retrieval_layer"] = "EMBEDDED_JSON"
+                        result["confidence_score"] = 95
+                    remaining = max_posts - len(all_posts)
+                    if remaining > 0:
+                        dom_posts = self._fetch_profile_dom_posts(
+                            username,
+                            remaining,
+                            str(result.get("profile_pic_url") or ""),
+                        )
+                        known = {
+                            str(post.get("media_id") or post.get("shortcode") or "")
+                            for post in all_posts
+                        }
+                        all_posts.extend(
+                            post
+                            for post in dom_posts
+                            if str(post.get("media_id") or post.get("shortcode") or "") not in known
+                        )
+                        result["retrieval_attempts"].append({
+                            "layer": "DOM", "records": len(dom_posts), "success": bool(dom_posts)
+                        })
+                        if dom_posts and not result["retrieval_layer"]:
+                            result["retrieval_layer"] = "DOM"
+                            result["confidence_score"] = 90
+                        if not dom_posts:
+                            result["debug_artifacts"] = getattr(self, "_last_debug_artifacts", {})
+                    if not all_posts:
+                        result["source_status"] = "feed_unavailable"
+                        result["error"] = (
+                            f"Feed profil tidak tersedia (HTTP {endpoint_status})"
+                        )
+                    break
+
+                if not data or rest_status:
                     consecutive_errors += 1
                     if consecutive_errors >= 3:
                         print(Fore.RED + "   ❌ 3 error berturut, stop pagination.")
@@ -1259,6 +2031,10 @@ class InstagramProfileScraper:
 
                 consecutive_errors = 0
                 items = data.get("items", [])
+                result["pipeline"]["feed_fetched"] += len(items)
+                if items and not result["retrieval_layer"]:
+                    result["retrieval_layer"] = "OFFICIAL_ENDPOINT"
+                    result["confidence_score"] = 100
 
                 if not items:
                     print(Fore.CYAN + "   ℹ️  Tidak ada item, akhir feed.")
@@ -1325,9 +2101,48 @@ class InstagramProfileScraper:
                 print(Fore.CYAN + f"   📄 Halaman {page_num} selesai — {len(all_posts)} post terkumpul")
                 time.sleep(random.uniform(2.5, 5.0))
 
+            unique_posts: Dict[str, Dict[str, Any]] = {}
+            for post in all_posts:
+                key = str(post.get("media_id") or post.get("shortcode") or "")
+                taken_at = int(post.get("taken_at") or 0)
+                if not key or (ts_to and taken_at and taken_at > ts_to):
+                    continue
+                if ts_from and taken_at and taken_at < ts_from:
+                    continue
+                unique_posts.setdefault(key, post)
+            all_posts = list(unique_posts.values())[:max_posts]
+            if result["pipeline"]["feed_fetched"] == 0:
+                result["pipeline"]["feed_fetched"] = len(all_posts)
+            result["pipeline"]["date_matched"] = len(all_posts)
+
+            for post in all_posts:
+                post["retrieval_layer"] = result.get("retrieval_layer") or "OFFICIAL_ENDPOINT"
+                post["confidence_score"] = result.get("confidence_score") or 100
+
             result["posts"] = all_posts
             result["total_posts"] = len(all_posts)
-            result["success"] = True
+            endpoint_accessible = any(
+                attempt.get("success")
+                for attempt in result["retrieval_attempts"]
+                if attempt.get("layer") == "OFFICIAL_ENDPOINT"
+            )
+            result["feed_accessible"] = endpoint_accessible
+            result["success"] = bool(all_posts) or endpoint_accessible
+            if all_posts:
+                result["source_status"] = "ok"
+                result["error"] = ""
+            elif endpoint_accessible:
+                result["source_status"] = "empty"
+                result["error"] = ""
+            elif result["source_status"] == "pending":
+                result["source_status"] = "feed_unavailable"
+
+            print(
+                Fore.CYAN
+                + "   [PIPELINE] Fetch Feed "
+                + f"({result['pipeline']['feed_fetched']} post) -> "
+                + f"Filter Tanggal ({result['pipeline']['date_matched']} post)"
+            )
 
             print(Fore.GREEN + f"\n✅ Selesai! {len(all_posts)} post dari @{username}")
             if all_posts:

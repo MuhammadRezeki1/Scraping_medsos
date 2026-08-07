@@ -15,7 +15,8 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:seed": "prisma db seed"
+    "db:seed": "prisma db seed",
+    "db:seed:export": "node ../../tools/export-dataset-seed.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

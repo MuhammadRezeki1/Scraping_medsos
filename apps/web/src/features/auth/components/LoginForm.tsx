@@ -1,16 +1,25 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { loginSchema, LoginInput } from "../schemas/login.schema";
 import { useAuth } from "../hooks/useAuth";
 import { useRouter } from "next/navigation";
 import { Button } from "../../../components/ui/button";
-import { AlertCircle, Lock, Mail, Loader2 } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Lock, Mail, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert";
 
 export function LoginForm() {
-  const { login, isLoading, error } = useAuth();
+  const [showPassword, setShowPassword] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [capsLock, setCapsLock] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [loadingLabel, setLoadingLabel] = useState("Memverifikasi Kredensial...");
+  const requestRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
+  const { login, isLoading } = useAuth();
   const router = useRouter();
 
   const {
@@ -20,40 +29,80 @@ export function LoginForm() {
   } = useForm<LoginInput>({
     resolver: zodResolver(loginSchema),
     defaultValues: {
-      email: "operator@sios.local",
-      password: "Operator@123",
-      rememberMe: true,
+      email: "",
+      password: "",
+      rememberMe: false,
     },
   });
 
+  useEffect(() => () => requestRef.current?.abort(), []);
+
   const onSubmit = async (data: LoginInput) => {
+    if (submittingRef.current) return;
+
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setLoginError(null);
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const retryDelays = [0, 1_000, 2_000, 4_000, 8_000, 15_000];
+    const retryDelay = retryDelays[Math.min(failedAttempts, retryDelays.length - 1)] ?? 15_000;
+    const startedAt = Date.now();
+
     try {
-      await login(data);
+      if (retryDelay > 0) {
+        setLoadingLabel(`Perlindungan percobaan aktif (${retryDelay / 1_000} dtk)...`);
+        await waitFor(retryDelay, controller.signal);
+      }
+      setLoadingLabel("Memverifikasi kredensial...");
+      await login({ ...data, email: data.email.trim() }, controller.signal);
+      await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
+      setLoadingLabel("Mengamankan sesi...");
+      await waitFor(180, controller.signal);
+      setLoadingLabel("Menyiapkan workspace...");
+      await waitFor(180, controller.signal);
       router.push("/dashboard");
     } catch {
-      // Error handled by useAuth state
+      if (controller.signal.aborted) return;
+      await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
+      setFailedAttempts((count) => count + 1);
+      setLoginError("Kredensial tidak valid. Silakan periksa kembali.");
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        submittingRef.current = false;
+        setIsSubmitting(false);
+        setLoadingLabel("Memverifikasi Kredensial...");
+      }
     }
   };
 
+  const busy = isLoading || isSubmitting;
+  const passwordField = register("password");
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 w-full">
-      {error && (
+      {loginError && (
         <Alert variant="destructive" className="py-2.5">
           <AlertCircle className="h-4 w-4" />
-          <AlertDescription className="text-xs">{error}</AlertDescription>
+          <AlertDescription className="text-xs">{loginError}</AlertDescription>
         </Alert>
       )}
 
       {/* Email Field */}
       <div className="space-y-1.5">
-        <label className="text-xs font-semibold text-foreground">
+        <label htmlFor="login-email" className="text-xs font-semibold text-foreground">
           Email Institusi / Operasional
         </label>
         <div className="relative">
           <Mail className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
           <input
             {...register("email")}
+            id="login-email"
             type="email"
+            autoComplete="username"
+            disabled={busy}
             placeholder="nama@sios.local"
             className="w-full rounded-lg border border-input bg-background pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all"
           />
@@ -68,7 +117,7 @@ export function LoginForm() {
       {/* Password Field */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <label className="text-xs font-semibold text-foreground">
+          <label htmlFor="login-password" className="text-xs font-semibold text-foreground">
             Kata Sandi
           </label>
           <a
@@ -85,15 +134,39 @@ export function LoginForm() {
         <div className="relative">
           <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
           <input
-            {...register("password")}
-            type="password"
+            {...passwordField}
+            id="login-password"
+            type={showPassword ? "text" : "password"}
+            autoComplete="current-password"
+            disabled={busy}
+            onKeyDown={(event) => setCapsLock(event.getModifierState("CapsLock"))}
+            onKeyUp={(event) => setCapsLock(event.getModifierState("CapsLock"))}
+            onBlur={(event) => {
+              passwordField.onBlur(event);
+              setCapsLock(false);
+            }}
             placeholder="••••••••"
-            className="w-full rounded-lg border border-input bg-background pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all"
+            className="w-full rounded-lg border border-input bg-background pl-9 pr-10 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all"
           />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowPassword((visible) => !visible)}
+            className="absolute right-3 top-2.5 text-muted-foreground transition-colors hover:text-foreground"
+            aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+            aria-pressed={showPassword}
+          >
+            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
         </div>
         {errors.password && (
           <p className="text-[11px] font-medium text-destructive">
             {errors.password.message}
+          </p>
+        )}
+        {capsLock && !errors.password && (
+          <p className="text-[11px] font-medium text-amber-400" role="status">
+            Caps Lock sedang aktif.
           </p>
         )}
       </div>
@@ -104,6 +177,7 @@ export function LoginForm() {
           {...register("rememberMe")}
           id="rememberMe"
           type="checkbox"
+          disabled={busy}
           className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
         />
         <label htmlFor="rememberMe" className="text-xs text-muted-foreground select-none cursor-pointer">
@@ -114,18 +188,37 @@ export function LoginForm() {
       {/* Submit Button */}
       <Button
         type="submit"
-        disabled={isLoading}
+        disabled={busy}
         className="w-full py-2.5 text-sm font-semibold shadow-md"
       >
-        {isLoading ? (
+        {busy ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            Memverifikasi Kredensial...
+            {loadingLabel}
           </>
         ) : (
-          "Masuk ke Portal SIOS"
+          "Masuk ke Portal O.M.E.G.A"
         )}
       </Button>
     </form>
   );
+}
+
+function waitFor(milliseconds: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Permintaan dibatalkan", "AbortError"));
+      return;
+    }
+
+    const timeoutId = window.setTimeout(resolve, milliseconds);
+    signal.addEventListener(
+      "abort",
+      () => {
+        window.clearTimeout(timeoutId);
+        reject(new DOMException("Permintaan dibatalkan", "AbortError"));
+      },
+      { once: true },
+    );
+  });
 }

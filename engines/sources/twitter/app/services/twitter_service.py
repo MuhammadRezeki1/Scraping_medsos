@@ -4,6 +4,7 @@ from typing import Any
 from twscrape import API, gather
 
 from app.core.config import settings
+from app.services.adaptive_comments import evaluate, load_snapshot, save_snapshot
 
 
 def object_to_dict(obj: Any) -> dict[str, Any]:
@@ -82,7 +83,115 @@ class TwitterService:
         self,
         tweet_id: str,
         limit: int = 20,
+        adaptive: bool = False,
+        batch_size: int = 20,
+        confidence_threshold: float = 0.92,
     ) -> list[dict[str, Any]]:
+        if adaptive:
+            maximum = min(40, max(20, int(limit)))
+            batch_size = 20
+            snapshot = load_snapshot(settings.TWITTER_DB_PATH, tweet_id)
+            previous_top_keys = list(snapshot.get("top_keys") or [])
+            replies = [
+                item
+                for item in snapshot.get("representative_comments") or []
+                if isinstance(item, dict)
+            ]
+            seen = {str(item.get("id") or item.get("id_str") or "") for item in replies}
+            state: dict[str, Any] = {}
+            stable_rounds = 0
+            fetched = 0
+            batch_count = 0
+            stop_reason = "source_exhausted"
+            stream = self.api.tweet_replies(int(tweet_id), limit=maximum)
+            async for reply in stream:
+                if fetched >= maximum:
+                    stop_reason = "maximum_reached"
+                    break
+                item = object_to_dict(reply)
+                key = str(item.get("id") or item.get("id_str") or "")
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                replies.append(item)
+                fetched += 1
+                if fetched % batch_size != 0 and fetched < maximum:
+                    continue
+                batch_count += 1
+                state = evaluate(
+                    replies,
+                    previous_top_keys=previous_top_keys,
+                    max_total=maximum,
+                    batch_count=batch_count,
+                )
+                current_keys = list(state.get("top_keys") or [])
+                stable_rounds = stable_rounds + 1 if current_keys == previous_top_keys else 0
+                previous_top_keys = current_keys
+                if float(state.get("confidence_score", 0) or 0) >= confidence_threshold:
+                    stop_reason = "confidence_threshold"
+                    break
+                if stable_rounds >= 3:
+                    stop_reason = "top10_stable_three_batches"
+                    break
+                if fetched >= maximum:
+                    stop_reason = "maximum_reached"
+                    break
+            if (
+                fetched > 0
+                and fetched % batch_size != 0
+                and stop_reason == "source_exhausted"
+            ):
+                # The provider may exhaust the stream before filling a complete
+                # 20-item batch. Evaluate that final partial batch so coverage,
+                # confidence, and the representative sample describe everything
+                # actually fetched instead of only the previous full batch.
+                batch_count += 1
+                state = evaluate(
+                    replies,
+                    previous_top_keys=previous_top_keys,
+                    max_total=maximum,
+                    batch_count=batch_count,
+                )
+                previous_top_keys = list(state.get("top_keys") or [])
+            if not state:
+                batch_count = max(1, batch_count)
+                state = evaluate(
+                    replies,
+                    previous_top_keys=list(snapshot.get("top_keys") or []),
+                    max_total=maximum,
+                    batch_count=batch_count,
+                )
+            selected = list(state.get("representative_comments") or [])
+            metadata = {
+                "confidence_score": state.get("confidence_score", 0),
+                "coverage": state.get("coverage", 0),
+                "top10_stability": state.get("top10_stability", 0),
+                "retrieval_stage": batch_count,
+                "batch_count": batch_count,
+                "batch_size": batch_size,
+                "maximum": maximum,
+                "fetched_this_run": fetched,
+                "quality_count": state.get("quality_count", 0),
+                "quality_rejected": state.get("quality_rejected", {}),
+                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "stop_reason": stop_reason,
+                "incremental_refresh": bool(snapshot),
+            }
+            for item in selected:
+                item["adaptive_retrieval"] = metadata
+            save_snapshot(
+                settings.TWITTER_DB_PATH,
+                tweet_id,
+                {
+                    "top_keys": state.get("top_keys", []),
+                    "representative_comments": selected,
+                    "confidence_score": state.get("confidence_score", 0),
+                    "coverage": state.get("coverage", 0),
+                    "retrieval_stage": batch_count,
+                },
+            )
+            return selected
         replies = await gather(
             self.api.tweet_replies(
                 int(tweet_id),

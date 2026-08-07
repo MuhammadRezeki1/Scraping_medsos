@@ -1,27 +1,96 @@
 import { Injectable } from "@nestjs/common";
 import { DashboardRepository } from "./dashboard.repository";
 
+type DashboardPlatform = "instagram" | "tiktok" | "twitter" | "news";
+const PLATFORM_ORDER: DashboardPlatform[] = ["instagram", "tiktok", "twitter", "news"];
+const HOUR_BUCKETS = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"] as const;
+
 @Injectable()
 export class DashboardService {
   constructor(private readonly repository: DashboardRepository) {}
 
   async overview(workspaceId: string) {
     const data = await this.repository.summary(workspaceId);
-    const successRate =
-      data.totalInvestigations === 0
+    const totalCollectorJobs = data.completedCollectorJobs + data.failedCollectorJobs;
+    const collectorSuccessRate =
+      totalCollectorJobs === 0
         ? 0
-        : Math.round((data.completedInvestigations / data.totalInvestigations) * 100);
+        : Math.round((data.completedCollectorJobs / totalCollectorJobs) * 100);
+    const officialRate =
+      data.datasetPosts === 0 ? 0 : Math.round((data.officialPosts / data.datasetPosts) * 100);
+
+    const platformCounts = new Map(
+      data.platformCounts.map((item) => [
+        item.platform,
+        (item._count as { _all?: number } | undefined)?._all ?? 0,
+      ]),
+    );
+    const sourceStats = this.sourceStats(data.sourcePosts);
+    const recent = data.recentPosts.map((post) => ({
+      id: post.id,
+      platform: post.platform,
+      title: post.text.slice(0, 120),
+      source: post.authorDisplayName ?? post.authorUsername ?? post.platform,
+      authorUsername: post.authorUsername,
+      postedAt: post.postedAt?.toISOString() ?? post.createdAt.toISOString(),
+      topic: post.masterTopic
+        ? `${post.masterTopic.category} / ${post.masterTopic.name}`
+        : post.aiTopic,
+      engagement: {
+        likes: Number(post.likeCount),
+        comments: Number(post.commentCount),
+        views: Number(post.viewCount),
+        shares: Number(post.shareCount),
+      },
+    }));
 
     return {
       summary: {
-        totalInvestigations: data.totalInvestigations,
+        totalInvestigations: data.datasetPosts,
         investigationsChange: 0,
-        activeRuntimes: data.activeRuntimes,
+        activeRuntimes: data.activeCollectorJobs,
         runtimesChange: 0,
-        activeBrowsers: data.activeBrowsers,
+        activeBrowsers: data.comments,
         browsersChange: 0,
-        successRate,
+        successRate: officialRate,
         successRateChange: 0,
+      },
+      dataset: {
+        totals: {
+          posts: data.datasetPosts,
+          officialPosts: data.officialPosts,
+          snapshots: data.snapshots,
+          comments: data.comments,
+          keywords: data.keywords,
+          activeJobs: data.activeCollectorJobs,
+          officialRate,
+          collectorSuccessRate,
+          activeRuntimes: data.activeRuntimes,
+        },
+        platforms: PLATFORM_ORDER.map((platform) => ({
+          platform,
+          count: platformCounts.get(platform) ?? 0,
+        })),
+        hourly: this.hourlyTelemetry(data.hourlyPosts, data.hourlyJobs),
+        topics: data.topicCounts.map((topic) => ({
+          id: topic.id,
+          name: topic.name,
+          category: topic.category,
+          priority: topic.priority,
+          trending: topic.trending,
+          posts: topic._count.posts,
+        })),
+        keywords: data.keywordCounts.map((keyword) => ({
+          id: keyword.id,
+          keyword: keyword.keyword,
+          masterTopicId: keyword.masterTopic.id,
+          masterTopicName: keyword.masterTopic.name,
+          category: keyword.masterTopic.category,
+          priority: keyword.priority,
+          posts: keyword._count.posts,
+        })),
+        sources: sourceStats,
+        recent,
       },
       activity: data.activity.map((event) => ({
         id: event.id,
@@ -37,5 +106,122 @@ export class DashboardService {
   private activityType(resource: string) {
     const allowed = ["investigation", "runtime", "engine", "browser", "report"] as const;
     return allowed.find((type) => resource.toLowerCase().includes(type)) ?? "investigation";
+  }
+
+  private sourceStats(
+    posts: Array<{
+      platform: string;
+      authorUsername: string | null;
+      authorDisplayName: string | null;
+      likeCount: bigint;
+      commentCount: bigint;
+      viewCount: bigint;
+      shareCount: bigint;
+    }>,
+  ) {
+    const map = new Map<
+      string,
+      {
+        source: string;
+        displayName: string;
+        platform: string;
+        posts: number;
+        likes: number;
+        comments: number;
+        views: number;
+        shares: number;
+      }
+    >();
+    for (const post of posts) {
+      const source = post.authorUsername ?? post.authorDisplayName ?? post.platform;
+      const key = `${post.platform}:${source.toLowerCase()}`;
+      const current =
+        map.get(key) ??
+        {
+          source,
+          displayName: post.authorDisplayName ?? source,
+          platform: post.platform,
+          posts: 0,
+          likes: 0,
+          comments: 0,
+          views: 0,
+          shares: 0,
+        };
+      current.posts += 1;
+      current.likes += Number(post.likeCount);
+      current.comments += Number(post.commentCount);
+      current.views += Number(post.viewCount);
+      current.shares += Number(post.shareCount);
+      map.set(key, current);
+    }
+    return [...map.values()]
+      .sort(
+        (a, b) =>
+          b.posts - a.posts ||
+          b.comments - a.comments ||
+          b.likes - a.likes ||
+          b.views - a.views,
+      )
+      .slice(0, 16);
+  }
+
+  private hourlyTelemetry(
+    posts: Array<{ platform: string; postedAt: Date | null; createdAt: Date }>,
+    jobs: Array<{ status: string; createdAt: Date; engine: { platform: string } }>,
+  ) {
+    const hourly = new Map<
+      DashboardPlatform,
+      Map<string, { label: string; records: number; jobs: number; failures: number }>
+    >();
+    for (const platform of PLATFORM_ORDER) {
+      hourly.set(
+        platform,
+        new Map(
+          HOUR_BUCKETS.map((label) => [label, { label, records: 0, jobs: 0, failures: 0 }]),
+        ),
+      );
+    }
+
+    for (const post of posts) {
+      const platform = this.normalizePlatform(post.platform);
+      if (!platform) continue;
+      const bucket = hourly.get(platform)?.get(this.hourBucket(post.postedAt ?? post.createdAt));
+      if (bucket) bucket.records += 1;
+    }
+
+    for (const job of jobs) {
+      const platform = this.normalizePlatform(job.engine.platform);
+      if (!platform) continue;
+      const bucket = hourly.get(platform)?.get(this.hourBucket(job.createdAt));
+      if (!bucket) continue;
+      bucket.jobs += 1;
+      if (job.status === "FAILED") bucket.failures += 1;
+    }
+
+    return PLATFORM_ORDER.map((platform) => ({
+      platform,
+      points: [...(hourly.get(platform)?.values() ?? [])],
+    }));
+  }
+
+  private hourBucket(value: Date) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Jakarta",
+      hour: "2-digit",
+      hour12: false,
+    }).formatToParts(value);
+    const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+    return `${String(Math.floor(hour / 4) * 4).padStart(2, "0")}:00`;
+  }
+
+  private normalizePlatform(value: string): DashboardPlatform | null {
+    const normalized = value.toLowerCase();
+    if (normalized.includes("insta")) return "instagram";
+    if (normalized.includes("tik")) return "tiktok";
+    if (normalized.includes("twit") || normalized === "x") return "twitter";
+    if (normalized.includes("news")) return "news";
+    return PLATFORM_ORDER.includes(normalized as DashboardPlatform)
+      ? (normalized as DashboardPlatform)
+      : null;
   }
 }

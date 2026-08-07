@@ -22,7 +22,9 @@ def after_nav_sleep() -> float:
 
 
 def comment_fetch_settle_sleep() -> float:
-    return random.uniform(2.5, 3.8) if FAST_POST else random.uniform(4.0, 6.0)
+    # Search/comment workers already performed a real navigation and retain the
+    # rate-limit backoff below. A shorter settle is enough in fast search mode.
+    return random.uniform(2.5, 3.8) if FAST_POST or FAST_SEARCH else random.uniform(4.0, 6.0)
 
 
 def profile_nav_sleep() -> float:

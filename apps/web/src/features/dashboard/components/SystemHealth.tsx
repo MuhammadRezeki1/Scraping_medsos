@@ -2,7 +2,8 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { Activity, Server, Cpu, CheckCircle2, AlertCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { cn } from "../../../lib/utils";
 import type { RuntimeTelemetry } from "../adapters/visualizationAdapter";
 
 export interface SystemHealthProps {
@@ -12,7 +13,7 @@ export interface SystemHealthProps {
 
 export function SystemHealth({ services, className }: SystemHealthProps) {
   return (
-    <div className="space-y-3">
+    <div className={cn("space-y-3", className)}>
       {services.map((item, i) => {
         const isHealthy = item.status === "HEALTHY";
         return (

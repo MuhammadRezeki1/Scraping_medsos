@@ -211,10 +211,7 @@ const instagram: EngineActor[] = [
     [
       text("keyword", "Keyword", true, "Prabowo"),
       number("max_posts", "Max posts", 60, 300),
-      number("max_hashtags", "Max hashtags", 3, 10),
-      number("per_hashtag_pages", "Pages per hashtag", 1, 5),
-      boolean("include_recent", "Include recent", true),
-      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "broad"),
     ],
   ),
   actor(
@@ -362,7 +359,8 @@ const twitter: EngineActor[] = [
       text("keyword", "Keyword"),
       text("lang", "Language", false, "id"),
       number("limit", "Limit", 20, 500),
-      select("product", "Product", ["Latest", "Top", "Media"], "Latest"),
+      select("product", "Product", ["Latest", "Top", "Media"], "Top"),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "broad"),
     ],
   ),
   actor(
@@ -439,8 +437,7 @@ const tiktok: EngineActor[] = [
     [
       text("keyword", "Keyword"),
       number("max_posts", "Max posts", 60, 300),
-      number("max_hashtags", "Max hashtags", 5, 10),
-      select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
+      select("search_scope", "Filter hasil", ["strict", "broad"], "broad"),
     ],
   ),
   actor(

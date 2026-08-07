@@ -44,9 +44,6 @@ export function ExecutiveReportTab({ item }: ExecutiveReportTabProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <IntelligenceBadge tone="success" size="sm">
-              Confidence: {item.confidence || "87%"}
-            </IntelligenceBadge>
             <IntelligenceBadge tone="info" size="sm">
               AI Engine: {item.model}
             </IntelligenceBadge>

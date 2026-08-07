@@ -1,7 +1,272 @@
-import { JobStatus, QueuePriority, SchedulerStatus, SchedulerTriggerType } from "@prisma/client";
+import {
+  JobStatus,
+  QueuePriority,
+  ReportStatus,
+  SchedulerStatus,
+  SchedulerTriggerType,
+} from "@prisma/client";
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("keeps broad social discovery while News remains official-media only", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const configuration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          relevanceMode?: string;
+          officialSources?: string[];
+          tasks: Array<{ params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration({
+      type: "engine_actor_group",
+      relevanceMode: "broad",
+      officialSources: ["detik", "kompas"],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "gibran",
+            max_posts: 10,
+            media_only: true,
+            official_media_source_ids: ["detik"],
+            official_media_accounts: ["detikcom"],
+            official_media_domains: ["detik.com"],
+          },
+        },
+        {
+          type: "engine_actor",
+          platform: "news",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "gibran",
+            max_articles: 10,
+            official_media_domains: ["detik.com", "kompas.com"],
+          },
+        },
+      ],
+    });
+
+    expect(configuration.relevanceMode).toBe("broad");
+    expect(configuration.officialSources).toBeUndefined();
+    expect(configuration.tasks).toHaveLength(2);
+    expect(configuration.tasks[0]?.params).toMatchObject({
+      relevance_mode: "broad",
+      media_only: false,
+    });
+    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_source_ids");
+    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_accounts");
+    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_domains");
+    expect(configuration.tasks[1]?.params).toMatchObject({
+      keyword: "gibran",
+      relevance_mode: "broad",
+      media_only: true,
+      official_media_domains: ["detik.com", "kompas.com"],
+    });
+  });
+
+  it("uses grounded intelligence fields when the legacy daily-report arrays are empty", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const serialized = (
+      service as unknown as {
+        serializeDailyReport: (report: Record<string, unknown>) => Record<string, unknown>;
+      }
+    ).serializeDailyReport({
+      id: "report-1",
+      title: "Mahfud MD",
+      status: ReportStatus.PUBLISHED,
+      updatedAt: new Date("2026-08-05T08:47:51.080Z"),
+      content: {
+        aiAnalysis: { issues: [], findings: [], recommendations: [] },
+        intelligenceAnalysis: {
+          actorsAndNarratives: ["NARASI DOMINAN: pembahasan penegakan hukum."],
+          keyJudgments: ["PENILAIAN: diskursus meningkat berdasarkan sumber terpilih."],
+          intelligenceGaps: ["Belum tersedia respons resmi pemerintah."],
+          priorityActions: ["Pantau respons resmi."],
+        },
+      },
+    });
+
+    expect(serialized).toMatchObject({
+      issues: ["NARASI DOMINAN: pembahasan penegakan hukum."],
+      findings: ["PENILAIAN: diskursus meningkat berdasarkan sumber terpilih."],
+      recommendations: ["Belum tersedia respons resmi pemerintah."],
+    });
+  });
+
+  it("returns matching Dataset Center posts before a scheduler execution finishes", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({
+        id: "scheduler-tni",
+        workspaceId: "workspace-1",
+        name: "TNI",
+        configuration: {
+          type: "engine_actor_group",
+          query: "TNI",
+          queries: ["TNI"],
+          lookbackDays: 30,
+          dateFrom: "2026-07-05",
+          dateTo: "2026-08-03",
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "tiktok",
+              actor: "keyword_search",
+              mode: "async",
+              params: { keyword: "TNI", max_posts: 5 },
+              timezone: "Asia/Jakarta",
+            },
+          ],
+          timezone: "Asia/Jakarta",
+        },
+      })),
+      datasetPreviewForSchedule: jest.fn(async () => ({
+        total: 1,
+        counts: { tiktok: 1 },
+        queryCounts: { TNI: { tiktok: 1 } },
+        items: [
+          {
+            datasetPostId: "post-tni-1",
+            platform: "tiktok",
+            caption: "Perwira TNI dilantik",
+          },
+        ],
+      })),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.detail("workspace-1", "scheduler-tni");
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const expectedTo = nowWib.toISOString().slice(0, 10);
+    nowWib.setUTCDate(nowWib.getUTCDate() - 6);
+    const expectedFrom = nowWib.toISOString().slice(0, 10);
+
+    expect(repository.datasetPreviewForSchedule).toHaveBeenCalledWith("workspace-1", {
+      queries: ["TNI"],
+      platforms: ["tiktok"],
+      dateFrom: expectedFrom,
+      dateTo: expectedTo,
+      limitPerPlatform: 5,
+      relevanceMode: "strict",
+    });
+    expect(detail.configuration).toMatchObject({
+      lookbackDays: 7,
+      dateFrom: expectedFrom,
+      dateTo: expectedTo,
+    });
+    expect(detail.datasetPreview).toMatchObject({
+      source: "dataset_center",
+      status: "READY",
+      total: 1,
+      counts: { tiktok: 1 },
+      queryCounts: { TNI: { tiktok: 1 } },
+      items: [expect.objectContaining({ datasetPostId: "post-tni-1" })],
+    });
+  });
+
+  it("creates daily monitoring with an internal workspace context when no investigation is supplied", async () => {
+    const repository = {
+      findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),
+      findByName: jest.fn(async () => null),
+      create: jest.fn(async (data: Record<string, unknown>) => ({ id: "scheduler-1", ...data })),
+    };
+    const audit = { record: jest.fn(async () => undefined) };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      audit as never,
+      {} as never,
+    );
+
+    await service.create("workspace-1", "user-1", {
+      name: "Pantau Tukin",
+      triggerType: SchedulerTriggerType.MANUAL,
+      priority: QueuePriority.NORMAL,
+      configuration: {
+        type: "engine_actor_group",
+        searchType: "keyword",
+        query: "tukin",
+        queries: ["tukin"],
+        lookbackDays: 30,
+        includeTopComments: true,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "news",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "tukin", max_posts: 1 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    });
+
+    expect(repository.findOrCreateDailyMonitoringInvestigation).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+    );
+    expect(repository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ investigationId: "system-context-1" }),
+    );
+  });
+
+  it("returns an actionable conflict when a concurrent schedule uses the same name", async () => {
+    const repository = {
+      findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),
+      findByName: jest.fn(async () => null),
+      create: jest.fn(async () => {
+        throw { code: "P2002" };
+      }),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    await expect(
+      service.create("workspace-1", "user-1", {
+        name: "Mayor Teddy",
+        triggerType: SchedulerTriggerType.MANUAL,
+        configuration: {
+          type: "engine_actor_group",
+          searchType: "keyword",
+          query: "Teddy Indra Wijaya",
+          queries: ["Teddy Indra Wijaya"],
+          lookbackDays: 7,
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "news",
+              actor: "keyword_search",
+              mode: "async",
+              params: { keyword: "Teddy Indra Wijaya", max_posts: 5 },
+              timezone: "Asia/Jakarta",
+            },
+          ],
+          timezone: "Asia/Jakarta",
+        },
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: {
+        message: expect.stringContaining('Nama jadwal "Mayor Teddy"'),
+      },
+    });
+  });
+
   it("creates a fresh execution for every due slot after the previous execution is finished", async () => {
     const scheduler = {
       id: "scheduler-1",
@@ -238,6 +503,131 @@ describe("SchedulerService", () => {
       null,
     );
     expect(audit.record).toHaveBeenCalled();
+  });
+
+  it("reports live progress and the active platform worker before all platforms finish", async () => {
+    const startedAt = new Date(Date.now() - 120_000);
+    const updatedAt = new Date();
+    const repository = {
+      findById: jest.fn(async () => ({ id: "scheduler-1", workspaceId: "workspace-1" })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-1",
+        status: JobStatus.RUNNING,
+        attempt: 1,
+        startedAt,
+        finishedAt: null,
+        durationMs: null,
+        errorMessage: null,
+        plannedTargets: { instagram: 5, tiktok: 5, twitter: 5, news: 5 },
+        progressState: {
+          progress: 0,
+          currentPlatform: "instagram",
+          currentTask: "keyword_search: Teddy Indra Wijaya",
+          worker: "instagram-engine",
+          updatedAt: startedAt.toISOString(),
+        },
+        createdAt: startedAt,
+        engineJobs: [
+          {
+            id: "job-instagram",
+            externalJobId: "upstream-instagram",
+            status: JobStatus.RUNNING,
+            target: "Teddy Indra Wijaya",
+            input: {
+              actor: "keyword_search",
+              params: { keyword: "Teddy Indra Wijaya", max_posts: 5 },
+            },
+            output: { status: "running", records: 2 },
+            errorMessage: null,
+            startedAt,
+            finishedAt: null,
+            createdAt: startedAt,
+            updatedAt,
+            engine: { platform: "instagram", name: "Instagram Engine" },
+          },
+        ],
+      })),
+      dailyReportForExecution: jest.fn(async () => null),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.executionDetail("workspace-1", "scheduler-1", "execution-1");
+
+    expect(detail.mission).toMatchObject({
+      currentPlatform: "instagram",
+      currentTask: "Instagram keyword_search",
+      worker: "Instagram Engine",
+      updatedAt: updatedAt.toISOString(),
+    });
+    expect(detail.mission.progress).toBeGreaterThan(0);
+    expect(detail.mission.progress).toBeLessThan(23);
+    expect(detail.mission.platforms).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ platform: "instagram", status: "running", records: 2 }),
+        expect.objectContaining({ platform: "tiktok", status: "queued" }),
+      ]),
+    );
+  });
+
+  it("does not show the AI report stage while configured platforms are still queued", async () => {
+    const completedAt = new Date();
+    const startedAt = new Date(completedAt.getTime() - 60_000);
+    const repository = {
+      findById: jest.fn(async () => ({ id: "scheduler-1", workspaceId: "workspace-1" })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-1",
+        status: JobStatus.RUNNING,
+        attempt: 1,
+        startedAt,
+        finishedAt: null,
+        durationMs: null,
+        errorMessage: null,
+        plannedTargets: { instagram: 5, tiktok: 5, twitter: 5, news: 5 },
+        progressState: {
+          progress: 0,
+          currentPlatform: "instagram",
+          currentTask: "keyword_search: Teddy Indra Wijaya",
+          worker: "instagram-engine",
+          updatedAt: completedAt.toISOString(),
+        },
+        createdAt: startedAt,
+        engineJobs: [
+          {
+            id: "job-instagram",
+            externalJobId: "upstream-instagram",
+            status: JobStatus.COMPLETED,
+            target: "Teddy Indra Wijaya",
+            input: { actor: "keyword_search", params: { keyword: "Teddy Indra Wijaya" } },
+            output: { status: "completed", records: 5 },
+            errorMessage: null,
+            startedAt,
+            finishedAt: completedAt,
+            createdAt: startedAt,
+            updatedAt: completedAt,
+            engine: { platform: "instagram", name: "Instagram Engine" },
+          },
+        ],
+      })),
+      dailyReportForExecution: jest.fn(async () => null),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.executionDetail("workspace-1", "scheduler-1", "execution-1");
+
+    expect(detail.mission.progress).toBe(23);
+    expect(detail.mission.currentPlatform).toBe("instagram");
+    expect(detail.mission.currentTask).not.toContain("Analisis AI");
+    expect(detail.mission.worker).not.toBe("AI Report Worker");
   });
 
   it("caps scheduler execution detail records to the configured per-query limit", async () => {

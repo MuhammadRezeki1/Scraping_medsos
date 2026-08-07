@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 
 from colorama import Fore
+from adaptive_comments import evaluate, load_snapshot, save_snapshot
 
 
 DEFAULT_SORT_TYPE = int(os.getenv("TIKTOK_CHECKPOINT_SORT_TYPE", "0"))
@@ -284,6 +285,9 @@ class TikTokCheckpointMixin:
         sort_type: Optional[int] = None,
         cooldown_min: int = 10,
         cooldown_max: int = 20,
+        adaptive: bool = False,
+        confidence_threshold: float = 0.92,
+        snapshot_dir: Optional[str] = None,
     ) -> Dict:
         st = DEFAULT_SORT_TYPE if sort_type is None else int(sort_type)
         all_comments: List[Dict] = []
@@ -295,6 +299,26 @@ class TikTokCheckpointMixin:
         cursor = 0
         run_error: Optional[str] = None
         parsed = self._parse_url(post_url)
+        snapshot_directory = snapshot_dir or os.getenv(
+            "TIKTOK_ADAPTIVE_SNAPSHOT_DIR",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "session", "adaptive-comments"),
+        )
+        previous_snapshot = load_snapshot(snapshot_directory, "tiktok", post_url) if adaptive else {}
+        previous_top_keys = list(previous_snapshot.get("top_keys") or [])
+        if adaptive:
+            for previous in previous_snapshot.get("representative_comments") or []:
+                if not isinstance(previous, dict):
+                    continue
+                key = str(previous.get("comment_key") or previous.get("comment_id") or "")
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                all_comments.append(dict(previous))
+        fetched_this_run = 0
+        stable_rounds = 0
+        adaptive_state: Dict = {}
+        stop_reason = "source_exhausted"
 
         try:
             self.initialize_browser()
@@ -342,9 +366,9 @@ class TikTokCheckpointMixin:
             print(Fore.GREEN + f"✅ Video ID: {video_id} — mulai checkpoint (sort_type={st})")
 
             # ── LOOP BATCH: TANPA navigasi ulang ──
-            while len(all_comments) < max_total:
+            while fetched_this_run < max_total:
                 batch_idx += 1
-                remaining = max_total - len(all_comments)
+                remaining = max_total - fetched_this_run
                 this_batch = min(batch_size, remaining)
 
                 print(Fore.MAGENTA + f"\n{'='*70}\n🔁 CHECKPOINT BATCH #{batch_idx} "
@@ -358,13 +382,43 @@ class TikTokCheckpointMixin:
                     print(Fore.YELLOW + "   ℹ️  Batch kosong / ke-challenge — hentikan loop.")
                     break
 
-                for c in raw:
+                # Some TikTok responses ignore the requested page size and return
+                # more rows. Enforce the remaining adaptive budget locally so a
+                # run can never exceed the platform maximum.
+                for c in raw[:this_batch]:
+                    if fetched_this_run >= max_total:
+                        break
                     cid = c.get("comment_id", "")
                     key = cid or hashlib.md5(f"{c.get('username','')}::{c.get('text','')}".encode()).hexdigest()
                     if key in seen:
                         continue
                     seen.add(key)
                     all_comments.append(self._build_ckpt_entry(c, len(all_comments) + 1, analyze_sentiment))
+                    fetched_this_run += 1
+
+                if adaptive:
+                    adaptive_state = evaluate(
+                        all_comments,
+                        previous_top_keys=previous_top_keys,
+                        declared_total=int(meta_out.get("comment_count", 0) or 0),
+                        max_total=max_total,
+                        batch_count=batch_idx,
+                    )
+                    current_top_keys = list(adaptive_state.get("top_keys") or [])
+                    stable_rounds = stable_rounds + 1 if current_top_keys == previous_top_keys else 0
+                    previous_top_keys = current_top_keys
+                    confidence = float(adaptive_state.get("confidence_score", 0) or 0)
+                    print(
+                        Fore.CYAN
+                        + f"   Adaptive confidence={confidence:.3f} "
+                        f"coverage={adaptive_state.get('coverage', 0)} stable={stable_rounds}"
+                    )
+                    if confidence >= confidence_threshold:
+                        stop_reason = "confidence_threshold"
+                        break
+                    if stable_rounds >= 3:
+                        stop_reason = "top10_stable_three_batches"
+                        break
 
                 if not has_more:
                     print(Fore.GREEN + "\n🏁 Semua komentar sudah habis.")
@@ -374,7 +428,7 @@ class TikTokCheckpointMixin:
                     break
                 cursor = new_cursor
 
-                if len(all_comments) < max_total and cooldown_max > 0:
+                if fetched_this_run < max_total and cooldown_max > 0:
                     cd = random.uniform(cooldown_min, cooldown_max)
                     print(Fore.YELLOW + f"\n😴 Cooldown antar batch {cd:.0f}s (tanpa reload)...")
                     time.sleep(cd)
@@ -384,8 +438,32 @@ class TikTokCheckpointMixin:
             traceback.print_exc()
             run_error = str(e)
 
+        if adaptive and not adaptive_state:
+            adaptive_state = evaluate(
+                all_comments,
+                previous_top_keys=list(previous_snapshot.get("top_keys") or []),
+                declared_total=int(meta_out.get("comment_count", 0) or 0),
+                max_total=max_total,
+                batch_count=batch_idx,
+            )
+        if adaptive:
+            all_comments = list(adaptive_state.get("representative_comments") or [])
+            save_snapshot(
+                snapshot_directory,
+                "tiktok",
+                post_url,
+                {
+                    "top_keys": adaptive_state.get("top_keys", []),
+                    "representative_comments": all_comments,
+                    "confidence_score": adaptive_state.get("confidence_score", 0),
+                    "coverage": adaptive_state.get("coverage", 0),
+                    "retrieval_stage": batch_idx,
+                },
+            )
+        else:
+            all_comments = all_comments[:max_total]
+
         # renumber
-        all_comments = all_comments[:max_total]
         for i, c in enumerate(all_comments, 1):
             c["number"] = i
 
@@ -408,6 +486,32 @@ class TikTokCheckpointMixin:
             "batches":       batch_idx,
             "checkpoint":    {"batch_size": batch_size, "max_total": max_total, "batches": batch_idx},
         }
+
+        if adaptive:
+            result["adaptive_retrieval"] = {
+                "confidence_score": adaptive_state.get("confidence_score", 0),
+                "coverage": adaptive_state.get("coverage", 0),
+                "top10_stability": adaptive_state.get("top10_stability", 0),
+                "variance_score": adaptive_state.get("variance_score", 0),
+                "like_distribution": adaptive_state.get("like_distribution", 0),
+                "retrieval_stage": batch_idx,
+                "batch_count": batch_idx,
+                "batch_size": batch_size,
+                "maximum": max_total,
+                "fetched_this_run": fetched_this_run,
+                "quality_count": adaptive_state.get("quality_count", 0),
+                "quality_rejected": adaptive_state.get("quality_rejected", {}),
+                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "stop_reason": stop_reason,
+                "incremental_refresh": bool(previous_snapshot),
+                "last_update": datetime.now().isoformat(),
+            }
+            result["comment_ranking"] = {
+                "formula": "like=.45 reply=.25 pinned=.15 creator_reply=.10 verified=.03 recency=.02",
+                "top10": adaptive_state.get("top_comments", []),
+            }
+            result["representative_comments"] = all_comments
+            result["ai_sentiment_ready"] = len(all_comments) > 0
 
         if run_error:
             if all_comments:

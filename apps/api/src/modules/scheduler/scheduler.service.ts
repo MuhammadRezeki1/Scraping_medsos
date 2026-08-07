@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import {
   JobStatus,
@@ -14,6 +15,7 @@ import {
 } from "@prisma/client";
 import { getEngineActor, isSourcePlatform, type SourcePlatform } from "@sios/engine-contracts";
 import { CronExpressionParser } from "cron-parser";
+import { randomUUID } from "node:crypto";
 import { AuditService } from "../audit/audit.service";
 import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
 import {
@@ -21,6 +23,7 @@ import {
   normalizeRelevanceMode,
 } from "../engine/engine-search-query";
 import { EngineService } from "../engine/engine.service";
+import { ReportService } from "../report/report.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
@@ -47,6 +50,7 @@ interface EngineActorGroupSchedule {
   type: "engine_actor_group";
   searchType?: "keyword" | "hashtag";
   relevanceMode?: "strict" | "broad";
+  officialSources?: string[];
   query?: string;
   queries?: string[];
   lookbackDays: 7 | 14 | 30;
@@ -59,12 +63,16 @@ interface EngineActorGroupSchedule {
   recommendationSourceUrl?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+  commentSelectionStrategy?:
+    "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
   scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
   tasks: EngineActorSchedule[];
   timezone: string;
+  targetPerPlatform: number;
 }
 
 type SchedulerEngineConfiguration = EngineActorSchedule | EngineActorGroupSchedule;
+type MissionType = "immediate" | "dataset_empty" | "scheduled" | "manual_refresh";
 const ACTIVE_SCHEDULER_PLATFORMS = new Set<SourcePlatform>([
   "twitter",
   "instagram",
@@ -79,22 +87,110 @@ export class SchedulerService {
     private readonly queueInfrastructure: QueueInfrastructureService,
     private readonly audit: AuditService,
     private readonly engines: EngineService,
+    @Optional() private readonly reports?: ReportService,
   ) {}
 
-  list(workspaceId: string) {
-    return this.repository.list(workspaceId);
+  async list(workspaceId: string) {
+    const schedulers = await this.repository.list(workspaceId);
+    return schedulers.map(({ executions, queueItems, ...scheduler }) => {
+      const latestExecution = executions[0];
+      const payload = this.jsonRecord(queueItems[0]?.payload);
+      return {
+        ...scheduler,
+        activeMission: latestExecution
+          ? {
+              ...this.serializeExecution(latestExecution).mission,
+              type: typeof payload?.missionType === "string" ? payload.missionType : "scheduled",
+              priority:
+                typeof payload?.missionPriority === "string" ? payload.missionPriority : "HIGH",
+            }
+          : null,
+      };
+    });
   }
 
   async detail(workspaceId: string, id: string) {
     const scheduler = await this.repository.findById(workspaceId, id);
-    if (!scheduler) throw new NotFoundException("Scheduler not found");
-    return scheduler;
+    if (!scheduler) {
+      throw new NotFoundException(
+        "Pantauan harian tidak ditemukan. Tautan ini mungkin berasal dari scheduler yang sudah dihapus atau diganti.",
+      );
+    }
+    const rawConfiguration = this.jsonRecord(scheduler.configuration);
+    const previewLoader = (
+      this.repository as SchedulerRepository & {
+        datasetPreviewForSchedule?: SchedulerRepository["datasetPreviewForSchedule"];
+      }
+    ).datasetPreviewForSchedule;
+    if (rawConfiguration?.type !== "engine_actor_group" || typeof previewLoader !== "function") {
+      return { ...scheduler, datasetPreview: null };
+    }
+
+    const configuration = this.rollingSevenDayConfiguration(
+      this.engineConfiguration(scheduler.configuration),
+    );
+    if (configuration.type !== "engine_actor_group") {
+      return { ...scheduler, datasetPreview: null };
+    }
+    const queries = configuration.queries?.length
+      ? configuration.queries
+      : [configuration.query ?? scheduler.name];
+    const platforms = [...new Set(configuration.tasks.map((task) => task.platform))];
+    const dateRange = this.datasetPreviewDateRange();
+    const checkedAt = new Date().toISOString();
+    try {
+      const preview = await previewLoader.call(this.repository, workspaceId, {
+        queries,
+        platforms,
+        dateFrom: dateRange.from,
+        dateTo: dateRange.to,
+        limitPerPlatform: Math.max(1, configuration.targetPerPlatform),
+        ...(configuration.relevanceMode ? { relevanceMode: configuration.relevanceMode } : {}),
+      });
+      return {
+        ...scheduler,
+        configuration: configuration as unknown as Prisma.JsonValue,
+        datasetPreview: {
+          source: "dataset_center" as const,
+          status: preview.total > 0 ? ("READY" as const) : ("NO_MATCH" as const),
+          queries,
+          dateFrom: dateRange.from,
+          dateTo: dateRange.to,
+          targetPerPlatform: configuration.targetPerPlatform,
+          total: preview.total,
+          counts: preview.counts,
+          queryCounts: preview.queryCounts,
+          items: preview.items,
+          checkedAt,
+        },
+      };
+    } catch (error) {
+      return {
+        ...scheduler,
+        configuration: configuration as unknown as Prisma.JsonValue,
+        datasetPreview: {
+          source: "dataset_center" as const,
+          status: "SOURCE_ERROR" as const,
+          queries,
+          dateFrom: dateRange.from,
+          dateTo: dateRange.to,
+          targetPerPlatform: configuration.targetPerPlatform,
+          total: 0,
+          counts: {},
+          queryCounts: {},
+          items: [],
+          checkedAt,
+          error: error instanceof Error ? error.message : "Dataset Center tidak dapat dibaca",
+        },
+      };
+    }
   }
 
   async create(workspaceId: string, userId: string, input: CreateSchedulerDto) {
-    if (!(await this.repository.findInvestigation(workspaceId, input.investigationId))) {
-      throw new NotFoundException("Investigation not found");
-    }
+    const investigation = input.investigationId
+      ? await this.repository.findInvestigation(workspaceId, input.investigationId)
+      : await this.repository.findOrCreateDailyMonitoringInvestigation(workspaceId, userId);
+    if (!investigation) throw new NotFoundException("Investigation not found");
     const name = input.name.trim();
     if (await this.repository.findByName(workspaceId, name)) {
       throw new ConflictException(
@@ -107,26 +203,57 @@ export class SchedulerService {
       timezone: configuration.timezone,
       scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
     });
-    const scheduler = await this.repository.create({
-      workspaceId,
-      investigationId: input.investigationId,
-      name,
-      triggerType: input.triggerType,
-      priority: input.priority ?? QueuePriority.NORMAL,
-      status:
-        input.triggerType === SchedulerTriggerType.MANUAL
-          ? SchedulerStatus.CREATED
-          : SchedulerStatus.SCHEDULED,
-      ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
-      ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
-      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
-      ...(input.retryDelaySeconds !== undefined
-        ? { retryDelaySeconds: input.retryDelaySeconds }
-        : {}),
-      ...(nextRunAt ? { nextRunAt } : {}),
-      configuration: configuration as unknown as Prisma.InputJsonValue,
-    });
+    let scheduler;
+    try {
+      scheduler = await this.repository.create({
+        workspaceId,
+        investigationId: investigation.id,
+        name,
+        triggerType: input.triggerType,
+        priority: input.priority ?? QueuePriority.NORMAL,
+        status:
+          input.triggerType === SchedulerTriggerType.MANUAL
+            ? SchedulerStatus.CREATED
+            : SchedulerStatus.SCHEDULED,
+        ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
+        ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
+        ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+        ...(input.retryDelaySeconds !== undefined
+          ? { retryDelaySeconds: input.retryDelaySeconds }
+          : {}),
+        ...(nextRunAt ? { nextRunAt } : {}),
+        configuration: configuration as unknown as Prisma.InputJsonValue,
+      });
+    } catch (error) {
+      if (this.isUniqueConstraintError(error)) {
+        throw new ConflictException(
+          `Nama jadwal "${name}" baru saja digunakan jadwal lain. Muat ulang daftar jadwal, lalu gunakan nama berbeda jika jadwal tersebut masih aktif.`,
+        );
+      }
+      throw error;
+    }
     await this.record(workspaceId, userId, "scheduler.create", scheduler.id);
+    if (configuration.type === "engine_actor_group") {
+      const queries = configuration.queries ?? [configuration.query ?? name];
+      const availabilityCheck = (
+        this.repository as SchedulerRepository & {
+          hasDatasetForMission?: SchedulerRepository["hasDatasetForMission"];
+        }
+      ).hasDatasetForMission;
+      const available =
+        typeof availabilityCheck === "function"
+          ? await availabilityCheck.call(
+              this.repository,
+              workspaceId,
+              queries,
+              configuration.dateFrom,
+              configuration.dateTo,
+            )
+          : true;
+      if (!available) {
+        await this.run(workspaceId, userId, scheduler.id, true, "dataset_empty");
+      }
+    }
     return scheduler;
   }
 
@@ -185,12 +312,20 @@ export class SchedulerService {
     return this.transition(workspaceId, userId, id, SchedulerStatus.SCHEDULED, "resumed");
   }
 
-  async run(workspaceId: string, userId: string, id: string) {
+  async run(
+    workspaceId: string,
+    userId: string,
+    id: string,
+    manualRun = false,
+    missionType: MissionType = manualRun ? "immediate" : "scheduled",
+  ) {
     const scheduler = await this.detail(workspaceId, id);
     if (scheduler.status === SchedulerStatus.CANCELLED) {
       throw new BadRequestException(`Scheduler cannot run while ${scheduler.status.toLowerCase()}`);
     }
-    const configuration = this.engineConfiguration(scheduler.configuration);
+    const configuration = this.rollingSevenDayConfiguration(
+      this.engineConfiguration(scheduler.configuration),
+    );
     const recurring =
       scheduler.triggerType === SchedulerTriggerType.CRON ||
       scheduler.triggerType === SchedulerTriggerType.INTERVAL;
@@ -208,6 +343,11 @@ export class SchedulerService {
       if (activeExecution) {
         return { execution: activeExecution, queue: null, alreadyRunning: true };
       }
+      // Semua pekerjaan Schedule Report berada satu tingkat di bawah Search Issue
+      // (engine priority 5), termasuk tombol "Jalankan sekarang". Job yang sudah
+      // aktif diselesaikan secara atomik; prioritas berlaku pada giliran berikutnya.
+      const missionPriority = QueuePriority.HIGH;
+      const correlationId = `mission-${randomUUID()}`;
       const payload = {
         schedulerId: id,
         schedulerName: scheduler.name,
@@ -216,21 +356,27 @@ export class SchedulerService {
         userId,
         configuration,
         recurring,
+        manualRun,
+        missionType,
+        missionPriority: "HIGH",
+        queuePriority: priorityValue[missionPriority],
         maxRetries: scheduler.maxRetries,
         retryDelaySeconds: scheduler.retryDelaySeconds,
         queuedAt: new Date().toISOString(),
+        correlationId,
       };
       const queued = await this.repository.enqueue(
         workspaceId,
         id,
         scheduler.investigationId,
-        scheduler.priority,
+        missionPriority,
         payload as unknown as Prisma.InputJsonValue,
+        correlationId,
       );
       try {
         await this.queueInfrastructure.publish(
           { ...payload, executionId: queued.execution.id, queueId: queued.queue.id },
-          priorityValue[scheduler.priority],
+          priorityValue[missionPriority],
         );
         await this.repository.markDispatched(
           workspaceId,
@@ -251,6 +397,10 @@ export class SchedulerService {
       await this.record(workspaceId, userId, "scheduler.run", id);
       return queued;
     });
+  }
+
+  refresh(workspaceId: string, userId: string, id: string) {
+    return this.run(workspaceId, userId, id, true, "manual_refresh");
   }
 
   async stop(workspaceId: string, userId: string, id: string) {
@@ -346,10 +496,30 @@ export class SchedulerService {
     await this.detail(workspaceId, schedulerId);
     const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
     if (!execution) throw new NotFoundException("Scheduler execution not found");
-    const dailyReport = await this.repository.dailyReportForExecution(workspaceId, executionId);
+    const historyLoader = (
+      this.repository as SchedulerRepository & {
+        dailyReportsForExecution?: SchedulerRepository["dailyReportsForExecution"];
+      }
+    ).dailyReportsForExecution;
+    const legacyDailyReport =
+      typeof historyLoader === "function"
+        ? null
+        : await this.repository.dailyReportForExecution(workspaceId, executionId);
+    const dailyReports =
+      typeof historyLoader === "function"
+        ? await historyLoader.call(this.repository, workspaceId, executionId)
+        : legacyDailyReport
+          ? [legacyDailyReport]
+          : [];
+    const reportHistory = await Promise.all(
+      dailyReports.map((report) =>
+        this.hydrateDailyReportSources(workspaceId, this.serializeDailyReport(report)),
+      ),
+    );
     return {
       ...this.serializeExecution(execution),
-      dailyReport: dailyReport ? this.serializeDailyReport(dailyReport) : null,
+      dailyReport: reportHistory[0] ?? null,
+      analysisHistory: reportHistory,
       jobs: execution.engineJobs.map((job) => {
         const normalizedOutput = normalizeEngineResult(job.output, job.input);
         const output = this.jsonRecord(normalizedOutput);
@@ -373,6 +543,69 @@ export class SchedulerService {
     };
   }
 
+  async reanalyzeExecution(
+    workspaceId: string,
+    userId: string,
+    schedulerId: string,
+    executionId: string,
+  ) {
+    const scheduler = await this.detail(workspaceId, schedulerId);
+    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
+    if (!execution) throw new NotFoundException("Scheduler execution not found");
+    if (["CREATED", "QUEUED", "RUNNING", "RETRYING"].includes(String(execution.status))) {
+      throw new ConflictException(
+        "Eksekusi masih berjalan. Analisis ulang hanya tersedia setelah collector selesai agar sumber tidak berubah di tengah proses.",
+      );
+    }
+    if (!this.reports) throw new ConflictException("Layanan Report AI belum tersedia");
+    const existingReports = await this.repository.dailyReportsForExecution(workspaceId, executionId);
+    const latest = existingReports[0];
+    if (!latest) throw new NotFoundException("Laporan analisis untuk eksekusi ini belum tersedia");
+    const serialized = await this.hydrateDailyReportSources(
+      workspaceId,
+      this.serializeDailyReport(latest),
+    );
+    const sources = serialized.sources
+      .map((source) => this.jsonRecord(source))
+      .filter((source): source is Record<string, unknown> => Boolean(source));
+    if (sources.length === 0) {
+      throw new ConflictException("Sumber laporan belum tersedia untuk analisis ulang");
+    }
+    const startedAt = Date.now();
+    const generated = await this.reports.analyzeDatabaseSources(
+      serialized.context || `Analisa ulang pantauan harian ${scheduler.name}.`,
+      serialized.title,
+      sources,
+    );
+    const previousContent = this.jsonRecord(latest.content);
+    const previousScraping = this.jsonRecord(previousContent?.scraping);
+    await this.reports.create(workspaceId, userId, {
+      investigationId: scheduler.investigationId,
+      title: serialized.title,
+      content: {
+        ...previousContent,
+        summary: generated.analysis.summary,
+        aiAnalysis: generated.analysis,
+        intelligenceAnalysis: generated.intelligence,
+        whatsappSummary: generated.whatsapp.text,
+        scraping: {
+          ...previousScraping,
+          reanalyzedAt: new Date().toISOString(),
+          previousReportId: latest.id,
+        },
+        processingMetrics: {
+          reportStartedAt: new Date(startedAt).toISOString(),
+          reportFinishedAt: new Date().toISOString(),
+          analysisDurationMs: Date.now() - startedAt,
+          totalDurationMs: Date.now() - startedAt,
+        },
+        sources,
+      },
+    });
+    await this.record(workspaceId, userId, "scheduler.analysis.rerun", executionId);
+    return this.executionDetail(workspaceId, schedulerId, executionId);
+  }
+
   private serializeDailyReport(report: {
     id: string;
     title: string;
@@ -384,6 +617,16 @@ export class SchedulerService {
     const analysis = this.jsonRecord(content?.aiAnalysis);
     const intelligence = this.jsonRecord(content?.intelligenceAnalysis);
     const scraping = this.jsonRecord(content?.scraping);
+    const processingMetrics = this.jsonRecord(content?.processingMetrics);
+    const issues = this.stringArray(analysis?.issues);
+    const findings = this.stringArray(analysis?.findings);
+    const recommendations = this.stringArray(analysis?.recommendations);
+    const narrativeIssues = this.stringArray(intelligence?.actorsAndNarratives).filter((item) =>
+      /\b(?:isu|narasi)\b/i.test(item),
+    );
+    const keyJudgments = this.stringArray(intelligence?.keyJudgments);
+    const intelligenceGaps = this.stringArray(intelligence?.intelligenceGaps);
+    const priorityActions = this.stringArray(intelligence?.priorityActions);
     return {
       id: report.id,
       title: report.title,
@@ -395,9 +638,19 @@ export class SchedulerService {
       summary: typeof analysis?.summary === "string" ? analysis.summary : "",
       sourceOverview: this.stringArray(analysis?.sourceOverview),
       controversialCommentInsights: this.stringArray(analysis?.controversialCommentInsights),
-      issues: this.stringArray(analysis?.issues),
-      findings: this.stringArray(analysis?.findings),
-      recommendations: this.stringArray(analysis?.recommendations),
+      issues: (issues.length > 0
+        ? issues
+        : narrativeIssues.length > 0
+          ? narrativeIssues
+          : keyJudgments
+      ).slice(0, 5),
+      findings: (findings.length > 0 ? findings : keyJudgments).slice(0, 5),
+      recommendations: (recommendations.length > 0
+        ? recommendations
+        : intelligenceGaps.length > 0
+          ? intelligenceGaps
+          : priorityActions
+      ).slice(0, 5),
       sentiment: typeof analysis?.sentiment === "string" ? analysis.sentiment : "Tidak ditentukan",
       sourceCount: typeof analysis?.sourceCount === "number" ? analysis.sourceCount : 0,
       failedJobs: typeof analysis?.failedJobs === "number" ? analysis.failedJobs : 0,
@@ -408,16 +661,131 @@ export class SchedulerService {
       impactAssessment:
         typeof intelligence?.impactAssessment === "string" ? intelligence.impactAssessment : "",
       outlook: typeof intelligence?.outlook === "string" ? intelligence.outlook : "",
-      keyJudgments: this.stringArray(intelligence?.keyJudgments),
+      keyJudgments,
       threatAssessment:
         typeof intelligence?.threatAssessment === "string" ? intelligence.threatAssessment : "",
       indicators: this.stringArray(intelligence?.indicators),
-      intelligenceGaps: this.stringArray(intelligence?.intelligenceGaps),
-      priorityActions: this.stringArray(intelligence?.priorityActions),
+      intelligenceGaps,
+      priorityActions,
       confidence:
         typeof intelligence?.confidence === "string" ? intelligence.confidence : "tidak ditentukan",
+      whatsappSummary: typeof content?.whatsappSummary === "string" ? content.whatsappSummary : "",
+      processingMetrics: {
+        queuedAt:
+          typeof processingMetrics?.queuedAt === "string" ? processingMetrics.queuedAt : null,
+        reportStartedAt:
+          typeof processingMetrics?.reportStartedAt === "string"
+            ? processingMetrics.reportStartedAt
+            : null,
+        reportFinishedAt:
+          typeof processingMetrics?.reportFinishedAt === "string"
+            ? processingMetrics.reportFinishedAt
+            : null,
+        analysisDurationMs:
+          typeof processingMetrics?.analysisDurationMs === "number"
+            ? processingMetrics.analysisDurationMs
+            : null,
+        totalDurationMs:
+          typeof processingMetrics?.totalDurationMs === "number"
+            ? processingMetrics.totalDurationMs
+            : null,
+      },
       sources: Array.isArray(content?.sources) ? content.sources : [],
     };
+  }
+
+  private async hydrateDailyReportSources<T extends { sources: unknown[] }>(
+    workspaceId: string,
+    report: T,
+  ): Promise<T> {
+    const sources = report.sources
+      .map((source) => this.jsonRecord(source))
+      .filter((source): source is Record<string, unknown> => Boolean(source));
+    if (sources.length === 0) return report;
+    const ids = sources.map((source) => String(source.datasetPostId ?? "")).filter(Boolean);
+    const urls = sources.map((source) => String(source.url ?? "")).filter(Boolean);
+    const externalIds = urls.flatMap((url) => {
+      const match = url.match(/\/(?:status|video|p|reel|reels)\/([^/?#]+)/i)?.[1];
+      return match ? [match] : [];
+    });
+    const posts = await this.repository.dailySourceDatasetPosts(workspaceId, {
+      ids: [...new Set(ids)],
+      urls: [...new Set(urls)],
+      externalIds: [...new Set(externalIds)],
+    });
+    const byId = new Map(posts.map((post) => [post.id, post]));
+    const byCanonicalUrl = new Map(
+      posts
+        .filter((post) => post.sourceUrl)
+        .map((post) => [`${post.platform}|${this.canonicalSourceUrl(post.sourceUrl!)}`, post]),
+    );
+    const hydrated = sources.map((source) => {
+      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+      const url = String(source.url ?? "");
+      const post =
+        byId.get(String(source.datasetPostId ?? "")) ??
+        byCanonicalUrl.get(`${platform}|${this.canonicalSourceUrl(url)}`);
+      if (!post) return source;
+      const storedKeyword = post.keyword?.keyword ? [post.keyword.keyword] : [];
+      const matchedQueries = [
+        ...(Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String) : []),
+        ...storedKeyword,
+      ].filter((value, index, values) => {
+        const normalized = value.trim().toLocaleLowerCase("id-ID");
+        return (
+          normalized &&
+          values.findIndex(
+            (candidate) => candidate.trim().toLocaleLowerCase("id-ID") === normalized,
+          ) === index
+        );
+      });
+      return {
+        ...source,
+        datasetPostId: post.id,
+        platform: post.platform,
+        author: post.authorDisplayName ?? post.authorUsername ?? String(source.author ?? ""),
+        caption: post.text || String(source.caption ?? ""),
+        url: post.sourceUrl ?? url,
+        imageUrl: post.thumbnailUrl ?? String(source.imageUrl ?? ""),
+        postedAt: post.postedAt?.toISOString() ?? String(source.postedAt ?? ""),
+        likesCount: Number(post.likeCount),
+        commentsCount: Number(post.commentCount),
+        viewsCount: Number(post.viewCount),
+        sharesCount: Number(post.shareCount),
+        query: matchedQueries.join(", ") || String(source.query ?? ""),
+        matchedQueries,
+        masterTopic: post.masterTopic?.name ?? null,
+        topComments:
+          post.comments.length > 0
+            ? post.comments.map((comment) => ({
+                author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+                text: comment.text,
+                likes: Number(comment.likeCount),
+              }))
+            : Array.isArray(source.topComments)
+              ? source.topComments
+              : [],
+      };
+    });
+    return { ...report, sources: hydrated };
+  }
+
+  private canonicalSourceUrl(value: string): string {
+    if (!value) return "";
+    try {
+      const url = new URL(value);
+      let host = url.hostname.toLocaleLowerCase("id-ID").replace(/^www\./, "");
+      if (host === "twitter.com" || host === "mobile.twitter.com") host = "x.com";
+      let path = url.pathname.replace(/\/+$/, "").toLocaleLowerCase("id-ID");
+      path = path.match(/\/(?:p|reel|reels|video|status)\/[^/]+/i)?.[0] ?? path;
+      path = path.replace(/^\/reels\//, "/reel/");
+      return `${host}${path}`;
+    } catch {
+      return value
+        .replace(/[?#].*$/, "")
+        .replace(/\/+$/, "")
+        .toLocaleLowerCase("id-ID");
+    }
   }
 
   private async transition(
@@ -485,6 +853,10 @@ export class SchedulerService {
     finishedAt: Date | null;
     durationMs: number | null;
     errorMessage: string | null;
+    correlationId?: string | null;
+    validationStatus?: string;
+    plannedTargets?: Prisma.JsonValue | null;
+    progressState?: Prisma.JsonValue | null;
     createdAt: Date;
     engineJobs: Array<{
       id: string;
@@ -494,9 +866,14 @@ export class SchedulerService {
       input: Prisma.JsonValue;
       output: Prisma.JsonValue | null;
       errorMessage: string | null;
+      startedAt: Date | null;
+      finishedAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
       engine: { platform: string; name: string };
     }>;
   }) {
+    const mission = this.missionProgress(execution);
     return {
       id: execution.id,
       status: execution.status.toLowerCase(),
@@ -505,7 +882,12 @@ export class SchedulerService {
       finishedAt: execution.finishedAt?.toISOString() ?? null,
       durationMs: execution.durationMs,
       errorMessage: execution.errorMessage,
+      correlationId: execution.correlationId ?? `mission-${execution.id}`,
+      validationStatus: execution.validationStatus ?? "PENDING",
+      plannedTargets: execution.plannedTargets ?? null,
+      progressState: execution.progressState ?? null,
       createdAt: execution.createdAt.toISOString(),
+      mission,
       jobs: execution.engineJobs.map((job) => {
         const normalizedOutput = normalizeEngineResult(job.output, job.input);
         return {
@@ -522,6 +904,331 @@ export class SchedulerService {
         };
       }),
     };
+  }
+
+  private missionProgress(execution: {
+    id: string;
+    status: JobStatus;
+    startedAt: Date | null;
+    finishedAt: Date | null;
+    createdAt: Date;
+    plannedTargets?: Prisma.JsonValue | null;
+    engineJobs: Array<{
+      status: JobStatus;
+      input: Prisma.JsonValue;
+      output: Prisma.JsonValue | null;
+      startedAt: Date | null;
+      finishedAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+      engine: { platform: string; name: string };
+    }>;
+    progressState?: Prisma.JsonValue | null;
+  }) {
+    const persistedProgress = this.jsonRecord(execution.progressState);
+    const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
+    const plannedTargets = this.jsonRecord(execution.plannedTargets);
+    const isCommentJob = (job: (typeof execution.engineJobs)[number]) => {
+      const input = this.jsonRecord(job.input);
+      const actor = typeof input?.actor === "string" ? input.actor : "";
+      const taskKey = typeof input?.schedulerTaskKey === "string" ? input.schedulerTaskKey : "";
+      return actor.endsWith("_comments") || taskKey.startsWith("scheduler-comment:");
+    };
+    const commentJobs = execution.engineJobs.filter(isCommentJob);
+    const searchJobs = execution.engineJobs.filter((job) => !isCommentJob(job));
+    const order = ["instagram", "tiktok", "twitter", "news"];
+    const plannedPlatforms = order.filter((platform) => platform in (plannedTargets ?? {}));
+    const observedPlatforms = order.filter((platform) =>
+      searchJobs.some((job) => job.engine.platform === platform),
+    );
+    const configuredPlatforms =
+      plannedPlatforms.length > 0
+        ? plannedPlatforms
+        : observedPlatforms.length > 0
+          ? observedPlatforms
+          : order;
+    const byPlatform = configuredPlatforms.map((platform) => {
+      const jobs = searchJobs.filter((job) => job.engine.platform === platform);
+      const engineRecords = jobs.reduce(
+        (sum, job) => sum + engineResultRecords(normalizeEngineResult(job.output, job.input)),
+        0,
+      );
+      const datasetRecords = Number(persistedDatasets?.[platform] ?? 0);
+      const records = Math.max(
+        engineRecords,
+        Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
+      );
+      const running = jobs.find((job) => job.status === JobStatus.RUNNING);
+      const retrying = jobs.find((job) => job.status === JobStatus.RETRYING);
+      const latest = jobs.at(-1);
+      const completed =
+        latest?.status === JobStatus.COMPLETED || latest?.status === JobStatus.PARTIAL_SUCCESS;
+      const failed = latest?.status === JobStatus.FAILED || latest?.status === JobStatus.CANCELLED;
+      const plannedTarget = Number(plannedTargets?.[platform] ?? 1);
+      const fulfilledFromDataset =
+        jobs.length === 0 &&
+        records >= (Number.isFinite(plannedTarget) ? Math.max(1, plannedTarget) : 1);
+      return {
+        platform,
+        status: running
+          ? "running"
+          : retrying
+            ? "retry"
+            : failed
+              ? "failed"
+              : completed
+                ? "completed"
+                : fulfilledFromDataset
+                  ? "completed"
+                  : jobs.length > 0
+                    ? "waiting"
+                    : "queued",
+        records,
+        startedAt: jobs.find((job) => job.startedAt)?.startedAt?.toISOString() ?? null,
+        finishedAt:
+          running || retrying
+            ? null
+            : ([...jobs]
+                .reverse()
+                .find((job) => job.finishedAt)
+                ?.finishedAt?.toISOString() ?? null),
+      };
+    });
+    const activeJob = searchJobs.find(
+      (job) => job.status === JobStatus.RUNNING || job.status === JobStatus.RETRYING,
+    );
+    const activeCommentJob = commentJobs.find(
+      (job) => job.status === JobStatus.RUNNING || job.status === JobStatus.RETRYING,
+    );
+    const pendingCommentJobs = commentJobs.filter(
+      (job) =>
+        job.status === JobStatus.CREATED ||
+        job.status === JobStatus.QUEUED ||
+        job.status === JobStatus.RUNNING ||
+        job.status === JobStatus.RETRYING,
+    );
+    const terminalCommentJobs = commentJobs.length - pendingCommentJobs.length;
+    const processedPlatforms = byPlatform.filter(
+      (item) => item.status === "completed" || item.status === "failed",
+    ).length;
+    const isCommentStage =
+      execution.status === JobStatus.RUNNING &&
+      commentJobs.length > 0 &&
+      pendingCommentJobs.length > 0;
+    const isReportStage =
+      execution.status === JobStatus.RUNNING &&
+      !isCommentStage &&
+      byPlatform.length > 0 &&
+      byPlatform.every((item) => item.status === "completed" || item.status === "failed") &&
+      persistedProgress?.currentPlatform === "report";
+    const durations = byPlatform.flatMap((item) => {
+      if (!item.startedAt || !item.finishedAt) return [];
+      return [Math.max(0, Date.parse(item.finishedAt) - Date.parse(item.startedAt))];
+    });
+    const averageMs = durations.length
+      ? durations.reduce((sum, value) => sum + value, 0) / durations.length
+      : 240_000;
+    const activePlatform = activeJob?.engine.platform;
+    const activeSummary = byPlatform.find((item) => item.platform === activePlatform);
+    const configuredTarget = Number(plannedTargets?.[activePlatform ?? ""] ?? 1);
+    const target = Number.isFinite(configuredTarget) ? Math.max(1, configuredTarget) : 1;
+    const recordsFraction = activeSummary
+      ? Math.min(0.9, Math.max(0, activeSummary.records / target))
+      : 0;
+    const activeSince = activeJob?.startedAt ?? activeJob?.createdAt;
+    const elapsedFraction = activeSince
+      ? Math.min(0.85, Math.max(0, (Date.now() - activeSince.getTime()) / averageMs) * 0.85)
+      : 0;
+    const activeFraction = activeJob ? Math.max(0.05, recordsFraction, elapsedFraction) : 0;
+    const platformWeight = 90 / Math.max(1, configuredPlatforms.length);
+    const calculatedProgress =
+      execution.status === JobStatus.COMPLETED || execution.status === JobStatus.PARTIAL_SUCCESS
+        ? 100
+        : execution.status === JobStatus.QUEUED
+          ? 0
+          : isCommentStage
+            ? Math.min(
+                96,
+                91 + Math.round((terminalCommentJobs / Math.max(1, commentJobs.length)) * 5),
+              )
+            : isReportStage
+              ? 97
+              : Math.min(90, Math.round((processedPlatforms + activeFraction) * platformWeight));
+    const persistedPercent = Number(persistedProgress?.progress);
+    const progress = Number.isFinite(persistedPercent)
+      ? Math.max(calculatedProgress, Math.min(100, Math.max(0, Math.round(persistedPercent))))
+      : calculatedProgress;
+    const remainingPlatforms = Math.max(0, configuredPlatforms.length - processedPlatforms);
+    const remainingPlatformMs = activeJob
+      ? averageMs * Math.max(0, 1 - activeFraction) +
+        averageMs * Math.max(0, remainingPlatforms - 1)
+      : averageMs * remainingPlatforms;
+    const completedCommentDurations = commentJobs.flatMap((job) => {
+      if (!job.startedAt || !job.finishedAt) return [];
+      return [Math.max(0, job.finishedAt.getTime() - job.startedAt.getTime())];
+    });
+    const averageCommentMs = completedCommentDurations.length
+      ? completedCommentDurations.reduce((sum, value) => sum + value, 0) /
+        completedCommentDurations.length
+      : 60_000;
+    const remainingCommentMs = isCommentStage ? pendingCommentJobs.length * averageCommentMs : 0;
+    const etaSeconds =
+      execution.status === JobStatus.COMPLETED
+        ? 0
+        : Math.max(
+            15,
+            Math.round(
+              (remainingPlatformMs + remainingCommentMs + (isReportStage ? 120_000 : 0)) / 1000,
+            ),
+          );
+    const timeline = [
+      { event: "Mission dibuat", timestamp: execution.createdAt.toISOString() },
+      ...byPlatform.flatMap((item) => [
+        ...(item.startedAt
+          ? [{ event: `${this.platformLabel(item.platform)} Running`, timestamp: item.startedAt }]
+          : []),
+        ...(item.finishedAt
+          ? [
+              {
+                event: `${this.platformLabel(item.platform)} ${item.status === "failed" ? "Failed" : "Completed"}`,
+                timestamp: item.finishedAt,
+              },
+            ]
+          : []),
+      ]),
+      ...configuredPlatforms.flatMap((platform) => {
+        const jobs = commentJobs.filter((job) => job.engine.platform === platform);
+        if (jobs.length === 0) return [];
+        const firstStarted = jobs.find((job) => job.startedAt)?.startedAt;
+        const allTerminal = jobs.every(
+          (job) =>
+            job.status === JobStatus.COMPLETED ||
+            job.status === JobStatus.PARTIAL_SUCCESS ||
+            job.status === JobStatus.FAILED ||
+            job.status === JobStatus.CANCELLED,
+        );
+        const lastFinished = [...jobs].reverse().find((job) => job.finishedAt)?.finishedAt;
+        return [
+          ...(firstStarted
+            ? [
+                {
+                  event: `${this.platformLabel(platform)} Comments Running`,
+                  timestamp: firstStarted.toISOString(),
+                },
+              ]
+            : []),
+          ...(allTerminal && lastFinished
+            ? [
+                {
+                  event: `${this.platformLabel(platform)} Comments Completed`,
+                  timestamp: lastFinished.toISOString(),
+                },
+              ]
+            : []),
+        ];
+      }),
+      ...(execution.status === JobStatus.RUNNING &&
+      typeof persistedProgress?.currentTask === "string"
+        ? [
+            {
+              event: persistedProgress.currentTask,
+              timestamp:
+                typeof persistedProgress.updatedAt === "string"
+                  ? persistedProgress.updatedAt
+                  : execution.createdAt.toISOString(),
+            },
+          ]
+        : []),
+      ...(isReportStage
+        ? [
+            {
+              event: "Analisis AI dan laporan eksekutif",
+              timestamp:
+                typeof persistedProgress?.updatedAt === "string"
+                  ? persistedProgress.updatedAt
+                  : execution.createdAt.toISOString(),
+            },
+          ]
+        : []),
+      ...(execution.finishedAt
+        ? [
+            {
+              event:
+                execution.status === JobStatus.PARTIAL_SUCCESS
+                  ? "Mission Partial Success"
+                  : execution.status === JobStatus.FAILED
+                    ? "Mission Failed"
+                    : "Mission Completed",
+              timestamp: execution.finishedAt.toISOString(),
+            },
+          ]
+        : []),
+    ].map((item) => ({
+      ...item,
+      timestampWib: this.wibTimestamp(item.timestamp),
+    }));
+    return {
+      id: execution.id,
+      status:
+        execution.status === JobStatus.QUEUED
+          ? "queued"
+          : execution.status === JobStatus.RETRYING
+            ? "retry"
+            : execution.status.toLowerCase(),
+      progress,
+      currentPlatform: isReportStage
+        ? "report"
+        : (activeCommentJob?.engine.platform ??
+          activeJob?.engine.platform ??
+          (typeof persistedProgress?.currentPlatform === "string"
+            ? persistedProgress.currentPlatform
+            : null)),
+      currentTask: isReportStage
+        ? "Analisis AI dan Laporan Eksekutif"
+        : isCommentStage && typeof persistedProgress?.currentTask === "string"
+          ? persistedProgress.currentTask
+          : activeJob
+            ? `${this.platformLabel(activeJob.engine.platform)} ${this.jobActor(activeJob.input)}`
+            : typeof persistedProgress?.currentTask === "string"
+              ? persistedProgress.currentTask
+              : execution.status === JobStatus.QUEUED
+                ? "Menunggu worker"
+                : "Mission selesai",
+      worker:
+        (isCommentStage && typeof persistedProgress?.worker === "string"
+          ? persistedProgress.worker
+          : activeCommentJob?.engine.name) ??
+        activeJob?.engine.name ??
+        (isReportStage
+          ? "AI Report Worker"
+          : typeof persistedProgress?.worker === "string"
+            ? persistedProgress.worker
+            : null),
+      updatedAt:
+        activeCommentJob?.updatedAt.toISOString() ??
+        activeJob?.updatedAt.toISOString() ??
+        (typeof persistedProgress?.updatedAt === "string"
+          ? persistedProgress.updatedAt
+          : execution.createdAt.toISOString()),
+      etaSeconds,
+      datasets: Object.fromEntries(byPlatform.map((item) => [item.platform, item.records])),
+      platforms: byPlatform,
+      timeline,
+    };
+  }
+
+  private platformLabel(platform: string) {
+    return platform === "twitter"
+      ? "X / Twitter"
+      : platform.charAt(0).toUpperCase() + platform.slice(1);
+  }
+
+  private wibTimestamp(value: string) {
+    return new Intl.DateTimeFormat("id-ID", {
+      dateStyle: "medium",
+      timeStyle: "medium",
+      timeZone: "Asia/Jakarta",
+    }).format(new Date(value));
   }
 
   private jobActor(input: Prisma.JsonValue): string {
@@ -541,6 +1248,48 @@ export class SchedulerService {
       : [];
   }
 
+  private datasetPreviewDateRange() {
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const to = nowWib.toISOString().slice(0, 10);
+    nowWib.setUTCDate(nowWib.getUTCDate() - 6);
+    return { from: nowWib.toISOString().slice(0, 10), to };
+  }
+
+  private rollingSevenDayConfiguration(
+    configuration: SchedulerEngineConfiguration,
+  ): SchedulerEngineConfiguration {
+    if (configuration.type !== "engine_actor_group") return configuration;
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const dateTo = nowWib.toISOString().slice(0, 10);
+    nowWib.setUTCDate(nowWib.getUTCDate() - 6);
+    const dateFrom = nowWib.toISOString().slice(0, 10);
+    const twitterUntil = new Date(`${dateTo}T00:00:00.000Z`);
+    twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
+    return {
+      ...configuration,
+      lookbackDays: 7,
+      dateFrom,
+      dateTo,
+      tasks: configuration.tasks.map((task) => ({
+        ...task,
+        params: {
+          ...task.params,
+          date_from: dateFrom,
+          date_to: dateTo,
+          lookback_days: 7,
+          days: 7,
+          ...(task.platform === "twitter"
+            ? { since: dateFrom, until: twitterUntil.toISOString().slice(0, 10) }
+            : {}),
+        },
+      })),
+    };
+  }
+
+  private isUniqueConstraintError(error: unknown): error is { code: "P2002" } {
+    return typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
+  }
+
   private engineConfiguration(input: unknown): SchedulerEngineConfiguration {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new BadRequestException("Scheduler requires an engine actor configuration");
@@ -557,10 +1306,19 @@ export class SchedulerService {
       if (value.tasks.length > 40) {
         throw new BadRequestException("Scheduler group supports a maximum of 40 actor tasks");
       }
-      const requiredTermGroups = this.requiredTermGroups(value.requiredTermGroups);
       const excludedTerms = this.excludedTerms(value.excludedTerms);
       const platformQueries = this.platformQueries(value.platformQueries);
       const relevanceMode = normalizeRelevanceMode(value.relevanceMode);
+      const officialSources = Array.isArray(value.officialSources)
+        ? [
+            ...new Set(
+              value.officialSources
+                .filter((source): source is string => typeof source === "string")
+                .map((source) => source.trim().toLowerCase())
+                .filter((source) => /^[a-z0-9_-]{2,32}$/.test(source)),
+            ),
+          ].slice(0, 32)
+        : [];
       const tasks = value.tasks.map((task) => {
         if (!task || typeof task !== "object" || Array.isArray(task)) {
           throw new BadRequestException("Scheduler group actor task is invalid");
@@ -569,17 +1327,66 @@ export class SchedulerService {
           task as Record<string, unknown>,
           timezone,
         );
+        const minimumTarget = 5;
+        const params = { ...normalized.params };
+        const officialNews = normalized.platform === "news";
+        params.relevance_mode = relevanceMode;
+        params.media_only = officialNews || relevanceMode === "strict";
+        if (relevanceMode === "broad" && !officialNews) {
+          for (const key of [
+            "official_media_source_ids",
+            "official_media_accounts",
+            "official_media_domains",
+            "official_media_source_id",
+            "official_media_account",
+            "official_media_domain",
+          ]) {
+            delete params[key];
+          }
+        } else if (officialNews) {
+          delete params.official_media_accounts;
+          delete params.official_media_account;
+        }
+        for (const key of ["max_posts", "max_articles", "limit"] as const) {
+          const requested = Number(params[key]);
+          if (Number.isFinite(requested) && requested > 0) {
+            params[key] = Math.max(minimumTarget, Math.trunc(requested));
+          }
+        }
         return {
           ...normalized,
           params: {
-            ...normalized.params,
-            relevance_mode: relevanceMode,
-            ...(requiredTermGroups.length > 0 ? { required_term_groups: requiredTermGroups } : {}),
+            ...params,
             ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
           },
         };
       });
       const dateRange = this.optionalDateRange(value.dateFrom, value.dateTo);
+      const normalizedTasks = dateRange
+        ? tasks.map((task) => {
+            const from = this.parseDateOnly(dateRange.from, "Tanggal mulai");
+            const to = this.parseDateOnly(dateRange.to, "Tanggal selesai");
+            const inclusiveDays = Math.max(
+              1,
+              Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1,
+            );
+            const until = new Date(to);
+            until.setUTCDate(until.getUTCDate() + 1);
+            return {
+              ...task,
+              params: {
+                ...task.params,
+                date_from: dateRange.from,
+                date_to: dateRange.to,
+                lookback_days: inclusiveDays,
+                days: inclusiveDays,
+                ...(task.platform === "twitter"
+                  ? { since: dateRange.from, until: until.toISOString().slice(0, 10) }
+                  : {}),
+              },
+            };
+          })
+        : tasks;
       const recommendationSourceUrl = this.optionalPublicUrl(value.recommendationSourceUrl);
       return {
         type: "engine_actor_group",
@@ -587,6 +1394,7 @@ export class SchedulerService {
           ? { searchType: value.searchType }
           : {}),
         relevanceMode,
+        ...(relevanceMode === "strict" && officialSources.length > 0 ? { officialSources } : {}),
         ...(typeof value.query === "string" && value.query.trim()
           ? { query: value.query.trim() }
           : {}),
@@ -607,17 +1415,32 @@ export class SchedulerService {
         ...(typeof value.context === "string" && value.context.trim()
           ? { context: value.context.trim() }
           : {}),
-        ...(requiredTermGroups.length > 0 ? { requiredTermGroups } : {}),
         ...(excludedTerms.length > 0 ? { excludedTerms } : {}),
         ...(Object.keys(platformQueries).length > 0 ? { platformQueries } : {}),
         ...(recommendationSourceUrl ? { recommendationSourceUrl } : {}),
         lookbackDays:
-          value.lookbackDays === 14 || value.lookbackDays === 30 ? value.lookbackDays : 7,
+          value.lookbackDays === 7 || value.lookbackDays === 14 ? value.lookbackDays : 30,
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
-        includeTopComments: value.includeTopComments === true,
+        // Schedule Report selalu menyelesaikan komentar untuk platform sosial
+        // sebelum analisis. News tetap dianalisis dari isi artikelnya.
+        includeTopComments: true,
         commentLimits: this.commentLimits(value.commentLimits),
+        commentSelectionStrategy:
+          value.commentSelectionStrategy === "top_engagement" ||
+          value.commentSelectionStrategy === "latest_activity" ||
+          value.commentSelectionStrategy === "deep_investigation"
+            ? value.commentSelectionStrategy
+            : "representative",
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
-        tasks,
+        tasks: normalizedTasks,
+        targetPerPlatform: Math.max(
+          5,
+          ...normalizedTasks.map((task) => {
+            const params = task.params as Record<string, unknown>;
+            const target = Number(params.max_posts ?? params.max_articles ?? params.limit ?? 5);
+            return Number.isFinite(target) ? Math.trunc(target) : 5;
+          }),
+        ),
         timezone,
       };
     }
@@ -744,36 +1567,9 @@ export class SchedulerService {
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const limit = Number(record[platform]);
-        return Number.isInteger(limit) && limit >= 10 && limit <= 4_000 ? [[platform, limit]] : [];
+        return Number.isInteger(limit) && limit >= 1 && limit <= 400 ? [[platform, limit]] : [];
       }),
     );
-  }
-
-  private requiredTermGroups(value: unknown): string[][] {
-    if (value === undefined) return [];
-    if (!Array.isArray(value) || value.length > 4) {
-      throw new BadRequestException("Kelompok istilah wajib tidak valid");
-    }
-    return value.map((group) => {
-      if (!Array.isArray(group) || group.length < 1 || group.length > 8) {
-        throw new BadRequestException("Setiap kelompok istilah wajib berisi 1-8 istilah");
-      }
-      const normalized = [
-        ...new Set(
-          group.map((term) => {
-            if (typeof term !== "string") {
-              throw new BadRequestException("Istilah wajib harus berupa teks");
-            }
-            const cleaned = term.trim();
-            if (cleaned.length < 2 || cleaned.length > 60) {
-              throw new BadRequestException("Panjang istilah wajib harus 2-60 karakter");
-            }
-            return cleaned;
-          }),
-        ),
-      ];
-      return normalized;
-    });
   }
 
   private excludedTerms(value: unknown): string[] {

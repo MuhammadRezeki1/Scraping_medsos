@@ -167,7 +167,8 @@ hasil yang dapat dianalisis. Keduanya disimpan bersama laporan dan dapat dilihat
 oleh Analyst serta Administrator sesuai permission workspace.
 
 Beberapa actor dan platform dapat berjalan bersamaan. Default consumer Core API
-memproses sampai empat dispatch paralel melalui `ENGINE_QUEUE_CONCURRENCY=4`.
+memproses satu dispatch pada satu waktu melalui `ENGINE_QUEUE_CONCURRENCY=1` agar
+container engine bergantian dan urutan prioritas tetap terjaga.
 Dispatch untuk platform yang sama diserialkan agar batas concurrent engine tidak
 terlampaui.
 

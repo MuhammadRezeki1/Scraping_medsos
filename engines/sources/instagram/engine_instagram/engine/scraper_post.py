@@ -17,6 +17,7 @@ from ig_fast_config import (
     homepage_sleep,
     likers_page_delay,
 )
+from scraper_checkpoint import CheckpointMixin
 
 from dotenv import load_dotenv
 from colorama import Fore, init
@@ -71,11 +72,80 @@ def _resolve_max_comments(max_comments: int) -> tuple[int, bool]:
     return max_comments, False
 
 
+def _parse_compact_metric(value: str) -> int:
+    """Ubah format metadata Instagram seperti 16K/1,2M menjadi integer."""
+    normalized = re.sub(r"\s+", "", str(value or "").lower())
+    suffix_match = re.search(r"(miliar|juta|ribu|rb|jt|[kmb])$", normalized)
+    suffix = suffix_match.group(1) if suffix_match else ""
+    multiplier = (
+        1_000
+        if suffix in ("k", "rb", "ribu")
+        else 1_000_000
+        if suffix in ("m", "jt", "juta")
+        else 1_000_000_000
+        if suffix in ("b", "miliar")
+        else 1
+    )
+    digits = normalized[: -len(suffix)] if suffix else normalized
+    try:
+        if multiplier > 1:
+            numeric = float(digits.replace(",", "."))
+        else:
+            numeric = float(re.sub(r"[.,](?=\d{3}(?:\D|$))", "", digits).replace(",", "."))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(round(numeric * multiplier)))
+
+
+def _parse_instagram_meta_description(description: str) -> Dict:
+    """Pisahkan engagement dari og:description agar tidak masuk ke caption."""
+    text = str(description or "").strip()
+    parsed = {"caption": text, "likes": 0, "comments": 0, "views": 0, "shares": 0}
+    prefix_match = re.match(r"^(.{1,160}?)\s*[–—-]\s*(.+)$", text, re.S)
+    if not prefix_match:
+        return parsed
+
+    label_fields = {
+        "like": "likes",
+        "likes": "likes",
+        "suka": "likes",
+        "comment": "comments",
+        "comments": "comments",
+        "komentar": "comments",
+        "view": "views",
+        "views": "views",
+        "tayangan": "views",
+        "share": "shares",
+        "shares": "shares",
+        "bagikan": "shares",
+    }
+    matches = re.findall(
+        r"([\d.,]+\s*(?:k|m|b|rb|ribu|jt|juta|miliar)?)\s*"
+        r"(likes?|suka|comments?|komentar|views?|tayangan|shares?|bagikan)\b",
+        prefix_match.group(1),
+        re.I,
+    )
+    if not matches:
+        return parsed
+
+    for amount, label in matches:
+        parsed[label_fields[label.lower()]] = _parse_compact_metric(amount)
+
+    caption = prefix_match.group(2).strip()
+    wrapper = re.match(r"^[\w.]+\s+on\s+[^:]+:\s*(.+)$", caption, re.I | re.S)
+    if wrapper:
+        caption = wrapper.group(1).strip()
+    if len(caption) >= 2 and caption[0] == caption[-1] and caption[0] in ('"', "'"):
+        caption = caption[1:-1].strip()
+    parsed["caption"] = caption
+    return parsed
+
+
 # ============================================================================
 # MAIN SCRAPER
 # ============================================================================
 
-class InstagramScraperV16:
+class InstagramScraperV16(CheckpointMixin):
 
     def __init__(self, sentiment_mode: str = SENTIMENT_MODE):
         self.context: Optional[BrowserContext] = None
@@ -1281,13 +1351,18 @@ class InstagramScraperV16:
                     return m ? m.content : '';
                 }""")
                 if cap:
-                    result["caption"] = cap[:500]
-                    cm = re.search(r'([\d,.]+)\s+comments?', cap, re.I)
-                    if cm:
-                        try:
-                            result["declared_comment_count"] = int(cm.group(1).replace(",", "").replace(".", ""))
-                        except ValueError:
-                            result["declared_comment_count"] = None
+                    meta = _parse_instagram_meta_description(cap)
+                    result["caption"] = meta["caption"][:500]
+                    if meta["likes"] > 0:
+                        result["likes"] = meta["likes"]
+                        result["likes_count"] = meta["likes"]
+                    if meta["comments"] > 0:
+                        result["declared_comment_count"] = meta["comments"]
+                    else:
+                        cm = re.search(r'([\d,.]+\s*(?:k|m|b)?)\s+comments?', cap, re.I)
+                        result["declared_comment_count"] = (
+                            _parse_compact_metric(cm.group(1)) if cm else None
+                        )
                     print(Fore.CYAN + f"📄 Caption: {cap[:80]}...")
             except Exception:
                 pass
@@ -1730,6 +1805,19 @@ class InstagramScraperV16:
             item["is_reply"] = True
         if entry.get("parent_comment_id"):
             item["parent_comment_id"] = entry.get("parent_comment_id", "")
+        for key in (
+            "ranking_score",
+            "sample_type",
+            "comment_key",
+            "pinned",
+            "is_pinned",
+            "creator_reply",
+            "is_creator_reply",
+            "verified",
+            "is_verified",
+        ):
+            if key in entry:
+                item[key] = entry[key]
         return item
 
     def _build_post_payload(self, result: Dict, post_url: str, shortcode: str) -> Dict:

@@ -493,7 +493,6 @@ export function AIAnalystStep({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="text-sm">Laporan eksekutif untuk pimpinan</CardTitle>
                 <div className="flex gap-2">
-                  <Badge variant="info">Confidence: {intelligenceAnalysis.confidence}</Badge>
                   <Badge variant="outline">{intelligenceAnalysis.sourceCount} sumber</Badge>
                 </div>
               </div>

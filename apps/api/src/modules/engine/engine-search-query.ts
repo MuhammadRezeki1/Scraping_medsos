@@ -6,6 +6,15 @@ export function normalizeRelevanceMode(value: unknown): SearchRelevanceMode {
   return value === "broad" || value === "general" ? "broad" : "strict";
 }
 
+/** Repairs compact person/topic input such as `MahfudMd` or `PrabowoSubianto`. */
+export function humanizeCompactSearchQuery(value: string): string {
+  return value
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/\s+/g, " ");
+}
+
 function cleanBooleanSyntax(value: string): string {
   return value
     .replace(/-\w+:[^\s)]+/gi, " ")
@@ -43,7 +52,7 @@ export function normalizePlatformSearchQuery(
   rawQuery: string,
   searchType: "keyword" | "hashtag" = "keyword",
 ): string {
-  const trimmed = rawQuery.trim();
+  const trimmed = humanizeCompactSearchQuery(rawQuery);
   if (!trimmed) return "";
 
   if (platform === "twitter") {

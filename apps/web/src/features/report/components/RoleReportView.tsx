@@ -3,19 +3,16 @@
 import {
   BrainCircuit,
   CalendarDays,
-  CheckCircle,
   Copy,
   Download,
   Eye,
   ExternalLink,
-  FileEdit,
   FileText,
   Plus,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
-import { KPICard } from "../../../components/common/KPICard";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { Badge } from "../../../components/ui/badge";
 import { AlertDialog } from "../../../components/ui/alert-dialog";
@@ -31,7 +28,6 @@ import {
   ReportAiAnalysis,
   ReportDetail,
   ReportIntelligenceAnalysis,
-  ReportStatus,
   StartScrapingResult,
 } from "../types/report.types";
 import { ReportWizard } from "./wizard/ReportWizard";
@@ -52,20 +48,17 @@ interface PersistedReportWizard {
   intelligenceJobId?: string | null;
 }
 
-function statusVariant(status: ReportStatus) {
-  if (status === "approved" || status === "published") return "success";
-  if (status === "review") return "warning";
-  return "outline";
-}
-
-export function RoleReportView() {
+export function RoleReportView({
+  view = "executive",
+}: {
+  view?: "executive" | "pdf-export" | "timeline";
+} = {}) {
   const { activeWorkspaceId } = useWorkspaceStore();
   const { can, getAccessLevel } = usePermission();
   const reportsQuery = useReports(activeWorkspaceId);
   const investigationsQuery = useInvestigations(activeWorkspaceId);
   const accessLevel = getAccessLevel("reports");
 
-  const [activeTab, setActiveTab] = useState<"semua" | "ready">("semua");
   const [showWizard, setShowWizard] = useState(false);
   const [wizardStep, setWizardStep] = useState(1);
   const [scrapingResult, setScrapingResult] = useState<StartScrapingResult | null>(null);
@@ -189,6 +182,7 @@ export function RoleReportView() {
       const content = asRecord(report.content);
       const intelligence = asIntelligence(content.intelligenceAnalysis);
       const scraping = asRecord(content.scraping);
+      const aiAnalysis = asRecord(content.aiAnalysis);
       if (!intelligence) {
         throw new Error("Laporan eksekutif belum tersedia pada laporan ini");
       }
@@ -205,6 +199,15 @@ export function RoleReportView() {
           threatAssessment: intelligence.threatAssessment,
           priorityActions: intelligence.priorityActions,
           confidence: intelligence.confidence,
+          ...(typeof scraping.sourceCount === "number"
+            ? { sourceCount: scraping.sourceCount }
+            : {}),
+          ...(typeof aiAnalysis.sentiment === "string"
+            ? { sentiment: aiAnalysis.sentiment }
+            : {}),
+          reportUrl: `${window.location.origin}/reports?view=executive&report=${encodeURIComponent(
+            report.id,
+          )}`,
         }),
       );
       setCopyAlert({
@@ -267,8 +270,6 @@ export function RoleReportView() {
   const reportActionError =
     actions.createMutation.error?.message ??
     actions.generateMutation.error?.message ??
-    actions.approveMutation.error?.message ??
-    actions.publishMutation.error?.message ??
     actions.exportMutation.error?.message ??
     actions.scrapingMutation.error?.message;
 
@@ -362,72 +363,23 @@ export function RoleReportView() {
     );
   }
 
-  // Filter based on tab
-  const displayedReports =
-    activeTab === "ready"
-      ? overview.reports.filter(
-          (r) => r.status === "published" || r.status === "approved" || r.status === "review",
-        )
-      : overview.reports;
+  const displayedReports = overview.reports;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
-          <FileEdit className="h-5 w-5 text-primary" />
+          <FileText className="h-5 w-5 text-primary" />
           <div>
-            <h2 className="text-sm font-bold text-foreground">Report Workspace</h2>
+            <h2 className="text-sm font-bold text-foreground">Executive Report Final</h2>
             <p className="text-xs text-muted-foreground">Access level: {accessLevel}</p>
           </div>
         </div>
         {can("report.audit") ? <Badge variant="info">Audit reports</Badge> : null}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <KPICard title="Total" value={overview.total} icon={<FileText className="h-4 w-4" />} />
-        <KPICard title="Draft" value={overview.drafts} icon={<FileEdit className="h-4 w-4" />} />
-        <KPICard
-          title="Approved"
-          value={overview.approved}
-          icon={<CheckCircle className="h-4 w-4" />}
-        />
-      </div>
-
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div
-          role="tablist"
-          aria-label="Reports"
-          className="flex gap-1 border-b border-border w-full sm:w-auto"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "semua"}
-            className={`flex h-10 items-center gap-2 border-b-2 px-4 text-sm font-semibold ${
-              activeTab === "semua"
-                ? "border-primary text-primary"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveTab("semua")}
-          >
-            <FileText className="h-4 w-4" />
-            Semua Laporan
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "ready"}
-            className={`flex h-10 items-center gap-2 border-b-2 px-4 text-sm font-semibold ${
-              activeTab === "ready"
-                ? "border-primary text-primary"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveTab("ready")}
-          >
-            <CheckCircle className="h-4 w-4" />
-            Report Result
-          </button>
-        </div>
+        <p className="text-sm font-semibold">{overview.total} laporan final</p>
 
         {canCreateReport ? (
           <Button size="sm" className="gap-2 text-xs font-semibold" onClick={openWizard}>
@@ -493,11 +445,9 @@ export function RoleReportView() {
           icon={<FileText className="h-10 w-10 text-muted-foreground" />}
           title="Belum ada laporan"
           description={
-            activeTab === "ready"
-              ? "Belum ada laporan yang siap (status review, approved, atau published)."
-              : "Laporan workspace akan tampil setelah dibuat melalui wizard."
+            "Laporan final akan tampil setelah pipeline Schedule Report atau Search Issue selesai."
           }
-          {...(canCreateReport && activeTab === "semua"
+          {...(canCreateReport
             ? {
                 actionLabel: "Buat Laporan Baru",
                 onAction: openWizard,
@@ -505,15 +455,26 @@ export function RoleReportView() {
             : {})}
         />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div
+          className={
+            view === "timeline"
+              ? "ml-3 space-y-0 border-l border-dashed border-primary/50"
+              : "grid gap-4 md:grid-cols-2 xl:grid-cols-3"
+          }
+        >
           {displayedReports.map((report) => (
-            <Card key={report.id} className="overflow-hidden">
+            <Card
+              key={report.id}
+              className={
+                view === "timeline"
+                  ? "relative ml-6 mb-4 overflow-visible before:absolute before:-left-[29px] before:top-6 before:h-2.5 before:w-2.5 before:rounded-full before:bg-primary"
+                  : "overflow-hidden"
+              }
+            >
               <CardHeader className="border-b border-border p-4">
                 <div className="flex items-start justify-between gap-3">
                   <CardTitle className="line-clamp-2 text-sm">{report.title}</CardTitle>
-                  <Badge variant={statusVariant(report.status)} className="shrink-0">
-                    {report.status}
-                  </Badge>
+                  <Badge variant="success" className="shrink-0">Final</Badge>
                 </div>
                 <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                   <CalendarDays className="h-3.5 w-3.5" />
@@ -530,43 +491,6 @@ export function RoleReportView() {
                   rekomendasi, dan link sumber posting.
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {can("report.edit") && report.status === "draft" ? (
-                    <Button size="sm" variant="outline" className="h-8 text-xs">
-                      Edit
-                    </Button>
-                  ) : null}
-                  {can("report.generate") && report.status === "draft" ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-xs"
-                      onClick={() => actions.generateMutation.mutate(report.id)}
-                      disabled={actions.generateMutation.isPending}
-                    >
-                      Generate
-                    </Button>
-                  ) : null}
-                  {can("report.approve") && report.status === "review" ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-xs"
-                      onClick={() => actions.approveMutation.mutate(report.id)}
-                      disabled={actions.approveMutation.isPending}
-                    >
-                      Approve
-                    </Button>
-                  ) : null}
-                  {can("report.publish") && report.status === "approved" ? (
-                    <Button
-                      size="sm"
-                      className="h-8 text-xs"
-                      onClick={() => actions.publishMutation.mutate(report.id)}
-                      disabled={actions.publishMutation.isPending}
-                    >
-                      Publish
-                    </Button>
-                  ) : null}
                   <Button
                     size="sm"
                     variant="outline"
@@ -579,7 +503,7 @@ export function RoleReportView() {
                     disabled={actions.detailMutation.isPending}
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Save as PDF
+                    {view === "pdf-export" ? "Unduh PDF" : "Save as PDF"}
                   </Button>
                   <Button
                     size="sm"
@@ -696,7 +620,6 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
         <section className="space-y-4 border-t border-border pt-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold">Laporan eksekutif untuk pimpinan</h3>
-            <Badge variant="info">Confidence: {intelligence.confidence}</Badge>
           </div>
           <Card>
             <CardContent className="space-y-3 p-4 text-sm leading-6">

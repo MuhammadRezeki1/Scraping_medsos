@@ -30,6 +30,7 @@ export interface EngineActorGroupSchedulerConfiguration {
   type: "engine_actor_group";
   searchType: "keyword" | "hashtag";
   relevanceMode?: "strict" | "broad";
+  officialSources?: string[];
   query: string;
   queries: string[];
   lookbackDays: 7 | 14 | 30;
@@ -42,13 +43,49 @@ export interface EngineActorGroupSchedulerConfiguration {
   recommendationSourceUrl?: string;
   includeTopComments?: boolean;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+  commentSelectionStrategy?:
+    "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
   scheduleTimes?: DailyScheduleSlot[] | undefined;
   tasks: EngineActorTask[];
   timezone: string;
+  targetPerPlatform?: number;
 }
 
 export type SchedulerConfiguration =
   EngineActorSchedulerConfiguration | EngineActorGroupSchedulerConfiguration;
+
+export interface SchedulerDatasetPreviewItem {
+  datasetPostId: string;
+  platform: string;
+  query: string;
+  matchedQueries?: string[];
+  author: string;
+  authorUsername: string;
+  caption: string;
+  url: string;
+  imageUrl: string;
+  postedAt: string;
+  likesCount: number;
+  viewsCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  topComments: Array<{ author: string; text: string; likes: number }>;
+}
+
+export interface SchedulerDatasetPreview {
+  source: "dataset_center";
+  status: "READY" | "NO_MATCH" | "SOURCE_ERROR";
+  queries: string[];
+  dateFrom: string;
+  dateTo: string;
+  targetPerPlatform: number;
+  total: number;
+  counts: Record<string, number>;
+  queryCounts: Record<string, Record<string, number>>;
+  items: SchedulerDatasetPreviewItem[];
+  checkedAt: string;
+  error?: string;
+}
 
 export interface SchedulerItem {
   id: string;
@@ -66,10 +103,36 @@ export interface SchedulerItem {
   _count: { executions: number; queueItems: number };
   createdAt?: string;
   updatedAt?: string;
+  activeMission: SchedulerMission | null;
+  datasetPreview: SchedulerDatasetPreview | null;
+}
+
+export interface SchedulerMissionPlatform {
+  platform: string;
+  status: "queued" | "waiting" | "running" | "completed" | "retry" | "failed";
+  records: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface SchedulerMission {
+  id: string;
+  type: "immediate" | "dataset_empty" | "scheduled" | "manual_refresh";
+  priority: "CRITICAL" | "HIGH" | "NORMAL" | "LOW";
+  status: string;
+  progress: number;
+  currentPlatform: string | null;
+  currentTask: string;
+  worker: string | null;
+  updatedAt?: string;
+  etaSeconds: number;
+  datasets: Record<string, number>;
+  platforms: SchedulerMissionPlatform[];
+  timeline: Array<{ event: string; timestamp: string; timestampWib: string }>;
 }
 
 export interface CreateSchedulerInput {
-  investigationId: string;
+  investigationId?: string;
   name: string;
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
   cronExpression?: string;
@@ -101,8 +164,13 @@ export interface SchedulerExecution {
   finishedAt: string | null;
   durationMs: number | null;
   errorMessage: string | null;
+  correlationId?: string;
+  validationStatus?: "PENDING" | "VALID" | "PARTIAL" | "INVALID";
+  plannedTargets?: unknown;
+  progressState?: unknown;
   createdAt: string;
   jobs: SchedulerExecutionJob[];
+  mission: Omit<SchedulerMission, "type" | "priority">;
 }
 
 export interface SchedulerExecutionResultJob extends EngineJobResult {
@@ -112,9 +180,7 @@ export interface SchedulerExecutionResultJob extends EngineJobResult {
   errorMessage: string | null;
 }
 
-export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs"> {
-  jobs: SchedulerExecutionResultJob[];
-  dailyReport: {
+export interface SchedulerDailyReport {
     id: string;
     title: string;
     status: string;
@@ -141,14 +207,34 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
     intelligenceGaps: string[];
     priorityActions: string[];
     confidence: string;
+    whatsappSummary: string;
+    processingMetrics: {
+      queuedAt: string | null;
+      reportStartedAt: string | null;
+      reportFinishedAt: string | null;
+      analysisDurationMs: number | null;
+      totalDurationMs: number | null;
+    };
     sources: Array<{
+      datasetPostId?: string;
       platform: string;
       query: string;
+      matchedQueries?: string[];
       author: string;
       caption: string;
       url: string;
       imageUrl: string;
+      postedAt: string;
+      likesCount: number;
+      viewsCount: number;
+      commentsCount: number;
+      sharesCount: number;
       topComments: Array<{ author: string; text: string; likes: number }>;
     }>;
-  } | null;
+}
+
+export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs"> {
+  jobs: SchedulerExecutionResultJob[];
+  dailyReport: SchedulerDailyReport | null;
+  analysisHistory: SchedulerDailyReport[];
 }

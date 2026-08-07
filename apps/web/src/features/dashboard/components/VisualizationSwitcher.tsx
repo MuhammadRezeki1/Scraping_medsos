@@ -8,7 +8,6 @@ import {
   Activity,
   PieChart,
   Share2,
-  Network,
   Cpu,
 } from "lucide-react";
 
@@ -17,7 +16,6 @@ export type VisualizationMode =
   | "Social Pulse"
   | "Sentiment Intelligence"
   | "Platform Intelligence"
-  | "Actor Network"
   | "Runtime";
 
 export interface VisualizationSwitcherProps {
@@ -31,7 +29,6 @@ const MODES: { id: VisualizationMode; label: string; icon: React.ComponentType<{
   { id: "Social Pulse", label: "Social Pulse", icon: Activity },
   { id: "Sentiment Intelligence", label: "Sentiment", icon: PieChart },
   { id: "Platform Intelligence", label: "Platforms", icon: Share2 },
-  { id: "Actor Network", label: "Actor Network", icon: Network },
   { id: "Runtime", label: "Runtime Telemetry", icon: Cpu },
 ];
 

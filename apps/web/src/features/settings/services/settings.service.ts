@@ -1,6 +1,8 @@
 import { api } from "../../../services/api";
 import {
   CreateUserInput,
+  AiRouteInput,
+  AiRouteProfile,
   SettingsOverview,
   UserListItem,
 } from "../types/settings.types";
@@ -10,6 +12,13 @@ export const settingsService = {
     api.get("/settings", { params: { workspaceId } }),
   listUsers: (workspaceId: string): Promise<UserListItem[]> =>
     api.get("/users", { params: { workspaceId } }),
-  createUser: (_workspaceId: string, input: CreateUserInput) =>
-    api.post("/users", input),
+  createUser: (_workspaceId: string, input: CreateUserInput) => api.post("/users", input),
+  listAiRoutes: (): Promise<AiRouteProfile[]> => api.get("/ai-routing"),
+  createAiRoute: (input: AiRouteInput): Promise<AiRouteProfile> => api.post("/ai-routing", input),
+  updateAiRoute: (id: string, input: Partial<AiRouteInput>): Promise<AiRouteProfile> =>
+    api.put(`/ai-routing/${id}`, input),
+  deleteAiRoute: (id: string): Promise<{ deleted: boolean }> => api.delete(`/ai-routing/${id}`),
+  testAiRoute: (id: string): Promise<AiRouteProfile> => api.post(`/ai-routing/${id}/test`),
+  discoverAiRouteCombos: (id: string): Promise<AiRouteProfile> =>
+    api.post(`/ai-routing/${id}/discover`),
 };

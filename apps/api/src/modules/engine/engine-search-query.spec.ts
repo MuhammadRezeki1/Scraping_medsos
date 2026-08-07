@@ -1,4 +1,8 @@
-import { normalizePlatformSearchQuery, normalizeRelevanceMode } from "./engine-search-query";
+import {
+  humanizeCompactSearchQuery,
+  normalizePlatformSearchQuery,
+  normalizeRelevanceMode,
+} from "./engine-search-query";
 
 describe("engine search query normalization", () => {
   it("preserves Twitter boolean queries", () => {
@@ -22,6 +26,12 @@ describe("engine search query normalization", () => {
     );
     expect(normalizeRelevanceMode("general")).toBe("broad");
     expect(normalizeRelevanceMode("unknown")).toBe("strict");
+  });
+
+  it("repairs compact person names while preserving normal phrases", () => {
+    expect(humanizeCompactSearchQuery("MahfudMd")).toBe("Mahfud Md");
+    expect(humanizeCompactSearchQuery("PrabowoSubianto")).toBe("Prabowo Subianto");
+    expect(humanizeCompactSearchQuery("Bahlil Lahadalia")).toBe("Bahlil Lahadalia");
   });
 
   it.each([

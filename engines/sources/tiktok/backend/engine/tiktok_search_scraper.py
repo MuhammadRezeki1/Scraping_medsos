@@ -46,6 +46,46 @@ os.makedirs(CHROME_PROFILE, exist_ok=True)
 MAX_RETRIES        = 3
 RETRY_BASE_DELAY   = 2.0
 RATE_LIMIT_WAIT    = 30
+MAX_PRIORITY_QUERIES = max(1, int(os.getenv("TIKTOK_MAX_PRIORITY_QUERIES", "16")))
+KEYWORD_SEARCH_BUDGET_SECONDS = max(
+    90,
+    int(os.getenv("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "240")),
+)
+QUERY_GAP_MIN = max(0.5, float(os.getenv("TIKTOK_QUERY_GAP_MIN", "1.2")))
+QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "2.4")))
+
+DEFAULT_PRIORITY_MEDIA_ACCOUNTS = [
+    "detikcom", "kompascom", "cnnindonesia", "tempodotco",
+    "liputan6", "kumparan", "antaranews", "metrotv",
+    "tvonenews", "cnbcindonesia", "bisniscom", "kontannews",
+    "republikaonline", "beritasatu", "sindonews", "idx_channel",
+]
+
+OFFICIAL_MEDIA_ALIASES = {
+    "metro_tv": "metrotv",
+}
+
+
+def _env_list(name: str, fallback: List[str]) -> List[str]:
+    raw = os.getenv(name, "")
+    values = [item.strip().lower().lstrip("@") for item in raw.split(",") if item.strip()]
+    return values or fallback
+
+
+configured_media_accounts = set(_env_list(
+    "TIKTOK_PRIORITY_MEDIA_ACCOUNTS", DEFAULT_PRIORITY_MEDIA_ACCOUNTS
+))
+PRIORITY_MEDIA_ACCOUNT_LIST = [
+    username
+    for username in DEFAULT_PRIORITY_MEDIA_ACCOUNTS
+    if username in configured_media_accounts
+] or DEFAULT_PRIORITY_MEDIA_ACCOUNTS
+PRIORITY_MEDIA_ACCOUNTS = set(PRIORITY_MEDIA_ACCOUNT_LIST)
+
+
+def _canonical_media_account(username: object) -> str:
+    clean = str(username or "").strip().lower().lstrip("@")
+    return OFFICIAL_MEDIA_ALIASES.get(clean, clean)
 
 
 class TikTokSearchScraper(TikTokWarmupMixin):
@@ -145,7 +185,10 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         context = self.playwright.chromium.launch_persistent_context(
             persistent_profile,
             headless=HEADLESS,
-            slow_mo=random.randint(100, 250),
+            slow_mo=random.randint(
+                int(os.getenv("TIKTOK_SLOW_MO_MIN", "20")),
+                int(os.getenv("TIKTOK_SLOW_MO_MAX", "60")),
+            ),
             args=args,
             no_viewport=True,
             user_agent=(
@@ -748,6 +791,26 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             return f"{n/1_000:.1f}K"
         return str(n)
 
+    @staticmethod
+    def _media_priority_score(post: Dict) -> Tuple[int, int, int, int]:
+        username = _canonical_media_account(post.get("username"))
+        verified = bool(post.get("is_verified"))
+        priority = 2 if username in PRIORITY_MEDIA_ACCOUNTS else (1 if verified else 0)
+        engagement = int(post.get("like_count", 0) or 0) + int(post.get("comment_count", 0) or 0)
+        views = int(post.get("play_count", 0) or 0)
+        return (priority, int(post.get("create_time", 0) or 0), engagement, views)
+
+    @staticmethod
+    def _asset_url(value) -> str:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            urls = value.get("url_list") or value.get("urlList") or []
+            if isinstance(urls, list) and urls:
+                return str(urls[0] or "")
+            return str(value.get("url") or "")
+        return ""
+
     def _parse_video_item(self, item: dict, source: str, rank: int) -> Optional[Dict]:
         """
         Parse item dari Challenge API / Search API.
@@ -766,6 +829,17 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         username    = author.get("uniqueId", "") or author.get("unique_id", "")
         full_name   = author.get("nickname", "")
         is_verified = bool(author.get("verified", False))
+        avatar_url = next(
+            (
+                self._asset_url(author.get(key))
+                for key in ("avatarLarger", "avatarMedium", "avatarThumb", "avatar_larger", "avatar_thumb")
+                if self._asset_url(author.get(key))
+            ),
+            "",
+        )
+        follower_count = int(
+            author.get("followerCount", 0) or author.get("follower_count", 0) or 0
+        )
 
         # Caption / desc
         desc = (item.get("desc", "") or "")[:500]
@@ -832,6 +906,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             "username":       username,
             "full_name":      full_name,
             "is_verified":    is_verified,
+            "avatar_url":     avatar_url,
+            "follower_count": follower_count,
             "caption":        desc,
             "hashtags":       hashtags,
             "like_count":     like_count,
@@ -863,6 +939,14 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         author   = item.get("author", {})
         username = author if isinstance(author, str) else (author.get("uniqueId", "") or "")
         author_obj = {} if isinstance(author, str) else (author or {})
+        avatar_url = next(
+            (
+                self._asset_url(author_obj.get(key))
+                for key in ("avatarLarger", "avatarMedium", "avatarThumb", "avatar_larger", "avatar_thumb")
+                if self._asset_url(author_obj.get(key))
+            ),
+            "",
+        )
 
         stats = item.get("stats", {}) or {}
 
@@ -894,6 +978,12 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             "username":        username,
             "full_name":       author_obj.get("nickname", ""),
             "is_verified":     bool(author_obj.get("verified", False)),
+            "avatar_url":      avatar_url,
+            "follower_count":  int(
+                author_obj.get("followerCount", 0)
+                or author_obj.get("follower_count", 0)
+                or 0
+            ),
             "caption":         (item.get("desc", "") or "")[:500],
             "hashtags":        hashtags,
             "like_count":      _s("diggCount"),
@@ -972,15 +1062,14 @@ class TikTokSearchScraper(TikTokWarmupMixin):
     def search_keyword(
         self,
         keyword: str,
-        max_posts: int    = 60,
-        max_hashtags: int = 5,
+        max_posts: int = 60,
+        media_only: bool = True,
+        official_media_accounts: Optional[List[str]] = None,
     ) -> Dict:
         """
-        Cari video berdasarkan keyword:
-          1. Discover hashtag relevan
-          2. Scrape tiap hashtag
-          3. Juga scrape langsung via Search API
-          4. Dedup + rank by likes
+        Temukan kandidat melalui keyword, hashtag, dan related hashtag yang
+        sudah didukung engine. Seluruh kandidat digabung sebelum Core API
+        menerapkan filter tanggal, validasi semantik, deduplikasi, dan Top-N.
         """
         result: Dict = {
             "query":             keyword,
@@ -988,12 +1077,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             "scraped_date":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "success":           False,
             "total_fetched":     0,
-            "searched_hashtags": [],
-            "suggested_hashtags": [],
+            "searched_sources":  [],
             "posts":             [],
             "error":             None,
         }
-        kw = (keyword or "").strip()
+        kw = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", (keyword or "").strip())
         if not kw:
             result["error"] = "Keyword kosong"
             return result
@@ -1005,29 +1093,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         try:
             self.initialize_browser()
 
-            # Discover related hashtags
-            disc = self._discover_hashtags(kw)
-            suggested = disc.get("hashtags", [])[:20]
-            result["suggested_hashtags"] = suggested
-
             normalized_query = " ".join(re.findall(r"[A-Za-z0-9]+", kw)).lower()
-            priority_tags: List[str] = []
-            if "amran" in normalized_query:
-                priority_tags.append("mentanamran")
-            if "gula" in normalized_query and "tebu" in normalized_query:
-                priority_tags.extend(["pabrikgula", "kebuntebu"])
-
-            candidate_tags = [
-                *priority_tags,
-                *[h["name"] for h in suggested if h.get("name")],
-            ]
-            candidate_tags = list(dict.fromkeys(tag for tag in candidate_tags if tag))
-            if not candidate_tags:
-                # Fallback: normalize keyword jadi hashtag
-                fb = self._normalize_hashtag(kw)
-                candidate_tags = [fb] if fb else []
-            chosen = candidate_tags[:max_hashtags]
-
             seen: set  = set()
             agg:  List[Dict] = []
 
@@ -1043,35 +1109,45 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     count += 1
                 return count
 
-            # Step 1: scrape tiap hashtag
-            for i, tag in enumerate(chosen, 1):
-                if not tag:
-                    continue
-                print(Fore.CYAN + f"\n   [{i}/{len(chosen)}] #{tag}...")
-                collected = self._collect_hashtag_posts(tag, max_posts)
-                added = _add(collected.get("posts", []), tag)
-                result["searched_hashtags"].append({
-                    "hashtag": tag,
-                    "method":  collected.get("method", ""),
-                    "fetched": added,
-                })
-                _log = f"  +{added} posts dari #{tag} (total: {len(agg)})"
-                print(Fore.CYAN + _log)
-                if i < len(chosen):
-                    time.sleep(random.uniform(2.0, 4.0))
-
-            # Step 2: juga scrape langsung via Search API
-            direct_queries = [kw]
+            broad_terms = [
+                token for token in normalized_query.split()
+                if len(token) >= 3
+            ]
+            allowed_media = {
+                _canonical_media_account(username)
+                for username in (official_media_accounts or PRIORITY_MEDIA_ACCOUNT_LIST)
+                if _canonical_media_account(username) in PRIORITY_MEDIA_ACCOUNTS
+            } or set(PRIORITY_MEDIA_ACCOUNTS)
+            direct_queries = [
+                kw,
+                *broad_terms,
+                *[
+                    f"{kw} {username}"
+                    for username in list(allowed_media)[:MAX_PRIORITY_QUERIES]
+                ],
+            ] if media_only else [kw, *broad_terms]
+            search_deadline = time.monotonic() + KEYWORD_SEARCH_BUDGET_SECONDS
             if "amran" in normalized_query and "gula" in normalized_query:
                 direct_queries.append("mentan amran pabrik gula")
             if "gula" in normalized_query and "tebu" in normalized_query:
                 direct_queries.append("pabrik gula kebun tebu")
             for direct_query in dict.fromkeys(direct_queries):
+                if time.monotonic() >= search_deadline:
+                    print(
+                        Fore.YELLOW
+                        + "   Batas waktu pencarian aman tercapai; menyimpan hasil yang sudah ditemukan."
+                    )
+                    break
+                trusted_count = sum(
+                    _canonical_media_account(post.get("username")) in allowed_media
+                    for post in agg
+                )
                 print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
-                direct_posts = self._fetch_via_search_api(direct_query, max_posts)
+                remaining = max(10, max_posts - trusted_count)
+                direct_posts = self._fetch_via_search_api(direct_query, remaining)
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
-                result["searched_hashtags"].append({
-                    "hashtag": f"[direct] {direct_query[:40]}",
+                result["searched_sources"].append({
+                    "query": direct_query[:80],
                     "method": "search_api",
                     "fetched": added_direct,
                 })
@@ -1079,14 +1155,67 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     Fore.CYAN
                     + f"   +{added_direct} posts dari direct search (total: {len(agg)})"
                 )
+                time.sleep(random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX))
 
-            # Keep recent candidates before evergreen high-engagement posts.
-            # The Core API applies the user's date window after this step.
+            if not media_only and time.monotonic() < search_deadline:
+                discovered = self._discover_hashtags(kw)
+                compact_query = re.sub(r"[^a-z0-9]+", "", normalized_query)
+                hashtag_candidates = [compact_query]
+                hashtag_candidates.extend(
+                    str(item.get("name") or "").strip().lstrip("#")
+                    for item in discovered.get("hashtags", [])
+                    if isinstance(item, dict)
+                )
+                for hashtag in list(dict.fromkeys(filter(None, hashtag_candidates)))[:3]:
+                    if time.monotonic() >= search_deadline:
+                        break
+                    print(Fore.CYAN + f"\n   [Hashtag/Related Discovery] '#{hashtag}'...")
+                    hashtag_result = self._collect_hashtag_posts(hashtag, max_posts)
+                    added_hashtag = _add(
+                        hashtag_result.get("posts", []),
+                        f"hashtag_{hashtag[:20]}",
+                    )
+                    result["searched_sources"].append({
+                        "query": f"#{hashtag}"[:80],
+                        "method": hashtag_result.get("method") or "hashtag_search",
+                        "fetched": added_hashtag,
+                    })
+                    time.sleep(random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX))
+
+            media_posts = [
+                post for post in agg
+                if _canonical_media_account(post.get("username"))
+                in allowed_media
+            ]
+            if media_only and media_posts:
+                for post in media_posts:
+                    post["media_canonical_username"] = _canonical_media_account(
+                        post.get("username")
+                    )
+                agg = media_posts
+                result["media_first"] = True
+                result["media_accounts_found"] = sorted({
+                    _canonical_media_account(post.get("username"))
+                    for post in media_posts
+                })
+            elif media_only:
+                agg = []
+                result["media_first"] = False
+                result["media_fallback_reason"] = (
+                    "Tidak ada video akun media prioritas yang cocok; akun publik tidak digunakan."
+                )
+
+            # Core API applies the requested date window after this step.
             agg.sort(
-                key=lambda x: (
-                    x.get("create_time", 0),
-                    x.get("like_count", 0),
-                    x.get("play_count", 0),
+                key=(
+                    self._media_priority_score
+                    if media_only
+                    else lambda post: (
+                        int(post.get("create_time", 0) or 0),
+                        int(post.get("play_count", 0) or 0),
+                        int(post.get("comment_count", 0) or 0),
+                        int(post.get("like_count", 0) or 0),
+                    )
                 ),
                 reverse=True,
             )
@@ -1097,6 +1226,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
             result["success"]       = True
+            result["retrieval_architecture"] = (
+                "media_first_caption_search" if media_only else "general_ranked_caption_search"
+            )
             print(Fore.GREEN + f"\n✅ '{kw}': {len(agg)} post")
 
         except Exception as e:
@@ -1166,9 +1298,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     continue
                 raw = input("Max posts [60]: ").strip()
                 mp  = int(raw) if raw.isdigit() else 60
-                raw = input("Max hashtags [5]: ").strip()
-                mh  = int(raw) if raw.isdigit() else 5
-                res = self.search_keyword(kw, max_posts=mp, max_hashtags=mh)
+                res = self.search_keyword(kw, max_posts=mp)
                 self._save(res, f"tiktok_search_kw_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
             elif choice == "3":
                 q = input("Query: ").strip()

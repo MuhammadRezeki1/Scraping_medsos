@@ -238,7 +238,9 @@ class CheckpointVideoScrapeRequest(BaseModel):
     sort_type: int = Field(default=0, ge=0, le=5)
     cooldown_min: int = Field(default=10, ge=0, le=300)
     cooldown_max: int = Field(default=20, ge=0, le=600)
-    analyze_sentiment: bool = True
+    analyze_sentiment: bool = False
+    adaptive: bool = False
+    confidence_threshold: float = Field(default=0.92, ge=0.5, le=1.0)
 
 
 class CookieSaveRequest(BaseModel):
@@ -309,7 +311,7 @@ def _run_job(job_id: str, fn, *args):
     with _engine_lock:
         dbg(f"[job {job_id}] mulai eksekusi")
         try:
-            result = fn(*args)
+            result = _without_sentiment(fn(*args))
             saved = result.get("_saved_file") if isinstance(result, dict) else None
             _update_job(
                 job_id,
@@ -464,9 +466,21 @@ def _save_json(data: dict, filename: str, output_dir: str) -> str:
     os.makedirs(output_dir, exist_ok=True)
     fp = os.path.join(output_dir, filename)
     with open(fp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+        json.dump(_without_sentiment(data), f, ensure_ascii=False, indent=2, default=str)
     ok(f"💾 tersimpan: {filename}")
     return filename
+
+
+def _without_sentiment(value):
+    if isinstance(value, list):
+        return [_without_sentiment(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _without_sentiment(nested)
+        for key, nested in value.items()
+        if "sentiment" not in str(key).lower()
+    }
 
 
 # ════════════════════════════════════════════════════════════════
@@ -476,9 +490,7 @@ def _save_json(data: dict, filename: str, output_dir: str) -> str:
 def extract_top5_liked(result: dict) -> list:
     comments = result.get("comments", [])
     if not comments:
-        ss = result.get("sentiment_summary", {})
-        top = ss.get("top_liked_comments", [])
-        return top[:5] if top else []
+        return []
 
     sorted_comments = sorted(comments, key=lambda c: c.get("like_count", 0), reverse=True)
 
@@ -491,7 +503,6 @@ def extract_top5_liked(result: dict) -> list:
             "text":           c.get("text", "")[:300],
             "like_count":     c.get("like_count", 0),
             "category":       c.get("category", "NEUTRAL"),
-            "sentiment":      c.get("sentiment", ""),
             "is_hate_speech": c.get("is_hate_speech", False),
             "is_toxic":       c.get("is_toxic", False),
         })
@@ -501,11 +512,7 @@ def extract_top5_liked(result: dict) -> list:
 def enrich_result_with_top5(result: dict) -> dict:
     top5 = extract_top5_liked(result)
     result["top_5_liked_comments"] = top5
-    ss = result.get("sentiment_summary")
-    if isinstance(ss, dict):
-        if not ss.get("top_liked_comments"):
-            ss["top_liked_comments"] = top5
-    return result
+    return _without_sentiment(result)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -615,6 +622,7 @@ def _estimate_checkpoint_timeout(max_total: int, batch_size: int) -> int:
 def _scrape_video_checkpoint_engine(
     url: str, batch_size: int, max_total: int, sort_type: int,
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
+    adaptive: bool, confidence_threshold: float,
 ) -> dict:
     script = f"""
 import sys, json, os
@@ -636,6 +644,8 @@ try:
             sort_type={int(sort_type)},
             cooldown_min={int(cooldown_min)},
             cooldown_max={int(cooldown_max)},
+            adaptive={py_bool(adaptive)},
+            confidence_threshold={float(confidence_threshold)},
         )
         print(json.dumps(result, ensure_ascii=False, default=str))
 except Exception as e:
@@ -784,10 +794,12 @@ def _job_scrape_video_unified(
 def _job_scrape_video_checkpoint(
     url: str, batch_size: int, max_total: int, sort_type: int,
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
+    adaptive: bool, confidence_threshold: float,
 ) -> dict:
     result = _scrape_video_checkpoint_engine(
         url, batch_size, max_total, sort_type,
         cooldown_min, cooldown_max, bool(analyze_sentiment),
+        bool(adaptive), confidence_threshold,
     )
     is_valid, reason = _is_valid_scrape_result(result)
     if not is_valid:
@@ -1020,6 +1032,7 @@ def api_scrape_video_checkpoint(req: CheckpointVideoScrapeRequest):
         "checkpoint", req.url, _job_scrape_video_checkpoint,
         req.url, req.batch_size, req.max_total, req.sort_type,
         req.cooldown_min, req.cooldown_max, bool(req.analyze_sentiment),
+        bool(req.adaptive), req.confidence_threshold,
     )
     return success({"job_id": job_id, "status": "queued"}, "Scrape checkpoint dimulai")
 

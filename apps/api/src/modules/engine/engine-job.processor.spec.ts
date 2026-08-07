@@ -11,6 +11,44 @@ describe("EngineJobProcessor", () => {
     process.env.ENGINE_PLATFORM_COOLDOWN_MS = originalCooldown;
   });
 
+  it("ingests an already-completed job when scheduler polling wins the terminal race", async () => {
+    const completed = {
+      id: "completed-by-scheduler",
+      status: "COMPLETED",
+      input: { actor: "keyword_search", params: { keyword: "Bahlil" } },
+      output: { status: "completed", records: 1, result: [{ caption: "Bahlil" }] },
+    };
+    const repository = { getJob: jest.fn(async () => completed) };
+    const dataset = { ingestCompleted: jest.fn(async () => undefined) };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      dataset as never,
+    );
+
+    await processor.process({
+      registryJobId: completed.id,
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Bahlil" },
+      },
+    });
+
+    expect(dataset.ingestCompleted).toHaveBeenCalledWith({
+      workspaceId: "workspace-1",
+      platform: "instagram",
+      jobInput: completed.input,
+      output: completed.output,
+    });
+  });
+
   it("keeps report and scheduler jobs serial until the platform job is terminal", async () => {
     let active = 0;
     let maximumActive = 0;
@@ -82,7 +120,65 @@ describe("EngineJobProcessor", () => {
     expect(orchestrator.result).toHaveBeenCalledTimes(3);
   });
 
-  it("marks a date-bounded search failed when the selected range has no results", async () => {
+  it("runs different platform jobs one at a time in queue order", async () => {
+    let active = 0;
+    let maximumActive = 0;
+    const startedPlatforms: string[] = [];
+    const repository = {
+      getJob: jest.fn(async (id: string) => ({
+        id,
+        status: "QUEUED",
+        startedAt: null,
+        input: {
+          actor: "keyword_search",
+          params: { keyword: "bjorka", issue_priority: true },
+        },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(async (platform: string) => {
+        startedPlatforms.push(platform);
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        return { jobId: `external-${platform}`, status: "queued", records: 0 };
+      }),
+      status: jest.fn(async (platform: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active -= 1;
+        return { jobId: `external-${platform}`, status: "completed", records: 0 };
+      }),
+      result: jest.fn(async () => ({ status: "completed", records: 0, result: [] })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await Promise.all(
+      ["instagram", "tiktok", "twitter", "news"].map((platform) =>
+        processor.process({
+          registryJobId: `${platform}-job`,
+          workspaceId: "workspace-1",
+          userId: "user-1",
+          platform,
+          request: {
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async",
+            params: { keyword: "bjorka", issue_priority: true },
+          },
+        }),
+      ),
+    );
+
+    expect(maximumActive).toBe(1);
+    expect(startedPlatforms).toEqual(["instagram", "tiktok", "twitter", "news"]);
+  });
+
+  it("completes a date-bounded search when the selected range has no results", async () => {
     const repository = {
       getJob: jest.fn(async () => ({
         id: "bounded-job",
@@ -140,8 +236,8 @@ describe("EngineJobProcessor", () => {
     expect(repository.updateJob).toHaveBeenLastCalledWith(
       "bounded-job",
       expect.objectContaining({
-        status: "FAILED",
-        errorMessage: "Engine search completed without result records",
+        status: "COMPLETED",
+        errorMessage: null,
       }),
     );
     expect(alerts.notifyEngineAction).not.toHaveBeenCalled();
@@ -223,7 +319,14 @@ describe("EngineJobProcessor", () => {
       });
 
       expect(orchestrator.crawl).not.toHaveBeenCalled();
-      expect(repository.updateJob).not.toHaveBeenCalled();
+      expect(repository.updateJob).toHaveBeenCalledWith(
+        "orphaned-scheduler-job",
+        expect.objectContaining({
+          status: "CANCELLED",
+          errorMessage: "Eksekusi scheduler induk sudah berakhir",
+          finishedAt: expect.any(Date),
+        }),
+      );
     },
   );
 
@@ -278,6 +381,63 @@ describe("EngineJobProcessor", () => {
     expect(orchestrator.crawl).not.toHaveBeenCalled();
     expect(orchestrator.status).toHaveBeenCalledWith("twitter", "upstream-job");
     expect(orchestrator.result).toHaveBeenCalledWith("twitter", "upstream-job");
+  });
+
+  it("stops polling and cancels upstream when the registry job is cancelled", async () => {
+    let reads = 0;
+    const repository = {
+      getJob: jest.fn(async () => {
+        reads += 1;
+        return {
+          id: "cancelled-during-poll",
+          status: reads >= 4 ? "CANCELLED" : "RUNNING",
+          externalJobId: "ig-upstream-job",
+          startedAt: new Date(),
+          input: {
+            actor: "keyword_search",
+            params: { keyword: "tukin tni" },
+          },
+        };
+      }),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(),
+      status: jest.fn(async () => ({
+        jobId: "ig-upstream-job",
+        status: "running",
+        records: 0,
+        startedAt: new Date().toISOString(),
+      })),
+      cancel: jest.fn(async () => ({
+        jobId: "ig-upstream-job",
+        status: "cancelled",
+        records: 0,
+      })),
+      result: jest.fn(),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await processor.process({
+      registryJobId: "cancelled-during-poll",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "tukin tni" },
+      },
+    });
+
+    expect(orchestrator.cancel).toHaveBeenCalledWith("instagram", "ig-upstream-job");
+    expect(orchestrator.result).not.toHaveBeenCalled();
   });
 
   it("redispatches an upstream job that stayed queued and never started", async () => {

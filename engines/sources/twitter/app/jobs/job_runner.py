@@ -114,6 +114,9 @@ class TwitterJobRunner:
             return await self.twitter_service.get_tweet_replies(
                 tweet_id=params["tweet_id"],
                 limit=params.get("limit", 20),
+                adaptive=params.get("adaptive", True),
+                batch_size=params.get("batch_size", 20),
+                confidence_threshold=params.get("confidence_threshold", 0.92),
             )
         if actor_id == "twitter_user_tweets":
             return await self.twitter_service.get_user_tweets(

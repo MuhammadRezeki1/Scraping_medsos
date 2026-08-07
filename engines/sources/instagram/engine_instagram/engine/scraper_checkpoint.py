@@ -20,6 +20,7 @@ Mixin ini memakai infrastruktur milik kelas induk:
   _get_media_id, _get_owner_username, _get_engagement_metrics, _close_popups,
   _build_comment_entry, _fetch_replies, self.sentiment
 """
+import os
 import re
 import json
 import time
@@ -27,6 +28,8 @@ import random
 from typing import List, Dict, Optional, Tuple
 
 from colorama import Fore
+from datetime import datetime
+from adaptive_comments import evaluate, load_snapshot, save_snapshot
 
 # HARUS sama dengan GRAPHQL_QUERY_HASH di scraper_post.py
 CHECKPOINT_GRAPHQL_QUERY_HASH = "97b41c52301f77ce508f55e66d17620e"
@@ -51,7 +54,7 @@ class CheckpointMixin:
 
         while len(all_comments) < batch_size:
             page_num += 1
-            variables = {"shortcode": shortcode, "first": 50}
+            variables = {"shortcode": shortcode, "first": min(50, max(1, batch_size - len(all_comments)))}
             if end_cursor:
                 variables["after"] = end_cursor
 
@@ -131,10 +134,10 @@ class CheckpointMixin:
             page_num += 1
             try:
                 result = page.evaluate(r"""(params) => {
-                    const { mediaId, minId } = params;
+                    const { mediaId, minId, count } = params;
                     return (async () => {
                         try {
-                            let url = `/api/v1/media/${mediaId}/comments/?can_support_threading=true`;
+                            let url = `/api/v1/media/${mediaId}/comments/?can_support_threading=true&count=${count}`;
                             if (minId) url += `&min_id=${encodeURIComponent(minId)}`;
                             const resp = await fetch(url, {
                                 method: 'GET', credentials: 'include',
@@ -149,7 +152,11 @@ class CheckpointMixin:
                             return {ok: true, data: data};
                         } catch(e) { return {ok: false, error: e.toString()}; }
                     })();
-                }""", {"mediaId": media_id, "minId": next_min_id})
+                }""", {
+                    "mediaId": media_id,
+                    "minId": next_min_id,
+                    "count": min(50, max(1, batch_size - len(all_comments))),
+                })
 
                 if not result.get("ok"):
                     break
@@ -200,7 +207,10 @@ class CheckpointMixin:
         while len(all_comments) < batch_size:
             page_num += 1
             url = f"https://www.instagram.com/api/v1/media/{media_id}/comments/"
-            params = {"can_support_threading": "true"}
+            params = {
+                "can_support_threading": "true",
+                "count": min(50, max(1, batch_size - len(all_comments))),
+            }
             if next_min_id:
                 params["min_id"] = next_min_id
             try:
@@ -436,3 +446,246 @@ class CheckpointMixin:
             out["error"] = str(e)
 
         return out
+
+    def scrape_adaptive_comments(
+        self,
+        post_url: str,
+        batch_size: int = 20,
+        max_total: int = 80,
+        confidence_threshold: float = 0.92,
+        include_replies: bool = True,
+        max_replies_per_comment: int = 5,
+        snapshot_dir: Optional[str] = None,
+    ) -> Dict:
+        """Retrieve comment pages incrementally and stop when the top sample is stable."""
+        match = re.search(r"/(p|reel|tv)/([A-Za-z0-9_-]+)", post_url)
+        shortcode = match.group(2) if match else "unknown"
+        snapshot_directory = snapshot_dir or os.getenv(
+            "INSTAGRAM_ADAPTIVE_SNAPSHOT_DIR",
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "session",
+                "adaptive-comments",
+            ),
+        )
+        previous_snapshot = load_snapshot(snapshot_directory, "instagram", post_url)
+        previous_top_keys = list(previous_snapshot.get("top_keys") or [])
+        collected: List[Dict] = []
+        seen = set()
+        for previous in previous_snapshot.get("representative_comments") or []:
+            if not isinstance(previous, dict):
+                continue
+            key = str(previous.get("comment_key") or previous.get("comment_id") or "")
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            collected.append(dict(previous))
+
+        meta: Dict = {}
+        state: Dict = {}
+        method: Optional[str] = None
+        cursor_value: Optional[str] = None
+        has_more = True
+        batch_count = 0
+        fetched_this_run = 0
+        stable_rounds = 0
+        stop_reason = "source_exhausted"
+
+        try:
+            self.initialize_browser()
+            page = self._require_page()
+            clean_match = re.search(
+                r"(https://www\.instagram\.com/(p|reel|tv)/[A-Za-z0-9_-]+)", post_url
+            )
+            clean = clean_match.group(1) if clean_match else post_url.split("?")[0].rstrip("/")
+            page.goto(clean, wait_until="domcontentloaded", timeout=45_000)
+            time.sleep(random.uniform(2.5, 3.8))
+            self._close_popups()
+            if "login" in page.url:
+                raise RuntimeError("Redirect login - session expired")
+            if "challenge" in page.url:
+                raise RuntimeError("Instagram challenge detected")
+
+            media_id = self._get_media_id() or self._media_id_from_shortcode(shortcode)
+            self.session = self._build_requests_session()
+            engagement = self._get_engagement_metrics(media_id or "")
+            meta = {
+                "media_id": media_id or "",
+                "owner_username": self._get_owner_username() or engagement.get("owner_username", ""),
+                "likes": int(engagement.get("likes", 0) or 0),
+                "comment_count": int(engagement.get("comment_count", 0) or 0),
+                "video_views": int(engagement.get("video_views", 0) or 0),
+                "play_count": int(engagement.get("play_count", 0) or 0),
+                "shares_count": int(engagement.get("shares_count", 0) or 0),
+                "saves_count": int(engagement.get("saves_count", 0) or 0),
+                "media_type": engagement.get("media_type", "UNKNOWN"),
+                "product_type": engagement.get("product_type", ""),
+                "thumbnail_url": engagement.get("thumbnail_url", ""),
+            }
+            try:
+                caption = page.evaluate(
+                    """() => document.querySelector('meta[property="og:description"]')?.content || ''"""
+                )
+                meta["caption"] = str(caption or "")[:500]
+            except Exception:
+                meta["caption"] = ""
+
+            while fetched_this_run < max_total and has_more:
+                batch_count += 1
+                current_size = min(batch_size, max_total - fetched_this_run)
+                raw, new_cursor, has_more, method = self._fetch_one_batch(
+                    shortcode,
+                    media_id or "",
+                    current_size,
+                    method,
+                    cursor_value,
+                )
+                if not raw:
+                    stop_reason = "empty_batch"
+                    break
+                for comment in raw[:current_size]:
+                    key = str(comment.get("comment_id") or "")
+                    if key and key in seen:
+                        continue
+                    if key:
+                        seen.add(key)
+                    collected.append(dict(comment))
+                    fetched_this_run += 1
+
+                state = evaluate(
+                    collected,
+                    previous_top_keys=previous_top_keys,
+                    declared_total=int(meta.get("comment_count", 0) or 0),
+                    max_total=max_total,
+                    batch_count=batch_count,
+                )
+                current_top_keys = list(state.get("top_keys") or [])
+                stable_rounds = stable_rounds + 1 if current_top_keys == previous_top_keys else 0
+                previous_top_keys = current_top_keys
+                confidence = float(state.get("confidence_score", 0) or 0)
+                print(
+                    Fore.CYAN
+                    + f"   Adaptive confidence={confidence:.3f} "
+                    f"coverage={state.get('coverage', 0)} stable={stable_rounds}"
+                )
+                if confidence >= confidence_threshold:
+                    stop_reason = "confidence_threshold"
+                    break
+                if stable_rounds >= 3:
+                    stop_reason = "top10_stable_three_batches"
+                    break
+                if not has_more or not new_cursor:
+                    stop_reason = "source_exhausted"
+                    break
+                cursor_value = new_cursor
+                time.sleep(random.uniform(3.0, 6.0))
+        except Exception as error:
+            return {
+                "success": False,
+                "error": str(error),
+                "url": post_url,
+                "comments": [],
+                "comments_count": 0,
+            }
+
+        if not state:
+            state = evaluate(
+                collected,
+                previous_top_keys=list(previous_snapshot.get("top_keys") or []),
+                declared_total=int(meta.get("comment_count", 0) or 0),
+                max_total=max_total,
+                batch_count=batch_count,
+            )
+        representatives = list(state.get("representative_comments") or [])
+        total_replies = 0
+        final_comments: List[Dict] = []
+        for index, raw in enumerate(representatives, 1):
+            entry = self._build_comment_entry(raw, number=index)
+            entry["ranking_score"] = raw.get("ranking_score", 0)
+            entry["sample_type"] = raw.get("sample_type", "representative")
+            replies: List[Dict] = []
+            if include_replies and int(raw.get("reply_count", 0) or 0) > 0 and meta.get("media_id"):
+                parent_id = str(raw.get("comment_id") or "")
+                for reply_index, reply in enumerate(
+                    self._fetch_replies(
+                        str(meta["media_id"]), parent_id, min(5, max_replies_per_comment)
+                    ),
+                    1,
+                ):
+                    replies.append(
+                        self._build_comment_entry(
+                            reply,
+                            number=reply_index,
+                            is_reply=True,
+                            parent_pk=parent_id,
+                        )
+                    )
+            entry["replies"] = replies
+            entry["replies_fetched"] = len(replies)
+            total_replies += len(replies)
+            final_comments.append(entry)
+
+        save_snapshot(
+            snapshot_directory,
+            "instagram",
+            post_url,
+            {
+                "top_keys": state.get("top_keys", []),
+                "representative_comments": representatives,
+                "confidence_score": state.get("confidence_score", 0),
+                "coverage": state.get("coverage", 0),
+                "retrieval_stage": batch_count,
+            },
+        )
+        formatted = [self._to_apify_comment(comment) for comment in final_comments]
+        result = {
+            "success": True,
+            "url": post_url,
+            "inputUrl": post_url,
+            "shortcode": shortcode,
+            "shortCode": shortcode,
+            "id": meta.get("media_id") or shortcode,
+            "scraped_at": datetime.now().isoformat(),
+            "caption": meta.get("caption", ""),
+            "owner_username": meta.get("owner_username", ""),
+            "likes_count": meta.get("likes", 0),
+            "comments": formatted,
+            "items": formatted,
+            "latestComments": formatted,
+            "comments_count": len(formatted),
+            "commentsCount": len(formatted),
+            "replies_count": total_replies,
+            "video_views": meta.get("video_views", 0),
+            "play_count": meta.get("play_count", 0),
+            "shares_count": meta.get("shares_count", 0),
+            "saves_count": meta.get("saves_count", 0),
+            "thumbnail_url": meta.get("thumbnail_url", ""),
+            "method": f"adaptive-{method or 'none'}",
+            "representative_comments": formatted,
+            "comment_ranking": {
+                "formula": "like=.45 reply=.25 pinned=.15 creator_reply=.10 verified=.03 recency=.02",
+                "top10": state.get("top_comments", []),
+            },
+            "adaptive_retrieval": {
+                "confidence_score": state.get("confidence_score", 0),
+                "coverage": state.get("coverage", 0),
+                "top10_stability": state.get("top10_stability", 0),
+                "variance_score": state.get("variance_score", 0),
+                "like_distribution": state.get("like_distribution", 0),
+                "retrieval_stage": batch_count,
+                "batch_count": batch_count,
+                "batch_size": batch_size,
+                "maximum": max_total,
+                "fetched_this_run": fetched_this_run,
+                "quality_count": state.get("quality_count", 0),
+                "quality_rejected": state.get("quality_rejected", {}),
+                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "stop_reason": stop_reason,
+                "incremental_refresh": bool(previous_snapshot),
+                "last_update": datetime.now().isoformat(),
+            },
+            "ai_sentiment_ready": len(formatted) > 0,
+        }
+        result["post"] = self._build_post_payload(result, post_url, shortcode)
+        return result

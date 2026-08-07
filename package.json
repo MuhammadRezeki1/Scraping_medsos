@@ -25,6 +25,7 @@
     "dev:engines:status": "node tools/sios-engines.mjs status",
     "dev:engines:stop": "node tools/sios-engines.mjs stop",
     "engine:actor": "node tools/run-engine-actor.mjs",
+    "db:seed:export": "node tools/export-dataset-seed.mjs",
     "config:check": "node tools/validate-sios-config.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

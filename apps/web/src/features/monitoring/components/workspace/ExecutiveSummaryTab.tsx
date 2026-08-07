@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import {
-  ShieldCheck,
   Bot,
   Clock,
   Layers,
@@ -42,12 +41,6 @@ export function ExecutiveSummaryTab({
 }: ExecutiveSummaryTabProps) {
   const [copied, setCopied] = useState(false);
 
-  const confidenceTone = item.confidence?.includes("tinggi")
-    ? "success"
-    : item.confidence?.includes("sedang")
-    ? "warning"
-    : "info";
-
   const isDegraded = item.failedJobs > 0;
 
   const handleCopyWA = async () => {
@@ -63,6 +56,9 @@ export function ExecutiveSummaryTab({
       threatAssessment: item.threatAssessment,
       priorityActions: item.priorityActions,
       confidence: item.confidence,
+      sourceCount: item.sourceCount,
+      sentiment: item.sentiment,
+      reportUrl: window.location.href,
     });
     await copyText(brief);
     setCopied(true);
@@ -83,9 +79,6 @@ export function ExecutiveSummaryTab({
               <IntelligenceBadge tone="info" size="sm">
                 <Radio className="h-3 w-3 animate-pulse text-primary" />
                 MISSION TARGET
-              </IntelligenceBadge>
-              <IntelligenceBadge tone={confidenceTone} size="sm">
-                Confidence {item.confidence || "87%"}
               </IntelligenceBadge>
               <IntelligenceBadge tone={isDegraded ? "warning" : "success"} size="sm">
                 {isDegraded ? "DEGRADED STREAM" : "OPERATIONAL"}

@@ -63,9 +63,10 @@ class SearchHashtagRequest(BaseModel):
 class SearchKeywordRequest(BaseModel):
   keyword: str
   max_posts: int = 60
-  max_hashtags: int = 3
-  per_hashtag_pages: int = 1
-  include_recent: bool = True
+  date_from: Optional[str] = None
+  date_to: Optional[str] = None
+  media_only: bool = True
+  official_media_accounts: list[str] = []
   days: int = 0
   sort: str = "trending"
   min_likes: int = 0
@@ -81,6 +82,9 @@ class PostCommentsRequest(BaseModel):
   max_comments: int = 80
   include_replies: bool = True
   max_replies_per_comment: int = 20
+  adaptive: bool = False
+  batch_size: int = 20
+  confidence_threshold: float = 0.92
   async_mode: bool = False
 
 
@@ -332,7 +336,14 @@ with InstagramSearchScraper() as scraper:
   return _run_subprocess(script, timeout=timeout, tag="hashtag")
 
 
-def _run_search_keyword(keyword: str, max_posts: int, max_hashtags: int, per_hashtag_pages: int, include_recent: bool) -> dict:
+def _run_search_keyword(
+  keyword: str,
+  max_posts: int,
+  date_from: Optional[str] = None,
+  date_to: Optional[str] = None,
+  media_only: bool = True,
+  official_media_accounts: Optional[list[str]] = None,
+) -> dict:
   script = f"""
 from search_scraper import InstagramSearchScraper
 import json
@@ -341,29 +352,48 @@ with InstagramSearchScraper() as scraper:
     result = scraper.search_keyword(
         {json.dumps(keyword)},
         max_posts={int(max_posts)},
-        max_hashtags={int(max_hashtags)},
-        per_hashtag_pages={int(per_hashtag_pages)},
-        include_recent={bool(include_recent)},
+        date_from={json.dumps(date_from)},
+        date_to={json.dumps(date_to)},
+        media_only={bool(media_only)},
+        official_media_accounts={json.dumps(official_media_accounts or [])},
     )
     print("___RESULT_START___")
     print(json.dumps(result, ensure_ascii=False, default=str))
 """
-  timeout = max(120, 75 + max_hashtags * (per_hashtag_pages * 40 + 25))
+  timeout = max(180, 90 + max_posts * 4)
   return _run_subprocess(script, timeout=timeout, tag="keyword")
 
 
-def _run_post_comments(post_url: str, max_comments: int, include_replies: bool, max_replies_per_comment: int) -> dict:
+def _run_post_comments(
+  post_url: str,
+  max_comments: int,
+  include_replies: bool,
+  max_replies_per_comment: int,
+  adaptive: bool = False,
+  batch_size: int = 20,
+  confidence_threshold: float = 0.92,
+) -> dict:
   script = f"""
 from scraper_post import InstagramScraperV16
 import json
 
 with InstagramScraperV16() as scraper:
-    result = scraper.scrape_post_comments(
-        {json.dumps(post_url)},
-        {int(max_comments)},
-        include_replies={bool(include_replies)},
-        max_replies_per_comment={int(max_replies_per_comment)},
-    )
+    if {bool(adaptive)}:
+        result = scraper.scrape_adaptive_comments(
+            {json.dumps(post_url)},
+            batch_size={int(batch_size)},
+            max_total={int(max_comments)},
+            confidence_threshold={float(confidence_threshold)},
+            include_replies={bool(include_replies)},
+            max_replies_per_comment={int(max_replies_per_comment)},
+        )
+    else:
+        result = scraper.scrape_post_comments(
+            {json.dumps(post_url)},
+            {int(max_comments)},
+            include_replies={bool(include_replies)},
+            max_replies_per_comment={int(max_replies_per_comment)},
+        )
     print("___RESULT_START___")
     print(json.dumps(result, ensure_ascii=False, default=str))
 """
@@ -468,6 +498,12 @@ def _ig_post_timestamp(p: dict) -> int:
 
 
 def _ig_engagement_score(p: dict) -> float:
+  intelligence = p.get("final_score", p.get("intelligence_score"))
+  if intelligence is not None:
+    try:
+      return float(intelligence)
+    except (TypeError, ValueError):
+      pass
   like = float(p.get("like_count", 0) or 0)
   comm = float(p.get("comment_count", 0) or 0)
   view = float(p.get("view_count", 0) or p.get("play_count", 0) or 0)
@@ -519,6 +555,17 @@ def _apply_ig_filters(result: dict, days: int, sort: str, limit: int = 0, min_li
 
   result["posts"] = filtered
   result["total_fetched"] = len(filtered)
+  # Keep the public job contract aligned with the post-filter result. Without
+  # this, an upstream MATCHED status survived after all old posts were removed
+  # by the rolling date window, causing the scheduler to retry a valid empty
+  # result for 30s, 120s, and 300s.
+  if not filtered and original > 0:
+    result["success"] = True
+    result["match_status"] = "NO_MATCH"
+    result["message"] = "NO_MATCH: posting berhasil diambil tetapi berada di luar rentang tanggal"
+  elif filtered:
+    result["success"] = True
+    result["match_status"] = "MATCHED"
   result.setdefault("_filter", {}).update({
     "days": days, "sort": sort or "trending", "min_likes": min_likes,
     "like_filter_applied": like_filter_applied,
@@ -554,12 +601,17 @@ def execute_keyword_search(req: SearchKeywordRequest) -> dict:
   if not keyword:
     raise RuntimeError("Keyword kosong")
   max_posts = max(1, min(req.max_posts, 300))
-  max_hashtags = max(1, min(req.max_hashtags, 6))
-  per_hashtag_pages = max(1, min(req.per_hashtag_pages, 5))
   needs_pool = (req.days and req.days > 0) or (req.min_likes and req.min_likes > 0)
   fetch_n = min(300, max_posts * 4) if needs_pool else max_posts
   t0 = time.time()
-  result = _run_search_keyword(keyword, fetch_n, max_hashtags, per_hashtag_pages, req.include_recent)
+  result = _run_search_keyword(
+    keyword,
+    fetch_n,
+    req.date_from,
+    req.date_to,
+    req.media_only,
+    req.official_media_accounts,
+  )
   elapsed = round(time.time() - t0, 2)
   if not result.get("success"):
     raise RuntimeError(result.get("error") or "Pencarian keyword Instagram gagal")
@@ -579,7 +631,15 @@ def execute_post_comments(req: PostCommentsRequest) -> dict:
   max_comments = max(0, min(req.max_comments, 1000))
   max_replies = max(0, min(req.max_replies_per_comment, 100))
   t0 = time.time()
-  result = _run_post_comments(post_url, max_comments, True, max_replies)
+  result = _run_post_comments(
+    post_url,
+    max_comments,
+    req.include_replies,
+    max_replies,
+    adaptive=req.adaptive,
+    batch_size=max(20, min(req.batch_size, 20)),
+    confidence_threshold=max(0.5, min(req.confidence_threshold, 1.0)),
+  )
   elapsed = round(time.time() - t0, 2)
   if result.get("error") or result.get("success") is False:
     raise RuntimeError(result.get("error") or "Scraping post Instagram gagal")
@@ -803,7 +863,13 @@ def search_keyword(req: SearchKeywordRequest):
   try:
     payload = execute_keyword_search(req)
     result = payload["result"]
-    return _success(result, f"'{keyword}': {result.get('total_fetched', 0)} post Instagram")
+    total_fetched = int(result.get("total_fetched", 0) or 0)
+    message = (
+      f"'{keyword}': {total_fetched} Instagram posts"
+      if total_fetched > 0
+      else "No Relevant Content Found"
+    )
+    return _success(result, message)
   except Exception as error:
     traceback.print_exc()
     return _failure(f"Keyword Instagram error: {error}")
@@ -813,9 +879,6 @@ def search_keyword(req: SearchKeywordRequest):
 def search_keyword_params(
   keyword: str = Query(..., min_length=1),
   max_posts: int = Query(60, ge=1, le=300),
-  max_hashtags: int = Query(3, ge=0, le=10),
-  per_hashtag_pages: int = Query(1, ge=0),
-  include_recent: bool = Query(True),
   days: int = Query(0, ge=0),
   sort: str = Query("trending"),
   min_likes: int = Query(0, ge=0),
@@ -823,13 +886,13 @@ def search_keyword_params(
   title: str = Query(""),
   goal: str = Query(""),
   async_mode: bool = Query(False),
+  date_from: Optional[str] = Query(None),
+  date_to: Optional[str] = Query(None),
+  media_only: bool = Query(True),
 ):
   return search_keyword(SearchKeywordRequest(
     keyword=keyword,
     max_posts=max_posts,
-    max_hashtags=max_hashtags,
-    per_hashtag_pages=per_hashtag_pages,
-    include_recent=include_recent,
     days=days,
     sort=sort,
     min_likes=min_likes,
@@ -837,6 +900,9 @@ def search_keyword_params(
     title=title,
     goal=goal,
     async_mode=async_mode,
+    date_from=date_from,
+    date_to=date_to,
+    media_only=media_only,
   ))
 
 

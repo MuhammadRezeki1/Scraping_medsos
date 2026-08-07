@@ -26,7 +26,7 @@ Perintah ini tidak membutuhkan Docker dan tidak menjalankan scraping.
 Pada mesin dengan RAM usable sekitar 12,8 GB, jalankan `test`, `typecheck`, dan `build` secara
 bergantian, bukan paralel, agar worker TypeScript/Next.js tidak membuat lonjakan RAM.
 Jika build web dilakukan saat `next start` masih hidup, jalankan `pnpm web:repair` setelah build.
-Perintah tersebut hanya memperbaiki proses web port 3300 dan memverifikasi seluruh asset CSS/JS;
+Perintah tersebut hanya memperbaiki proses web port 3000 dan memverifikasi seluruh asset CSS/JS;
 tidak menyalakan Docker atau engine.
 
 ## 2. Menyalakan komponen inti untuk uji

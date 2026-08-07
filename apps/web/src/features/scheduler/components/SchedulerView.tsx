@@ -23,6 +23,8 @@ import {
   X,
   Square,
   Trash2,
+  RefreshCw,
+  Pencil,
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -36,11 +38,11 @@ import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
 import { Pagination } from "../../../components/ui/pagination";
+import { Progress } from "../../../components/ui/progress";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { EngineResultView } from "../../engine/components/EngineResultView";
 import { SocialTopPostsPanel } from "../../engine/components/SocialTopPostsPanel";
-import { useInvestigations } from "../../investigation/hooks/useInvestigations";
 import {
   useSchedulerActions,
   useSchedulerExecutionDetail,
@@ -52,6 +54,7 @@ import type {
   EngineActorTask,
   DailyScheduleSlot,
   SchedulerConfiguration,
+  SchedulerExecutionDetail,
   SchedulerItem,
 } from "../types/scheduler.types";
 import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
@@ -68,12 +71,190 @@ import {
 import { PlatformCard } from "./PlatformCard";
 import { SchedulePresets, FrequencyMode } from "./SchedulePresets";
 import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
+import { DailyReportWorkspace } from "./DailyReportWorkspace";
+import { SchedulerDateRangePicker } from "./SchedulerDateRangePicker";
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 type SearchType = "keyword" | "hashtag";
 type RelevanceMode = "strict" | "broad";
 type TriggerType = CreateSchedulerInput["triggerType"];
 type LookbackDays = 7 | 14 | 30;
+type SocialPlatform = "instagram" | "tiktok" | "twitter";
+type CommentSelectionStrategy =
+  "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
+type CommentBudgets = Record<SocialPlatform, number>;
+const DEFAULT_COMMENT_BUDGETS: CommentBudgets = {
+  instagram: 100,
+  tiktok: 100,
+  twitter: 100,
+};
+const COMMENT_BUDGET_CAPS: CommentBudgets = {
+  instagram: 400,
+  tiktok: 400,
+  twitter: 400,
+};
+const COMMENT_SELECTION_OPTIONS: Array<{
+  value: CommentSelectionStrategy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "representative",
+    label: "Representative",
+    description: "Sampel seimbang berdasarkan engagement, relevansi, akun, dan respons kreator.",
+  },
+  {
+    value: "top_engagement",
+    label: "Top Engagement",
+    description: "Mengutamakan komentar dengan like dan reply tertinggi.",
+  },
+  {
+    value: "latest_activity",
+    label: "Latest Activity",
+    description: "Mengutamakan opini dan aktivitas komentar terbaru.",
+  },
+  {
+    value: "deep_investigation",
+    label: "Deep Investigation",
+    description: "Mencari thread, aktor, kemiripan semantik, dan pola narasi.",
+  },
+];
+const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  twitter: "X / Twitter",
+};
+const OFFICIAL_MEDIA_OPTIONS = [
+  {
+    id: "detik",
+    name: "Detik",
+    instagram: "detikcom",
+    tiktok: "detikcom",
+    twitter: "detikcom",
+    domain: "detik.com",
+  },
+  {
+    id: "kompas",
+    name: "Kompas",
+    instagram: "kompascom",
+    tiktok: "kompascom",
+    twitter: "kompascom",
+    domain: "kompas.com",
+  },
+  {
+    id: "cnn",
+    name: "CNN Indonesia",
+    instagram: "cnnindonesia",
+    tiktok: "cnnindonesia",
+    twitter: "cnnindonesia",
+    domain: "cnnindonesia.com",
+  },
+  {
+    id: "tempo",
+    name: "Tempo",
+    instagram: "tempodotco",
+    tiktok: "tempodotco",
+    twitter: "tempodotco",
+    domain: "tempo.co",
+  },
+  {
+    id: "liputan6",
+    name: "Liputan6",
+    instagram: "liputan6",
+    tiktok: "liputan6",
+    twitter: "liputan6dotcom",
+    domain: "liputan6.com",
+  },
+  {
+    id: "kumparan",
+    name: "Kumparan",
+    instagram: "kumparan",
+    tiktok: "kumparan",
+    twitter: "kumparan",
+    domain: "kumparan.com",
+  },
+  {
+    id: "antara",
+    name: "Antara",
+    instagram: "antara.news",
+    tiktok: "antaranews",
+    twitter: "antaranews",
+    domain: "antaranews.com",
+  },
+  {
+    id: "metrotv",
+    name: "Metro TV",
+    instagram: "metrotv",
+    tiktok: "metrotv",
+    twitter: "metro_tv",
+    domain: "metrotvnews.com",
+  },
+  {
+    id: "tvone",
+    name: "TV One",
+    instagram: "tvonenews",
+    tiktok: "tvonenews",
+    twitter: "tvonenews",
+    domain: "tvonenews.com",
+  },
+  {
+    id: "cnbc",
+    name: "CNBC Indonesia",
+    instagram: "cnbcindonesia",
+    tiktok: "cnbcindonesia",
+    twitter: "cnbcindonesia",
+    domain: "cnbcindonesia.com",
+  },
+  {
+    id: "bisnis",
+    name: "Bisnis Indonesia",
+    instagram: "bisniscom",
+    tiktok: "bisniscom",
+    twitter: "bisniscom",
+    domain: "bisnis.com",
+  },
+  {
+    id: "kontan",
+    name: "Kontan",
+    instagram: "kontannews",
+    tiktok: "kontannews",
+    twitter: "kontannews",
+    domain: "kontan.co.id",
+  },
+  {
+    id: "republika",
+    name: "Republika",
+    instagram: "republikaonline",
+    tiktok: "republikaonline",
+    twitter: "republikaonline",
+    domain: "republika.co.id",
+  },
+  {
+    id: "beritasatu",
+    name: "Beritasatu",
+    instagram: "beritasatu",
+    tiktok: "beritasatu",
+    twitter: "beritasatu",
+    domain: "beritasatu.com",
+  },
+  {
+    id: "sindonews",
+    name: "SINDOnews",
+    instagram: "sindonews",
+    tiktok: "sindonews",
+    twitter: "sindonews",
+    domain: "sindonews.com",
+  },
+  {
+    id: "idx",
+    name: "IDX Channel",
+    instagram: "idx_channel",
+    tiktok: "idx_channel",
+    twitter: "idx_channel",
+    domain: "idxchannel.com",
+  },
+] as const;
+const ALL_OFFICIAL_MEDIA_IDS = OFFICIAL_MEDIA_OPTIONS.map((source) => source.id);
 type SchedulerConfirmation =
   | { kind: "create" | "create-run" | "cancel-create" }
   | { kind: "run" | "stop" | "delete"; item: SchedulerItem };
@@ -81,10 +262,22 @@ type SchedulerConfirmation =
 function statusVariant(status: string) {
   const normalized = status.toUpperCase();
   if (normalized === "FAILED" || normalized === "CANCELLED") return "destructive";
-  if (normalized === "QUEUED") return "warning";
+  if (normalized === "QUEUED" || normalized.includes("PARTIAL")) return "warning";
   if (normalized === "RUNNING" || normalized === "SCHEDULED") return "info";
   if (normalized === "COMPLETED") return "success";
   return "outline";
+}
+
+function statusLabel(status: string) {
+  const normalized = status.toUpperCase();
+  if (normalized.includes("PARTIAL")) return "Selesai Sebagian";
+  return status;
+}
+
+function statusTitle(status: string) {
+  return status.toUpperCase().includes("PARTIAL")
+    ? "Laporan berhasil dibuat, tetapi sebagian platform atau keyword belum memenuhi target cakupan."
+    : undefined;
 }
 
 function platformLabel(platform: string) {
@@ -171,23 +364,43 @@ function taskForPlatform(
   maxItems: number,
   dateFrom: string,
   dateTo: string,
-  requiredTermGroups: string[][],
   excludedTerms: string[],
   relevanceMode: RelevanceMode,
+  officialMediaIds: string[],
 ): EngineActorTask {
   const keyword = query.trim();
   const hashtag = normalizeHashtag(query);
   const queryWithHash = `#${hashtag}`;
-  const limit = Math.max(5, Math.min(Math.trunc(maxItems), 25));
+  // Target pada form adalah target PER PLATFORM, bukan dibagi ke semua platform.
+  const limit = Math.max(5, Math.min(Math.trunc(maxItems), 30));
   const priority = 3;
   const timezone = "Asia/Jakarta";
   const window = dateWindow(dateFrom, dateTo);
+  const selectedMedia =
+    platform === "news" && relevanceMode === "broad"
+      ? OFFICIAL_MEDIA_OPTIONS
+      : OFFICIAL_MEDIA_OPTIONS.filter((source) => officialMediaIds.includes(source.id));
+  const officialMediaParams =
+    relevanceMode === "strict" || platform === "news"
+      ? {
+          official_media_source_ids: officialMediaIds,
+          official_media_accounts: selectedMedia.map((source) =>
+            platform === "twitter"
+              ? source.twitter
+              : platform === "tiktok"
+                ? source.tiktok
+                : source.instagram,
+          ),
+          official_media_domains: selectedMedia.map((source) => source.domain),
+        }
+      : {};
   const dateParams = {
     lookback_days: window.days,
     date_from: window.since,
     date_to: window.to,
     relevance_mode: relevanceMode,
-    ...(requiredTermGroups.length > 0 ? { required_term_groups: requiredTermGroups } : {}),
+    media_only: platform === "news" || relevanceMode === "strict",
+    ...officialMediaParams,
     ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
   };
 
@@ -316,17 +529,22 @@ function buildGroupConfiguration(
   context: string,
   includeTopComments: boolean,
   commentLimits: Record<"instagram" | "tiktok" | "twitter", number>,
+  commentSelectionStrategy: CommentSelectionStrategy,
   scheduleTimes: DailyScheduleSlot[],
   requiredTermGroups: string[][],
   excludedTerms: string[],
   platformQueries: SearchTermRecommendation["platformQueries"] | undefined,
   recommendationSourceUrl: string,
   relevanceMode: RelevanceMode,
+  officialMediaIds: string[],
 ): SchedulerConfiguration {
   return {
     type: "engine_actor_group",
     searchType,
     relevanceMode,
+    ...(relevanceMode === "strict" && officialMediaIds.length > 0
+      ? { officialSources: officialMediaIds }
+      : {}),
     query: queries.join(", "),
     queries,
     lookbackDays,
@@ -340,25 +558,29 @@ function buildGroupConfiguration(
       ? { recommendationSourceUrl: recommendationSourceUrl.trim() }
       : {}),
     includeTopComments,
+    commentSelectionStrategy,
+    targetPerPlatform: Math.max(5, Math.min(Math.trunc(maxItems), 30)),
     commentLimits,
     scheduleTimes,
-    tasks: platforms.flatMap((platform) =>
-      (
-        platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries
-      ).map((query: string) =>
+    tasks: platforms.flatMap((platform) => {
+      const platformTarget = Math.max(5, Math.min(Math.trunc(maxItems), 30));
+      const platformTerms =
+        platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries;
+      const taskTarget = Math.max(5, Math.ceil(platformTarget / platformTerms.length));
+      return platformTerms.map((query: string) =>
         taskForPlatform(
           platform,
           searchType,
           query,
-          maxItems,
+          taskTarget,
           dateFrom,
           dateTo,
-          requiredTermGroups,
           excludedTerms,
           relevanceMode,
+          officialMediaIds,
         ),
-      ),
-    ),
+      );
+    }),
     timezone: "Asia/Jakarta",
   };
 }
@@ -393,29 +615,37 @@ function cronDetail(cronExpression: string | null, configuration?: SchedulerConf
     .join(", ")} WIB`;
 }
 
+function missionEta(seconds: number) {
+  if (!Number.isFinite(seconds)) return "Menghitung";
+  if (seconds <= 0) return "Selesai";
+  if (seconds < 60) return `${seconds} detik`;
+  return `${Math.ceil(seconds / 60)} menit`;
+}
+
 export function SchedulerView() {
+  const router = useRouter();
   const { activeWorkspaceId } = useWorkspaceStore();
   const { can } = usePermission();
   const query = useSchedulers(activeWorkspaceId);
-  const investigations = useInvestigations(activeWorkspaceId);
   const actions = useSchedulerActions(activeWorkspaceId ?? "");
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
-  const [investigationFilter, setInvestigationFilter] = useState("ALL");
   const [page, setPage] = useState(1);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<SchedulerConfirmation | null>(null);
 
   // UX Redesign v4.0: Default is Dashboard View (form hidden by default)
   const [showCreate, setShowCreate] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   // Form State
   const [name, setName] = useState("");
-  const [investigationId, setInvestigationId] = useState("");
   const [triggerType, setTriggerType] = useState<TriggerType>("CRON");
   const [searchType, setSearchType] = useState<SearchType>("keyword");
   const [relevanceMode, setRelevanceMode] = useState<RelevanceMode>("strict");
+  const [selectedOfficialMedia, setSelectedOfficialMedia] = useState<string[]>([
+    ...ALL_OFFICIAL_MEDIA_IDS,
+  ]);
   const [queryText, setQueryText] = useState("prabowo");
   const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
   const [recommendationSourceUrl, setRecommendationSourceUrl] = useState("");
@@ -430,20 +660,16 @@ export function SchedulerView() {
     "news",
   ]);
   const [maxItems, setMaxItems] = useState(20);
-  const [lookbackDays, setLookbackDays] = useState<LookbackDays>(7);
-  const initialDateWindow = useMemo(() => presetDateWindow(7), []);
+  const [lookbackDays, setLookbackDays] = useState<LookbackDays>(30);
+  const initialDateWindow = useMemo(() => presetDateWindow(30), []);
   const [dateFrom, setDateFrom] = useState(initialDateWindow.from);
   const [dateTo, setDateTo] = useState(initialDateWindow.to);
   const [includeTopComments, setIncludeTopComments] = useState(true);
-  const commentLimits = useMemo(() => {
-    const queryCount = Math.max(1, parseQueries(queryText).length);
-    const commentsPerPlatform = maxItems * queryCount * 10;
-    return {
-      instagram: commentsPerPlatform,
-      tiktok: commentsPerPlatform,
-      twitter: commentsPerPlatform,
-    };
-  }, [maxItems, queryText]);
+  const [commentLimits, setCommentLimits] = useState<CommentBudgets>({
+    ...DEFAULT_COMMENT_BUDGETS,
+  });
+  const [commentSelectionStrategy, setCommentSelectionStrategy] =
+    useState<CommentSelectionStrategy>("representative");
   const [scheduleTimes, setScheduleTimes] = useState<DailyScheduleSlot[]>([
     { hour: 8, minute: 0 },
     { hour: 13, minute: 0 },
@@ -497,14 +723,12 @@ export function SchedulerView() {
   const filtered = useMemo(() => {
     return allItems.filter((item) => {
       const matchesStatus = statusFilter === "ALL" || item.status === statusFilter;
-      const matchesInvestigation =
-        investigationFilter === "ALL" || item.investigationId === investigationFilter;
-      const matchesSearch = `${item.name} ${item.investigation.title} ${scheduleLabel(item)}`
+      const matchesSearch = `${item.name} ${scheduleLabel(item)}`
         .toLowerCase()
         .includes(search.toLowerCase());
-      return matchesStatus && matchesInvestigation && matchesSearch;
+      return matchesStatus && matchesSearch;
     });
-  }, [allItems, search, statusFilter, investigationFilter]);
+  }, [allItems, search, statusFilter]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -521,11 +745,12 @@ export function SchedulerView() {
   }
 
   const resetForm = () => {
+    setEditingId(null);
     setName("");
-    setInvestigationId("");
     setTriggerType("CRON");
     setSearchType("keyword");
     setRelevanceMode("strict");
+    setSelectedOfficialMedia([...ALL_OFFICIAL_MEDIA_IDS]);
     setQueryText("prabowo");
     setShowUrlRecommendation(false);
     setRecommendationSourceUrl("");
@@ -541,6 +766,8 @@ export function SchedulerView() {
     setDateFrom(nextWindow.from);
     setDateTo(nextWindow.to);
     setIncludeTopComments(true);
+    setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS });
+    setCommentSelectionStrategy("representative");
     setScheduleTimes([
       { hour: 8, minute: 0 },
       { hour: 13, minute: 0 },
@@ -550,11 +777,59 @@ export function SchedulerView() {
     setFrequencyMode("preset-business");
   };
 
+  const editSchedule = (item: SchedulerItem) => {
+    const configuration = item.configuration;
+    if (!configuration || configuration.type !== "engine_actor_group") return;
+    setEditingId(item.id);
+    setName(item.name);
+    setTriggerType(item.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
+    setSearchType(configuration.searchType ?? "keyword");
+    setRelevanceMode(configuration.relevanceMode ?? "strict");
+    setSelectedOfficialMedia(
+      configuration.officialSources?.length
+        ? configuration.officialSources
+        : [...ALL_OFFICIAL_MEDIA_IDS],
+    );
+    setQueryText((configuration.queries ?? [configuration.query]).filter(Boolean).join("\n"));
+    setAnalysisContext(configuration.context ?? "");
+    setSelectedPlatforms([...new Set(configuration.tasks.map((task) => task.platform))]);
+    const firstLimit = configuration.tasks
+      .map((task) => Number(task.params.max_posts ?? task.params.max_articles ?? task.params.limit))
+      .find((value) => Number.isFinite(value) && value > 0);
+    setMaxItems(
+      Math.min(
+        30,
+        Math.max(5, Math.trunc(Number(configuration.targetPerPlatform ?? firstLimit ?? 5))),
+      ),
+    );
+    setLookbackDays(configuration.lookbackDays);
+    setDateFrom(configuration.dateFrom);
+    setDateTo(configuration.dateTo);
+    setIncludeTopComments(configuration.includeTopComments === true);
+    setCommentLimits({
+      instagram: Math.min(
+        COMMENT_BUDGET_CAPS.instagram,
+        Math.max(1, Math.trunc(Number(configuration.commentLimits?.instagram ?? 100))),
+      ),
+      tiktok: Math.min(
+        COMMENT_BUDGET_CAPS.tiktok,
+        Math.max(1, Math.trunc(Number(configuration.commentLimits?.tiktok ?? 100))),
+      ),
+      twitter: Math.min(
+        COMMENT_BUDGET_CAPS.twitter,
+        Math.max(1, Math.trunc(Number(configuration.commentLimits?.twitter ?? 100))),
+      ),
+    });
+    setCommentSelectionStrategy(configuration.commentSelectionStrategy ?? "representative");
+    setScheduleTimes(configuration.scheduleTimes ?? []);
+    setShowCreate(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const submit = (runImmediately = false) => {
     const normalizedQueries = parseQueries(queryText);
     if (
       !name.trim() ||
-      !investigationId ||
       normalizedQueries.length === 0 ||
       normalizedQueries.length > 10 ||
       selectedPlatforms.length === 0
@@ -568,51 +843,57 @@ export function SchedulerView() {
         ? `${scheduleTimes[0]!.minute} ${scheduleTimes[0]!.hour} * * *`
         : undefined;
 
-    actions.create.mutate(
-      {
-        investigationId,
-        name: name.trim(),
-        triggerType,
-        priority: "NORMAL",
-        ...(cronExpression ? { cronExpression } : {}),
-        ...(triggerType === "INTERVAL" ? { intervalSeconds: intervalMinutes * 60 } : {}),
-        configuration: buildGroupConfiguration(
-          selectedPlatforms,
-          searchType,
-          normalizedQueries,
-          maxItems,
-          lookbackDays,
-          dateFrom,
-          dateTo,
-          analysisContext,
-          can("report.comments.enrich") && includeTopComments,
-          commentLimits,
-          scheduleTimes,
-          recommendation?.requiredTermGroups ?? [],
-          recommendation?.excludedTerms ?? [],
-          recommendation?.platformQueries,
-          recommendation ? recommendationSourceUrl : "",
-          relevanceMode,
-        ),
-      },
-      {
-        onSuccess: (created) => {
-          if (runImmediately) actions.run.mutate(created.id);
-          setShowCreate(false);
-          resetForm();
+    const input: CreateSchedulerInput = {
+      name: name.trim(),
+      triggerType,
+      priority: "NORMAL",
+      ...(cronExpression ? { cronExpression } : {}),
+      ...(triggerType === "INTERVAL" ? { intervalSeconds: intervalMinutes * 60 } : {}),
+      configuration: buildGroupConfiguration(
+        selectedPlatforms,
+        searchType,
+        normalizedQueries,
+        maxItems,
+        lookbackDays,
+        dateFrom,
+        dateTo,
+        analysisContext,
+        can("report.comments.enrich") && includeTopComments,
+        commentLimits,
+        commentSelectionStrategy,
+        scheduleTimes,
+        recommendation?.requiredTermGroups ?? [],
+        recommendation?.excludedTerms ?? [],
+        recommendation?.platformQueries,
+        recommendation ? recommendationSourceUrl : "",
+        relevanceMode,
+        selectedOfficialMedia,
+      ),
+    };
+    if (editingId) {
+      actions.update.mutate(
+        { id: editingId, input },
+        {
+          onSuccess: () => {
+            setShowCreate(false);
+            resetForm();
+          },
         },
+      );
+      return;
+    }
+    actions.create.mutate(input, {
+      onSuccess: (created) => {
+        if (runImmediately) actions.run.mutate(created.id);
+        setShowCreate(false);
+        resetForm();
       },
-    );
+    });
   };
-
-  const activeInvestigations = (investigations.data?.items ?? []).filter(
-    (item) => item.status === "running" || item.status === "ready",
-  );
 
   const canSubmit =
     Boolean(
       name.trim() &&
-      investigationId &&
       parseQueries(queryText).length > 0 &&
       parseQueries(queryText).length <= 10 &&
       selectedPlatforms.length > 0 &&
@@ -621,9 +902,9 @@ export function SchedulerView() {
       dateFrom <= dateTo &&
       dateTo <= dateInputValue(new Date()),
     ) &&
+    (relevanceMode !== "strict" || selectedOfficialMedia.length > 0) &&
     (triggerType !== "CRON" || scheduleTimes.length > 0);
 
-  const selectedInvestigationObj = activeInvestigations.find((inv) => inv.id === investigationId);
   const confirmationContent = schedulerConfirmationContent(confirmation);
   const confirmSchedulerAction = () => {
     if (!confirmation) return;
@@ -637,11 +918,7 @@ export function SchedulerView() {
     if (confirmation.kind === "stop") actions.stop.mutate(confirmation.item.id);
     if (confirmation.kind === "delete") {
       const item = confirmation.item;
-      actions.remove.mutate(item.id, {
-        onSuccess: () => {
-          if (expandedId === item.id) setExpandedId(null);
-        },
-      });
+      actions.remove.mutate(item.id);
     }
     setConfirmation(null);
   };
@@ -731,7 +1008,7 @@ export function SchedulerView() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Cari laporan harian, investigasi, atau keyword..."
+              placeholder="Cari pantauan issue atau keyword..."
               className="h-9 pl-9 font-mono text-xs"
             />
           </div>
@@ -752,23 +1029,6 @@ export function SchedulerView() {
             <option value="PAUSED">Paused</option>
             <option value="FAILED">Failed</option>
           </select>
-
-          {/* Filter Investigasi */}
-          <select
-            value={investigationFilter}
-            onChange={(e) => {
-              setInvestigationFilter(e.target.value);
-              setPage(1);
-            }}
-            className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="ALL">Semua Investigasi</option>
-            {activeInvestigations.map((inv) => (
-              <option key={inv.id} value={inv.id}>
-                {inv.title}
-              </option>
-            ))}
-          </select>
         </div>
 
         {/* Primary CTA: + Buat Laporan Harian */}
@@ -785,7 +1045,7 @@ export function SchedulerView() {
             ) : (
               <>
                 <Plus className="h-4 w-4" />
-                Buat Laporan Harian
+                Buat Pantauan Harian
               </>
             )}
           </Button>
@@ -799,7 +1059,7 @@ export function SchedulerView() {
           <div className="flex items-center justify-between border-b border-border pb-3">
             <div>
               <h2 className="font-mono text-base font-extrabold text-foreground">
-                MISSION PLANNER — BUAT LAPORAN HARIAN BARU
+                Scheduled Collection Planner
               </h2>
               <p className="font-sans text-xs text-muted-foreground">
                 Isi form konfigurasi di bawah untuk mengaktifkan jadwal ekstraksi OSINT dan
@@ -840,7 +1100,7 @@ export function SchedulerView() {
                   htmlFor="scheduler-name"
                   className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
                 >
-                  Nama Laporan Harian
+                  Nama Pantauan Issue
                 </Label>
                 <Input
                   id="scheduler-name"
@@ -851,32 +1111,6 @@ export function SchedulerView() {
                 />
                 <p className="font-sans text-[11px] text-muted-foreground">
                   Digunakan sebagai identitas utama laporan eksekutif harian pimpinan.
-                </p>
-              </div>
-
-              {/* Investigation Target */}
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-investigation"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
-                  Investigasi Target
-                </Label>
-                <select
-                  id="scheduler-investigation"
-                  value={investigationId}
-                  onChange={(e) => setInvestigationId(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-                >
-                  <option value="">Pilih Investigasi Aktif...</option>
-                  {activeInvestigations.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.title}
-                    </option>
-                  ))}
-                </select>
-                <p className="font-sans text-[11px] text-muted-foreground">
-                  Laporan harian akan terikat langsung pada modul investigasi ini.
                 </p>
               </div>
 
@@ -925,13 +1159,72 @@ export function SchedulerView() {
                   }
                   className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 >
-                  <option value="strict">Eksplisit — aktor dan konteks lengkap</option>
-                  <option value="broad">Umum — semua sebutan aktor/topik utama</option>
+                  <option value="strict">Media Resmi — pilih sumber terverifikasi</option>
+                  <option value="broad">Umum — akun publik tanpa penguncian media resmi</option>
                 </select>
                 <p className="font-sans text-[11px] text-muted-foreground">
-                  Mode umum tetap memakai tanggal dan mengurutkan hasil berdasarkan engagement.
+                  Keduanya wajib cocok keyword dan rentang tanggal; hasil diurutkan menurut
+                  relevance, engagement, lalu authority.
                 </p>
               </div>
+
+              {relevanceMode === "strict" ? (
+                <div className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-bold uppercase text-foreground">
+                        Pilih Media Resmi
+                      </p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Hanya postingan dari sumber yang dicentang yang disimpan.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        setSelectedOfficialMedia(
+                          selectedOfficialMedia.length === ALL_OFFICIAL_MEDIA_IDS.length
+                            ? []
+                            : [...ALL_OFFICIAL_MEDIA_IDS],
+                        )
+                      }
+                    >
+                      {selectedOfficialMedia.length === ALL_OFFICIAL_MEDIA_IDS.length
+                        ? "Kosongkan"
+                        : "Pilih Semua"}
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {OFFICIAL_MEDIA_OPTIONS.map((source) => (
+                      <label
+                        key={source.id}
+                        className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedOfficialMedia.includes(source.id)}
+                          onChange={() =>
+                            setSelectedOfficialMedia((current) =>
+                              current.includes(source.id)
+                                ? current.filter((id) => id !== source.id)
+                                : [...current, source.id],
+                            )
+                          }
+                          className="h-4 w-4 accent-primary"
+                        />
+                        <span>{source.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {selectedOfficialMedia.length === 0 ? (
+                    <p className="text-[11px] font-semibold text-destructive">
+                      Pilih minimal satu media resmi.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               {/* Query Input */}
               <div className="space-y-1.5">
@@ -955,7 +1248,7 @@ export function SchedulerView() {
                 />
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-sans text-muted-foreground">
-                    Pisahkan dengan koma atau baris baru.
+                    Spasi tetap satu frasa. Pisahkan query hanya dengan koma atau baris baru.
                   </span>
                   <span
                     className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}
@@ -1138,15 +1431,15 @@ export function SchedulerView() {
                     id="scheduler-limit"
                     type="number"
                     min={5}
-                    max={25}
+                    max={30}
                     value={maxItems}
                     onChange={(e) =>
-                      setMaxItems(Math.min(Math.max(Number(e.target.value) || 5, 5), 25))
+                      setMaxItems(Math.min(Math.max(Number(e.target.value) || 5, 5), 30))
                     }
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Maksimal postingan per platform (5 - 25).
+                    Top 5-30 postingan per platform setelah ranking dari maksimal 100 kandidat.
                   </p>
                 </div>
 
@@ -1172,7 +1465,8 @@ export function SchedulerView() {
                           setDateTo(nextWindow.to);
                         }}
                         className={`h-7 rounded text-[11px] font-mono font-bold transition-all ${
-                          lookbackDays === item.days
+                          dateFrom === presetDateWindow(item.days).from &&
+                          dateTo === presetDateWindow(item.days).to
                             ? "bg-primary text-primary-foreground shadow-xs"
                             : "text-muted-foreground hover:bg-muted"
                         }`}
@@ -1181,34 +1475,18 @@ export function SchedulerView() {
                       </button>
                     ))}
                   </div>
-                  <div className="grid gap-2 pt-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="scheduler-date-from" className="text-[11px]">
-                        Tanggal mulai
-                      </Label>
-                      <Input
-                        id="scheduler-date-from"
-                        type="date"
-                        value={dateFrom}
-                        max={dateTo || dateInputValue(new Date())}
-                        onChange={(event) => setDateFrom(event.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="scheduler-date-to" className="text-[11px]">
-                        Tanggal selesai
-                      </Label>
-                      <Input
-                        id="scheduler-date-to"
-                        type="date"
-                        value={dateTo}
-                        min={dateFrom}
-                        max={dateInputValue(new Date())}
-                        onChange={(event) => setDateTo(event.target.value)}
-                        required
-                      />
-                    </div>
+                  <div className="pt-2">
+                    <SchedulerDateRangePicker
+                      from={dateFrom}
+                      to={dateTo}
+                      max={dateInputValue(new Date())}
+                      onApply={(range) => {
+                        setDateFrom(range.from);
+                        setDateTo(range.to);
+                        const selectedDays = dateWindow(range.from, range.to).days;
+                        setLookbackDays(selectedDays <= 7 ? 7 : selectedDays <= 14 ? 14 : 30);
+                      }}
+                    />
                   </div>
                   <p className="text-[10px] text-muted-foreground">
                     Hasil di luar {dateFrom}–{dateTo} dan hasil tanpa tanggal otomatis dibuang.
@@ -1229,29 +1507,93 @@ export function SchedulerView() {
                   />
                   <span>Analisis Komentar Teratas</span>
                 </label>
-                <p className="font-sans text-xs text-muted-foreground">
-                  Ekstraksi komentar dengan interaksi tertinggi untuk memperkaya analisis sentimen
-                  dan narasi kontroversial.
-                </p>
 
                 {includeTopComments && (
-                  <div className="grid gap-3 sm:grid-cols-3 border-t border-border pt-3">
-                    {(["instagram", "tiktok", "twitter"] as const).map((platform) => (
-                      <div
-                        key={platform}
-                        className={`flex min-h-16 items-center justify-between gap-3 rounded-md border border-border p-3 text-xs ${
-                          selectedPlatforms.includes(platform) ? "" : "opacity-45"
-                        }`}
-                      >
-                        <span className="font-mono font-semibold capitalize">{platform}</span>
-                        <span className="text-right text-muted-foreground">
-                          10/post
-                          <span className="block font-semibold text-foreground">
-                            hingga {maxItems * 10} komentar
-                          </span>
-                        </span>
+                  <div className="space-y-4 border-t border-border pt-4">
+                    <div className="space-y-2">
+                      <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                        Strategi Seleksi AI
+                      </p>
+                      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+                        {COMMENT_SELECTION_OPTIONS.map((option) => (
+                          <label
+                            key={option.value}
+                            className={`cursor-pointer rounded-lg border p-3 transition-colors ${
+                              commentSelectionStrategy === option.value
+                                ? "border-primary bg-primary/10"
+                                : "border-border bg-background hover:border-primary/50"
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 text-xs font-semibold">
+                              <input
+                                type="radio"
+                                name="comment-selection-strategy"
+                                value={option.value}
+                                checked={commentSelectionStrategy === option.value}
+                                onChange={() => setCommentSelectionStrategy(option.value)}
+                                className="accent-primary"
+                              />
+                              {option.label}
+                            </span>
+                            <span className="mt-2 block text-[10px] leading-relaxed text-muted-foreground">
+                              {option.description}
+                            </span>
+                          </label>
+                        ))}
                       </div>
-                    ))}
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                        Jumlah Maksimal Kandidat
+                      </p>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
+                          const enabled = selectedPlatforms.includes(platform);
+                          const cap = COMMENT_BUDGET_CAPS[platform];
+                          return (
+                            <div
+                              key={platform}
+                              className={`space-y-2 rounded-md border border-border p-3 text-xs ${
+                                enabled ? "" : "opacity-45"
+                              }`}
+                            >
+                              <Label
+                                htmlFor={`scheduler-comment-budget-${platform}`}
+                                className="font-mono text-xs font-semibold"
+                              >
+                                {SOCIAL_PLATFORM_LABELS[platform]}
+                              </Label>
+                              <div className="flex items-center gap-2">
+                                <Input
+                                  id={`scheduler-comment-budget-${platform}`}
+                                  type="number"
+                                  min={1}
+                                  max={cap}
+                                  step={10}
+                                  disabled={!enabled}
+                                  value={commentLimits[platform]}
+                                  onChange={(event) => {
+                                    const value = Number(event.target.value);
+                                    setCommentLimits((current) => ({
+                                      ...current,
+                                      [platform]: Math.min(
+                                        cap,
+                                        Math.max(1, Number.isFinite(value) ? Math.trunc(value) : 1),
+                                      ),
+                                    }));
+                                  }}
+                                  className="h-9 font-mono text-xs tabular-nums"
+                                />
+                                <span className="whitespace-nowrap text-muted-foreground">
+                                  / post
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1307,10 +1649,7 @@ export function SchedulerView() {
                     </strong>
                   </p>
                   <p>
-                    Maks Postingan/Eksekusi:{" "}
-                    <strong className="text-foreground">
-                      {maxItems * selectedPlatforms.length}
-                    </strong>
+                    Maks Postingan/Eksekusi: <strong className="text-foreground">{maxItems}</strong>
                   </p>
                   <p>
                     Output Analisis:{" "}
@@ -1336,7 +1675,6 @@ export function SchedulerView() {
           {/* SECTION 5 — RINGKASAN JADWAL (LIVE PREVIEW) */}
           <ExecutionPreviewCard
             name={name}
-            investigationTitle={selectedInvestigationObj?.title}
             searchType={searchType}
             queryText={queryText}
             selectedPlatforms={selectedPlatforms}
@@ -1388,7 +1726,15 @@ export function SchedulerView() {
 
       {actions.create.error || actions.run.error || actions.stop.error || actions.remove.error ? (
         <ErrorAlert
-          title="Aksi laporan harian gagal"
+          title={
+            actions.create.error
+              ? "Jadwal pantauan tidak dapat disimpan"
+              : actions.run.error
+                ? "Pantauan harian tidak dapat dijalankan"
+                : actions.stop.error
+                  ? "Pantauan harian tidak dapat dihentikan"
+                  : "Jadwal pantauan tidak dapat dihapus"
+          }
           message={
             actions.create.error?.message ??
             actions.run.error?.message ??
@@ -1400,6 +1746,66 @@ export function SchedulerView() {
       ) : null}
 
       {/* ── DAFTAR LAPORAN HARIAN TABLE SECTION ─────────────────────────── */}
+      <section className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div>
+            <h2 className="font-mono text-sm font-bold tracking-wide">Schedule Report</h2>
+            <p className="text-xs text-muted-foreground">
+              Running · Waiting · Completed · Retry · Failed dengan worker dan ETA realtime
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(["running", "queued", "completed", "retry", "failed"] as const).map((status) => (
+              <Badge key={status} variant="outline">
+                {status} {allItems.filter((item) => item.activeMission?.status === status).length}
+              </Badge>
+            ))}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead className="font-mono uppercase text-muted-foreground">
+              <tr className="border-b border-border">
+                <th className="p-2">Mission</th>
+                <th className="p-2">Status</th>
+                <th className="p-2">Priority</th>
+                <th className="p-2">Platform / Task</th>
+                <th className="p-2">Worker</th>
+                <th className="p-2">Progress</th>
+                <th className="p-2">Estimasi selesai</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allItems
+                .filter((item) => item.activeMission)
+                .map((item) => {
+                  const mission = item.activeMission!;
+                  return (
+                    <tr key={mission.id} className="border-b border-border/60">
+                      <td className="p-2 font-semibold">{item.name}</td>
+                      <td className="p-2">
+                        <Badge
+                          variant={statusVariant(mission.status)}
+                          title={statusTitle(mission.status)}
+                        >
+                          {statusLabel(mission.status)}
+                        </Badge>
+                      </td>
+                      <td className="p-2 font-mono">{mission.priority}</td>
+                      <td className="p-2">
+                        {mission.currentPlatform ?? "-"} · {mission.currentTask}
+                      </td>
+                      <td className="p-2">{mission.worker ?? "Waiting"}</td>
+                      <td className="p-2">{mission.progress}%</td>
+                      <td className="p-2">{missionEta(mission.etaSeconds)}</td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section className="space-y-4 rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs">
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="flex items-center gap-2">
@@ -1423,33 +1829,42 @@ export function SchedulerView() {
           {visible.length === 0 ? (
             <EmptyState
               icon={<CalendarClock className="h-10 w-10 text-muted-foreground" />}
-              title="Belum ada laporan harian"
-              description="Jadwal scraping dan summarize AI akan tampil di sini setelah dibuat untuk investigasi aktif."
+              title="Belum ada pantauan issue harian"
+              description="Jadwal scraping dan summarize AI akan tampil di sini setelah dibuat pada workspace aktif."
             />
           ) : (
-            <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {visible.map((item) => {
-                const expanded = expandedId === item.id;
                 const hasActiveExecution = ["RUNNING", "QUEUED"].includes(item.status);
                 const isChangingExecution = actions.run.isPending || actions.stop.isPending;
                 return (
-                  <div key={item.id} className="bg-card p-4 transition-colors hover:bg-muted/30">
-                    <div className="grid gap-4 lg:grid-cols-[1fr_200px_140px_auto] lg:items-center">
+                  <article
+                    key={item.id}
+                    className="flex min-h-64 flex-col rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40"
+                  >
+                    <div className="flex flex-1 flex-col gap-4">
                       <button
                         type="button"
                         className="min-w-0 text-left"
-                        onClick={() => setExpandedId(expanded ? null : item.id)}
+                        onClick={() => router.push(`/schedulers/${encodeURIComponent(item.id)}`)}
                       >
-                        <p className="font-mono text-xs font-bold text-foreground">{item.name}</p>
-                        <p className="font-sans text-xs text-muted-foreground">
-                          {item.investigation.title}
-                        </p>
-                        <p className="mt-1 font-mono text-[11px] text-primary">
+                        <div className="mb-3 flex items-start justify-between gap-3">
+                          <CalendarClock className="h-5 w-5 shrink-0 text-primary" />
+                          <Badge
+                            variant={statusVariant(item.status)}
+                            title={statusTitle(item.status)}
+                          >
+                            {statusLabel(item.status)}
+                          </Badge>
+                        </div>
+                        <p className="text-sm font-bold text-foreground">{item.name}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Workspace aktif</p>
+                        <p className="mt-2 font-mono text-[11px] text-primary">
                           {scheduleLabel(item)}
                         </p>
                       </button>
-                      <div className="font-mono text-xs">
-                        <p className="font-semibold text-foreground uppercase">
+                      <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs">
+                        <p className="font-semibold uppercase text-foreground">
                           {item.triggerType}
                         </p>
                         <p className="text-muted-foreground">
@@ -1465,18 +1880,52 @@ export function SchedulerView() {
                             : "Tidak ada jadwal berikutnya"}
                         </p>
                       </div>
-                      <div>
-                        <Badge variant={statusVariant(item.status)}>{item.status}</Badge>
-                      </div>
-                      <div className="flex items-center gap-2">
+                      {item.activeMission ? (
+                        <div className="space-y-2 rounded-md border border-border bg-muted/10 p-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold uppercase">
+                              {item.activeMission.type.replaceAll("_", " ")}
+                            </span>
+                            <Badge variant={statusVariant(item.activeMission.status)}>
+                              {item.activeMission.priority}
+                            </Badge>
+                          </div>
+                          <div className="flex items-center justify-between font-mono">
+                            <span>{item.activeMission.currentTask}</span>
+                            <strong>{item.activeMission.progress}%</strong>
+                          </div>
+                          <Progress value={item.activeMission.progress} />
+                          <div className="grid grid-cols-2 gap-1 text-muted-foreground">
+                            <span>Platform: {item.activeMission.currentPlatform ?? "-"}</span>
+                            <span>ETA: {missionEta(item.activeMission.etaSeconds)}</span>
+                            <span className="col-span-2 truncate">
+                              Worker: {item.activeMission.worker ?? "Menunggu worker"}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {item.activeMission.platforms.map((platform) => (
+                              <Badge key={platform.platform} variant="outline">
+                                {platformLabel(platform.platform)}{" "}
+                                {platform.status === "completed"
+                                  ? "✓"
+                                  : platform.status === "running"
+                                    ? "↻"
+                                    : "○"}{" "}
+                                {platform.records}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-8 gap-1 font-mono text-xs"
-                          onClick={() => setExpandedId(expanded ? null : item.id)}
+                          className="h-8 flex-1 gap-1 font-mono text-xs"
+                          onClick={() => router.push(`/schedulers/${encodeURIComponent(item.id)}`)}
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          {expanded ? "Tutup" : "Hasil"}
+                          Detail & Hasil
                         </Button>
 
                         {can("scheduler.run") && (
@@ -1496,6 +1945,54 @@ export function SchedulerView() {
                           </Button>
                         )}
 
+                        {(can("scheduler.update") || can("scheduler.manage")) &&
+                        !hasActiveExecution ? (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Edit"
+                            onClick={() => editSchedule(item)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : null}
+
+                        {can("scheduler.run") && (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Refresh Dataset"
+                            disabled={hasActiveExecution || actions.refresh.isPending}
+                            onClick={() => actions.refresh.mutate(item.id)}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+
+                        {item.status === "PAUSED" ? (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Resume"
+                            onClick={() => actions.resume.mutate(item.id)}
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : !hasActiveExecution ? (
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            title="Pause"
+                            onClick={() => actions.pause.mutate(item.id)}
+                          >
+                            <PauseCircle className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : null}
+
                         {hasActiveExecution && can("scheduler.pause") ? (
                           <Button
                             size="icon"
@@ -1513,7 +2010,7 @@ export function SchedulerView() {
                             size="icon"
                             variant="outline"
                             className="h-8 w-8"
-                            title="Hapus laporan harian"
+                            title="Hapus pantauan harian"
                             disabled={actions.remove.isPending || isChangingExecution}
                             onClick={() => setConfirmation({ kind: "delete", item })}
                           >
@@ -1522,13 +2019,7 @@ export function SchedulerView() {
                         )}
                       </div>
                     </div>
-
-                    {expanded && (
-                      <div className="mt-4 pt-4 border-t border-border">
-                        <SchedulerDetail item={item} workspaceId={activeWorkspaceId} />
-                      </div>
-                    )}
-                  </div>
+                  </article>
                 );
               })}
             </div>
@@ -1538,7 +2029,7 @@ export function SchedulerView() {
             page={Math.min(page, pages)}
             totalPages={pages}
             onPageChange={setPage}
-            label="Daftar laporan harian"
+            label="Daftar pantauan issue harian"
           />
         </div>
       </section>
@@ -1573,7 +2064,7 @@ function schedulerConfirmationContent(confirmation: SchedulerConfirmation | null
   }
   if (confirmation.kind === "create") {
     return {
-      title: "Simpan jadwal laporan harian?",
+      title: "Simpan jadwal pantauan issue harian?",
       description:
         "Jadwal akan aktif pada waktu yang dipilih dan setiap eksekusi akan menjalankan scraping, komentar, analisis AI, serta laporan eksekutif.",
       confirmLabel: "Simpan Jadwal",
@@ -1621,7 +2112,13 @@ function schedulerConfirmationContent(confirmation: SchedulerConfirmation | null
   return { title: "", description: "", confirmLabel: "Lanjutkan" };
 }
 
-function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspaceId: string }) {
+export function SchedulerDetail({
+  item,
+  workspaceId,
+}: {
+  item: SchedulerItem;
+  workspaceId: string;
+}) {
   const configuration = item.configuration;
   if (!configuration) {
     return <p className="text-xs font-mono text-muted-foreground">Konfigurasi belum tersedia.</p>;
@@ -1677,7 +2174,27 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
                 <p className="font-mono text-xs font-bold uppercase text-foreground">
                   {task.platform}
                 </p>
-                <Badge variant="info">{task.actor}</Badge>
+                <div className="flex items-center gap-2">
+                  {item.datasetPreview ? (
+                    <Badge
+                      variant={
+                        item.datasetPreview.status === "SOURCE_ERROR" ? "destructive" : "success"
+                      }
+                    >
+                      {(() => {
+                        const query = String(task.params.keyword ?? task.params.hashtag ?? "");
+                        const exactQuery = Object.keys(item.datasetPreview.queryCounts).find(
+                          (candidate) => candidate.toLowerCase() === query.toLowerCase(),
+                        );
+                        return exactQuery
+                          ? (item.datasetPreview.queryCounts[exactQuery]?.[task.platform] ?? 0)
+                          : (item.datasetPreview.counts[task.platform] ?? 0);
+                      })()}{" "}
+                      tersedia
+                    </Badge>
+                  ) : null}
+                  <Badge variant="info">{task.actor}</Badge>
+                </div>
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
                 {task.params.keyword
@@ -1690,8 +2207,148 @@ function SchedulerDetail({ item, workspaceId }: { item: SchedulerItem; workspace
           ))}
         </div>
       </div>
+      {item.datasetPreview?.status === "SOURCE_ERROR" ? (
+        <DatasetFirstPreview preview={item.datasetPreview} />
+      ) : null}
       <SchedulerExecutionResults workspaceId={workspaceId} schedulerId={item.id} />
     </div>
+  );
+}
+
+function DatasetFirstPreview({ preview }: { preview: SchedulerItem["datasetPreview"] }) {
+  if (!preview) return null;
+  const platforms = ["instagram", "tiktok", "twitter", "news"];
+
+  return (
+    <section className="space-y-4 border-t border-border pt-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-primary" />
+            <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+              Tahap 1 · Hasil Dataset Center
+            </h4>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Data tersimpan ditampilkan lebih dahulu. Engine hanya memperbarui kekurangan dan data
+            terbaru setelah tahap ini.
+          </p>
+        </div>
+        <Badge
+          variant={
+            preview.status === "READY"
+              ? "success"
+              : preview.status === "SOURCE_ERROR"
+                ? "destructive"
+                : "outline"
+          }
+        >
+          {preview.status === "READY"
+            ? `${preview.total} data cocok`
+            : preview.status === "SOURCE_ERROR"
+              ? "Dataset bermasalah"
+              : "Belum ada kecocokan"}
+        </Badge>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        {platforms.map((platform) => (
+          <div key={platform} className="rounded-md border border-border bg-card px-3 py-2">
+            <p className="font-mono text-[10px] uppercase text-muted-foreground">
+              {platformLabel(platform)}
+            </p>
+            <p className="mt-1 font-mono text-sm font-bold text-foreground">
+              {preview.counts[platform] ?? 0} tersedia
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {preview.status === "SOURCE_ERROR" ? (
+        <ErrorAlert
+          title="Dataset Center tidak dapat dibaca"
+          message={preview.error ?? "Terjadi kesalahan saat mengambil data tersimpan."}
+        />
+      ) : preview.items.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border p-5 text-center">
+          <p className="text-sm font-semibold">Belum ada data yang cocok di Dataset Center</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Tahap 2 akan menjalankan engine untuk mengisi dataset sesuai platform dan rentang waktu.
+          </p>
+        </div>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {preview.items.map((post) => (
+            <article
+              key={post.datasetPostId}
+              className="overflow-hidden rounded-lg border border-border bg-card"
+            >
+              {post.imageUrl ? (
+                <div
+                  role="img"
+                  aria-label={`Thumbnail ${post.author || post.platform}`}
+                  className="aspect-video bg-muted bg-cover bg-center"
+                  style={{ backgroundImage: `url("${post.imageUrl.replace(/"/g, "%22")}")` }}
+                />
+              ) : null}
+              <div className="space-y-3 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant="outline">{platformLabel(post.platform)}</Badge>
+                  <time className="font-mono text-[10px] text-muted-foreground">
+                    {post.postedAt
+                      ? new Intl.DateTimeFormat("id-ID", {
+                          dateStyle: "medium",
+                          timeZone: "Asia/Jakarta",
+                        }).format(new Date(post.postedAt))
+                      : "Tanggal tidak tersedia"}
+                  </time>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-foreground">
+                    {post.author || post.authorUsername || "Media resmi"}
+                  </p>
+                  <p className="mt-1 line-clamp-4 text-xs leading-5 text-muted-foreground">
+                    {post.caption}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-muted-foreground">
+                  <span>{compactDatasetMetric(post.likesCount)} suka</span>
+                  <span>{compactDatasetMetric(post.commentsCount)} komentar</span>
+                  <span>{compactDatasetMetric(post.viewsCount)} tayangan</span>
+                  <span>{compactDatasetMetric(post.sharesCount)} bagikan</span>
+                </div>
+                {post.url ? (
+                  <a
+                    href={post.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    Buka posting sumber
+                  </a>
+                ) : null}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <p className="font-mono text-[10px] text-muted-foreground">
+        Filter: {preview.queries.join(", ")} · {preview.dateFrom}–{preview.dateTo} · sinkron{" "}
+        {new Intl.DateTimeFormat("id-ID", {
+          dateStyle: "medium",
+          timeStyle: "medium",
+          timeZone: "Asia/Jakarta",
+        }).format(new Date(preview.checkedAt))}
+      </p>
+    </section>
+  );
+}
+
+function compactDatasetMetric(value: number) {
+  return new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(
+    Math.max(0, Number(value) || 0),
   );
 }
 
@@ -1713,6 +2370,7 @@ function SchedulerExecutionResults({
     ? selectedExecutionId
     : (executions[0]?.id ?? "");
   const detailQuery = useSchedulerExecutionDetail(workspaceId, schedulerId, effectiveExecutionId);
+  const readLegacyDetail = () => detailQuery.data;
   const scheduledCommentGroups = useMemo(() => {
     const sources = detailQuery.data?.dailyReport?.sources ?? [];
     const hydratedSources = hydrateStoredSourceImages(
@@ -1773,7 +2431,7 @@ function SchedulerExecutionResults({
 
       {executionsQuery.isError ? (
         <ErrorAlert
-          title="Riwayat laporan harian tidak dapat dimuat"
+          title="Riwayat pantauan harian tidak dapat dimuat"
           message={executionsQuery.error.message}
           onRetry={() => executionsQuery.refetch()}
         />
@@ -1811,7 +2469,12 @@ function SchedulerExecutionResults({
                       {execution.jobs.length} jobs • {records} records
                     </span>
                   </span>
-                  <Badge variant={statusVariant(execution.status)}>{execution.status}</Badge>
+                  <Badge
+                    variant={statusVariant(execution.status)}
+                    title={statusTitle(execution.status)}
+                  >
+                    {statusLabel(execution.status)}
+                  </Badge>
                 </button>
               );
             })}
@@ -1826,226 +2489,266 @@ function SchedulerExecutionResults({
           ) : detailQuery.isLoading ? (
             <LoadingState />
           ) : detailQuery.data ? (
-            <div className="space-y-4 rounded-xl border border-border bg-card p-4">
-              {detailQuery.data.dailyReport ? (
-                <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                      <h5 className="font-mono text-xs font-bold text-foreground">
-                        {detailQuery.data.dailyReport.title}
-                      </h5>
-                      <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                        {new Intl.DateTimeFormat("id-ID", {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                          timeZone: "Asia/Jakarta",
-                        }).format(new Date(detailQuery.data.dailyReport.updatedAt))}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 gap-1 font-mono text-xs"
-                        onClick={() => {
-                          const report = detailQuery.data?.dailyReport;
-                          if (!report) return;
-                          saveExecutiveReportPdf({
-                            id: report.id,
-                            title: report.title,
-                            status: report.status,
-                            updatedAt: report.updatedAt,
-                            context: report.context,
-                            queries: report.queries,
-                            summary: report.summary,
-                            sourceOverview: report.sourceOverview,
-                            controversialCommentInsights: report.controversialCommentInsights,
-                            issues: report.issues,
-                            findings: report.findings,
-                            recommendations: report.recommendations,
-                            sentiment: report.sentiment,
-                            sourceCount: report.sourceCount,
-                            executiveSummary: report.executiveSummary,
-                            situationOverview: report.situationOverview,
-                            impactAssessment: report.impactAssessment,
-                            outlook: report.outlook,
-                            keyJudgments: report.keyJudgments,
-                            threatAssessment: report.threatAssessment,
-                            indicators: report.indicators,
-                            priorityActions: report.priorityActions,
-                            confidence: report.confidence,
-                            sources: report.sources,
-                          });
-                          setPdfAlertOpen(true);
-                        }}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Simpan PDF
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 gap-1 font-mono text-xs"
-                        onClick={() => {
-                          const report = detailQuery.data?.dailyReport;
-                          if (!report) return;
-                          const date = new Intl.DateTimeFormat("en-CA", {
-                            timeZone: "Asia/Jakarta",
-                            year: "numeric",
-                            month: "2-digit",
-                            day: "2-digit",
-                          }).format(new Date(report.updatedAt));
-                          router.push(
-                            `/monitoring?tab=daily-analysis&mode=${report.mode}&date=${date}`,
-                          );
-                        }}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Buka di Monitoring
-                      </Button>
-                      <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
-                      <Badge variant="outline">
-                        {detailQuery.data.dailyReport.sourceCount} posting
-                      </Badge>
-                      {detailQuery.data.dailyReport.failedJobs > 0 ? (
-                        <Badge variant="warning">
-                          {detailQuery.data.dailyReport.failedJobs} job gagal
-                        </Badge>
-                      ) : null}
-                      {detailQuery.data.dailyReport.executiveSummary ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 gap-1 font-mono text-xs"
-                          onClick={async () => {
-                            const report = detailQuery.data?.dailyReport;
-                            if (!report) return;
-                            await copyText(
-                              buildExecutiveWhatsAppBrief({
+            <div className="space-y-4">
+              <MissionTransparency mission={detailQuery.data.mission} />
+              {!detailQuery.data.dailyReport ? (
+                <IncrementalPlatformResults jobs={detailQuery.data.jobs} />
+              ) : null}
+              <DailyReportWorkspace
+                detail={detailQuery.data}
+                schedulerId={schedulerId}
+                executionId={effectiveExecutionId}
+              />
+            </div>
+          ) : (
+            (() => {
+              const legacyDetail = readLegacyDetail();
+              if (!legacyDetail || !selectedPlatformGroup) return null;
+              const detailQuery = { data: legacyDetail };
+              return (
+                <div className="space-y-4 rounded-xl border border-border bg-card p-4">
+                  {detailQuery.data.dailyReport ? (
+                    <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                        <div>
+                          <h5 className="font-mono text-xs font-bold text-foreground">
+                            {detailQuery.data.dailyReport.title}
+                          </h5>
+                          <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                            {new Intl.DateTimeFormat("id-ID", {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                              timeZone: "Asia/Jakarta",
+                            }).format(new Date(detailQuery.data.dailyReport.updatedAt))}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 font-mono text-xs"
+                            onClick={() => {
+                              const report = detailQuery.data?.dailyReport;
+                              if (!report) return;
+                              saveExecutiveReportPdf({
+                                id: report.id,
                                 title: report.title,
+                                status: report.status,
+                                updatedAt: report.updatedAt,
                                 context: report.context,
-                                generatedAt: report.updatedAt,
+                                queries: report.queries,
+                                summary: report.summary,
+                                sourceOverview: report.sourceOverview,
+                                controversialCommentInsights: report.controversialCommentInsights,
+                                issues: report.issues,
+                                findings: report.findings,
+                                recommendations: report.recommendations,
+                                sentiment: report.sentiment,
+                                sourceCount: report.sourceCount,
                                 executiveSummary: report.executiveSummary,
                                 situationOverview: report.situationOverview,
                                 impactAssessment: report.impactAssessment,
                                 outlook: report.outlook,
                                 keyJudgments: report.keyJudgments,
                                 threatAssessment: report.threatAssessment,
+                                indicators: report.indicators,
                                 priorityActions: report.priorityActions,
                                 confidence: report.confidence,
-                              }),
-                            );
-                            setCopyAlertOpen(true);
-                          }}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          Salin Format WA
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div>
-                    <p className="font-mono text-[11px] font-bold text-foreground">Konteks</p>
-                    <p className="mt-1 font-sans text-xs text-muted-foreground">
-                      {detailQuery.data.dailyReport.context}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="font-mono text-[11px] font-bold text-foreground">Ringkasan AI</p>
-                    <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">
-                      {detailQuery.data.dailyReport.summary}
-                    </p>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-3">
-                    <DailyReportList title="Isu" items={detailQuery.data.dailyReport.issues} />
-                    <DailyReportList title="Temuan" items={detailQuery.data.dailyReport.findings} />
-                    <DailyReportList
-                      title="Rekomendasi"
-                      items={detailQuery.data.dailyReport.recommendations}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {scheduledCommentGroups.length > 0 ? (
-                <section className="space-y-3 border-t border-border pt-4">
-                  <div>
-                    <h5 className="font-mono text-xs font-bold uppercase text-foreground">
-                      Posting dan komentar teratas
-                    </h5>
-                    <p className="mt-1 font-sans text-xs text-muted-foreground">
-                      Hasil tersimpan dari eksekusi ini, dikelompokkan per platform dan posting.
-                    </p>
-                  </div>
-                  <CommentPostResults groups={scheduledCommentGroups} />
-                </section>
-              ) : null}
-
-              <SocialTopPostsPanel
-                results={detailQuery.data.jobs}
-                title="Top 10 postingan laporan harian"
-              />
-
-              <div className="flex flex-wrap gap-2">
-                {jobPlatformGroups.map((group) => (
-                  <Button
-                    key={group.platform}
-                    type="button"
-                    size="sm"
-                    variant={effectiveJobPlatform === group.platform ? "default" : "outline"}
-                    className="gap-2 font-mono text-xs capitalize"
-                    onClick={() => {
-                      setSelectedJobPlatform(group.platform);
-                    }}
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    {platformLabel(group.platform)}
-                    <span className="tabular-nums">{group.records}</span>
-                  </Button>
-                ))}
-              </div>
-
-              {selectedPlatformGroup ? (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
-                    <h5 className="font-mono text-xs font-bold capitalize text-foreground">
-                      {platformLabel(selectedPlatformGroup.platform)}
-                    </h5>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {selectedPlatformGroup.jobs.length} jobs • {selectedPlatformGroup.records}{" "}
-                      records
-                    </span>
-                  </div>
-                  <div className="space-y-4">
-                    {selectedPlatformJobs.map((job) => (
-                      <div key={job.id} className="space-y-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant={statusVariant(job.status)}>{job.status}</Badge>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {job.records} hasil untuk {job.target}
-                          </span>
+                                sources: report.sources,
+                              });
+                              setPdfAlertOpen(true);
+                            }}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Simpan PDF
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 font-mono text-xs"
+                            onClick={() => {
+                              const report = detailQuery.data?.dailyReport;
+                              if (!report) return;
+                              const date = new Intl.DateTimeFormat("en-CA", {
+                                timeZone: "Asia/Jakarta",
+                                year: "numeric",
+                                month: "2-digit",
+                                day: "2-digit",
+                              }).format(new Date(report.updatedAt));
+                              router.push(
+                                `/monitoring?tab=daily-analysis&mode=${report.mode}&date=${date}`,
+                              );
+                            }}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Buka di Monitoring
+                          </Button>
+                          <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
+                          <Badge variant="outline">
+                            {detailQuery.data.dailyReport.sourceCount} posting
+                          </Badge>
+                          {detailQuery.data.dailyReport.failedJobs > 0 ? (
+                            <Badge variant="warning">
+                              {detailQuery.data.dailyReport.failedJobs} job gagal
+                            </Badge>
+                          ) : null}
+                          {detailQuery.data.dailyReport.executiveSummary ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 gap-1 font-mono text-xs"
+                              onClick={async () => {
+                                const report = detailQuery.data?.dailyReport;
+                                if (!report) return;
+                                await copyText(
+                                  buildExecutiveWhatsAppBrief({
+                                    title: report.title,
+                                    context: report.context,
+                                    generatedAt: report.updatedAt,
+                                    executiveSummary: report.executiveSummary,
+                                    situationOverview: report.situationOverview,
+                                    impactAssessment: report.impactAssessment,
+                                    outlook: report.outlook,
+                                    keyJudgments: report.keyJudgments,
+                                    threatAssessment: report.threatAssessment,
+                                    priorityActions: report.priorityActions,
+                                    confidence: report.confidence,
+                                    sourceCount: report.sources.length,
+                                    newsCount: report.sources.filter((source) =>
+                                      source.platform.toLocaleLowerCase().includes("news"),
+                                    ).length,
+                                    sentiment: report.sentiment,
+                                    topics: report.issues,
+                                    reportUrl: `${window.location.origin}/schedulers/${encodeURIComponent(
+                                      schedulerId,
+                                    )}/analysis?execution=${encodeURIComponent(
+                                      effectiveExecutionId,
+                                    )}`,
+                                  }),
+                                );
+                                setCopyAlertOpen(true);
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Salin Format WA
+                            </Button>
+                          ) : null}
                         </div>
-                        {job.status === "completed" && job.records > 0 ? (
-                          <EngineResultView result={job} />
-                        ) : (
-                          <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
-                            {job.errorMessage ??
-                              "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
-                          </p>
-                        )}
                       </div>
+                      <div>
+                        <p className="font-mono text-[11px] font-bold text-foreground">Konteks</p>
+                        <p className="mt-1 font-sans text-xs text-muted-foreground">
+                          {detailQuery.data.dailyReport.context}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-mono text-[11px] font-bold text-foreground">
+                          Ringkasan AI
+                        </p>
+                        <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">
+                          {detailQuery.data.dailyReport.summary}
+                        </p>
+                      </div>
+                      <div className="grid gap-3 md:grid-cols-3">
+                        <DailyReportList title="Isu" items={detailQuery.data.dailyReport.issues} />
+                        <DailyReportList
+                          title="Temuan"
+                          items={detailQuery.data.dailyReport.findings}
+                        />
+                        <DailyReportList
+                          title="Rekomendasi"
+                          items={detailQuery.data.dailyReport.recommendations}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {scheduledCommentGroups.length > 0 ? (
+                    <section className="space-y-3 border-t border-border pt-4">
+                      <div>
+                        <h5 className="font-mono text-xs font-bold uppercase text-foreground">
+                          Posting dan komentar teratas
+                        </h5>
+                        <p className="mt-1 font-sans text-xs text-muted-foreground">
+                          Hasil tersimpan dari eksekusi ini, dikelompokkan per platform dan posting.
+                        </p>
+                      </div>
+                      <CommentPostResults groups={scheduledCommentGroups} />
+                    </section>
+                  ) : null}
+
+                  <SocialTopPostsPanel
+                    results={detailQuery.data.jobs}
+                    title="Top 10 postingan pantauan harian"
+                  />
+
+                  <div className="flex flex-wrap gap-2">
+                    {jobPlatformGroups.map((group) => (
+                      <Button
+                        key={group.platform}
+                        type="button"
+                        size="sm"
+                        variant={effectiveJobPlatform === group.platform ? "default" : "outline"}
+                        className="gap-2 font-mono text-xs capitalize"
+                        onClick={() => {
+                          setSelectedJobPlatform(group.platform);
+                        }}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        {platformLabel(group.platform)}
+                        <span className="tabular-nums">{group.records}</span>
+                      </Button>
                     ))}
                   </div>
+
+                  {selectedPlatformGroup ? (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+                        <h5 className="font-mono text-xs font-bold capitalize text-foreground">
+                          {platformLabel(selectedPlatformGroup.platform)}
+                        </h5>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {selectedPlatformGroup.jobs.length} jobs • {selectedPlatformGroup.records}{" "}
+                          records
+                        </span>
+                      </div>
+                      <div className="space-y-4">
+                        {selectedPlatformJobs.map((job) => (
+                          <div key={job.id} className="space-y-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge
+                                variant={statusVariant(job.status)}
+                                title={statusTitle(job.status)}
+                              >
+                                {statusLabel(job.status)}
+                              </Badge>
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {job.records} hasil untuk {job.target}
+                              </span>
+                            </div>
+                            {job.status === "completed" && job.records > 0 ? (
+                              <EngineResultView result={job} />
+                            ) : (
+                              <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
+                                {job.errorMessage ??
+                                  "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
-          ) : null}
+              );
+            })()
+          )}
         </>
       )}
       <AlertDialog
         open={copyAlertOpen}
         title="Format WhatsApp Tersalin"
-        description="Brief eksekutif laporan harian siap ditempel langsung ke WhatsApp."
+        description="Brief eksekutif pantauan harian siap ditempel langsung ke WhatsApp."
         confirmLabel="Tutup"
         hideCancel
         tone="success"
@@ -2054,7 +2757,7 @@ function SchedulerExecutionResults({
       />
       <AlertDialog
         open={pdfAlertOpen}
-        title="PDF laporan harian disimpan"
+        title="PDF pantauan harian disimpan"
         description="Analisis AI, laporan eksekutif, sumber, dan komentar dari eksekusi terpilih sudah disimpan."
         confirmLabel="Tutup"
         hideCancel
@@ -2062,6 +2765,91 @@ function SchedulerExecutionResults({
         onConfirm={() => setPdfAlertOpen(false)}
         onOpenChange={setPdfAlertOpen}
       />
+    </section>
+  );
+}
+
+function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["mission"] }) {
+  return (
+    <section className="space-y-4 rounded-lg border border-border bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h4 className="font-mono text-sm font-bold">Live Collection Status</h4>
+          <p className="text-xs text-muted-foreground">{mission.currentTask}</p>
+        </div>
+        <Badge variant={statusVariant(mission.status)} title={statusTitle(mission.status)}>
+          {statusLabel(mission.status)}
+        </Badge>
+      </div>
+      <div className="flex items-center justify-between font-mono text-xs">
+        <span>{mission.currentPlatform ?? "Mission pipeline"}</span>
+        <strong>{mission.progress}%</strong>
+      </div>
+      <Progress value={mission.progress} />
+      <div className="grid gap-2 text-xs sm:grid-cols-3">
+        <span>ETA: {missionEta(mission.etaSeconds)}</span>
+        <span>Worker: {mission.worker ?? "Menunggu worker"}</span>
+        <span>
+          Sinkron:{" "}
+          {new Intl.DateTimeFormat("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+            timeZone: "Asia/Jakarta",
+          }).format(mission.updatedAt ? new Date(mission.updatedAt) : new Date())}{" "}
+          WIB
+        </span>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {mission.platforms.map((platform) => (
+          <div key={platform.platform} className="rounded-md border border-border p-3 text-xs">
+            <p className="font-semibold">{platformLabel(platform.platform)}</p>
+            <p className="mt-1 text-muted-foreground">
+              {platform.status} · {platform.records} data
+            </p>
+          </div>
+        ))}
+      </div>
+      <div className="space-y-2 border-t border-border pt-3">
+        <p className="font-mono text-xs font-bold">Collection Timeline · UTC+7</p>
+        {mission.timeline.map((event, index) => (
+          <div key={`${event.event}-${index}`} className="flex justify-between gap-3 text-xs">
+            <span>{event.event}</span>
+            <time className="shrink-0 font-mono text-muted-foreground">{event.timestampWib}</time>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function IncrementalPlatformResults({ jobs }: { jobs: SchedulerExecutionDetail["jobs"] }) {
+  const completed = jobs.filter(
+    (job) => ["completed", "partial_success"].includes(job.status) && job.records > 0,
+  );
+  if (completed.length === 0) return null;
+
+  return (
+    <section className="space-y-4 rounded-lg border border-primary/30 bg-primary/5 p-4">
+      <div>
+        <h4 className="font-mono text-sm font-bold">Hasil Masuk Real-time</h4>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Setiap platform langsung tampil setelah worker platform tersebut selesai; tidak menunggu
+          seluruh mission.
+        </p>
+      </div>
+      <div className="space-y-4">
+        {completed.map((job) => (
+          <article key={job.id} className="space-y-3 rounded-md border border-border bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="font-mono text-xs">{platformLabel(job.platform)}</strong>
+              <Badge variant="success">{job.records} posting</Badge>
+            </div>
+            <EngineResultView result={job} compact showTechnicalJson={false} />
+          </article>
+        ))}
+      </div>
     </section>
   );
 }

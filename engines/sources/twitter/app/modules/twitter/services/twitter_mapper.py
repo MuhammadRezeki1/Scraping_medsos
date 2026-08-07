@@ -13,6 +13,9 @@ def normalize_result(actor_id: str, raw_item: dict[str, Any]) -> dict[str, Any]:
             "parent_tweet_id": _stringify(_first(raw_item, "inReplyToTweetId", "conversationId", "conversation_id")),
             "reply_tweet_id": item["tweet_id"],
             **{key: value for key, value in item.items() if key not in {"tweet_id", "conversation_id", "url", "lang", "media", "hashtags", "mentions"}},
+            "ranking_score": _first(raw_item, "ranking_score"),
+            "sample_type": _first(raw_item, "sample_type"),
+            "adaptive_retrieval": _first(raw_item, "adaptive_retrieval"),
         }
     return normalize_tweet(raw_item)
 

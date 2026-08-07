@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Activity, Boxes, Monitor, Search } from "lucide-react";
+import { Activity, Monitor, Search } from "lucide-react";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
@@ -19,18 +19,16 @@ import { MissionBanner } from "../../../components/enterprise/MissionBanner";
 // Palantir Intelligence Dashboard Components
 import { IntelligenceCard } from "./IntelligenceCard";
 import { MetricWidget } from "./MetricWidget";
-import { AnalyticsChart } from "./AnalyticsChart";
 import { SocialIntelligencePulse } from "./SocialIntelligencePulse";
 import { SentimentIntelligencePanel } from "./SentimentIntelligencePanel";
 import { PlatformDistributionChart } from "./PlatformDistributionChart";
 import { ActivityTimeline } from "./ActivityTimeline";
-import { NetworkGraph } from "./NetworkGraph";
 import { SystemHealth } from "./SystemHealth";
 import { VisualizationSwitcher, type VisualizationMode } from "./VisualizationSwitcher";
 import { visualizationAdapter } from "../adapters/visualizationAdapter";
 
 export function RoleDashboard() {
-  const { activeWorkspaceId, activeWorkspace } = useWorkspaceStore();
+  const { activeWorkspaceId } = useWorkspaceStore();
   const { can, getAccessLevel } = usePermission();
   const accessLevel = getAccessLevel("dashboard");
 
@@ -83,75 +81,60 @@ export function RoleDashboard() {
     );
   }
 
-  const { summary, activity } = dashboardQuery.data;
+  const { summary, activity, dataset } = dashboardQuery.data;
 
   // Adapter Mappings
-  const platformPulseData = visualizationAdapter.getPlatformIntelligence(
-    scrapingRunsQuery.data?.items,
-  );
-  const socialPulseData = visualizationAdapter.getSocialPulse(
-    scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items,
-  );
+  const datasetPlatformPulseData = visualizationAdapter.getDatasetPlatformIntelligence(dataset);
+  const platformPulseData =
+    datasetPlatformPulseData.length > 0
+      ? datasetPlatformPulseData
+      : visualizationAdapter.getPlatformIntelligence(scrapingRunsQuery.data?.items);
   const sentimentData = visualizationAdapter.getSentimentDistribution(
     scrapingAnalysisQuery.data?.items,
   );
-  const platformData = visualizationAdapter.getPlatformStats(
-    scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items,
-  );
-  const actorNetworkData = visualizationAdapter.getActorNetwork(
-    scrapingRunsQuery.data?.items,
-    scrapingAnalysisQuery.data?.items,
-  );
+  const datasetPlatformData = visualizationAdapter.getDatasetPlatformStats(dataset);
+  const platformData =
+    datasetPlatformData.length > 0
+      ? datasetPlatformData
+      : visualizationAdapter.getPlatformStats(
+          scrapingRunsQuery.data?.items,
+          scrapingAnalysisQuery.data?.items,
+        );
   const systemHealthData = visualizationAdapter.getRuntimeHealth(monitoringQuery.data);
 
-  const aiSummaryText = scrapingAnalysisQuery.data?.items?.[0]?.summary;
+  const aiSummaryText =
+    scrapingAnalysisQuery.data?.items?.[0]?.summary ??
+    (dataset
+      ? `${dataset.totals.posts.toLocaleString()} post aktif dari ${dataset.platforms
+          .map((item) => `${item.platform} ${item.count}`)
+          .join(", ")}.`
+      : undefined);
 
   return (
     <div className="space-y-6">
       {/* 1. Mission Control Overview Banner */}
       <MissionBanner
-        title="SIOS Mission Intelligence Dashboard"
+        title="O.M.E.G.A Intelligence Dashboard"
         subtitle="Real-time multi-source intelligence gathering and engine operation telemetry"
         status="active"
-        accessLevel={accessLevel}
-        workspaceName={activeWorkspace?.name}
       />
 
       {/* 2. Key Intelligence Metric Widgets */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
         <MetricWidget
-          title="Total Investigations"
+          title="Dataset Aktif"
           value={summary.totalInvestigations}
-          change={`${summary.investigationsChange}%`}
-          isPositive={summary.investigationsChange >= 0}
           icon={<Search className="h-4 w-4" />}
-          sparklineData={[40, 55, 60, 48, 75, 90]}
         />
         <MetricWidget
-          title="Active Runtime Engines"
+          title="Collector Berjalan"
           value={summary.activeRuntimes}
-          change={`${summary.runtimesChange}%`}
-          isPositive={summary.runtimesChange >= 0}
           icon={<Activity className="h-4 w-4" />}
-          sparklineData={[30, 45, 80, 85, 90, 100]}
         />
         <MetricWidget
-          title="Browser Automation Jobs"
+          title="Komentar Tersimpan"
           value={summary.activeBrowsers}
-          change={`${summary.browsersChange}%`}
-          isPositive={summary.browsersChange >= 0}
           icon={<Monitor className="h-4 w-4" />}
-          sparklineData={[20, 40, 50, 65, 80, 95]}
-        />
-        <MetricWidget
-          title="Execution Success Rate"
-          value={`${summary.successRate}%`}
-          change={`${summary.successRateChange}%`}
-          isPositive={summary.successRateChange >= 0}
-          icon={<Boxes className="h-4 w-4" />}
-          sparklineData={[90, 92, 95, 96, 98, 100]}
         />
       </div>
 
@@ -201,17 +184,8 @@ export function RoleDashboard() {
                 </IntelligenceCard>
               </div>
 
-              {/* THIRD ROW: Actor Network + Runtime Telemetry */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <IntelligenceCard
-                  title="Actor & Threat Link Network Graph"
-                  subtitle="Grafik hubungan entitas aktor, kata kunci, dan platform terdeteksi"
-                  badgeText="ENTITY LINKING"
-                  statusLight="healthy"
-                >
-                  <NetworkGraph data={actorNetworkData} height={320} />
-                </IntelligenceCard>
-
+              {/* THIRD ROW: Runtime Telemetry */}
+              <div>
                 <IntelligenceCard
                   title="Engine Runtime & Microservices Health"
                   subtitle="Telemetri kesehatan layanan dan latency waktu respon broker/scrapers"
@@ -291,17 +265,6 @@ export function RoleDashboard() {
               statusLight="healthy"
             >
               <PlatformDistributionChart data={platformData} />
-            </IntelligenceCard>
-          )}
-
-          {mode === "Actor Network" && (
-            <IntelligenceCard
-              title="Actor & Threat Link Network Graph"
-              subtitle="Grafik hubungan entitas aktor, kata kunci, dan platform terdeteksi"
-              badgeText="ENTITY LINKING"
-              statusLight="healthy"
-            >
-              <NetworkGraph data={actorNetworkData} height={320} />
             </IntelligenceCard>
           )}
 

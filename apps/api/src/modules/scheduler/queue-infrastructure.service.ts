@@ -10,6 +10,7 @@ import { connect, type Channel, type ChannelModel, type ConsumeMessage } from "a
 import Redis from "ioredis";
 import { randomUUID } from "node:crypto";
 import { SchedulerJobProcessor, type SchedulerQueueMessage } from "./scheduler-job.processor";
+import { SchedulerRepository } from "./scheduler.repository";
 
 @Injectable()
 export class QueueInfrastructureService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -24,8 +25,12 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
   private consumerStarted = false;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private shuttingDown = false;
+  private recoveredPersistedQueue = false;
 
-  constructor(private readonly processor: SchedulerJobProcessor) {}
+  constructor(
+    private readonly processor: SchedulerJobProcessor,
+    private readonly repository: SchedulerRepository,
+  ) {}
 
   onApplicationBootstrap(): void {
     void this.startConsumer();
@@ -112,6 +117,7 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
       this.logger.log(
         `Scheduler queue consumer ready (${queue}, concurrency ${this.prefetchCount()})`,
       );
+      await this.recoverPersistedQueue();
     } catch (error) {
       this.logger.warn(
         `Scheduler queue consumer unavailable: ${
@@ -120,6 +126,42 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
       );
       this.scheduleReconnect();
     }
+  }
+
+  private async recoverPersistedQueue(): Promise<void> {
+    if (this.recoveredPersistedQueue) return;
+    const items = await this.repository.recoverableQueueItems();
+    this.recoveredPersistedQueue = true;
+    let recovered = 0;
+    for (const item of items) {
+      const execution = item.scheduler.executions[0];
+      if (!execution) continue;
+      const payload =
+        item.payload && typeof item.payload === "object" && !Array.isArray(item.payload)
+          ? item.payload
+          : {};
+      await this.publish(
+        {
+          ...payload,
+          queueId: item.id,
+          executionId: execution.id,
+          correlationId: execution.correlationId ?? `mission-${execution.id}`,
+        },
+        this.priorityValue(item.priority),
+      );
+      recovered += 1;
+    }
+    if (recovered > 0) {
+      this.logger.log(`Recovered ${recovered} persisted scheduler mission(s) after restart`);
+    }
+  }
+
+  private priorityValue(priority: string): number {
+    if (priority === "HIGHEST") return 5;
+    if (priority === "HIGH") return 4;
+    if (priority === "LOW") return 2;
+    if (priority === "LOWEST") return 1;
+    return 3;
   }
 
   private async consume(channel: Channel, message: ConsumeMessage | null): Promise<void> {

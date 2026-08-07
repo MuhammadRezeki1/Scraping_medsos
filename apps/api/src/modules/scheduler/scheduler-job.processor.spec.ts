@@ -27,7 +27,445 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
-  it("does not start the next platform until every comment job for the current platform finishes", async () => {
+  it("caps Dataset Center sources to the configured posting target per platform", async () => {
+    const makePost = (platform: "instagram" | "news", index: number) => ({
+      id: `${platform}-${index}`,
+      platform,
+      text: `TNI posting ${index}`,
+      sourceUrl: `https://example.com/${platform}/${index}`,
+      authorDisplayName: "Media Resmi",
+      authorUsername: "mediaresmi",
+      thumbnailUrl: null,
+      postedAt: new Date(),
+      likeCount: BigInt(100 - index),
+      viewCount: BigInt(0),
+      commentCount: BigInt(0),
+      shareCount: BigInt(0),
+      keyword: { keyword: "TNI" },
+      comments: [],
+    });
+    const prisma = {
+      datasetPost: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            ...Array.from({ length: 7 }, (_, index) => makePost("instagram", index)),
+            ...Array.from({ length: 8 }, (_, index) => makePost("news", index)),
+          ]),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+
+    const sources = await internals.datasetSourcesForSchedule(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "TNI",
+          queries: ["TNI"],
+          targetPerPlatform: 5,
+          tasks: [],
+        },
+      },
+      ["TNI"],
+    );
+
+    expect(sources).toHaveLength(10);
+    expect(sources.filter((source) => source.platform === "instagram")).toHaveLength(5);
+    expect(sources.filter((source) => source.platform === "news")).toHaveLength(5);
+  });
+
+  it("keeps the configured target for every keyword on every platform", async () => {
+    const makePost = (keyword: string, platform: "instagram" | "news", index: number) => ({
+      id: `${keyword}-${platform}-${index}`,
+      platform,
+      text: `${keyword} posting ${index}`,
+      sourceUrl: `https://example.com/${platform}/${keyword}/${index}`,
+      authorDisplayName: "Media Resmi",
+      authorUsername: "mediaresmi",
+      thumbnailUrl: null,
+      postedAt: new Date(),
+      likeCount: BigInt(100 - index),
+      viewCount: BigInt(0),
+      commentCount: BigInt(0),
+      shareCount: BigInt(0),
+      keyword: { keyword },
+      comments: [],
+    });
+    const prisma = {
+      datasetPost: {
+        findMany: jest.fn(
+          async (args: { where?: { OR?: Array<{ text?: { contains?: string } }> } }) => {
+            const keyword = String(args.where?.OR?.[0]?.text?.contains ?? "");
+            return [
+              ...Array.from({ length: 7 }, (_, index) => makePost(keyword, "instagram", index)),
+              ...Array.from({ length: 7 }, (_, index) => makePost(keyword, "news", index)),
+            ];
+          },
+        ),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+      scheduledPostLimits(
+        value: SchedulerQueueMessage,
+      ): Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
+    };
+    const multiKeywordMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "prabowo, Gibran Rakabuming",
+        queries: ["prabowo", "Gibran Rakabuming"],
+        targetPerPlatform: 5,
+        tasks: [
+          ...["prabowo", "Gibran Rakabuming"].map((keyword) => ({
+            type: "engine_actor" as const,
+            platform: "instagram" as const,
+            actor: "keyword_search",
+            mode: "async" as const,
+            params: { keyword, schedule_query: keyword, max_posts: 5 },
+          })),
+        ],
+      },
+    };
+
+    const sources = await internals.datasetSourcesForSchedule(multiKeywordMessage, [
+      "prabowo",
+      "Gibran Rakabuming",
+    ]);
+
+    expect(sources.filter((source) => source.platform === "instagram")).toHaveLength(10);
+    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(10);
+    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(10);
+    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 10 });
+  });
+
+  it("caps report sources independently per keyword and canonicalizes X search operators", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const multiKeywordMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries: ["prabowo", "Gibran Rakabuming"],
+        targetPerPlatform: 5,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "twitter",
+            actor: "twitter_search_tweets",
+            mode: "async",
+            params: {},
+          },
+        ],
+      },
+    };
+    const sources = [
+      ...Array.from({ length: 7 }, (_, index) => ({
+        platform: "twitter",
+        query: "prabowo -filter:retweets",
+        matchedQueries: ["prabowo -filter:retweets"],
+        caption: `Prabowo Subianto ${index}`,
+        url: `https://x.com/media/status/p-${index}`,
+        likesCount: 100 - index,
+      })),
+      ...Array.from({ length: 7 }, (_, index) => ({
+        platform: "twitter",
+        query: "Gibran Rakabuming -filter:retweets",
+        matchedQueries: ["Gibran Rakabuming -filter:retweets"],
+        caption: `Gibran Rakabuming ${index}`,
+        url: `https://x.com/media/status/g-${index}`,
+        likesCount: 100 - index,
+      })),
+    ];
+
+    const limited = internals.limitSourcesForSchedule(
+      multiKeywordMessage,
+      ["prabowo", "Gibran Rakabuming"],
+      sources,
+    );
+
+    expect(limited).toHaveLength(10);
+    expect(
+      limited.filter((source) => (source.matchedQueries as string[]).includes("prabowo")),
+    ).toHaveLength(5);
+    expect(
+      limited.filter((source) => (source.matchedQueries as string[]).includes("Gibran Rakabuming")),
+    ).toHaveLength(5);
+    expect(limited.some((source) => String(source.query).includes("-filter:"))).toBe(false);
+  });
+
+  it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = { crawl: jest.fn() };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+        datasetCounts: Record<string, number>,
+      ): Promise<{ jobs: unknown[] }>;
+    };
+
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "TNI",
+          queries: ["TNI"],
+          targetPerPlatform: 5,
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "tiktok",
+              actor: "keyword_search",
+              mode: "async",
+              params: { keyword: "TNI", max_posts: 5 },
+            },
+          ],
+        },
+      },
+      [],
+      { tiktok: 5, news: 5 },
+    );
+
+    expect(result.jobs).toEqual([]);
+    expect(engines.crawl).not.toHaveBeenCalled();
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
+        currentPlatform: "tiktok",
+        currentTask: expect.stringContaining("Dataset Center"),
+        datasets: { tiktok: 5, news: 5 },
+      }),
+      undefined,
+    );
+  });
+
+  it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn(async () => ({ jobId: "instagram-job-1" })),
+      status: jest.fn(async () => ({
+        jobId: "instagram-job-1",
+        registryJobId: "instagram-registry-1",
+        platform: "instagram",
+        status: "completed",
+        records: 0,
+        matchStatus: "NO_MATCH",
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: [],
+      ): Promise<{ records: number; matchStatus?: string | null }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 30,
+          tasks: [],
+        },
+      },
+      {
+        type: "engine_actor",
+        platform: "instagram",
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Mahfud MD", max_posts: 30 },
+      },
+      [],
+    );
+
+    expect(result).toMatchObject({ records: 0, matchStatus: "NO_MATCH" });
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
+  it("accepts valid partial coverage without blocking the queue with a retry", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn().mockResolvedValueOnce({ jobId: "news-job-1" }),
+      status: jest.fn().mockResolvedValueOnce({
+        jobId: "news-job-1",
+        registryJobId: "news-registry-1",
+        platform: "news",
+        status: "completed",
+        records: 1,
+      }),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: [],
+      ): Promise<{ records: number; errorMessage?: string | null }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 5,
+          tasks: [],
+        },
+      },
+      {
+        type: "engine_actor",
+        platform: "news",
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Teddy Indra Wijaya", max_articles: 5 },
+      },
+      [],
+    );
+
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      records: 1,
+    });
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
+  it("matches persisted scheduler jobs after engine search normalization", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const matchesTask = (
+      processor as unknown as {
+        matchesTask(
+          job: {
+            input: unknown;
+            engine: { platform: string };
+          },
+          task: {
+            platform: "twitter";
+            actor: string;
+            params: Record<string, unknown>;
+          },
+        ): boolean;
+      }
+    ).matchesTask.bind(processor);
+
+    expect(
+      matchesTask(
+        {
+          input: {
+            actor: "twitter_search_tweets",
+            params: {
+              keyword: "Teddy Indra Wijaya -filter:retweets (from:detikcom OR from:kompascom)",
+              media_only: true,
+              relevance_mode: "strict",
+            },
+          },
+          engine: { platform: "twitter" },
+        },
+        {
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          params: { keyword: "Teddy Indra Wijaya", relevance_mode: "strict" },
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps a scheduled multiword issue as one authoritative query", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withNewsCoverage(
+        value: SchedulerQueueMessage,
+        tasks: SchedulerQueueMessage["configuration"]["tasks"],
+      ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
+    };
+    const tasks = internals.withNewsCoverage(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          searchType: "keyword",
+          query: "lembah anai longsor",
+          queries: ["lembah anai longsor"],
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "lembah anai longsor", max_posts: 30 },
+        },
+      ],
+    );
+
+    expect(tasks.map((task) => task.params.keyword)).toEqual([
+      "lembah anai longsor",
+      "lembah anai longsor",
+    ]);
+    expect(tasks[0]?.params).toEqual(
+      expect.objectContaining({
+        max_posts: 30,
+      }),
+    );
+    expect(tasks[1]).toEqual(
+      expect.objectContaining({
+        platform: "news",
+        actor: "keyword_search",
+        params: expect.objectContaining({ keyword: "lembah anai longsor" }),
+      }),
+    );
+  });
+
+  it("collects every platform before starting the comment phase", async () => {
     const serialMessage: SchedulerQueueMessage = {
       ...message,
       configuration: {
@@ -55,10 +493,6 @@ describe("SchedulerJobProcessor", () => {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
     const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
-    let finishInstagramComments!: (value: []) => void;
-    const instagramComments = new Promise<[]>((resolve) => {
-      finishInstagramComments = resolve;
-    });
     type SerialTask = {
       type: "engine_actor";
       platform: "instagram" | "tiktok";
@@ -76,10 +510,7 @@ describe("SchedulerJobProcessor", () => {
       status: "completed",
       records: 10,
     }));
-    const enrichScheduledComments = jest
-      .fn()
-      .mockImplementationOnce(async () => instagramComments)
-      .mockResolvedValueOnce([]);
+    const enrichScheduledComments = jest.fn(async () => []);
     const internals = processor as unknown as {
       executeTask: typeof executeTask;
       enrichScheduledComments: typeof enrichScheduledComments;
@@ -88,22 +519,65 @@ describe("SchedulerJobProcessor", () => {
     internals.executeTask = executeTask;
     internals.enrichScheduledComments = enrichScheduledComments;
 
-    const running = internals.executeEngineJobs(serialMessage, []);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(executeTask).toHaveBeenCalledTimes(1);
+    await internals.executeEngineJobs(serialMessage, []);
+    expect(executeTask).toHaveBeenCalledTimes(2);
     expect(executeTask.mock.calls[0]?.[1]).toEqual(
       expect.objectContaining({ platform: "instagram" }),
     );
-
-    finishInstagramComments([]);
-    await running;
-    expect(executeTask).toHaveBeenCalledTimes(2);
     expect(executeTask.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ platform: "tiktok" }));
+    expect(enrichScheduledComments).toHaveBeenCalledTimes(1);
+    expect(executeTask.mock.invocationCallOrder[1]).toBeLessThan(
+      enrichScheduledComments.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
   });
 
-  it("caps scheduled enrichment at ten posts and ten comments per social platform", () => {
+  it("recomputes the inclusive seven-day window from the current UTC+7 date", () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-04T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const tasks = (
+        processor as unknown as {
+          withDynamicDateWindow(
+            value: SchedulerQueueMessage,
+            input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
+          ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
+        }
+      ).withDynamicDateWindow(message, [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "TNI" },
+        },
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "TNI" },
+        },
+      ]);
+
+      expect(tasks[0]?.params).toEqual(
+        expect.objectContaining({
+          date_from: "2026-07-29",
+          date_to: "2026-08-04",
+          lookback_days: 7,
+        }),
+      );
+      expect(tasks[1]?.params).toEqual(
+        expect.objectContaining({
+          since: "2026-07-29",
+          until: "2026-08-05",
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps the configured per-post retrieval budget for each social platform", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const threeQueryMessage: SchedulerQueueMessage = {
       ...message,
@@ -134,7 +608,7 @@ describe("SchedulerJobProcessor", () => {
       }
     ).scheduledCommentLimits(threeQueryMessage);
 
-    expect(limits).toEqual({ instagram: 100, tiktok: 100, twitter: 100 });
+    expect(limits).toEqual({ instagram: 400, tiktok: 400, twitter: 400 });
   });
 
   it("does not mark a scheduled run valid when a required comment job cannot be queued", async () => {
@@ -166,7 +640,7 @@ describe("SchedulerJobProcessor", () => {
       configuration: {
         ...message.configuration,
         includeTopComments: true,
-        commentLimits: { tiktok: 100 },
+        commentLimits: { tiktok: 50 },
       },
     };
 
@@ -182,7 +656,80 @@ describe("SchedulerJobProcessor", () => {
     ).rejects.toThrow("Enrichment komentar tidak lengkap");
   });
 
-  it("resumes a running engine job after an API restart without dispatching a duplicate", async () => {
+  it("continues a scheduled report when only one optional comment job fails", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reports = {
+      enrichComments: jest.fn(async () => ({
+        requestedPosts: 2,
+        queuedJobs: 2,
+        jobs: [
+          {
+            platform: "tiktok",
+            registryJobId: "comment-ok",
+            query: "https://www.tiktok.com/@example/video/1",
+          },
+          {
+            platform: "tiktok",
+            registryJobId: "comment-failed",
+            query: "https://www.tiktok.com/@example/video/2",
+          },
+        ],
+        errors: [],
+      })),
+      scrapingResults: jest.fn(async () => ({
+        pending: 0,
+        items: [
+          {
+            platform: "tiktok",
+            registryJobId: "comment-ok",
+            query: "https://www.tiktok.com/@example/video/1",
+            status: "completed",
+          },
+          {
+            platform: "tiktok",
+            registryJobId: "comment-failed",
+            query: "https://www.tiktok.com/@example/video/2",
+            status: "failed",
+          },
+        ],
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, reports as never);
+    const internals = processor as unknown as {
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: Array<{
+          platform: "tiktok";
+          registryJobId: string;
+          query: string;
+          kind: "search";
+        }>,
+      ): Promise<Array<{ registryJobId: string }>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        ...message.configuration,
+        includeTopComments: true,
+        commentLimits: { tiktok: 50 },
+      },
+    };
+
+    await expect(
+      internals.enrichScheduledComments(value, [
+        {
+          platform: "tiktok",
+          registryJobId: "search-job",
+          query: "gibran",
+          kind: "search",
+        },
+      ]),
+    ).resolves.toEqual([expect.objectContaining({ registryJobId: "comment-ok" })]);
+  });
+
+  it("resumes a queued engine job before an upstream id exists without dispatching a duplicate", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({
         id: message.executionId,
@@ -190,12 +737,18 @@ describe("SchedulerJobProcessor", () => {
         startedAt: new Date(),
         engineJobs: [
           {
-            externalJobId: "external-1",
-            status: JobStatus.RUNNING,
+            id: "engine-job-1",
+            externalJobId: null,
+            status: JobStatus.QUEUED,
             input: {
               actor: "hashtag_search",
               mode: "async",
-              params: { max_posts: 5, hashtag: "prabowo" },
+              params: {
+                max_posts: 5,
+                hashtag: "prabowo",
+                media_only: true,
+                relevance_mode: "strict",
+              },
             },
             output: null,
             errorMessage: null,
@@ -210,7 +763,7 @@ describe("SchedulerJobProcessor", () => {
     const engines = {
       crawl: jest.fn(),
       status: jest.fn(async () => ({
-        jobId: "external-1",
+        jobId: "engine-job-1",
         platform: "tiktok",
         status: "completed",
         records: 5,
@@ -259,7 +812,7 @@ describe("SchedulerJobProcessor", () => {
     await processor.process(message);
 
     expect(repository.markRunning).not.toHaveBeenCalled();
-    expect(engines.status).toHaveBeenCalledWith("workspace-1", "tiktok", "external-1");
+    expect(engines.status).toHaveBeenCalledWith("workspace-1", "tiktok", "engine-job-1");
     expect(engines.crawl).not.toHaveBeenCalled();
     expect(repository.markCompleted).toHaveBeenCalledTimes(1);
     expect(reports.create).toHaveBeenCalledTimes(1);
@@ -328,6 +881,7 @@ describe("SchedulerJobProcessor", () => {
         items: [
           {
             platform: "news",
+            query: "prabowo",
             result: {
               result: {
                 articles: [
@@ -340,6 +894,31 @@ describe("SchedulerJobProcessor", () => {
             },
           },
         ],
+      })),
+      analyzeDatabaseSources: jest.fn(async (_context, _title, sources) => ({
+        analysis: {
+          summary: "Ringkasan berita harian",
+          issues: ["Isu nasional"],
+          findings: [],
+          sentiment: "netral",
+          recommendations: [],
+          sourceCount: sources.length,
+        },
+        intelligence: {
+          executiveSummary: "Brief eksekutif berita",
+          situationOverview: "Situasi berita",
+          impactAssessment: "Dampak berita",
+          outlook: "Outlook berita",
+          keyJudgments: ["Judgment berita"],
+          threatAssessment: "Rendah",
+          actorsAndNarratives: [],
+          indicators: [],
+          intelligenceGaps: [],
+          recommendations: [],
+          priorityActions: ["Pantau"],
+          confidence: "sedang",
+        },
+        whatsapp: { text: "Ringkasan WhatsApp berita" },
       })),
       generateIntelligence: jest.fn(async () => ({
         executiveSummary: "Brief eksekutif berita",
@@ -365,17 +944,17 @@ describe("SchedulerJobProcessor", () => {
 
     await processor.process(newsMessage);
 
-    expect(reports.summarizeScraping).toHaveBeenCalledWith(
-      "workspace-1",
-      "user-1",
-      expect.objectContaining({
-        jobs: [
-          expect.objectContaining({
-            platform: "news",
-            registryJobId: "news-job-1",
-          }),
-        ],
-      }),
+    expect(reports.analyzeDatabaseSources).toHaveBeenCalledWith(
+      "Analisis isu utama pemberitaan nasional.",
+      expect.stringContaining("Pantau Issue Harian"),
+      expect.arrayContaining([
+        expect.objectContaining({
+          platform: "news",
+          query: "prabowo",
+          matchedQueries: ["prabowo"],
+          url: "https://example.test/berita",
+        }),
+      ]),
     );
     expect(reports.create).toHaveBeenCalledWith(
       "workspace-1",
@@ -389,6 +968,13 @@ describe("SchedulerJobProcessor", () => {
           intelligenceAnalysis: expect.objectContaining({
             executiveSummary: "Brief eksekutif berita",
           }),
+          whatsappSummary: "Ringkasan WhatsApp berita",
+          sources: expect.arrayContaining([
+            expect.objectContaining({
+              platform: "news",
+              matchedQueries: ["prabowo"],
+            }),
+          ]),
         }),
       }),
     );
@@ -501,9 +1087,13 @@ describe("SchedulerJobProcessor", () => {
       "user-1",
       expect.objectContaining({
         investigationId: "investigation-1",
-        commentLimits: { tiktok: 100 },
+        commentLimits: { tiktok: 20 },
       }),
-      { schedulerExecutionId: "execution-1" },
+      expect.objectContaining({
+        schedulerExecutionId: "execution-1",
+        maxPostsPerPlatform: { tiktok: 5 },
+        commentBudgetsPerPost: { tiktok: 20 },
+      }),
     );
     expect(reports.summarizeScraping).toHaveBeenCalledWith(
       "workspace-1",
@@ -690,5 +1280,72 @@ describe("SchedulerJobProcessor", () => {
         process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS = configuredTimeout;
       }
     }
+  });
+
+  it("keeps every keyword result when report sources share the same platform", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const items = ["prabowo", "Gibran Rakabuming"].map((query) => ({
+      platform: "tiktok",
+      query,
+      kind: "search",
+      result: {
+        result: {
+          posts: Array.from({ length: 5 }, (_, index) => ({
+            url: `https://www.tiktok.com/@media/video/${encodeURIComponent(query)}-${index}`,
+            caption: `${query} posting ${index}`,
+            username: "media",
+            like_count: 100 - index,
+          })),
+        },
+      },
+    }));
+    const sources = (
+      processor as unknown as {
+        extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+      }
+    ).extractSources(items);
+
+    expect(sources).toHaveLength(10);
+    expect(
+      sources.filter((source) => (source.matchedQueries as string[]).includes("Gibran Rakabuming")),
+    ).toHaveLength(5);
+    expect(
+      sources.filter((source) => (source.matchedQueries as string[]).includes("prabowo")),
+    ).toHaveLength(5);
+  });
+
+  it("moves embedded social metrics out of the caption into engagement fields", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const sources = (
+      processor as unknown as {
+        extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+      }
+    ).extractSources([
+      {
+        platform: "instagram",
+        query: "prabowo",
+        kind: "search",
+        result: {
+          result: {
+            posts: [
+              {
+                url: "https://www.instagram.com/p/post-1/",
+                username: "detikpop",
+                caption:
+                  '16K likes, 708 comments - detikpop on August 2, 2026: "Innalillahi wainnailaihi rojiun..."',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(sources).toEqual([
+      expect.objectContaining({
+        caption: "Innalillahi wainnailaihi rojiun...",
+        likesCount: 16_000,
+        commentsCount: 708,
+      }),
+    ]);
   });
 });

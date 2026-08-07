@@ -125,8 +125,8 @@ export function ScrapingReportForm({
   const [relevanceMode, setRelevanceMode] = useState<"strict" | "broad">("strict");
   const [query, setQuery] = useState("");
   const [context, setContext] = useState("");
-  const [lookbackDays, setLookbackDays] = useState<ScrapingLookbackDays>(7);
-  const defaultDateWindow = useMemo(() => presetDateWindow(7), []);
+  const [lookbackDays, setLookbackDays] = useState<ScrapingLookbackDays>(30);
+  const defaultDateWindow = useMemo(() => presetDateWindow(30), []);
   const [dateFrom, setDateFrom] = useState(defaultDateWindow.from);
   const [dateTo, setDateTo] = useState(defaultDateWindow.to);
   const [platforms, setPlatforms] = useState<ScrapingPlatform[]>(["instagram"]);

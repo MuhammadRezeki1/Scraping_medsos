@@ -1,0 +1,248 @@
+import unittest
+from datetime import datetime
+from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
+
+from search_scraper import InstagramSearchScraper
+
+
+class InstagramOfficialIndexFallbackTest(unittest.TestCase):
+    def test_empty_but_accessible_feed_is_no_match_not_source_error(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_official_index_candidates = MagicMock(return_value=[])
+
+        def healthy_sources(*_args, **_kwargs):
+            scraper.source_scan_stats = [
+                {
+                    "resolved_username": "kompascom",
+                    "status": "ok",
+                    "feed_accessible": True,
+                    "fetched": 12,
+                    "accepted": 0,
+                    "synchronized_at": "2026-08-03T10:00:00+00:00",
+                }
+            ]
+            return []
+
+        scraper._collect_priority_media_profile_posts = MagicMock(side_effect=healthy_sources)
+
+        result = scraper._search_keyword_captions("Mahfud MD", 30, None, None)
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["match_status"], "NO_MATCH")
+        self.assertIsNone(result["error"])
+
+    def test_all_unavailable_feeds_are_source_error(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_official_index_candidates = MagicMock(return_value=[])
+
+        def failed_sources(*_args, **_kwargs):
+            scraper.source_scan_stats = [
+                {
+                    "resolved_username": "kompascom",
+                    "status": "feed_unavailable",
+                    "feed_accessible": False,
+                    "fetched": 0,
+                    "accepted": 0,
+                    "error": "HTTP 404",
+                }
+            ]
+            return []
+
+        scraper._collect_priority_media_profile_posts = MagicMock(side_effect=failed_sources)
+
+        result = scraper._search_keyword_captions("Mahfud MD", 30, None, None)
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["match_status"], "SOURCE_ERROR")
+        self.assertEqual(result["error_type"], "SOURCE_ERROR")
+
+    def test_topic_index_keeps_only_official_media(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._collect_hashtag_posts = MagicMock(
+            return_value={
+                "posts": [
+                    {
+                        "media_id": "official-1",
+                        "shortcode": "ABC",
+                        "owner_username": "kompascom",
+                        "caption": "Tukin TNI menjadi perhatian pemerintah",
+                        "taken_at": 1_800_000_000,
+                    },
+                    {
+                        "media_id": "random-1",
+                        "shortcode": "XYZ",
+                        "owner_username": "akun_random",
+                        "caption": "Tukin TNI menjadi perhatian pemerintah",
+                        "taken_at": 1_800_000_000,
+                    },
+                ]
+            }
+        )
+
+        posts = scraper._collect_official_index_candidates(
+            "tukin tni",
+            ["tukin", "tunjangan kinerja", "tni"],
+            set(),
+            max_posts=10,
+        )
+
+        self.assertEqual([post["media_id"] for post in posts], ["official-1"])
+        self.assertEqual(posts[0]["semantic_validation"], "ACCEPT")
+
+    def test_topic_index_respects_date_window(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._collect_hashtag_posts = MagicMock(
+            return_value={
+                "posts": [
+                    {
+                        "media_id": "old-1",
+                        "shortcode": "OLD",
+                        "owner_username": "kompascom",
+                        "caption": "Tukin TNI",
+                        "taken_at": 1_600_000_000,
+                    }
+                ]
+            }
+        )
+
+        posts = scraper._collect_official_index_candidates(
+            "tukin tni",
+            ["tukin", "tni"],
+            set(),
+            max_posts=10,
+            date_from="2026-07-01",
+            date_to="2026-07-31",
+        )
+
+        self.assertEqual(posts, [])
+
+    def test_topic_index_rejects_unrelated_post_from_official_media(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._collect_hashtag_posts = MagicMock(
+            return_value={
+                "posts": [
+                    {
+                        "media_id": "official-broad-1",
+                        "shortcode": "BROAD",
+                        "owner_username": "detikcom",
+                        "caption": "Berita ekonomi nasional hari ini",
+                        "taken_at": 1_800_000_000,
+                    }
+                ]
+            }
+        )
+
+        posts = scraper._collect_official_index_candidates(
+            "bjorka",
+            ["bjorka", "peretas"],
+            set(),
+            max_posts=10,
+        )
+
+        self.assertEqual(posts, [])
+
+    @patch("search_scraper.validate_and_rank", side_effect=lambda post, *_: (True, post))
+    @patch("search_scraper.keyword_expansion", return_value=["bahlil"])
+    def test_general_search_does_not_lock_to_official_media_profiles(
+        self,
+        _keyword_expansion,
+        _validate,
+    ):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_priority_media_profile_posts = MagicMock(return_value=[])
+        scraper._topsearch = MagicMock(return_value={"hashtags": [], "users": []})
+        scraper._collect_hashtag_posts = MagicMock(return_value={
+            "posts": [{
+                "media_id": "public-bahlil-1",
+                "shortcode": "BAHLIL1",
+                "owner_username": "warga_random",
+                "caption": "Bahlil menyampaikan kebijakan energi",
+                "taken_at": int(datetime(2026, 8, 1, 12, tzinfo=ZoneInfo("Asia/Jakarta")).timestamp()),
+            }]
+        })
+        scraper._media_priority_score = MagicMock(return_value=1)
+
+        with patch("builtins.print"):
+            result = scraper._legacy_search_keyword_hashtags(
+                "Bahlil",
+                max_posts=5,
+                max_hashtags=1,
+                media_only=False,
+                date_from="2026-07-28",
+                date_to="2026-08-03",
+            )
+
+        scraper._collect_priority_media_profile_posts.assert_not_called()
+        self.assertGreaterEqual(scraper._collect_hashtag_posts.call_count, 2)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["match_status"], "MATCHED")
+        self.assertEqual(len(result["posts"]), 1)
+        self.assertEqual(result["posts"][0]["owner_username"], "warga_random")
+
+    @patch("search_scraper.validate_and_rank", side_effect=lambda post, *_: (True, post))
+    @patch("search_scraper.keyword_expansion", return_value=["bahlil"])
+    def test_old_hashtag_post_cannot_displace_recent_official_post(
+        self,
+        _keyword_expansion,
+        _validate,
+    ):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_priority_media_profile_posts = MagicMock(
+            return_value=[
+                {
+                    "media_id": "recent-official",
+                    "shortcode": "RECENT",
+                    "owner_username": "metrotv",
+                    "caption": "Bahlil menyampaikan kebijakan energi",
+                    "taken_at": int(
+                        datetime(2026, 8, 2, 12, tzinfo=ZoneInfo("Asia/Jakarta")).timestamp()
+                    ),
+                    "source_category": "NEWS",
+                }
+            ]
+        )
+        scraper._topsearch = MagicMock(return_value={"hashtags": [], "users": []})
+        scraper._collect_hashtag_posts = MagicMock(
+            return_value={
+                "posts": [
+                    {
+                        "media_id": "old-hashtag",
+                        "shortcode": "OLD",
+                        "owner_username": "random_account",
+                        "caption": "Bahlil lama dengan engagement sangat tinggi",
+                        "taken_at": int(
+                            datetime(2025, 12, 1, 12, tzinfo=ZoneInfo("Asia/Jakarta")).timestamp()
+                        ),
+                    }
+                ]
+            }
+        )
+        scraper._media_priority_score = MagicMock(
+            side_effect=lambda post: 999 if post.get("media_id") == "old-hashtag" else 1
+        )
+
+        with patch("builtins.print"):
+            result = scraper._legacy_search_keyword_hashtags(
+                "Bahlil",
+                max_posts=1,
+                max_hashtags=1,
+                media_only=True,
+                date_from="2026-07-28",
+                date_to="2026-08-03",
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["match_status"], "MATCHED")
+        self.assertEqual(
+            [post["media_id"] for post in result["posts"]],
+            ["recent-official"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

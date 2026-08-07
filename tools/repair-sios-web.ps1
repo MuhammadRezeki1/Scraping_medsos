@@ -1,5 +1,5 @@
 param(
-  [int]$Port = 3300,
+  [int]$Port = 3000,
   [switch]$ForceRestart
 )
 
@@ -60,12 +60,23 @@ function Stop-SiosWeb {
 
   $processId = $listener.OwningProcess
   $process = Get-CimInstance Win32_Process -Filter "ProcessId = $processId"
-  $expectedPath = "$webDirectory\node_modules\next\dist\bin\next"
+  $normalizedCommandLine = if ($process) {
+    ($process.CommandLine -replace '/', '\').ToLowerInvariant()
+  } else {
+    ""
+  }
+  $normalizedWebDirectory = $webDirectory.ToLowerInvariant()
+  $normalizedArguments = (($normalizedCommandLine -replace '"', ' ') -replace '\s+', ' ')
+  $isSiosNextProcess = (
+    $normalizedCommandLine.Contains($normalizedWebDirectory) -and
+    $normalizedCommandLine.Contains("next\dist\bin\next") -and
+    $normalizedArguments.Contains(" start ") -and
+    $normalizedArguments.Contains(" -p $Port")
+  )
   if (
     -not $process -or
     $process.Name -ne "node.exe" -or
-    $process.CommandLine -notlike "*$expectedPath*start*" -or
-    $process.CommandLine -notlike "*-p $Port*"
+    -not $isSiosNextProcess
   ) {
     throw "Port $Port dipakai proses lain; penghentian dibatalkan demi keamanan."
   }
@@ -87,10 +98,13 @@ function Start-SiosWeb {
 
   New-Item -ItemType Directory -Path $runtimeLogDirectory -Force | Out-Null
   $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+  # Start-Process joins ArgumentList values into one command line on Windows.
+  # Preserve the executable script path because the repository path contains spaces.
+  $quotedNextExecutable = '"' + $nextExecutable + '"'
   Start-Process `
     -FilePath $nodeExecutable `
     -ArgumentList @(
-      $nextExecutable,
+      $quotedNextExecutable,
       "start",
       "-H",
       "127.0.0.1",

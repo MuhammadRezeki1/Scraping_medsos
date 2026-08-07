@@ -1,8 +1,10 @@
+name: sios-social
+
 services:
   twitter-postgres:
     image: postgres:16-alpine
     container_name: sios-twitter-postgres
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "384m"
     environment:
       POSTGRES_USER: twitter
@@ -17,10 +19,11 @@ services:
       retries: 12
 
   twitter-engine:
+    image: sios-engine-runtime-twitter:latest
     build:
       context: ../engines/sources/twitter
     container_name: sios-twitter-engine
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "768m"
     pids_limit: 256
     environment:
@@ -44,7 +47,7 @@ services:
   twitter-redis:
     image: redis:7.4-alpine
     container_name: sios-twitter-redis
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "192m"
     command:
       [
@@ -65,10 +68,11 @@ services:
       retries: 12
 
   tiktok-backend:
+    image: sios-engine-tiktok-backend:latest
     build:
       context: ../engines/sources/tiktok/backend
     container_name: sios-tiktok-backend
-    restart: "on-failure:3"
+    restart: "no"
     init: true
     mem_limit: "1536m"
     pids_limit: 512
@@ -78,18 +82,25 @@ services:
       TIKTOK_HEADLESS: "true"
       CHROME_NO_SANDBOX: "true"
       TIKTOK_WARMUP_MODE: adaptive
-      TIKTOK_WARMUP_MIN: "8"
-      TIKTOK_WARMUP_MAX: "14"
+      TIKTOK_WARMUP_MIN: "3"
+      TIKTOK_WARMUP_MAX: "5"
+      TIKTOK_WARMUP_SECONDS: ${TIKTOK_WARMUP_SECONDS:-12}
       TIKTOK_SKIP_WARMUP: "false"
-      SENTIMENT_MODE: rule_only
+      TIKTOK_SLOW_MO_MIN: "20"
+      TIKTOK_SLOW_MO_MAX: "60"
+      TIKTOK_MAX_PRIORITY_QUERIES: "8"
+      TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS: "240"
+      TIKTOK_QUERY_GAP_MIN: "1.2"
+      TIKTOK_QUERY_GAP_MAX: "2.4"
     volumes:
       - sios-tiktok-session:/app/engine/session
 
   tiktok-adapter:
+    image: sios-engine-tiktok-adapter:latest
     build:
       context: ../engines/wrappers/tiktok-api
     container_name: sios-tiktok-adapter
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "256m"
     pids_limit: 128
     environment:
@@ -97,17 +108,21 @@ services:
       PORT: 8601
       ENGINE_API_KEY: ${ENGINE_TIKTOK_API_KEY:?ENGINE_TIKTOK_API_KEY is required}
       TIKTOK_BRIDGE_URL: http://tiktok-backend:8001
+      TIKTOK_JOB_DIRECTORY: /app/data/tiktok-jobs
     ports:
       - "127.0.0.1:8601:8601"
     depends_on:
       - tiktok-backend
+    volumes:
+      - sios-tiktok-jobs:/app/data/tiktok-jobs
 
   news-engine:
+    image: sios-engine-news:latest
     build:
       context: ..
       dockerfile: engines/wrappers/news-api/Dockerfile
     container_name: sios-news-engine
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "512m"
     pids_limit: 256
     environment:
@@ -123,8 +138,23 @@ services:
 
 volumes:
   sios-twitter-postgres:
+    name: infrastructure_sios-twitter-postgres
+    external: true
   sios-twitter-redis:
+    name: infrastructure_sios-twitter-redis
+    external: true
   sios-twitter-data:
+    name: infrastructure_sios-twitter-data
+    external: true
   sios-tiktok-session:
+    name: infrastructure_sios-tiktok-session
+    external: true
+  sios-tiktok-jobs:
+    name: infrastructure_sios-tiktok-jobs
+    external: true
   sios-news-jobs:
+    name: infrastructure_sios-news-jobs
+    external: true
   sios-news-output:
+    name: infrastructure_sios-news-output
+    external: true

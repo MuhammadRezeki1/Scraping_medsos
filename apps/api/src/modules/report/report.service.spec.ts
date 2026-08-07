@@ -32,6 +32,138 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("uses the Instagram reel comment actor for reel URLs", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources: [
+        {
+          platform: "instagram",
+          url: "https://www.instagram.com/reel/Example123/",
+          query: "Prabowo Subianto",
+          likesCount: 100,
+        },
+      ],
+    });
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "instagram",
+      expect.objectContaining({
+        actor: "post_comments",
+        params: {
+          post_url: "https://www.instagram.com/reel/Example123/",
+          max_comments: 80,
+          adaptive: true,
+          batch_size: 20,
+          confidence_threshold: 0.92,
+        },
+      }),
+      expect.objectContaining({
+        commentSelection: {
+          strategy: "representative",
+          keyword: "Prabowo Subianto",
+          maxCandidates: 80,
+        },
+      }),
+    );
+  });
+
+  it("uses the scheduler candidate limit without weakening comment ranking", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources: [
+        {
+          platform: "tiktok",
+          url: "https://www.tiktok.com/@omega/video/123",
+          query: "Bahlil",
+          likesCount: 100,
+        },
+      ],
+    });
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "tiktok",
+      expect.objectContaining({
+        actor: "video_comments",
+        params: expect.objectContaining({
+          max_comments: 60,
+          adaptive_maximum: 60,
+          adaptive: true,
+        }),
+      }),
+      expect.objectContaining({
+        commentSelection: {
+          strategy: "representative",
+          keyword: "Bahlil",
+          maxCandidates: 60,
+        },
+      }),
+    );
+  });
+
+  it("carries the Dataset post identity and canonical tweet URL into comment jobs", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources: [
+        {
+          id: "dataset-tweet-1",
+          platform: "twitter",
+          url: "https://x.com/omega/status/123456789",
+          query: "Prabowo Subianto",
+        },
+      ],
+    });
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "twitter",
+      expect.objectContaining({
+        actor: "twitter_tweet_replies",
+        params: expect.objectContaining({
+          dataset_post_id: "dataset-tweet-1",
+          tweet_id: "123456789",
+          tweet_url: "https://x.com/omega/status/123456789",
+          adaptive: true,
+        }),
+      }),
+      expect.objectContaining({
+        commentSelection: {
+          strategy: "representative",
+          keyword: "Prabowo Subianto",
+          maxCandidates: 40,
+        },
+      }),
+    );
+  });
+
+  it("queues comment enrichment for every stored social post within the requested coverage", async () => {
+    (
+      service as unknown as {
+        commentQueueDelay: (platform: string, queuedCount: number) => Promise<void>;
+      }
+    ).commentQueueDelay = jest.fn(async () => undefined);
+    const sources = Array.from({ length: 55 }, (_, index) => ({
+      platform: "twitter",
+      url: `https://x.com/omega/status/${index + 1}`,
+      query: "TNI",
+      likesCount: 55 - index,
+    }));
+
+    const result = await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources,
+      maxPostsPerPlatform: sources.length,
+    });
+
+    expect(result.requestedPosts).toBe(55);
+    expect(result.queuedJobs).toBe(55);
+    expect(engines.crawl).toHaveBeenCalledTimes(55);
+  });
+
   it("maps keyword scraping to each platform actor and parameter contract", async () => {
     const input: StartReportScrapingDto = {
       investigationId: "investigation-1",
@@ -72,7 +204,6 @@ describe("ReportService scraping", () => {
         params: expect.objectContaining({
           keyword: "prabowo",
           max_posts: 15,
-          max_hashtags: 3,
           lookback_days: 7,
         }),
       }),
@@ -180,7 +311,7 @@ describe("ReportService scraping", () => {
           max_articles: 5,
           fetch_full_text: false,
           use_playwright: false,
-          lookback_days: 7,
+          lookback_days: 30,
         }),
       }),
     );
@@ -298,14 +429,94 @@ describe("ReportService scraping", () => {
       "post_comments",
       "post_comments",
     ]);
-    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([10, 10]);
+    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([20, 20]);
     expect(engines.crawl.mock.calls.map((call) => call[4])).toEqual([
-      { schedulerExecutionId: "execution-1" },
-      { schedulerExecutionId: "execution-1" },
+      {
+        schedulerExecutionId: "execution-1",
+        commentSelection: {
+          strategy: "representative",
+          keyword: "prabowo",
+          maxCandidates: 20,
+        },
+        schedulerTaskKey:
+          "scheduler-comment:execution-1:instagram:https://www.instagram.com/p/post-0/",
+      },
+      {
+        schedulerExecutionId: "execution-1",
+        commentSelection: {
+          strategy: "representative",
+          keyword: "prabowo",
+          maxCandidates: 20,
+        },
+        schedulerTaskKey:
+          "scheduler-comment:execution-1:instagram:https://www.instagram.com/p/post-1/",
+      },
     ]);
   });
 
-  it("interleaves comment jobs across platforms so one platform cannot block the queue", async () => {
+  it("uses a scheduler-specific post count and per-post comment budget", async () => {
+    jest.spyOn(service, "scrapingResults").mockResolvedValueOnce({
+      total: 3,
+      completed: 3,
+      failed: 0,
+      pending: 0,
+      items: [1, 2, 3].map((index) => ({
+        platform: "instagram",
+        registryJobId: `search-${index}`,
+        query: "bahlil",
+        kind: "search" as const,
+        jobId: `external-${index}`,
+        actor: "keyword_search",
+        status: "completed",
+        startedAt: null,
+        finishedAt: null,
+        records: 1,
+        errorMessage: null,
+        failureCode: null,
+        requiresSessionUpdate: false,
+        result: {
+          platform: "instagram",
+          jobId: `external-${index}`,
+          actor: "keyword_search",
+          status: "completed",
+          records: 1,
+          result: {
+            items: [
+              {
+                url: `https://www.instagram.com/p/bahlil-${index}/`,
+                like_count: 100 - index,
+              },
+            ],
+          },
+          retrievedAt: new Date().toISOString(),
+        },
+      })),
+    });
+
+    const result = await service.enrichComments(
+      "workspace-1",
+      "user-1",
+      {
+        investigationId: "investigation-1",
+        jobs: [1, 2, 3].map((index) => ({
+          platform: "instagram",
+          registryJobId: `search-${index}`,
+          query: "bahlil",
+        })),
+        commentLimits: { instagram: 50 },
+      },
+      {
+        schedulerExecutionId: "execution-bahlil",
+        maxPostsPerPlatform: { instagram: 2 },
+        commentBudgetsPerPost: { instagram: 50 },
+      },
+    );
+
+    expect(result.queuedJobs).toBe(2);
+    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([50, 50]);
+  });
+
+  it("groups comment jobs by platform to avoid repeated browser engine cold starts", async () => {
     jest
       .spyOn(
         service as unknown as {
@@ -372,10 +583,10 @@ describe("ReportService scraping", () => {
     expect(result.queuedJobs).toBe(6);
     expect(engines.crawl.mock.calls.map((call) => call[2])).toEqual([
       "instagram",
-      "tiktok",
-      "twitter",
       "instagram",
       "tiktok",
+      "tiktok",
+      "twitter",
       "twitter",
     ]);
   });

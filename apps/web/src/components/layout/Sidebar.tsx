@@ -1,17 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import Image from "next/image";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   LayoutDashboard,
   Search,
   Monitor,
   Boxes,
-  FileText,
   Settings,
   ChevronLeft,
   ChevronRight,
-  Shield,
   CalendarClock,
   HeartPulse,
   BellRing,
@@ -20,6 +19,10 @@ import {
   Cookie,
   BarChart3,
   X,
+  Database,
+  Radar,
+  Gauge,
+  Route,
   type LucideIcon,
 } from "lucide-react";
 import { useSidebarStore } from "../../stores/sidebar.store";
@@ -33,14 +36,36 @@ interface NavItem {
   href: string;
   icon: LucideIcon;
   module: ModuleName;
-  group: "Operations" | "Execution" | "Analysis & Monitoring" | "Administration";
+  group:
+    | "Dashboard"
+    | "Collect"
+    | "Listen"
+    | "Search Issue"
+    | "Trends"
+    | "Sentiment"
+    | "Narrative"
+    | "Entity"
+    | "Alerts"
+    | "Insights"
+    | "Reports"
+    | "Command Center"
+    | "Administration";
   hidden?: boolean;
 }
 
 export const NAV_GROUPS = [
-  "Operations",
-  "Execution",
-  "Analysis & Monitoring",
+  "Dashboard",
+  "Collect",
+  "Listen",
+  "Search Issue",
+  "Trends",
+  "Sentiment",
+  "Narrative",
+  "Entity",
+  "Alerts",
+  "Insights",
+  "Reports",
+  "Command Center",
   "Administration",
 ] as const;
 
@@ -50,75 +75,201 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/dashboard",
     icon: LayoutDashboard,
     module: "dashboard",
-    group: "Operations",
+    group: "Dashboard",
   },
   {
-    label: "Investigation",
-    href: "/investigations",
-    icon: Search,
-    module: "investigations",
-    group: "Operations",
+    label: "Instagram",
+    href: "/collect/instagram",
+    icon: Boxes,
+    module: "dataset-center",
+    group: "Collect",
   },
-  { label: "Reports", href: "/reports", icon: FileText, module: "reports", group: "Operations" },
-
-  { label: "Engines", href: "/engines", icon: Boxes, module: "engines", group: "Execution" },
   {
-    label: "Sessions",
+    label: "TikTok",
+    href: "/collect/tiktok",
+    icon: Boxes,
+    module: "dataset-center",
+    group: "Collect",
+  },
+  {
+    label: "X",
+    href: "/collect/twitter",
+    icon: Boxes,
+    module: "dataset-center",
+    group: "Collect",
+  },
+  {
+    label: "News",
+    href: "/collect/news",
+    icon: Boxes,
+    module: "dataset-center",
+    group: "Collect",
+  },
+  {
+    label: "Active Sessions",
     href: "/engine-sessions",
     icon: Cookie,
     module: "engine-sessions",
-    group: "Execution",
+    group: "Listen",
   },
   {
-    label: "Laporan Harian",
+    label: "Schedule Report",
     href: "/schedulers",
     icon: CalendarClock,
     module: "schedulers",
-    group: "Execution",
+    group: "Listen",
   },
-
   {
-    label: "IPOLEKSOSBUDHANKAM",
-    href: "/ipoleksosbudhankam",
+    label: "Engine Status",
+    href: "/adaptive-reliability",
+    icon: Gauge,
+    module: "adaptive-reliability",
+    group: "Listen",
+    hidden: true,
+  },
+  {
+    label: "Search Issue",
+    href: "/issue-monitoring",
+    icon: Radar,
+    module: "issue-monitoring",
+    group: "Search Issue",
+  },
+  {
+    label: "Watchlist",
+    href: "/schedulers?view=watchlist",
+    icon: Radar,
+    module: "schedulers",
+    group: "Search Issue",
+    hidden: true,
+  },
+  {
+    label: "Timeline",
+    href: "/issue-monitoring?view=timeline",
+    icon: CalendarClock,
+    module: "issue-monitoring",
+    group: "Search Issue",
+    hidden: true,
+  },
+  ...([["Trending Topics", "trending-topics"]] as Array<[string, string]>).map(([label, view]) => ({
+    label,
+    href: `/ipoleksosbudhankam?view=${view}`,
     icon: BarChart3,
-    module: "ipoleksosbudhankam",
-    group: "Analysis & Monitoring",
-  },
-  {
-    label: "Monitoring",
-    href: "/monitoring",
+    module: "ipoleksosbudhankam" as ModuleName,
+    group: "Trends" as const,
+  })),
+  ...(
+    [
+      ["Public Opinion", "public-opinion"],
+      ["Sentiment Timeline", "sentiment-timeline"],
+    ] as Array<[string, string]>
+  ).map(([label, view]) => ({
+    label,
+    href: `/ipoleksosbudhankam?view=${view}`,
     icon: HeartPulse,
-    module: "monitoring",
-    group: "Analysis & Monitoring",
-  },
+    module: "ipoleksosbudhankam" as ModuleName,
+    group: "Sentiment" as const,
+    hidden: true,
+  })),
+  ...(
+    [
+      ["Narrative Detection", "narrative-detection"],
+      ["Counter Narrative", "counter-narrative"],
+      ["Influence Mapping", "influence-mapping"],
+    ] as Array<[string, string]>
+  ).map(([label, view]) => ({
+    label,
+    href: `/ipoleksosbudhankam?view=${view}`,
+    icon: Radar,
+    module: "ipoleksosbudhankam" as ModuleName,
+    group: "Narrative" as const,
+    hidden: true,
+  })),
+  ...(
+    [
+      ["People", "people"],
+      ["Organization", "organization"],
+      ["Location", "location"],
+      ["Hashtag", "hashtag"],
+      ["Keyword", "keyword"],
+    ] as Array<[string, string]>
+  ).map(([label, view]) => ({
+    label,
+    href: `/investigations?entity=${view}`,
+    icon: Search,
+    module: "investigations" as ModuleName,
+    group: "Entity" as const,
+    hidden: true,
+  })),
   {
-    label: "Alerts",
+    label: "Realtime Alerts",
     href: "/alerts",
     icon: BellRing,
     module: "alerts",
-    group: "Analysis & Monitoring",
+    group: "Alerts",
+  },
+  ...(
+    [
+      ["AI Summary", "ai-summary"],
+      ["Pattern Discovery", "pattern-discovery"],
+    ] as Array<[string, string]>
+  ).map(([label, view]) => ({
+    label,
+    href: `/analysis-workflow?view=${view}`,
+    icon: HeartPulse,
+    module: "analysis-workflow" as ModuleName,
+    group: "Insights" as const,
+    hidden: true,
+  })),
+  {
+    label: "Executive Report",
+    href: "/reports",
+    icon: Monitor,
+    module: "reports",
+    group: "Reports",
   },
   {
-    label: "Browser",
-    href: "/browser",
-    icon: Monitor,
-    module: "browser",
-    group: "Analysis & Monitoring",
+    label: "Investigation Workspace",
+    href: "/investigations",
+    icon: Search,
+    module: "investigations",
+    group: "Command Center",
     hidden: true,
   },
-
+  {
+    label: "Graph Explorer",
+    href: "/dashboard?view=graph-explorer",
+    icon: Radar,
+    module: "dashboard",
+    group: "Command Center",
+    hidden: true,
+  },
+  {
+    label: "Dataset Center",
+    href: "/dataset-center",
+    icon: Database,
+    module: "dataset-center",
+    group: "Administration",
+  },
   {
     label: "Workspaces",
     href: "/workspaces",
     icon: Building2,
     module: "workspaces",
     group: "Administration",
+    hidden: true,
   },
   {
-    label: "Access",
+    label: "User Access",
     href: "/access-control",
     icon: KeyRound,
     module: "access-control",
+    group: "Administration",
+  },
+  {
+    label: "AI Routing",
+    href: "/ai-routing",
+    icon: Route,
+    module: "ai-routing",
     group: "Administration",
   },
   {
@@ -132,10 +283,20 @@ export const NAV_ITEMS: NavItem[] = [
 
 export function Sidebar() {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { isCollapsed, toggleSidebar, isMobileOpen, setMobileOpen } = useSidebarStore();
-  const { canAccessModule } = usePermission();
+  const { canAccessModule, role } = usePermission();
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => !item.hidden && canAccessModule(item.module));
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.hidden || !canAccessModule(item.module)) return false;
+    // Analysts need direct access to each collected platform, while Dataset
+    // Center remains an administrative surface.
+    if (role === "Analyst" && item.href === "/dataset-center") return false;
+    if ((role === "Administrator" || role === "Analyst") && item.href === "/reports") {
+      return false;
+    }
+    return true;
+  });
 
   return (
     <>
@@ -152,8 +313,8 @@ export function Sidebar() {
         className={cn(
           "fixed top-0 left-0 z-50 flex flex-col h-full bg-card border-r border-border transition-all duration-300 ease-in-out",
           "hidden lg:flex",
-          isCollapsed ? "w-16" : "w-60",
-          isMobileOpen && "flex w-60 translate-x-0",
+          isCollapsed ? "w-16" : "w-64",
+          isMobileOpen && "flex w-64 translate-x-0",
           !isMobileOpen && "lg:translate-x-0 -translate-x-full",
         )}
       >
@@ -166,15 +327,22 @@ export function Sidebar() {
         >
           {(!isCollapsed || isMobileOpen) && (
             <Link href="/dashboard" className="flex items-center gap-2.5">
-              <div className="flex items-center justify-center h-8 w-8 rounded-md bg-primary text-primary-foreground font-bold shadow-sm shrink-0">
-                <Shield className="h-4 w-4" />
-              </div>
+              <Image
+                src="/brand/omega-emblem.png"
+                alt="OMEGA"
+                width={34}
+                height={34}
+                className="h-8 w-8 shrink-0 object-contain drop-shadow-[0_0_10px_rgba(212,175,55,0.2)]"
+              />
               <div className="flex flex-col">
                 <span className="font-bold tracking-tight text-foreground text-sm leading-none">
-                  SIOS PLATFORM
+                  O.M.E.G.A
                 </span>
-                <span className="text-[9px] text-primary font-mono font-bold uppercase tracking-wider mt-0.5">
-                  INTEL v3.0
+                <span
+                  className="max-w-[168px] truncate text-[8px] text-primary font-mono font-semibold tracking-wide mt-0.5"
+                  title="Open-source Media Extraction & Graph Analytics"
+                >
+                  Open-source Media Extraction &amp; Graph Analytics
                 </span>
               </div>
             </Link>
@@ -218,14 +386,20 @@ export function Sidebar() {
 
             return (
               <div key={groupName} className="space-y-1">
-                {(!isCollapsed || isMobileOpen) && (
+                {groupName !== "Dashboard" && (!isCollapsed || isMobileOpen) && (
                   <div className="px-2 text-[10px] font-mono font-bold uppercase tracking-widest text-muted-foreground/70">
                     {groupName}
                   </div>
                 )}
                 {groupItems.map((item) => {
                   const Icon = item.icon;
-                  const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const [itemPath, queryString] = item.href.split("?", 2);
+                  const itemView = queryString
+                    ? new URLSearchParams(queryString).get("view")
+                    : null;
+                  const isActive =
+                    (pathname === itemPath || pathname.startsWith(`${itemPath}/`)) &&
+                    (!itemView || searchParams.get("view") === itemView);
 
                   return (
                     <Link
@@ -233,7 +407,7 @@ export function Sidebar() {
                       href={item.href}
                       onClick={() => setMobileOpen(false)}
                       className={cn(
-                        "flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-all group relative",
+                        "flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-all group relative",
                         isActive
                           ? "bg-primary text-primary-foreground font-semibold shadow-sm"
                           : "text-muted-foreground hover:text-foreground hover:bg-accent",
@@ -242,7 +416,7 @@ export function Sidebar() {
                     >
                       <Icon
                         className={cn(
-                          "h-4 w-4 shrink-0",
+                          "h-[18px] w-[18px] shrink-0",
                           isActive
                             ? "text-primary-foreground"
                             : "text-muted-foreground group-hover:text-foreground",

@@ -43,7 +43,10 @@ test("all registered TikTok actors map to the existing backend", async () => {
     }
     return Response.json({
       success: true,
-      data: { posts: [{ video_id: "1" }] },
+      data: {
+        posts: [{ video_id: "1", sentiment: "POSITIVE" }],
+        sentiment_summary: { positive: 1 },
+      },
     });
   };
 
@@ -53,6 +56,7 @@ test("all registered TikTok actors map to the existing backend", async () => {
     for (const [actor, params] of Object.entries(cases)) {
       const result = await runner.run(`job-${actor}`, actor, params);
       assert.ok(result, `${actor} should return a result`);
+      assert.equal(JSON.stringify(result).toLowerCase().includes("sentiment"), false);
     }
     for (const actor of Object.keys(cases)) {
       assert.ok(
@@ -76,7 +80,9 @@ test("all registered TikTok actors map to the existing backend", async () => {
                             ? "/api/scrape/video/checkpoint"
                             : actor === "batch_videos"
                               ? "/api/scrape/videos/batch"
-                              : "/api/scrape/video",
+                              : actor === "video_comments"
+                                ? "/api/scrape/video/checkpoint"
+                                : "/api/scrape/video",
           ),
         ),
         `${actor} should call its backend endpoint`,
@@ -94,6 +100,33 @@ test("unknown actors and missing required parameters are rejected", async () => 
     /Unsupported TikTok actor/,
   );
   await assert.rejects(() => runner.run("missing", "keyword_search", {}), /keyword is required/);
+});
+
+test("keyword search forwards the existing general-search and official-source controls", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedBody;
+  globalThis.fetch = async (_url, options = {}) => {
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("general-search", "keyword_search", {
+      keyword: "Mahfud MD",
+      max_posts: 5,
+      media_only: false,
+      official_media_accounts: [" kompascom ", "", "tempo.co"],
+    });
+    assert.deepEqual(submittedBody, {
+      keyword: "Mahfud MD",
+      max_posts: 20,
+      media_only: false,
+      official_media_accounts: ["kompascom", "tempo.co"],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("background session errors are surfaced as failed jobs", async () => {

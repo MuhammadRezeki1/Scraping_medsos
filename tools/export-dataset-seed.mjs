@@ -1,0 +1,98 @@
+/* eslint-disable no-console */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+
+function loadDotEnv(filePath = ".env") {
+  if (!existsSync(filePath)) return;
+  for (const line of readFileSync(filePath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+loadDotEnv();
+
+const requireFromApi = createRequire(new URL("../apps/api/package.json", import.meta.url));
+const { PrismaClient } = requireFromApi("@prisma/client");
+const prisma = new PrismaClient();
+const outputPath = resolve(
+  process.argv[2] ?? "apps/api/prisma/dataset-snapshot.seed.json",
+);
+
+function jsonValue(_key, value) {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  return value;
+}
+
+async function exportWorkspace(workspace) {
+  const [masterTopics, keywords, posts] = await Promise.all([
+    prisma.masterTopic.findMany({
+      where: { workspaceId: workspace.id },
+      orderBy: [{ category: "asc" }, { name: "asc" }],
+    }),
+    prisma.datasetKeyword.findMany({
+      where: { workspaceId: workspace.id },
+      orderBy: [{ priority: "desc" }, { keyword: "asc" }],
+    }),
+    prisma.datasetPost.findMany({
+      where: { workspaceId: workspace.id, archivedAt: null },
+      orderBy: [{ postedAt: "desc" }, { createdAt: "desc" }],
+      include: {
+        snapshots: { orderBy: { capturedAt: "desc" }, take: 5 },
+        comments: { orderBy: [{ likeCount: "desc" }, { createdAt: "desc" }], take: 100 },
+      },
+    }),
+  ]);
+
+  return {
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    masterTopics,
+    keywords,
+    posts,
+  };
+}
+
+async function main() {
+  const workspaces = await prisma.workspace.findMany({
+    where: { status: "ACTIVE" },
+    orderBy: { id: "asc" },
+  });
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    description: "SIOS dataset seed snapshot. Generated from local Dataset Center tables.",
+    workspaces: [],
+  };
+
+  for (const workspace of workspaces) {
+    payload.workspaces.push(await exportWorkspace(workspace));
+  }
+
+  mkdirSync(dirname(outputPath), { recursive: true });
+  writeFileSync(outputPath, `${JSON.stringify(payload, jsonValue, 2)}\n`, "utf8");
+  const postCount = payload.workspaces.reduce((total, item) => total + item.posts.length, 0);
+  console.log(`Dataset seed exported: ${outputPath}`);
+  console.log(`Workspaces: ${payload.workspaces.length}, posts: ${postCount}`);
+}
+
+main()
+  .then(() => prisma.$disconnect())
+  .catch(async (error) => {
+    console.error(error);
+    await prisma.$disconnect();
+    process.exit(1);
+  });

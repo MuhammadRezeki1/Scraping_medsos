@@ -18,7 +18,7 @@ export function IntelligenceCard({
   title,
   subtitle,
   badgeText,
-  badgeVariant = "info",
+  badgeVariant: _badgeVariant = "info",
   statusLight,
   action,
   children,

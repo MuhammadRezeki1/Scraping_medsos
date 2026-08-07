@@ -9,7 +9,10 @@ export default function AlertsPage() {
   const { activeWorkspace } = useWorkspaceStore();
   return (
     <PermissionGuard module="alerts">
-      <PageHeader title="Alerts" description={`Operational alerts untuk ${activeWorkspace?.name ?? "workspace"}`} />
+      <PageHeader
+        title="Realtime Alerts"
+        description={`Notifikasi cookie/session, rate limit, dan gangguan operasional untuk ${activeWorkspace?.name ?? "workspace"}`}
+      />
       <AlertView />
     </PermissionGuard>
   );

@@ -53,6 +53,18 @@ async def get_job(
     return ok("Instagram job loaded", job)
 
 
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    client: InstagramApiClient = Depends(get_current_client),
+) -> dict:
+    job = await public_api_service.cancel_job(db, client, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Instagram job not found")
+    return ok("Instagram job cancelled", job)
+
+
 @router.get("/jobs/{job_id}/result")
 async def get_job_result(
     job_id: str,

@@ -23,11 +23,11 @@ export function useAuth() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const login = async (credentials: LoginCredentials) => {
+  const login = async (credentials: LoginCredentials, signal?: AbortSignal) => {
     setIsLoading(true);
     setError(null);
     try {
-      const newSession = await authService.login(credentials);
+      const newSession = await authService.login(credentials, signal);
       setSession(newSession);
       return newSession;
     } catch (err: unknown) {

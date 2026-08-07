@@ -20,3 +20,32 @@ export interface CreateUserInput {
   password: string;
   role: "Owner" | "Administrator" | "Operator" | "Analyst" | "Viewer";
 }
+
+export interface AiRouteProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  combo: string;
+  availableCombos: string[];
+  enabled: boolean;
+  apiKeyConfigured: boolean;
+  maskedApiKey: string;
+  createdAt: string;
+  updatedAt: string;
+  lastTestAt: string | null;
+  lastTestStatus: "healthy" | "failed" | null;
+  lastTestMessage: string | null;
+  lastDiscoveryAt: string | null;
+  quotaStatus: "unknown" | "available" | "rate_limited" | "exhausted";
+  quotaMessage: string | null;
+  quotaCheckedAt: string | null;
+  retryAfter: string | null;
+}
+
+export interface AiRouteInput {
+  name: string;
+  baseUrl: string;
+  combo?: string;
+  apiKey?: string;
+  enabled?: boolean;
+}

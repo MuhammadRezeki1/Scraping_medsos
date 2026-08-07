@@ -1,8 +1,10 @@
+name: sios-instagram
+
 services:
   instagram-postgres:
     image: postgres:16-alpine
     container_name: sios-instagram-postgres
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "384m"
     environment:
       POSTGRES_USER: instagram
@@ -20,7 +22,7 @@ services:
   instagram-redis:
     image: redis:7.4-alpine
     container_name: sios-instagram-redis
-    restart: "on-failure:3"
+    restart: "no"
     mem_limit: "192m"
     command:
       [
@@ -41,10 +43,11 @@ services:
       retries: 12
 
   instagram-engine:
+    image: sios-engine-instagram:latest
     build:
       context: ../engines/sources/instagram
     container_name: sios-instagram-engine
-    restart: "on-failure:3"
+    restart: "no"
     init: true
     mem_limit: "1536m"
     pids_limit: 512
@@ -54,12 +57,19 @@ services:
       API_V1_PREFIX: /api/v1
       DATABASE_URL: postgresql+asyncpg://instagram:${INSTAGRAM_DB_PASSWORD:?INSTAGRAM_DB_PASSWORD is required}@instagram-postgres:5432/instagram
       REDIS_URL: redis://instagram-redis:6379/0
+      ENGINE_INSTAGRAM_API_KEY: ${ENGINE_INSTAGRAM_API_KEY:?ENGINE_INSTAGRAM_API_KEY is required}
       INSTAGRAM_PUBLIC_ADMIN_KEY: ${INSTAGRAM_PUBLIC_ADMIN_KEY:?INSTAGRAM_PUBLIC_ADMIN_KEY is required}
       INSTAGRAM_PUBLIC_WEBHOOK_SECRET: ${INSTAGRAM_PUBLIC_WEBHOOK_SECRET:?INSTAGRAM_PUBLIC_WEBHOOK_SECRET is required}
       APP_ENCRYPTION_KEY: ${INSTAGRAM_APP_ENCRYPTION_KEY:?INSTAGRAM_APP_ENCRYPTION_KEY is required}
       INSTAGRAM_PUBLIC_JOB_DISPATCH_MODE: inline
       INSTAGRAM_WEBHOOK_DISPATCH_MODE: inline
       INSTAGRAM_LOCAL_SCRAPER_ENABLED: "true"
+      # Keyword search is interactive scheduling work: use bounded navigation
+      # waits and stop source scans once two official profiles prove the feed
+      # endpoint is unavailable system-wide.
+      IG_FAST_SEARCH: ${IG_FAST_SEARCH:-true}
+      INSTAGRAM_PROFILE_UNAVAILABLE_LIMIT: ${INSTAGRAM_PROFILE_UNAVAILABLE_LIMIT:-2}
+      INSTAGRAM_POSTS_PER_SOURCE: ${INSTAGRAM_POSTS_PER_SOURCE:-20}
       INSTAGRAM_ENGINE_DIR: /app/engine_instagram/engine
       INSTAGRAM_SESSION_FILE: /app/engine_instagram/session/ig_session.json
     ports:
@@ -74,5 +84,11 @@ services:
 
 volumes:
   sios-instagram-postgres:
+    name: infrastructure_sios-instagram-postgres
+    external: true
   sios-instagram-redis:
+    name: infrastructure_sios-instagram-redis
+    external: true
   sios-instagram-session:
+    name: infrastructure_sios-instagram-session
+    external: true

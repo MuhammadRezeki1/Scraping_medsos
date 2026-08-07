@@ -2,7 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { X, ShieldAlert, Activity, Cpu, Hash, User, Target, Link2 } from "lucide-react";
+import { Link2, X } from "lucide-react";
 import type { NetworkNode } from "../adapters/visualizationAdapter";
 
 export interface EntityDetailPanelProps {

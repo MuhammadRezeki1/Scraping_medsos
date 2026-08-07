@@ -1,6 +1,17 @@
 import { Injectable } from "@nestjs/common";
-import { JobStatus, QueuePriority, SchedulerStatus, type Prisma } from "@prisma/client";
+import {
+  InvestigationStatus,
+  JobStatus,
+  QueuePriority,
+  SchedulerStatus,
+  type Prisma,
+} from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
+import {
+  buildDynamicEntityProfile,
+  normalizeEntityText,
+  scoreDynamicEntityCandidate,
+} from "../engine/dynamic-entity-matcher";
 
 @Injectable()
 export class SchedulerRepository {
@@ -11,6 +22,17 @@ export class SchedulerRepository {
       where: { workspaceId, deletedAt: null },
       include: {
         investigation: { select: { id: true, title: true } },
+        executions: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          include: {
+            engineJobs: {
+              include: { engine: { select: { platform: true, name: true } } },
+              orderBy: { createdAt: "asc" },
+            },
+          },
+        },
+        queueItems: { orderBy: { createdAt: "desc" }, take: 1 },
         _count: { select: { executions: true, queueItems: true } },
       },
       orderBy: { updatedAt: "desc" },
@@ -47,8 +69,31 @@ export class SchedulerRepository {
     });
   }
 
-  findDue(now: Date) {
-    return this.prisma.scheduler.findMany({
+  async findOrCreateDailyMonitoringInvestigation(workspaceId: string, userId: string) {
+    const title = "[SYSTEM:PANTAU-ISSUE-HARIAN] Korpus Otomatis";
+    const existing = await this.prisma.investigation.findFirst({
+      where: { workspaceId, title, deletedAt: null },
+      select: { id: true },
+    });
+    if (existing) return existing;
+
+    return this.prisma.investigation.create({
+      data: {
+        workspaceId,
+        title,
+        description:
+          "Konteks internal Pantau Issue Harian. Dibuat otomatis dan tidak memerlukan pilihan investigasi dari pengguna.",
+        platform: "multi-platform",
+        target: "pantau-issue-harian",
+        status: InvestigationStatus.READY,
+        createdBy: userId,
+      },
+      select: { id: true },
+    });
+  }
+
+  async findDue(now: Date) {
+    const candidates = await this.prisma.scheduler.findMany({
       where: {
         status: SchedulerStatus.SCHEDULED,
         deletedAt: null,
@@ -60,6 +105,20 @@ export class SchedulerRepository {
       orderBy: { nextRunAt: "asc" },
       take: 50,
     });
+    const weight: Record<QueuePriority, number> = {
+      LOWEST: 1,
+      LOW: 2,
+      NORMAL: 3,
+      HIGH: 4,
+      HIGHEST: 5,
+    };
+    return candidates
+      .sort((left, right) => {
+        const priority = weight[right.priority] - weight[left.priority];
+        if (priority !== 0) return priority;
+        return (left.nextRunAt?.getTime() ?? 0) - (right.nextRunAt?.getTime() ?? 0);
+      })
+      .slice(0, 3);
   }
 
   findExecution(workspaceId: string, id: string) {
@@ -76,6 +135,160 @@ export class SchedulerRepository {
     });
   }
 
+  async hasDatasetForMission(
+    workspaceId: string,
+    queries: string[],
+    dateFrom?: string,
+    dateTo?: string,
+  ) {
+    const terms = queries.map((query) => query.trim()).filter(Boolean);
+    if (terms.length === 0) return false;
+    const from = dateFrom ? new Date(`${dateFrom}T00:00:00.000Z`) : undefined;
+    const to = dateTo ? new Date(`${dateTo}T23:59:59.999Z`) : undefined;
+    return (
+      (await this.prisma.datasetPost.count({
+        where: {
+          workspaceId,
+          official: true,
+          archivedAt: null,
+          ...(from || to
+            ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+            : {}),
+          OR: terms.map((term) => ({ text: { contains: term, mode: "insensitive" } })),
+        },
+      })) > 0
+    );
+  }
+
+  async datasetPreviewForSchedule(
+    workspaceId: string,
+    options: {
+      queries: string[];
+      platforms: string[];
+      dateFrom?: string;
+      dateTo?: string;
+      limitPerPlatform: number;
+      relevanceMode?: "strict" | "broad";
+    },
+  ) {
+    const queries = options.queries.map((query) => query.trim()).filter(Boolean);
+    const normalizedQueries = queries.map((query) => this.normalizeSearchText(query));
+    const platforms = [...new Set(options.platforms.map((platform) => platform.toLowerCase()))];
+    if (queries.length === 0 || platforms.length === 0) {
+      return { total: 0, counts: {}, queryCounts: {}, items: [] };
+    }
+
+    const profiles = new Map(
+      queries.map((query) => [query, buildDynamicEntityProfile(query)] as const),
+    );
+    const discoveryTerms = [
+      ...new Set(
+        queries.flatMap((query) => {
+          const profile = profiles.get(query);
+          return profile
+            ? [profile.primaryPhrase, ...profile.aliases, ...profile.tokens]
+            : [normalizeEntityText(query)];
+        }),
+      ),
+    ].filter(Boolean);
+
+    const from = options.dateFrom ? new Date(`${options.dateFrom}T00:00:00.000+07:00`) : undefined;
+    const to = options.dateTo ? new Date(`${options.dateTo}T23:59:59.999+07:00`) : undefined;
+    const candidates = await this.prisma.datasetPost.findMany({
+      where: {
+        workspaceId,
+        ...(options.relevanceMode === "strict" ? { official: true } : {}),
+        archivedAt: null,
+        platform: { in: platforms },
+        sourceUrl: { not: null },
+        ...(from || to
+          ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+          : {}),
+        OR: discoveryTerms.flatMap((term) => [
+          { text: { contains: term, mode: "insensitive" as const } },
+          { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
+          { masterTopic: { name: { contains: term, mode: "insensitive" as const } } },
+        ]),
+      },
+      include: {
+        keyword: { select: { keyword: true } },
+        masterTopic: { select: { name: true } },
+      },
+      orderBy: [
+        { likeCount: "desc" },
+        { commentCount: "desc" },
+        { viewCount: "desc" },
+        { postedAt: "desc" },
+      ],
+      take: 500,
+    });
+
+    const matches = candidates.flatMap((post) => {
+      if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) return [];
+      const metadata = normalizeEntityText(
+        `${post.keyword?.keyword ?? ""} ${post.masterTopic?.name ?? ""}`,
+      );
+      const searchable = `${post.text} ${metadata}`;
+      const matchedQueries = queries.filter((query, index) => {
+        const profile = profiles.get(query);
+        if (!profile) {
+          const normalizedQuery = normalizedQueries[index] ?? "";
+          return (
+            normalizedQuery.length > 0 &&
+            ` ${this.normalizeSearchText(searchable)} `.includes(` ${normalizedQuery} `)
+          );
+        }
+        const curatedMetadataMatch = profile.tokens.some(
+          (token) => token.length >= 3 && ` ${metadata} `.includes(` ${token} `),
+        );
+        return scoreDynamicEntityCandidate(searchable, profile, 0, curatedMetadataMatch ? 85 : 0)
+          .accepted;
+      });
+      return matchedQueries.length > 0 ? [{ post, matchedQueries }] : [];
+    });
+    const counts = matches.reduce<Record<string, number>>((result, match) => {
+      result[match.post.platform] = (result[match.post.platform] ?? 0) + 1;
+      return result;
+    }, {});
+    const queryCounts = matches.reduce<Record<string, Record<string, number>>>((result, match) => {
+      for (const query of match.matchedQueries) {
+        result[query] ??= {};
+        result[query]![match.post.platform] = (result[query]![match.post.platform] ?? 0) + 1;
+      }
+      return result;
+    }, {});
+    const usedByQueryPlatform = new Map<string, number>();
+    const selectedMatches = matches.flatMap((match) => {
+      const selectedQueries = match.matchedQueries.filter((query) => {
+        const key = `${normalizeEntityText(query)}:${match.post.platform}`;
+        const used = usedByQueryPlatform.get(key) ?? 0;
+        if (used >= options.limitPerPlatform) return false;
+        usedByQueryPlatform.set(key, used + 1);
+        return true;
+      });
+      return selectedQueries.length > 0 ? [{ ...match, matchedQueries: selectedQueries }] : [];
+    });
+    const items = selectedMatches.map(({ post, matchedQueries }) => ({
+      datasetPostId: post.id,
+      platform: post.platform,
+      query: matchedQueries.join(", "),
+      matchedQueries,
+      author: post.authorDisplayName ?? post.authorUsername ?? "",
+      authorUsername: post.authorUsername ?? "",
+      caption: post.text,
+      url: post.sourceUrl ?? "",
+      imageUrl: post.thumbnailUrl ?? "",
+      postedAt: post.postedAt?.toISOString() ?? "",
+      likesCount: Number(post.likeCount),
+      viewsCount: Number(post.viewCount),
+      commentsCount: Number(post.commentCount),
+      sharesCount: Number(post.shareCount),
+      topComments: [],
+    }));
+
+    return { total: matches.length, counts, queryCounts, items };
+  }
+
   async hasActiveExecution(workspaceId: string, schedulerId: string) {
     return (
       (await this.prisma.schedulerExecution.count({
@@ -86,6 +299,15 @@ export class SchedulerRepository {
         },
       })) > 0
     );
+  }
+
+  private normalizeSearchText(value: string) {
+    return value
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLocaleLowerCase("id-ID")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
   }
 
   findActiveExecution(workspaceId: string, schedulerId: string) {
@@ -214,17 +436,35 @@ export class SchedulerRepository {
   }
 
   create(data: Prisma.SchedulerUncheckedCreateInput) {
-    return this.prisma.scheduler.create({
-      data: {
-        ...data,
-        histories: {
-          create: {
-            workspaceId: data.workspaceId,
-            event: "Scheduler created",
-            status: SchedulerStatus.CREATED,
+    return this.prisma.$transaction(async (transaction) => {
+      const deletedWithSameName = await transaction.scheduler.findMany({
+        where: {
+          workspaceId: data.workspaceId,
+          name: { equals: data.name, mode: "insensitive" },
+          deletedAt: { not: null },
+        },
+        select: { id: true, name: true },
+      });
+
+      for (const deleted of deletedWithSameName) {
+        await transaction.scheduler.update({
+          where: { id: deleted.id, workspaceId: data.workspaceId },
+          data: { name: this.deletedSchedulerName(deleted.name, deleted.id) },
+        });
+      }
+
+      return transaction.scheduler.create({
+        data: {
+          ...data,
+          histories: {
+            create: {
+              workspaceId: data.workspaceId,
+              event: "Scheduler created",
+              status: SchedulerStatus.CREATED,
+            },
           },
         },
-      },
+      });
     });
   }
 
@@ -246,10 +486,24 @@ export class SchedulerRepository {
   }
 
   softDelete(workspaceId: string, id: string) {
-    return this.prisma.scheduler.update({
-      where: { id, workspaceId },
-      data: { status: SchedulerStatus.CANCELLED, deletedAt: new Date() },
+    return this.prisma.$transaction(async (transaction) => {
+      const scheduler = await transaction.scheduler.findUniqueOrThrow({
+        where: { id, workspaceId },
+        select: { name: true },
+      });
+      return transaction.scheduler.update({
+        where: { id, workspaceId },
+        data: {
+          name: this.deletedSchedulerName(scheduler.name, id),
+          status: SchedulerStatus.CANCELLED,
+          deletedAt: new Date(),
+        },
+      });
     });
+  }
+
+  private deletedSchedulerName(name: string, id: string) {
+    return `${name} [dihapus:${id}]`;
   }
 
   clearIpoleksSchedule(workspaceId: string, id: string) {
@@ -269,6 +523,7 @@ export class SchedulerRepository {
     investigationId: string,
     priority: QueuePriority,
     payload: Prisma.InputJsonValue,
+    correlationId?: string,
   ) {
     return this.prisma.$transaction(async (transaction) => {
       const execution = await transaction.schedulerExecution.create({
@@ -277,6 +532,7 @@ export class SchedulerRepository {
           schedulerId,
           investigationId,
           status: JobStatus.QUEUED,
+          ...(correlationId ? { correlationId } : {}),
         },
       });
       const queue = await transaction.schedulerQueue.create({
@@ -302,6 +558,26 @@ export class SchedulerRepository {
         },
       });
       return { execution, queue };
+    });
+  }
+
+  recoverableQueueItems() {
+    return this.prisma.schedulerQueue.findMany({
+      where: { status: { in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RETRYING] } },
+      include: {
+        scheduler: {
+          select: {
+            executions: {
+              where: { status: { in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RETRYING] } },
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              select: { id: true, correlationId: true },
+            },
+          },
+        },
+      },
+      orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
+      take: 100,
     });
   }
 
@@ -362,6 +638,46 @@ export class SchedulerRepository {
     ]);
   }
 
+  async updateMissionProgress(
+    workspaceId: string,
+    executionId: string,
+    progressState: Prisma.InputJsonValue,
+    plannedTargets?: Prisma.InputJsonValue,
+  ) {
+    const current = await this.prisma.schedulerExecution.findFirst({
+      where: {
+        id: executionId,
+        workspaceId,
+        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING] },
+      },
+      select: { progressState: true },
+    });
+    if (!current) return { count: 0 };
+    const previous =
+      current.progressState &&
+      typeof current.progressState === "object" &&
+      !Array.isArray(current.progressState)
+        ? current.progressState
+        : {};
+    const incoming =
+      progressState && typeof progressState === "object" && !Array.isArray(progressState)
+        ? progressState
+        : {};
+    return this.prisma.schedulerExecution.updateMany({
+      where: {
+        id: executionId,
+        workspaceId,
+        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING] },
+      },
+      data: {
+        // Progress updates are partial snapshots. Preserve Dataset Center counts and
+        // timeline metadata when the worker advances to comments/report/completed.
+        progressState: { ...previous, ...incoming } as Prisma.InputJsonObject,
+        ...(plannedTargets ? { plannedTargets } : {}),
+      },
+    });
+  }
+
   markCompleted(
     workspaceId: string,
     schedulerId: string,
@@ -394,6 +710,48 @@ export class SchedulerRepository {
           workspaceId,
           schedulerId,
           event: "Scheduled engine job dispatched",
+          status: schedulerStatus,
+          detail,
+        },
+      }),
+    ]);
+  }
+
+  markPartialSuccess(
+    workspaceId: string,
+    schedulerId: string,
+    executionId: string,
+    queueId: string,
+    durationMs: number,
+    recurring: boolean,
+    detail: string,
+  ) {
+    const now = new Date();
+    const schedulerStatus = recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.COMPLETED;
+    return this.prisma.$transaction([
+      this.prisma.schedulerExecution.update({
+        where: { id: executionId },
+        data: {
+          status: JobStatus.PARTIAL_SUCCESS,
+          validationStatus: "PARTIAL",
+          errorMessage: detail,
+          finishedAt: now,
+          durationMs,
+        },
+      }),
+      this.prisma.schedulerQueue.update({
+        where: { id: queueId },
+        data: { status: JobStatus.PARTIAL_SUCCESS },
+      }),
+      this.prisma.scheduler.update({
+        where: { id: schedulerId, workspaceId },
+        data: { status: schedulerStatus },
+      }),
+      this.prisma.schedulerHistory.create({
+        data: {
+          workspaceId,
+          schedulerId,
+          event: "Mission partial success",
           status: schedulerStatus,
           detail,
         },
@@ -481,6 +839,11 @@ export class SchedulerRepository {
   }
 
   async dailyReportForExecution(workspaceId: string, executionId: string) {
+    const reports = await this.dailyReportsForExecution(workspaceId, executionId);
+    return reports[0] ?? null;
+  }
+
+  async dailyReportsForExecution(workspaceId: string, executionId: string) {
     const reports = await this.prisma.report.findMany({
       where: { workspaceId, deletedAt: null },
       select: {
@@ -493,8 +856,8 @@ export class SchedulerRepository {
       orderBy: { updatedAt: "desc" },
       take: 200,
     });
-    return (
-      reports.find((report) => {
+    return reports
+      .filter((report) => {
         const content =
           typeof report.content === "object" &&
           report.content !== null &&
@@ -508,8 +871,31 @@ export class SchedulerRepository {
             ? (content.scraping as Record<string, unknown>)
             : null;
         return scraping?.source === "scheduler" && scraping.schedulerExecutionId === executionId;
-      }) ?? null
-    );
+      })
+      .slice(0, 20);
+  }
+
+  dailySourceDatasetPosts(
+    workspaceId: string,
+    input: { ids: string[]; urls: string[]; externalIds: string[] },
+  ) {
+    const conditions: Prisma.DatasetPostWhereInput[] = [];
+    if (input.ids.length > 0) conditions.push({ id: { in: input.ids } });
+    if (input.urls.length > 0) conditions.push({ sourceUrl: { in: input.urls } });
+    if (input.externalIds.length > 0) conditions.push({ externalId: { in: input.externalIds } });
+    if (conditions.length === 0) return Promise.resolve([]);
+    return this.prisma.datasetPost.findMany({
+      where: { workspaceId, archivedAt: null, OR: conditions },
+      include: {
+        keyword: { select: { keyword: true } },
+        masterTopic: { select: { name: true } },
+        comments: {
+          orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
+          take: 10,
+        },
+      },
+      orderBy: { updatedAt: "desc" },
+    });
   }
 
   queue(workspaceId: string, schedulerId: string) {

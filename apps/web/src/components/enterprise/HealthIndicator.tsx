@@ -1,7 +1,5 @@
 "use client";
 
-import { Activity, Server } from "lucide-react";
-
 interface HealthIndicatorProps {
   status?: "healthy" | "warning" | "error";
   label?: string;
@@ -14,7 +12,10 @@ export function HealthIndicator({
   latency = "12ms",
 }: HealthIndicatorProps) {
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-card/60 px-2.5 py-1 text-xs font-mono">
+    <div
+      data-health-status={status}
+      className="flex items-center gap-2 rounded-md border border-border bg-card/60 px-2.5 py-1 text-xs font-mono"
+    >
       <span className="relative flex h-2 w-2">
         {status === "healthy" && (
           <>

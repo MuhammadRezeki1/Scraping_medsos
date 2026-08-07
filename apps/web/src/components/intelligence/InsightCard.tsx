@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -78,10 +78,10 @@ function getBadgeStyle(tone?: string) {
 export function InsightCard({
   item,
   index,
-  total,
+  total: _total,
   isActive,
   isPrev,
-  isNext,
+  isNext: _isNext,
   onClick,
 }: InsightCardProps) {
   const categoryName =

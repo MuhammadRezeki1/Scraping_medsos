@@ -356,6 +356,27 @@ function actorId(value: unknown, depth = 0): string | undefined {
   return undefined;
 }
 
+function resultState(value: unknown, depth = 0): JsonRecord | undefined {
+  if (depth > 7 || !isRecord(value)) return undefined;
+  if (value.match_status || value.matchStatus || value.error_type || value.errorType) return value;
+  for (const key of ["result", "item", "data"]) {
+    const found = resultState(value[key], depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function sourceHealth(value: unknown, depth = 0): JsonRecord[] {
+  if (depth > 7 || !isRecord(value)) return [];
+  const raw = value.source_health ?? value.sourceHealth;
+  if (Array.isArray(raw)) return raw.filter(isRecord);
+  for (const key of ["result", "item", "data"]) {
+    const found = sourceHealth(value[key], depth + 1);
+    if (found.length > 0) return found;
+  }
+  return [];
+}
+
 export function EngineResultView({
   result,
   compact = false,
@@ -374,9 +395,15 @@ export function EngineResultView({
       ? profileRecord(payload)
       : undefined;
   const items = findItems(payload);
+  const state = resultState(payload);
+  const matchStatus = text(state ?? {}, ["match_status", "matchStatus"]);
+  const sourceHealthItems = sourceHealth(payload);
 
   return (
     <div className="space-y-5">
+      {result.platform === "instagram" && sourceHealthItems.length > 0 ? (
+        <InstagramSourceHealth items={sourceHealthItems} />
+      ) : null}
       {profile ? <ProfileResult profile={profile} platform={result.platform} /> : null}
       {!profile &&
       (result.platform === "instagram" ||
@@ -389,25 +416,25 @@ export function EngineResultView({
         <SocialTopPostsPanel results={[result]} />
       ) : null}
       {!profile && items.length > 0 ? (
-        <ContentResults
-          items={items}
-          platform={result.platform}
-          compact={compact}
-        />
+        <ContentResults items={items} platform={result.platform} compact={compact} />
       ) : null}
       {!profile && items.length === 0 && isContentRecord(payload) ? (
         <SingleContentResult item={payload} platform={result.platform} />
       ) : null}
       {!profile && items.length === 0 && !isContentRecord(payload) ? (
         <p className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground">
-          Tidak ada konten yang cocok dengan konteks dan rentang tanggal pencarian.
+          {matchStatus === "NO_MATCH"
+            ? "NO_MATCH — feed berhasil diambil, tetapi tidak ada posting yang cocok dengan keyword dan rentang tanggal."
+            : matchStatus === "SOURCE_ERROR"
+              ? "SOURCE_ERROR — Instagram gagal mengambil data sumber. Periksa status endpoint dan cookie pada tabel health."
+              : "No Relevant Content Found"}
         </p>
       ) : null}
       {showTechnicalJson ? (
         <details className="border-t border-border pt-4">
           <summary className="flex cursor-pointer items-center gap-2 text-xs font-semibold">
             <FileJson className="h-4 w-4" />
-            JSON teknis
+            Technical JSON
           </summary>
           <pre className="mt-3 max-h-[32rem] overflow-auto rounded-md border border-border bg-background p-4 text-[11px] leading-5 text-foreground">
             {JSON.stringify(result.result, null, 2)}
@@ -415,6 +442,44 @@ export function EngineResultView({
         </details>
       ) : null}
     </div>
+  );
+}
+
+function InstagramSourceHealth({ items }: { items: JsonRecord[] }) {
+  return (
+    <section className="space-y-3 rounded-md border border-border p-4">
+      <div>
+        <h4 className="font-mono text-xs font-bold">Health Feed Instagram per Media</h4>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Akses feed, jumlah posting terbaru, dan sinkronisasi terakhir.
+        </p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {items.map((item, index) => {
+          const username = text(item, ["username"]) ?? `source-${index + 1}`;
+          const accessible = item.feed_accessible === true || item.feedAccessible === true;
+          const latestPosts = count(item.latest_posts ?? item.latestPosts);
+          const synchronizedAt = text(item, ["synchronized_at", "synchronizedAt"]);
+          return (
+            <article
+              key={`${username}-${index}`}
+              className="rounded-md border border-border p-3 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <strong className="font-mono">@{username}</strong>
+                <Badge variant={accessible ? "success" : "destructive"}>
+                  {accessible ? "Feed OK" : "SOURCE_ERROR"}
+                </Badge>
+              </div>
+              <p className="mt-2 text-muted-foreground">Posting terbaru: {latestPosts}</p>
+              <p className="mt-1 text-muted-foreground">
+                Sinkron: {synchronizedAt ? new Date(synchronizedAt).toLocaleString("id-ID") : "-"}
+              </p>
+            </article>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -482,16 +547,13 @@ function ContentResults({
   const pageSize = compact ? 6 : 12;
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
   const safePage = Math.min(page, totalPages);
-  const visibleItems = items.slice(
-    (safePage - 1) * pageSize,
-    safePage * pageSize,
-  );
+  const visibleItems = items.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <section className="space-y-4">
       <div className="mb-3 flex items-center justify-between">
-        <h4 className="text-sm font-bold">Konten ditemukan</h4>
-        <span className="text-xs text-muted-foreground">{items.length} item</span>
+        <h4 className="text-sm font-bold">Content Found</h4>
+        <span className="text-xs text-muted-foreground">{items.length} items</span>
       </div>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {visibleItems.map((item, index) => (
@@ -507,7 +569,7 @@ function ContentResults({
           page={safePage}
           totalPages={totalPages}
           onPageChange={setPage}
-          label="Konten hasil scraping"
+          label="Retrieved content"
         />
       ) : null}
     </section>

@@ -38,10 +38,9 @@ function statusVariant(status: InvestigationStatus) {
 }
 
 export function RoleInvestigationView() {
-  const { activeWorkspaceId, activeWorkspace } = useWorkspaceStore();
-  const { can, getAccessLevel } = usePermission();
+  const { activeWorkspaceId } = useWorkspaceStore();
+  const { can } = usePermission();
   const investigationsQuery = useInvestigations(activeWorkspaceId);
-  const accessLevel = getAccessLevel("investigations");
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [alertState, setAlertState] = useState<{ open: boolean; title: string; desc: string; tone: "default" | "success" | "destructive" }>({ open: false, title: "", desc: "", tone: "default" });
@@ -94,8 +93,6 @@ export function RoleInvestigationView() {
         title="Investigations Operations Center"
         subtitle="Active target tracking, OSINT case file management, and actor surveillance"
         status="operational"
-        accessLevel={accessLevel}
-        workspaceName={activeWorkspace?.name}
       />
 
       <div className="flex flex-col gap-3 rounded-md border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">

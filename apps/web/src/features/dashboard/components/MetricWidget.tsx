@@ -12,7 +12,6 @@ export interface MetricWidgetProps {
   isPositive?: boolean;
   neutral?: boolean;
   icon?: React.ReactNode;
-  sparklineData?: number[];
   className?: string;
 }
 
@@ -23,7 +22,6 @@ export function MetricWidget({
   isPositive = true,
   neutral = false,
   icon,
-  sparklineData = [35, 50, 42, 68, 85, 74, 90],
   className,
 }: MetricWidgetProps) {
   return (
@@ -93,21 +91,6 @@ export function MetricWidget({
         )}
       </div>
 
-      {/* Sparkline Visual Bar */}
-      <div className="mt-2 flex items-end gap-1 h-5 pt-1">
-        {sparklineData.map((val, i) => (
-          <motion.div
-            key={i}
-            initial={{ height: 0 }}
-            animate={{ height: `${val}%` }}
-            transition={{ duration: 0.4, delay: i * 0.05 }}
-            style={{
-              backgroundColor: i === sparklineData.length - 1 ? "var(--accent-primary-token)" : "var(--border-default)",
-            }}
-            className="flex-1 rounded-t-sm hover:opacity-80 transition-opacity"
-          />
-        ))}
-      </div>
     </div>
   );
 }

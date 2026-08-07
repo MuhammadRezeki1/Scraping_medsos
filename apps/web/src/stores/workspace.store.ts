@@ -7,6 +7,8 @@ export interface Workspace {
   description?: string;
 }
 
+const PRIMARY_WORKSPACE_ID = "primary-intel";
+
 interface WorkspaceState {
   workspaces: Workspace[];
   activeWorkspaceId: string | null;
@@ -35,20 +37,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       return;
     }
 
-    const workspaces =
+    const profileWorkspaces =
       user.workspaces?.length > 0
         ? user.workspaces
         : [{ id: user.workspaceId, name: user.workspaceName }];
-    const allowedWorkspaceIds =
-      user.assignedWorkspaceIds.length > 0 ? user.assignedWorkspaceIds : [user.workspaceId];
-    const nextWorkspaceId = allowedWorkspaceIds.includes(user.workspaceId)
-      ? user.workspaceId
-      : allowedWorkspaceIds[0] ?? null;
-    const nextWorkspace =
-      workspaces.find((workspace) => workspace.id === nextWorkspaceId) ?? null;
+    const primaryWorkspace = profileWorkspaces.find(
+      (workspace) =>
+        workspace.id === PRIMARY_WORKSPACE_ID ||
+        workspace.name.trim().toLowerCase() === "primary intel operation",
+    ) ?? { id: PRIMARY_WORKSPACE_ID, name: "Primary Intel Operation" };
+    const nextWorkspace = primaryWorkspace;
+    const fixedWorkspaces = nextWorkspace ? [nextWorkspace] : [];
+    const allowedWorkspaceIds = nextWorkspace ? [nextWorkspace.id] : [];
 
     set({
-      workspaces,
+      workspaces: fixedWorkspaces,
       activeWorkspaceId: nextWorkspace?.id ?? null,
       activeWorkspace: nextWorkspace,
       allowedWorkspaceIds,
@@ -76,14 +79,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   },
 
   addWorkspace: (workspace) =>
-    set((state) => ({
-      workspaces: state.workspaces.some(({ id }) => id === workspace.id)
-        ? state.workspaces
-        : [...state.workspaces, workspace],
-      allowedWorkspaceIds: state.allowedWorkspaceIds.includes(workspace.id)
-        ? state.allowedWorkspaceIds
-        : [...state.allowedWorkspaceIds, workspace.id],
-    })),
+    set((state) =>
+      workspace.id === PRIMARY_WORKSPACE_ID
+        ? {
+            workspaces: [workspace],
+            activeWorkspaceId: workspace.id,
+            activeWorkspace: workspace,
+            allowedWorkspaceIds: [workspace.id],
+          }
+        : state,
+    ),
 
   resetWorkspace: () => {
     set({

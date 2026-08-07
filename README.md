@@ -1,14 +1,14 @@
-# SIOS
+# O.M.E.G.A
 
-SIOS (Social Intelligence Operating System) adalah platform untuk mengelola pengumpulan data media sosial, mengorkestrasi engine eksternal, menyimpan hasil ke database, lalu mengubah hasil itu menjadi laporan, monitoring, dan analisis AI.
+O.M.E.G.A (Open-source Media Extraction & Graph Analytics) adalah platform intelligence untuk mengelola pengumpulan data media sosial, mengorkestrasi engine eksternal, menyimpan hasil ke database, lalu mengubah hasil itu menjadi monitoring, intelligence graph, dan analisis AI.
 
-Intinya, SIOS bukan scraper tunggal. SIOS adalah lapisan kontrol yang mengatur beberapa engine independen, menormalkan hasilnya, dan menyajikan semuanya lewat satu dashboard.
+O.M.E.G.A bukan scraper tunggal. O.M.E.G.A adalah lapisan kontrol yang mengatur beberapa engine independen, antrean pekerjaan, normalisasi hasil, Dataset Center, Schedule Report, Search Issue, dan Trending Topics melalui satu dashboard operasional.
 
 ## Gambaran Singkat
 
 Alur kerjanya seperti ini:
 
-1. User login ke Web SIOS.
+1. User login ke Web O.M.E.G.A.
 2. Web memanggil Core API.
 3. Core API memvalidasi user, menyimpan data, dan membuat job laporan atau scraping.
 4. Core API meneruskan permintaan ke Engine Orchestrator.
@@ -19,9 +19,12 @@ Alur kerjanya seperti ini:
 ## Fitur Utama
 
 - Login dan role-based access.
-- Monitoring hasil eksekusi job harian.
+- Monitoring antrean dan hasil eksekusi job harian.
 - Laporan scraping per platform dan per kata kunci.
 - AI summary untuk merangkum hasil temuan.
+- Dataset Center untuk posting, snapshot, komentar, dan keyword.
+- Intelligence Graph per posting, per keyword, dan gabungan dataset.
+- Search Issue dan Trending Topics lintas platform.
 - Manajemen session/credential untuk engine yang butuh login.
 - Orkestrasi engine lintas platform.
 - Dukungan deployment lokal maupun VPS.
@@ -90,7 +93,7 @@ Backend utama berbasis NestJS. Core API bertanggung jawab untuk:
 
 ### Engine Orchestrator
 
-Service ini adalah boundary stabil antara SIOS dan engine eksternal. Fungsinya:
+Service ini adalah boundary stabil antara O.M.E.G.A dan engine eksternal. Fungsinya:
 
 - menerima request internal dari Core API,
 - menyalurkan request ke engine per platform,
@@ -99,7 +102,7 @@ Service ini adalah boundary stabil antara SIOS dan engine eksternal. Fungsinya:
 
 ### Engine Sources dan Wrappers
 
-SIOS memakai beberapa engine yang berjalan terpisah. Sebagiannya berasal dari source repo yang dipin sebagai submodule, sebagian lain dibungkus dengan wrapper tipis agar kontraknya konsisten.
+O.M.E.G.A memakai beberapa engine yang berjalan terpisah. Sebagiannya berasal dari source repo yang dipin sebagai submodule, sebagian lain dibungkus dengan wrapper tipis agar kontraknya konsisten.
 
 Platform yang dikenal di repo ini:
 
@@ -197,8 +200,8 @@ Prasyarat:
 Clone repo bersama submodule:
 
 ```bash
-git clone --recurse-submodules https://github.com/rezeki-ux/SIOS.git
-cd SIOS
+git clone --recurse-submodules https://github.com/rezeki-ux/OMEGA.git
+cd OMEGA
 ```
 
 Kalau repo sudah terlanjur di-clone, jalankan:
@@ -239,10 +242,10 @@ pnpm start:local
 
 ## Publikasi Windows dengan Cloudflare Tunnel
 
-Instalasi Windows saat ini mempublikasikan SIOS melalui:
+Instalasi Windows saat ini mempublikasikan O.M.E.G.A melalui:
 
 ```text
-https://asmorostudio.my.id -> http://127.0.0.1:3300
+https://asmorostudio.my.id -> http://127.0.0.1:3000
 ```
 
 Hanya Web yang menjadi origin publik. Core API, Engine Orchestrator, database,
@@ -263,8 +266,8 @@ Alur deploy yang disarankan:
 3. Clone repo ke VPS dengan submodule:
 
 ```bash
-git clone --recurse-submodules https://github.com/rezeki-ux/SIOS.git
-cd SIOS
+git clone --recurse-submodules https://github.com/rezeki-ux/OMEGA.git
+cd OMEGA
 ```
 
 4. Copy semua file environment yang dibutuhkan.

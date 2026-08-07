@@ -13,6 +13,18 @@ export function useSchedulers(workspaceId: string | null) {
       query.state.data?.some((scheduler) => ["RUNNING", "QUEUED"].includes(scheduler.status))
         ? 2_000
         : false,
+    refetchIntervalInBackground: true,
+  });
+}
+
+export function useScheduler(workspaceId: string | null, schedulerId: string) {
+  return useQuery({
+    queryKey: ["workspace", workspaceId, "schedulers", schedulerId],
+    queryFn: () => schedulerService.detail(schedulerId),
+    enabled: Boolean(workspaceId && schedulerId),
+    refetchInterval: (query) =>
+      ["RUNNING", "QUEUED"].includes(query.state.data?.status ?? "") ? 2_000 : false,
+    refetchIntervalInBackground: true,
   });
 }
 
@@ -21,7 +33,8 @@ export function useSchedulerExecutions(workspaceId: string | null, schedulerId: 
     queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions"],
     queryFn: () => schedulerService.executions(schedulerId),
     enabled: Boolean(workspaceId && schedulerId),
-    refetchInterval: 5_000,
+    refetchInterval: 2_000,
+    refetchIntervalInBackground: true,
   });
 }
 
@@ -35,8 +48,25 @@ export function useSchedulerExecutionDetail(
     queryFn: () => schedulerService.executionDetail(schedulerId, executionId),
     enabled: Boolean(workspaceId && schedulerId && executionId),
     refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status === "queued" || status === "running" ? 3_000 : false;
+      const status = String(query.state.data?.status ?? "").toUpperCase();
+      return status === "QUEUED" || status === "RUNNING" ? 2_000 : false;
+    },
+    refetchIntervalInBackground: true,
+  });
+}
+
+export function useSchedulerReanalysis(
+  workspaceId: string | null,
+  schedulerId: string,
+  executionId: string,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => schedulerService.reanalyzeExecution(schedulerId, executionId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
+      });
     },
   });
 }
@@ -72,6 +102,10 @@ export function useSchedulerActions(workspaceId: string) {
     }),
     run: useMutation({
       mutationFn: (id: string) => schedulerService.run(workspaceId, id),
+      onSuccess: invalidate,
+    }),
+    refresh: useMutation({
+      mutationFn: (id: string) => schedulerService.refresh(workspaceId, id),
       onSuccess: invalidate,
     }),
     stop: useMutation({

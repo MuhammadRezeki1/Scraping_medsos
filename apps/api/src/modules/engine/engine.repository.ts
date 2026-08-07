@@ -132,6 +132,14 @@ export class EngineRepository {
     });
   }
 
+  async readyInvestigation(workspaceId: string, investigationId: string) {
+    await this.prisma.investigation.updateMany({
+      where: { id: investigationId, workspaceId, deletedAt: null },
+      data: { status: "READY" },
+    });
+    return this.findInvestigation(workspaceId, investigationId);
+  }
+
   createJob(data: Prisma.EngineJobUncheckedCreateInput) {
     return this.prisma.engineJob.create({ data });
   }
@@ -144,6 +152,38 @@ export class EngineRepository {
         investigation: { select: { title: true } },
         schedulerExecution: { select: { status: true } },
       },
+    });
+  }
+
+  /**
+   * Messages in RabbitMQ are intentionally durable, but a process can still
+   * stop in the small interval after the job is persisted and before the
+   * broker confirms it.  Return those persisted jobs so the queue consumer
+   * can safely put them back on the broker during bootstrap.
+   */
+  queuedJobsForRecovery() {
+    return this.prisma.engineJob.findMany({
+      where: {
+        status: JobStatus.QUEUED,
+        externalJobId: null,
+        OR: [
+          { schedulerExecution: null },
+          {
+            schedulerExecution: {
+              status: { notIn: [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED] },
+            },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        workspaceId: true,
+        input: true,
+        engine: { select: { platform: true } },
+        investigation: { select: { createdBy: true } },
+      },
+      orderBy: { createdAt: "asc" },
+      take: 200,
     });
   }
 
@@ -183,6 +223,23 @@ export class EngineRepository {
         engineId,
         OR: [{ id: jobId }, { externalJobId: jobId }],
       },
+    });
+  }
+
+  findSchedulerTaskJob(
+    workspaceId: string,
+    engineId: string,
+    schedulerExecutionId: string,
+    schedulerTaskKey: string,
+  ) {
+    return this.prisma.engineJob.findFirst({
+      where: {
+        workspaceId,
+        engineId,
+        schedulerExecutionId,
+        input: { path: ["schedulerTaskKey"], equals: schedulerTaskKey },
+      },
+      orderBy: { createdAt: "desc" },
     });
   }
 

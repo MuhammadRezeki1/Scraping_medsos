@@ -7,6 +7,8 @@ import { useRouter, usePathname } from "next/navigation";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 
+const PRIMARY_WORKSPACE_ID = "primary-intel";
+
 interface AuthGuardProps {
   children: React.ReactNode;
   requiredPermission?: string;
@@ -54,10 +56,10 @@ export function AuthGuard({ children, requiredPermission }: AuthGuardProps) {
 
   useEffect(() => {
     if (!hasHydrated || !isAuthenticated || !session || !user) return;
-    const synchronizationKey = `${session.token}:${user.workspaceId}`;
+    const synchronizationKey = `${session.token}:${PRIMARY_WORKSPACE_ID}`;
     if (synchronizedContextRef.current === synchronizationKey) return;
     synchronizedContextRef.current = synchronizationKey;
-    void refreshWorkspaceContext(user.workspaceId).catch(() => {
+    void refreshWorkspaceContext(PRIMARY_WORKSPACE_ID).catch(() => {
       synchronizedContextRef.current = null;
     });
   }, [
