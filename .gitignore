@@ -154,3 +154,10 @@ engines/**/user-data/
 .tools/
 .cloudflared/
 node_modules
+
+# =========================================================
+# Local Development & Generated Reports
+# =========================================================
+.husky/
+.vscode/
+output/pdf/
