@@ -167,7 +167,6 @@ export class AiRoutingService {
       await this.save(routes);
       return this.publicRoute(route);
     } catch (error) {
-      route.enabled = false;
       route.lastTestAt = testedAt;
       route.lastTestStatus = "failed";
       const failureMessage = this.safeErrorMessage(error);
@@ -211,8 +210,6 @@ export class AiRoutingService {
       await this.save(routes);
       return this.publicRoute(route);
     } catch (error) {
-      route.availableCombos = [];
-      route.enabled = false;
       route.lastDiscoveryAt = checkedAt;
       route.lastTestAt = checkedAt;
       route.lastTestStatus = "failed";
@@ -459,7 +456,11 @@ export class AiRoutingService {
         stream: false,
         model: combo,
         temperature: 0,
-        max_tokens: 8,
+        // 9Router combos can spend a small internal reasoning budget before
+        // emitting visible text. Eight tokens produced HTTP 200 with an empty
+        // message and incorrectly marked a valid route as failed.
+        max_tokens: 128,
+        reasoning_effort: "low",
         messages: [{ role: "user", content: "Balas tepat: OK" }],
       }),
       signal: AbortSignal.timeout(
@@ -557,6 +558,19 @@ export class AiRoutingService {
   }
 
   private safeErrorMessage(error: unknown) {
-    return error instanceof Error ? error.message.slice(0, 180) : "Uji koneksi gagal";
+    const raw = error instanceof Error ? error.message : String(error ?? "");
+    if (/524|cloudflare/i.test(raw)) {
+      return "Gateway 9Router belum menyelesaikan permintaan dalam batas waktu.";
+    }
+    if (/timeout|timed?\s*out|aborted/i.test(raw)) {
+      return "Endpoint 9Router belum merespons dalam batas waktu uji.";
+    }
+    const plain = raw
+      .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return plain.slice(0, 180) || "Uji koneksi gagal";
   }
 }

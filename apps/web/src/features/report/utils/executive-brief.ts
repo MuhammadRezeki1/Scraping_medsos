@@ -12,6 +12,10 @@ export interface ExecutiveBriefInput {
   confidence: string;
   sourceCount?: number;
   newsCount?: number;
+  commentCount?: number;
+  positiveCount?: number;
+  negativeCount?: number;
+  neutralCount?: number;
   sentiment?: string;
   positivePercent?: number;
   negativePercent?: number;
@@ -20,6 +24,9 @@ export interface ExecutiveBriefInput {
   reportUrl?: string;
   topics?: string[];
 }
+
+const TECHNICAL_TEXT =
+  /\b(?:scrap(?:er|ing)|crawler|engine|api|endpoint|database|pipeline|job\s*id|provider\s+warning|confidence(?:\s+(?:score|level))?|hasil_pro_kontra|ranking\s+engine|review\s+manual\s+(?:pada\s+)?(?:data|materi)|data\s+terstruktur)\b/i;
 
 function concise(value: string, maxLength: number): string {
   const withoutMarkup = value
@@ -42,95 +49,66 @@ function concise(value: string, maxLength: number): string {
     .replace(/\s+/g, " ")
     .trim();
   if (normalized.length <= maxLength) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+  const window = normalized.slice(0, Math.max(0, maxLength - 3));
+  const punctuation = Math.max(window.lastIndexOf(". "), window.lastIndexOf("; "));
+  const space = window.lastIndexOf(" ");
+  const cutAt = punctuation >= Math.floor(maxLength * 0.6) ? punctuation + 1 : space;
+  return `${window.slice(0, Math.max(1, cutAt)).trimEnd().replace(/\.+$/g, "")}...`;
 }
 
 export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string {
   const generatedAt = formatGeneratedAt(input.generatedAt);
   const issue = issueTitle(input.title, input.context);
   const executiveSummary = executiveParagraphs(input);
+  const findings = executiveFindings(input);
+  const actions = executiveActions(input, issue);
   const sourceCount = validCount(input.sourceCount);
   const newsCount = validCount(input.newsCount);
   const socialCount = sourceCount === null ? null : Math.max(0, sourceCount - (newsCount ?? 0));
-  const attentionStatus = readableAssessment(
-    concise(input.attentionStatus ?? "Perlu Review Analis", 80),
-  );
-  const reportLocation = safeReportUrl(input.reportUrl) ?? "Tersedia pada dashboard OMEGA";
+  const commentCount = validCount(input.commentCount);
+  const reportLocation = safeReportUrl(input.reportUrl);
 
-  return [
-    "🛡️ *OMEGA EXECUTIVE INTELLIGENCE ALERT*",
+  const lines = [
+    "🛡️ *OMEGA | BRIEF INTELIJEN EKSEKUTIF*",
+    "*RAHASIA*",
     "",
-    "*Tanggal*",
-    generatedAt,
-    "",
-    "*Topik Pemantauan*",
-    issue,
+    `*Topik:* ${issue}`,
+    `*Tanggal:* ${generatedAt}`,
+    `*Cakupan:* ${coverageLine(socialCount, newsCount, commentCount)}`,
     "",
     "━━━━━━━━━━━━━━━━━━",
     "*RINGKASAN EKSEKUTIF*",
     "━━━━━━━━━━━━━━━━━━",
     "",
-    "*Data Diproses*",
-    socialCount === null
-      ? "• Postingan media sosial tidak tersedia"
-      : `• ${new Intl.NumberFormat("id-ID").format(socialCount)} Postingan Media Sosial`,
-    newsCount === null
-      ? "• Artikel berita tidak tersedia"
-      : `• ${new Intl.NumberFormat("id-ID").format(newsCount)} Artikel Berita`,
-    "",
-    "*Framing Percakapan*",
-    framingLine(input),
-    "",
-    "*Assessment*",
-    `🟡 ${attentionStatus}`,
-    "",
-    "━━━━━━━━━━━━━━━━━━",
-    "*EXECUTIVE SUMMARY*",
-    "━━━━━━━━━━━━━━━━━━",
-    "",
     ...executiveSummary,
     "",
-    "━━━━━━━━━━━━━━━━━━",
-    "*AKSES LAPORAN*",
-    "━━━━━━━━━━━━━━━━━━",
+    "*TEMUAN UTAMA*",
+    ...findings.map((item, index) => `${index + 1}. ${item}`),
     "",
-    reportLocation,
+    "*SENTIMEN DAN FRAMING*",
+    sentimentLine(input),
+    framingLine(input),
     "",
-    "━━━━━━━━━━━━━━━━━━",
-    "Generated Automatically by",
-    "*OMEGA Intelligence Engine*",
-  ]
-    .filter((line, index, lines) => line !== "" || lines[index - 1] !== "")
-    .join("\n")
-    .trim();
+    "*TINDAKAN PRIORITAS*",
+    ...actions.map((item, index) => `${index + 1}. ${item}`),
+    ...(reportLocation
+      ? ["", "*AKSES LAPORAN*", reportLocation]
+      : ["", "*AKSES LAPORAN*", "Tersedia pada dashboard OMEGA"]),
+    "",
+    "_OMEGA - Executive Intelligence_",
+  ];
+
+  return collapseBlankLines(lines).join("\n").trim();
 }
 
 export function resolveExecutiveWhatsAppBrief(
   generatedSummary: string | null | undefined,
   fallback: ExecutiveBriefInput,
 ): string {
-  const summary = generatedSummary?.trim();
-  if (!summary) {
-    return buildExecutiveWhatsAppBrief(fallback);
-  }
-
-  const reportLocation = safeReportUrl(fallback.reportUrl);
-  if (!reportLocation || summary.includes(reportLocation)) {
-    return summary;
-  }
-
-  return [
-    summary,
-    "",
-    "━━━━━━━━━━━━━━━━━━",
-    "📄 EXECUTIVE REPORT",
-    "━━━━━━━━━━━━━━━━━━",
-    "",
-    reportLocation,
-  ]
-    .filter((line, index, lines) => line !== "" || lines[index - 1] !== "")
-    .join("\n")
-    .trim();
+  // Ringkasan tersimpan dapat berasal dari format lama dan memuat penanda internal.
+  // Selalu susun ulang dari bidang laporan terstruktur agar hasil Copy WA konsisten.
+  void generatedSummary;
+  return buildExecutiveWhatsAppBrief(fallback);
 }
 
 function formatGeneratedAt(value: string): string {
@@ -147,18 +125,18 @@ function formatGeneratedAt(value: string): string {
   }).formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((item) => item.type === type)?.value ?? "";
-  return `${part("day")} ${part("month")} ${part("year")} • ${part("hour")}.${part("minute")} WIB`;
+  return `${part("day")} ${part("month")} ${part("year")} | ${part("hour")}.${part("minute")} WIB`;
 }
 
 function issueTitle(title: string, context: string): string {
   const cleaned = concise(title, 180)
     .replace(
-      /^(?:pantau\s+isu\s+harian|analisis\s+ai\s+pantau\s+harian|issue|isu)\s*[:—-]?\s*/i,
+      /^(?:pantau\s+(?:isu|issue)\s+harian|analisis\s+ai\s+pantau\s+harian|issue|isu)\s*[:—-]?\s*/i,
       "",
     )
     .split(/\s+[—-]\s+/)[0]
     ?.trim();
-  return cleaned || concise(context, 180) || "Isu belum ditentukan";
+  return cleaned || concise(sanitizeExecutiveLanguage(context), 180) || "Isu belum ditentukan";
 }
 
 function validCount(value: number | undefined): number | null {
@@ -167,60 +145,136 @@ function validCount(value: number | undefined): number | null {
 
 function validPercent(value: number | undefined): number | null {
   return Number.isFinite(value) && Number(value) >= 0 && Number(value) <= 100
-    ? Math.round(Number(value))
+    ? Math.round(Number(value) * 10) / 10
     : null;
 }
 
-function framingLine(input: ExecutiveBriefInput): string {
-  const narrative = sanitizeExecutiveLanguage(input.situationOverview || input.impactAssessment);
-  if (narrative) return concise(narrative, 320);
+function coverageLine(
+  socialCount: number | null,
+  newsCount: number | null,
+  commentCount: number | null,
+): string {
+  const parts: string[] = [];
+  if (socialCount !== null) parts.push(`${formatNumber(socialCount)} postingan media sosial`);
+  if (newsCount !== null) parts.push(`${formatNumber(newsCount)} artikel berita`);
+  if (commentCount !== null) parts.push(`${formatNumber(commentCount)} komentar`);
+  return parts.length > 0 ? parts.join(" | ") : "Cakupan tersedia pada laporan lengkap";
+}
+
+function sentimentLine(input: ExecutiveBriefInput): string {
+  const positiveCount = validCount(input.positiveCount);
+  const negativeCount = validCount(input.negativeCount);
+  const neutralCount = validCount(input.neutralCount);
+  const total = (positiveCount ?? 0) + (negativeCount ?? 0) + (neutralCount ?? 0);
+  if (total > 0 && positiveCount !== null && negativeCount !== null && neutralCount !== null) {
+    return `Kontra/kritis ${formatNumber(negativeCount)} (${formatPercent(negativeCount, total)}) | Pro/mendukung ${formatNumber(positiveCount)} (${formatPercent(positiveCount, total)}) | Netral ${formatNumber(neutralCount)} (${formatPercent(neutralCount, total)}).`;
+  }
+
   const negative = validPercent(input.negativePercent);
   const positive = validPercent(input.positivePercent);
   const neutral = validPercent(input.neutralPercent);
   if (negative !== null && positive !== null && neutral !== null) {
-    if (positive >= negative && positive >= neutral)
-      return `Percakapan cenderung positif (${positive}%), dengan respons publik yang relatif konstruktif.`;
-    if (negative >= positive && negative >= neutral)
-      return `Percakapan cenderung negatif (${negative}%) dan memerlukan pemantauan terhadap potensi eskalasi.`;
-    return `Percakapan cenderung netral (${neutral}%) tanpa dominasi narasi yang signifikan.`;
+    return `Kontra/kritis ${negative}% | Pro/mendukung ${positive}% | Netral ${neutral}%.`;
   }
   if (isExtractiveFallbackSentiment(input.sentiment)) {
-    return "Framing percakapan belum ditetapkan oleh analisis AI.";
+    return "Komposisi sentimen belum tersedia secara memadai.";
   }
-  const sentiment = concise(input.sentiment ?? "Belum tersedia", 160);
-  return sanitizeExecutiveLanguage(sentiment) || "Framing percakapan belum tersedia.";
+  return sanitizeExecutiveLanguage(input.sentiment ?? "") || "Komposisi sentimen belum tersedia.";
+}
+
+function framingLine(input: ExecutiveBriefInput): string {
+  const narrative = firstCompleteSentence(
+    sanitizeExecutiveLanguage(input.impactAssessment || input.situationOverview),
+  );
+  if (narrative) return `Framing utama: ${concise(narrative, 360)}`;
+  return "Framing utama mengikuti temuan dan isu material pada laporan lengkap.";
+}
+
+function executiveParagraphs(input: ExecutiveBriefInput): string[] {
+  const first = sanitizeExecutiveLanguage(input.executiveSummary || input.situationOverview);
+  const second = sanitizeExecutiveLanguage(input.impactAssessment || input.outlook);
+  const paragraphs = [concise(first, 850), concise(second, 620)].filter(Boolean);
+  return paragraphs.length > 0 ? paragraphs : ["Ringkasan eksekutif belum tersedia."];
+}
+
+function executiveFindings(input: ExecutiveBriefInput): string[] {
+  const candidates = [
+    ...input.keyJudgments,
+    ...(input.topics ?? []),
+    ...sentences(input.executiveSummary),
+    ...sentences(input.situationOverview),
+  ];
+  const cleaned = uniqueCleanItems(candidates).slice(0, 4);
+  return cleaned.length > 0
+    ? cleaned.map((item) => concise(item, 360))
+    : ["Temuan utama tersedia pada laporan eksekutif lengkap."];
+}
+
+function executiveActions(input: ExecutiveBriefInput, issue: string): string[] {
+  const actions = uniqueCleanItems(input.priorityActions).filter(
+    (item) => !TECHNICAL_TEXT.test(item),
+  );
+  if (actions.length > 0) return actions.slice(0, 4).map((item) => concise(item, 320));
+  return [
+    `Sampaikan penjelasan faktual dan terkoordinasi mengenai perkembangan ${issue}.`,
+    "Prioritaskan respons pada isu yang paling material, dengan membedakan fakta terverifikasi, dugaan, dan persepsi publik.",
+  ];
+}
+
+function sanitizeExecutiveLanguage(value: string): string {
+  const cleaned = value
+    .replace(/\[([^\]]+)]\(https?:\/\/[^)]+\)/gi, "$1")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\bSOURCE\s*\d+(?:\s*[-–]\s*\d+)?\b/gi, "")
+    .replace(/[;,]?\s*confidence\b[^.!?]*(?:[.!?]|$)/gi, ".")
+    .replace(/\bberdasarkan\s+AI\b/gi, "berdasarkan pemantauan")
+    .replace(/\bhasil\s+model\b/gi, "hasil analisis")
+    .replace(/\banalisis\s+AI\b/gi, "analisis")
+    .replace(/\bpost\b/gi, "postingan")
+    .replace(/@?_?bangkumiso8\b/gi, "")
+    .replace(/\b(?:Mang\s+Doel(?:\s+Doel)?|Bang\s+Kumis)\b/gi, "")
+    .replace(/\(\s*(?:,\s*)?\)/g, "")
+    .replace(/\b(?:N\/?A|TBD|Unknown|null|undefined)\b/gi, "")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/\.{2,}/g, ".")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  return sentences(cleaned)
+    .filter((sentence) => !TECHNICAL_TEXT.test(sentence))
+    .join(" ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function uniqueCleanItems(values: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of values) {
+    if (/https?:\/\/|\bSOURCE\s*\d+|\bconfidence\b|hasil_pro_kontra/i.test(raw)) continue;
+    const value = sanitizeExecutiveLanguage(raw);
+    const normalized = value.toLocaleLowerCase("id-ID").replace(/\s+/g, " ").trim();
+    if (value.length < 24 || TECHNICAL_TEXT.test(value) || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(value);
+  }
+  return result;
+}
+
+function sentences(value: string): string[] {
+  return value
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((item) => item.replace(/^\s*(?:[-*]|\d+[.)])\s*/, "").trim())
+    .filter(Boolean);
+}
+
+function firstCompleteSentence(value: string): string {
+  return sentences(value).find((item) => item.length >= 30) ?? "";
 }
 
 function isExtractiveFallbackSentiment(value: string | undefined): boolean {
   const normalized = value?.trim().toLocaleLowerCase("id-ID") ?? "";
   return normalized.includes("ekstraktif") || normalized === "campuran/netral";
-}
-
-function executiveParagraphs(input: ExecutiveBriefInput): string[] {
-  const first = sanitizeExecutiveLanguage(input.executiveSummary || input.situationOverview);
-  const second = sanitizeExecutiveLanguage(
-    input.impactAssessment || input.outlook || input.keyJudgments[0] || "",
-  );
-  const paragraphs = [concise(first, 700), concise(second, 500)].filter(Boolean);
-  return paragraphs.length > 0 ? paragraphs : ["Ringkasan eksekutif belum tersedia."];
-}
-
-function sanitizeExecutiveLanguage(value: string): string {
-  return concise(value, 1_500)
-    .replace(/\bberdasarkan\s+AI\b/gi, "berdasarkan pemantauan")
-    .replace(/\bhasil\s+model\b/gi, "hasil analisis")
-    .replace(/\bLLM\b/gi, "sistem analisis")
-    .replace(/\bprovider\b/gi, "sumber layanan")
-    .replace(/\bmachine\s+learning\b/gi, "analisis otomatis")
-    .trim();
-}
-
-function readableAssessment(value: string): string {
-  const clean = value || "Perlu Review Analis";
-  if (clean !== clean.toLocaleUpperCase("id-ID")) return clean;
-  return clean
-    .toLocaleLowerCase("id-ID")
-    .replace(/(^|\s)\p{L}/gu, (letter) => letter.toLocaleUpperCase("id-ID"));
 }
 
 function safeReportUrl(value: string | undefined): string | null {
@@ -231,6 +285,18 @@ function safeReportUrl(value: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function formatNumber(value: number): string {
+  return new Intl.NumberFormat("id-ID").format(value);
+}
+
+function formatPercent(value: number, total: number): string {
+  return `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 }).format((value / total) * 100)}%`;
+}
+
+function collapseBlankLines(lines: string[]): string[] {
+  return lines.filter((line, index) => line !== "" || lines[index - 1] !== "");
 }
 
 export async function copyText(value: string): Promise<void> {

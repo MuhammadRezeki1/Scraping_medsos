@@ -360,6 +360,18 @@ export class SchedulerService {
       if (activeExecution) {
         return { execution: activeExecution, queue: null, alreadyRunning: true };
       }
+      // Pengumpulan posting penuh hanya dilakukan pada eksekusi pertama. Eksekusi
+      // berikutnya memakai snapshot terbaru yang terus diisi collector keyword
+      // prioritas, lalu langsung masuk ke pengayaan komentar dan laporan.
+      const priorExecutionCheck = (
+        this.repository as SchedulerRepository & {
+          hasPriorExecution?: SchedulerRepository["hasPriorExecution"];
+        }
+      ).hasPriorExecution;
+      const reuseLatestDataset =
+        typeof priorExecutionCheck === "function"
+          ? await priorExecutionCheck.call(this.repository, workspaceId, id)
+          : false;
       // Semua pekerjaan Schedule Report berada satu tingkat di bawah Search Issue
       // (engine priority 5), termasuk tombol "Jalankan sekarang". Job yang sudah
       // aktif diselesaikan secara atomik; prioritas berlaku pada giliran berikutnya.
@@ -375,6 +387,7 @@ export class SchedulerService {
         recurring,
         manualRun,
         missionType,
+        reuseLatestDataset,
         missionPriority: "HIGH",
         queuePriority: priorityValue[missionPriority],
         maxRetries: scheduler.maxRetries,
@@ -846,10 +859,11 @@ export class SchedulerService {
         typeof aiStatus?.degraded === "boolean"
           ? aiStatus.degraded
           : analysis?.degraded === true || intelligence?.degraded === true,
-      aiProviderWarning:
+      aiProviderWarning: this.aiProviderStatusMessage(
         this.stringArray(aiStatus?.providerWarnings).join(" ") ||
-        (typeof analysis?.providerWarning === "string" ? analysis.providerWarning : null) ||
-        (typeof intelligence?.providerWarning === "string" ? intelligence.providerWarning : null),
+          (typeof analysis?.providerWarning === "string" ? analysis.providerWarning : null) ||
+          (typeof intelligence?.providerWarning === "string" ? intelligence.providerWarning : null),
+      ),
       processingMetrics: {
         queuedAt:
           typeof processingMetrics?.queuedAt === "string" ? processingMetrics.queuedAt : null,
@@ -975,6 +989,23 @@ export class SchedulerService {
       }
     }
     return trimmed;
+  }
+
+  private aiProviderStatusMessage(value: string | null): string | null {
+    if (!value?.trim()) return null;
+    if (/524|cloudflare|timed?\s*out|timeout|melewati batas waktu|aborted/i.test(value)) {
+      return "Layanan AI 9Router merespons terlalu lama. Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur.";
+    }
+    if (/401|403|unauthori[sz]ed|forbidden|api.?key|otorisasi/i.test(value)) {
+      return "Token 9Router ditolak atau tidak berhak memakai combo yang dipilih. Periksa halaman AI Routing.";
+    }
+    if (/402|quota|credit|balance|kuota|token.{0,30}habis/i.test(value)) {
+      return "Kuota combo 9Router tidak tersedia. Pilih combo lain pada halaman AI Routing.";
+    }
+    if (/429|rate.?limit|too many requests/i.test(value)) {
+      return "9Router sedang membatasi permintaan. Laporan tetap tersedia dan koneksi akan dicoba kembali otomatis.";
+    }
+    return "Layanan AI belum memberikan respons lengkap. Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur.";
   }
 
   private canonicalSourceUrl(value: string): string {
@@ -1171,10 +1202,7 @@ export class SchedulerService {
       const completed =
         latest?.status === JobStatus.COMPLETED || latest?.status === JobStatus.PARTIAL_SUCCESS;
       const failed = latest?.status === JobStatus.FAILED || latest?.status === JobStatus.CANCELLED;
-      const plannedTarget = Number(plannedTargets?.[platform] ?? 1);
-      const fulfilledFromDataset =
-        jobs.length === 0 &&
-        records >= (Number.isFinite(plannedTarget) ? Math.max(1, plannedTarget) : 1);
+      const fulfilledFromDataset = jobs.length === 0 && records > 0;
       return {
         platform,
         status: running
@@ -1270,23 +1298,38 @@ export class SchedulerService {
       ? averageMs * Math.max(0, 1 - activeFraction) +
         averageMs * Math.max(0, remainingPlatforms - 1)
       : averageMs * remainingPlatforms;
-    const completedCommentDurations = commentJobs.flatMap((job) => {
-      if (!job.startedAt || !job.finishedAt) return [];
-      return [Math.max(0, job.finishedAt.getTime() - job.startedAt.getTime())];
-    });
-    const averageCommentMs = completedCommentDurations.length
-      ? completedCommentDurations.reduce((sum, value) => sum + value, 0) /
-        completedCommentDurations.length
-      : 60_000;
-    const remainingCommentMs = isCommentStage ? pendingCommentJobs.length * averageCommentMs : 0;
+    const remainingCommentMs = isCommentStage
+      ? Math.max(
+          0,
+          ...["instagram", "tiktok", "twitter"].map((platform) => {
+            const completedDurations = commentJobs.flatMap((job) => {
+              if (
+                job.engine.platform !== platform ||
+                (job.status !== JobStatus.COMPLETED && job.status !== JobStatus.PARTIAL_SUCCESS) ||
+                !job.startedAt ||
+                !job.finishedAt
+              ) {
+                return [];
+              }
+              return [Math.max(0, job.finishedAt.getTime() - job.startedAt.getTime())];
+            });
+            const durationPerJob = this.commentDurationEstimate(platform, completedDurations);
+            const pendingForPlatform = pendingCommentJobs.filter(
+              (job) => job.engine.platform === platform,
+            ).length;
+            return pendingForPlatform * durationPerJob;
+          }),
+        )
+      : 0;
+    // Platform comment workers run independently. ETA follows the longest
+    // remaining platform queue instead of incorrectly summing every social job.
+    const remainingReportMs = isCommentStage || isReportStage ? 120_000 : 0;
     const etaSeconds =
       execution.status === JobStatus.COMPLETED
         ? 0
         : Math.max(
             15,
-            Math.round(
-              (remainingPlatformMs + remainingCommentMs + (isReportStage ? 120_000 : 0)) / 1000,
-            ),
+            Math.round((remainingPlatformMs + remainingCommentMs + remainingReportMs) / 1000),
           );
     const timeline = [
       { event: "Mission dibuat", timestamp: execution.createdAt.toISOString() },
@@ -1385,11 +1428,13 @@ export class SchedulerService {
       progress,
       currentPlatform: isReportStage
         ? "report"
-        : (activeCommentJob?.engine.platform ??
-          activeJob?.engine.platform ??
-          (typeof persistedProgress?.currentPlatform === "string"
-            ? persistedProgress.currentPlatform
-            : null)),
+        : isCommentStage && typeof persistedProgress?.currentPlatform === "string"
+          ? persistedProgress.currentPlatform
+          : (activeCommentJob?.engine.platform ??
+            activeJob?.engine.platform ??
+            (typeof persistedProgress?.currentPlatform === "string"
+              ? persistedProgress.currentPlatform
+              : null)),
       currentTask: isReportStage
         ? "Analisis AI dan Laporan Eksekutif"
         : isCommentStage && typeof persistedProgress?.currentTask === "string"
@@ -1422,6 +1467,16 @@ export class SchedulerService {
       platforms: byPlatform,
       timeline,
     };
+  }
+
+  private commentDurationEstimate(platform: string, durations: number[]): number {
+    const fallback = platform === "tiktok" ? 120_000 : platform === "instagram" ? 75_000 : 60_000;
+    if (durations.length === 0) return fallback;
+    const ordered = [...durations].sort((left, right) => left - right);
+    const middle = Math.floor(ordered.length / 2);
+    const median =
+      ordered.length % 2 === 0 ? (ordered[middle - 1]! + ordered[middle]!) / 2 : ordered[middle]!;
+    return Math.min(180_000, Math.max(15_000, median));
   }
 
   private platformLabel(platform: string) {
@@ -1558,10 +1613,7 @@ export class SchedulerService {
         for (const key of ["max_posts", "max_articles", "limit"] as const) {
           const requested = Number(params[key]);
           if (Number.isFinite(requested) && requested > 0) {
-            params[key] = Math.min(
-              maximumTarget,
-              Math.max(minimumTarget, Math.trunc(requested)),
-            );
+            params[key] = Math.min(maximumTarget, Math.max(minimumTarget, Math.trunc(requested)));
           }
         }
         return {
@@ -1875,7 +1927,7 @@ export class SchedulerService {
     return unique.length > 0
       ? unique
           .sort((left, right) => left.hour - right.hour || left.minute - right.minute)
-          .slice(0, 24)
+          .slice(0, 3)
       : undefined;
   }
 

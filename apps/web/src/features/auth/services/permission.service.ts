@@ -19,6 +19,7 @@ export type ModuleName =
   | "access-control"
   | "engine-sessions"
   | "ai-routing"
+  | "system-workload"
   | "settings";
 
 export type AccessLevel =
@@ -133,6 +134,11 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
       accessLevel: "manage",
       canAccess: true,
       allowedActions: ["system.manage", "settings.full"],
+    },
+    "system-workload": {
+      accessLevel: "manage",
+      canAccess: true,
+      allowedActions: ["system.manage", "system.monitor"],
     },
     reports: {
       accessLevel: "audit",
@@ -356,6 +362,7 @@ const MODULE_PERMISSIONS: Record<ModuleName, string[]> = {
   "access-control": ["role.manage", "permission.manage"],
   "engine-sessions": ["engine.integration.manage"],
   "ai-routing": ["system.manage", "settings.full"],
+  "system-workload": ["system.manage"],
   "dataset-center": ["monitoring.read", "system.monitor"],
   "analysis-workflow": ["monitoring.read", "report.view", "report.create"],
   "issue-monitoring": ["monitoring.read", "report.view", "report.create"],

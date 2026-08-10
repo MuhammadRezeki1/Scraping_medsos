@@ -8,6 +8,21 @@ import {
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("replaces raw provider timeout HTML with an informative status", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const message = (
+      service as unknown as { aiProviderStatusMessage: (value: string) => string | null }
+    ).aiProviderStatusMessage(
+      'AI provider gagal (524): <!DOCTYPE html><html class="no-js"><body>Cloudflare</body></html>',
+    );
+
+    expect(message).toBe(
+      "Layanan AI 9Router merespons terlalu lama. Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur.",
+    );
+    expect(message).not.toContain("<html");
+    expect(message).not.toContain("524");
+  });
+
   it("clamps scheduled post targets to the supported 5-50 range", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
@@ -15,6 +30,7 @@ describe("SchedulerService", () => {
         engineConfiguration: (input: unknown) => {
           targetPerPlatform: number;
           tasks: Array<{ params: Record<string, unknown> }>;
+          scheduleTimes?: Array<{ hour: number; minute: number }>;
         };
       }
     ).engineConfiguration({
@@ -35,11 +51,22 @@ describe("SchedulerService", () => {
           params: { keyword: "gibran", max_posts: 500 },
         },
       ],
+      scheduleTimes: [
+        { hour: 1, minute: 0 },
+        { hour: 2, minute: 0 },
+        { hour: 3, minute: 0 },
+        { hour: 4, minute: 0 },
+      ],
     });
 
     expect(configuration.tasks[0]?.params.max_posts).toBe(5);
     expect(configuration.tasks[1]?.params.max_posts).toBe(50);
     expect(configuration.targetPerPlatform).toBe(50);
+    expect(configuration.scheduleTimes).toEqual([
+      { hour: 1, minute: 0 },
+      { hour: 2, minute: 0 },
+      { hour: 3, minute: 0 },
+    ]);
   });
 
   it("keeps broad social discovery while News remains official-media only", () => {
@@ -369,6 +396,7 @@ describe("SchedulerService", () => {
     const repository = {
       findById: jest.fn(async () => scheduler),
       findActiveExecution: jest.fn(async () => null),
+      hasPriorExecution: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true),
       enqueue: jest
         .fn()
         .mockResolvedValueOnce({
@@ -406,10 +434,18 @@ describe("SchedulerService", () => {
     expect(repository.enqueue).toHaveBeenCalledTimes(2);
     expect(queueInfrastructure.publish).toHaveBeenCalledTimes(2);
     expect(queueInfrastructure.publish.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ executionId: "execution-1", queueId: "queue-1" }),
+      expect.objectContaining({
+        executionId: "execution-1",
+        queueId: "queue-1",
+        reuseLatestDataset: false,
+      }),
     );
     expect(queueInfrastructure.publish.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ executionId: "execution-2", queueId: "queue-2" }),
+      expect.objectContaining({
+        executionId: "execution-2",
+        queueId: "queue-2",
+        reuseLatestDataset: true,
+      }),
     );
   });
 
@@ -688,6 +724,75 @@ describe("SchedulerService", () => {
     expect(detail.mission.currentPlatform).toBe("instagram");
     expect(detail.mission.currentTask).not.toContain("Analisis AI");
     expect(detail.mission.worker).not.toBe("AI Report Worker");
+  });
+
+  it("estimates comment ETA from parallel platform queues and keeps the progress platform aligned", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const startedAt = new Date("2026-08-10T09:00:00.000Z");
+    const completedJob = (
+      platform: "instagram" | "tiktok",
+      index: number,
+      durationSeconds: number,
+    ) => ({
+      status: JobStatus.COMPLETED,
+      input: { actor: `${platform}_comments` },
+      output: { records: 10 },
+      startedAt,
+      finishedAt: new Date(startedAt.getTime() + durationSeconds * 1000),
+      createdAt: startedAt,
+      updatedAt: new Date(startedAt.getTime() + durationSeconds * 1000),
+      engine: { platform, name: `${platform}-comment-worker-${index}` },
+    });
+    const pendingJobs = (platform: "instagram" | "tiktok" | "twitter", count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        status: JobStatus.QUEUED,
+        input: { actor: `${platform}_comments` },
+        output: null,
+        startedAt: null,
+        finishedAt: null,
+        createdAt: new Date(startedAt.getTime() + index),
+        updatedAt: new Date(startedAt.getTime() + index),
+        engine: { platform, name: `${platform}-comment-worker` },
+      }));
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          etaSeconds: number;
+          currentPlatform: string | null;
+          currentTask: string;
+          platforms: Array<{ platform: string; status: string }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-comments",
+      status: JobStatus.RUNNING,
+      startedAt,
+      finishedAt: null,
+      createdAt: startedAt,
+      plannedTargets: { instagram: 50, tiktok: 50, twitter: 50, news: 50 },
+      progressState: {
+        progress: 91,
+        currentPlatform: "tiktok",
+        currentTask: "Mengambil komentar TikTok (2/38 selesai)",
+        worker: "tiktok-comment-worker",
+        datasets: { instagram: 26, tiktok: 38, twitter: 31, news: 3 },
+        updatedAt: startedAt.toISOString(),
+      },
+      engineJobs: [
+        completedJob("instagram", 1, 68),
+        completedJob("tiktok", 1, 105),
+        completedJob("tiktok", 2, 125),
+        ...pendingJobs("instagram", 25),
+        ...pendingJobs("tiktok", 36),
+        ...pendingJobs("twitter", 31),
+      ],
+    });
+
+    expect(mission.currentPlatform).toBe("tiktok");
+    expect(mission.currentTask).toBe("Mengambil komentar TikTok (2/38 selesai)");
+    expect(mission.platforms.every((platform) => platform.status === "completed")).toBe(true);
+    expect(mission.etaSeconds).toBeGreaterThanOrEqual(4_000);
+    expect(mission.etaSeconds).toBeLessThanOrEqual(4_500);
   });
 
   it("caps scheduler execution detail records to the configured per-query limit", async () => {

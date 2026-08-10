@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Copy,
@@ -19,10 +18,13 @@ import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { cn } from "../../../lib/utils";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
-import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
-import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
+import { copyText } from "../../report/utils/executive-brief";
 import { useSchedulerExecutionDetail, useSchedulerReanalysis } from "../hooks/useSchedulers";
 import { schedulerService } from "../services/scheduler.service";
+import {
+  buildSchedulerWhatsAppBrief,
+  saveSchedulerExecutivePdf,
+} from "../utils/scheduler-report-export";
 import { DailyReportWorkspace } from "./DailyReportWorkspace";
 
 function isExtractiveFallbackSentiment(value: string): boolean {
@@ -160,7 +162,7 @@ export function SchedulerAnalysisPageView({
                   variant="outline"
                   className="gap-2"
                   onClick={() => {
-                    saveExecutiveReportPdf(report);
+                    saveSchedulerExecutivePdf(report);
                     setNotice("pdf");
                   }}
                 >
@@ -174,27 +176,10 @@ export function SchedulerAnalysisPageView({
                   disabled={isAnalyzing}
                   onClick={async () => {
                     await copyText(
-                      resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
-                        title: report.title,
-                        context: report.context,
-                        generatedAt: report.updatedAt,
-                        executiveSummary: report.executiveSummary,
-                        situationOverview: report.situationOverview,
-                        impactAssessment: report.impactAssessment,
-                        outlook: report.outlook,
-                        keyJudgments: report.keyJudgments,
-                        threatAssessment: report.threatAssessment,
-                        priorityActions: report.priorityActions,
-                        confidence: report.confidence,
-                        sourceCount: report.sources.length,
-                        newsCount: report.sources.filter((source) =>
-                          source.platform.toLocaleLowerCase().includes("news"),
-                        ).length,
-                        sentiment: report.sentiment,
-                        topics: report.issues,
-                        reportUrl: `${window.location.origin}/schedulers/${encodeURIComponent(
-                          schedulerId,
-                        )}/analysis?execution=${encodeURIComponent(executionId)}`,
+                      buildSchedulerWhatsAppBrief(report, {
+                        schedulerId,
+                        executionId,
+                        origin: window.location.origin,
                       }),
                     );
                     setNotice("copy");
@@ -207,14 +192,12 @@ export function SchedulerAnalysisPageView({
             </div>
 
             {report.aiDegraded ? (
-              <div className="flex min-w-0 items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-200">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="min-w-0 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-200">
                 <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-                  <p className="font-semibold">
-                    AI belum terhubung penuh; fallback lokal digunakan.
-                  </p>
+                  <p className="font-semibold">Koneksi AI belum stabil.</p>
                   <p className="mt-0.5 text-xs text-amber-100/80">
-                    {report.aiProviderWarning || "Combo aktif tidak memberikan respons yang valid."}
+                    {report.aiProviderWarning ||
+                      "Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur."}
                   </p>
                 </div>
               </div>

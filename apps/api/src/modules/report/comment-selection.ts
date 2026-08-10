@@ -7,6 +7,8 @@ export const COMMENT_SELECTION_STRATEGIES = [
 
 export type CommentSelectionStrategy = (typeof COMMENT_SELECTION_STRATEGIES)[number];
 
+export const FINAL_TOP_COMMENT_LIMIT = 10;
+
 export interface RankedComment {
   externalId: string;
   author: string;
@@ -23,11 +25,7 @@ export interface RankedComment {
 }
 
 export type CommentSelectionCategory =
-  | "top"
-  | "representative"
-  | "narrative"
-  | "contrarian"
-  | "influential";
+  "top" | "representative" | "narrative" | "contrarian" | "influential";
 
 export interface CommentSelectionResult {
   strategy: CommentSelectionStrategy;
@@ -54,8 +52,21 @@ const SPAM_PATTERNS = [
   /(?:@[\w.]+\s*){5,}/u,
 ];
 const CONTRARIAN_TERMS = new Set([
-  "tidak", "bukan", "jangan", "gagal", "bohong", "salah", "tolak", "kritik", "namun",
-  "tetapi", "masalah", "buruk", "kecewa", "mustahil", "hoaks",
+  "tidak",
+  "bukan",
+  "jangan",
+  "gagal",
+  "bohong",
+  "salah",
+  "tolak",
+  "kritik",
+  "namun",
+  "tetapi",
+  "masalah",
+  "buruk",
+  "kecewa",
+  "mustahil",
+  "hoaks",
 ]);
 
 export function selectComments(
@@ -71,8 +82,14 @@ export function selectComments(
   const maximum = Math.max(1, Math.min(400, Math.trunc(options.maxCandidates ?? 100)));
   const selectedLimit = Math.max(1, Math.min(50, Math.trunc(options.selectedLimit ?? 10)));
   const keywordTokens = tokens(options.keyword ?? "");
-  const deduplicated = new Map<string, Omit<Candidate, "likeNorm" | "replyNorm" | "recency" | "relevance" | "semantic" | "narrative" | "contrarian">>();
-  records.slice(0, maximum).forEach((raw, index) => {
+  const deduplicated = new Map<
+    string,
+    Omit<
+      Candidate,
+      "likeNorm" | "replyNorm" | "recency" | "relevance" | "semantic" | "narrative" | "contrarian"
+    >
+  >();
+  records.slice(0, maximum).forEach((raw) => {
     const text = textField(raw, ["text", "comment", "content", "body", "full_text"]);
     if (!validText(text) || SPAM_PATTERNS.some((pattern) => pattern.test(text))) return;
     const authorRecord = record(raw.author) ?? record(raw.user) ?? {};
@@ -80,29 +97,35 @@ export function selectComments(
       textField(raw, ["username", "author", "screen_name", "display_name", "nickname"]) ||
       textField(authorRecord, ["username", "unique_id", "screen_name", "display_name", "name"]) ||
       "unknown";
-    // Identical copy-paste text is one candidate even when it is posted by
-    // different accounts. Keep the copy with the strongest engagement below.
-    const duplicateKey = normalize(text);
     const postedAt = dateField(raw, ["created_at", "create_time", "timestamp", "posted_at"]);
+    const sourceExternalId = textField(raw, [
+      "id",
+      "comment_id",
+      "commentId",
+      "cid",
+      "reply_tweet_id",
+    ]);
+    // A platform comment id is the authoritative identity. If it is absent,
+    // use only fields already supplied by the actor; this remains stable across
+    // retries and does not merge legitimate identical replies from two users.
+    const duplicateKey = sourceExternalId
+      ? `id:${sourceExternalId}`
+      : `fallback:${normalize(author)}|${normalize(text)}|${postedAt ?? ""}`;
     const candidate = {
-      externalId:
-        textField(raw, ["id", "comment_id", "commentId", "cid", "reply_tweet_id"]) ||
-        `candidate-${index + 1}`,
+      externalId: sourceExternalId || duplicateKey,
       author,
       text: text.trim(),
       likes: metric(raw, ["like_count", "likes", "likes_count", "digg_count", "favorite_count"]),
       replies: metric(raw, ["reply_count", "replies", "replies_count", "child_comment_count"]),
       postedAt,
-      verified: bool(raw, ["is_verified", "verified"]) || bool(authorRecord, ["is_verified", "verified"]),
+      verified:
+        bool(raw, ["is_verified", "verified"]) || bool(authorRecord, ["is_verified", "verified"]),
       creatorReply: bool(raw, ["is_creator_reply", "creator_reply", "author_is_creator"]),
       threadDepth: Math.max(0, metric(raw, ["thread_depth", "depth", "reply_depth"])),
       raw,
     };
     const current = deduplicated.get(duplicateKey);
-    if (
-      !current ||
-      candidate.likes + candidate.replies > current.likes + current.replies
-    ) {
+    if (!current || compareTopEngagement(candidate, current) < 0) {
       deduplicated.set(duplicateKey, candidate);
     }
   });
@@ -136,8 +159,7 @@ export function selectComments(
       relevance: overlap,
       semantic: overlap,
       narrative,
-      contrarian:
-        commentTokens.filter((token) => CONTRARIAN_TERMS.has(token)).length > 0 ? 1 : 0,
+      contrarian: commentTokens.filter((token) => CONTRARIAN_TERMS.has(token)).length > 0 ? 1 : 0,
       threadDepth: item.threadDepth / depthMax,
     };
   });
@@ -151,21 +173,29 @@ export function selectComments(
     }
     if (selectedStrategy === "deep_investigation") {
       return (
-        item.threadDepth * 0.2 + Number(item.creatorReply) * 0.2 +
-        Number(item.verified) * 0.15 + item.semantic * 0.2 + item.replyNorm * 0.1 +
-        item.likeNorm * 0.05 + item.narrative * 0.1
+        item.threadDepth * 0.2 +
+        Number(item.creatorReply) * 0.2 +
+        Number(item.verified) * 0.15 +
+        item.semantic * 0.2 +
+        item.replyNorm * 0.1 +
+        item.likeNorm * 0.05 +
+        item.narrative * 0.1
       );
     }
     return (
-      item.likeNorm * 0.3 + item.replyNorm * 0.2 + item.relevance * 0.2 +
-      Number(item.verified) * 0.15 + Number(item.creatorReply) * 0.15
+      item.likeNorm * 0.3 +
+      item.replyNorm * 0.2 +
+      item.relevance * 0.2 +
+      Number(item.verified) * 0.15 +
+      Number(item.creatorReply) * 0.15
     );
   };
   const ranked = (selectedStrategy: CommentSelectionStrategy) =>
     [...candidates].sort(
       (left, right) =>
         scoreFor(right, selectedStrategy) - scoreFor(left, selectedStrategy) ||
-        right.likes - left.likes || right.replies - left.replies,
+        right.likes - left.likes ||
+        right.replies - left.replies,
     );
   const top = ranked("top_engagement").slice(0, Math.min(5, selectedLimit));
   const representative = ranked("representative").slice(0, Math.min(5, selectedLimit));
@@ -190,18 +220,13 @@ export function selectComments(
       categoryMap.set(item.externalId, categories);
     }
   }
-  const primary = ranked(strategy).slice(0, selectedLimit);
-  // Persist only ranked comments, but retain every requested AI category. The
-  // union is intentionally small (at most 35 records with the current group
-  // sizes), so the full candidate pool is never forwarded to the AI.
-  const selectedCandidates = [...primary];
-  for (const values of Object.values(groups)) {
-    for (const item of values) {
-      if (!selectedCandidates.some((candidate) => candidate.externalId === item.externalId)) {
-        selectedCandidates.push(item);
-      }
-    }
-  }
+  // FINAL_TOP_COMMENT_LIMIT is an internal business rule. Candidate strategy
+  // remains backward-compatible metadata, while the final AI/report payload is
+  // always the deterministic engagement Top 10 requested by the product.
+  const primary = [...candidates]
+    .sort(compareTopEngagement)
+    .slice(0, Math.min(FINAL_TOP_COMMENT_LIMIT, selectedLimit));
+  const selectedCandidates = primary;
   const selected = selectedCandidates.map((item) => ({
     externalId: item.externalId,
     author: item.author,
@@ -213,13 +238,19 @@ export function selectComments(
     creatorReply: item.creatorReply,
     threadDepth: item.threadDepth,
     score: Number(scoreFor(item, strategy).toFixed(6)),
-    categories: [...(categoryMap.get(item.externalId) ?? new Set<CommentSelectionCategory>(["representative"]))],
+    categories: [
+      ...(categoryMap.get(item.externalId) ??
+        new Set<CommentSelectionCategory>(["representative"])),
+    ],
     raw: item.raw,
   }));
   const selectedById = new Map(selected.map((item) => [item.externalId, item]));
   const publicGroups = Object.fromEntries(
     (Object.entries(groups) as Array<[CommentSelectionCategory, Candidate[]]>).map(
-      ([category, values]) => [category, values.flatMap((item) => selectedById.get(item.externalId) ?? [])],
+      ([category, values]) => [
+        category,
+        values.flatMap((item) => selectedById.get(item.externalId) ?? []),
+      ],
     ),
   ) as Record<CommentSelectionCategory, RankedComment[]>;
   return {
@@ -229,6 +260,24 @@ export function selectComments(
     selected,
     groups: publicGroups,
   };
+}
+
+function compareTopEngagement(
+  left: Pick<Candidate, "likes" | "replies" | "postedAt" | "externalId">,
+  right: Pick<Candidate, "likes" | "replies" | "postedAt" | "externalId">,
+): number {
+  return (
+    right.likes - left.likes ||
+    right.replies - left.replies ||
+    postedAtTimestamp(right.postedAt) - postedAtTimestamp(left.postedAt) ||
+    left.externalId.localeCompare(right.externalId)
+  );
+}
+
+function postedAtTimestamp(value: string | null): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
 export function normalizeStrategy(value: unknown): CommentSelectionStrategy {
@@ -275,15 +324,20 @@ function metric(value: Record<string, unknown>, fields: string[]): number {
 }
 
 function bool(value: Record<string, unknown>, fields: string[]): boolean {
-  return fields.some((field) => value[field] === true || value[field] === 1 || value[field] === "true");
+  return fields.some(
+    (field) => value[field] === true || value[field] === 1 || value[field] === "true",
+  );
 }
 
 function dateField(value: Record<string, unknown>, fields: string[]): string | null {
   for (const field of fields) {
     const candidate = value[field];
-    const date = typeof candidate === "number"
-      ? new Date(candidate * (candidate > 1_000_000_000_000 ? 1 : 1_000))
-      : typeof candidate === "string" ? new Date(candidate) : null;
+    const date =
+      typeof candidate === "number"
+        ? new Date(candidate * (candidate > 1_000_000_000_000 ? 1 : 1_000))
+        : typeof candidate === "string"
+          ? new Date(candidate)
+          : null;
     if (date && !Number.isNaN(date.getTime())) return date.toISOString();
   }
   return null;

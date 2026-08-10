@@ -58,8 +58,7 @@ import type {
   SchedulerExecutionDetail,
   SchedulerItem,
 } from "../types/scheduler.types";
-import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
-import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
+import { copyText } from "../../report/utils/executive-brief";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
 import { reportService } from "../../report/services/report.service";
 import type { SearchTermRecommendation } from "../../report/types/report.types";
@@ -74,6 +73,10 @@ import { SchedulePresets, FrequencyMode } from "./SchedulePresets";
 import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
 import { DailyReportWorkspace } from "./DailyReportWorkspace";
 import { SchedulerDateRangePicker } from "./SchedulerDateRangePicker";
+import {
+  buildSchedulerWhatsAppBrief,
+  saveSchedulerExecutivePdf,
+} from "../utils/scheduler-report-export";
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 5;
@@ -140,27 +143,6 @@ const COMMENT_BUDGET_CAPS: CommentBudgets = {
   tiktok: 400,
   twitter: 400,
 };
-const COMMENT_SELECTION_OPTIONS: Array<{
-  value: CommentSelectionStrategy;
-  label: string;
-  description: string;
-}> = [
-  {
-    value: "representative",
-    label: "Representative",
-    description: "Sampel seimbang berdasarkan engagement, relevansi, akun, dan respons kreator.",
-  },
-  {
-    value: "top_engagement",
-    label: "Top Engagement",
-    description: "Mengutamakan komentar dengan like dan reply tertinggi.",
-  },
-  {
-    value: "latest_activity",
-    label: "Latest Activity",
-    description: "Mengutamakan opini dan aktivitas komentar terbaru.",
-  },
-];
 const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
   instagram: "Instagram",
   tiktok: "TikTok",
@@ -718,14 +700,14 @@ export function SchedulerView() {
     ...DEFAULT_COMMENT_BUDGETS,
   });
   const [commentSelectionStrategy, setCommentSelectionStrategy] =
-    useState<CommentSelectionStrategy>("representative");
+    useState<CommentSelectionStrategy>("top_engagement");
   const [scheduleTimes, setScheduleTimes] = useState<DailyScheduleSlot[]>([
     { hour: 8, minute: 0 },
     { hour: 13, minute: 0 },
     { hour: 20, minute: 0 },
   ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
-  const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("preset-business");
+  const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("custom");
   const [todayLimitErrorOpen, setTodayLimitErrorOpen] = useState(false);
   const draftHydratedWorkspaceRef = useRef<string | null>(null);
   const recommendationMutation = useMutation({
@@ -796,15 +778,10 @@ export function SchedulerView() {
       setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
       setIncludeTopComments(draft.includeTopComments !== false);
       setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
-      setCommentSelectionStrategy(
-        draft.commentSelectionStrategy === "top_engagement" ||
-          draft.commentSelectionStrategy === "latest_activity"
-          ? draft.commentSelectionStrategy
-          : "representative",
-      );
+      setCommentSelectionStrategy("top_engagement");
       setScheduleTimes(
         Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
-          ? draft.scheduleTimes
+          ? draft.scheduleTimes.slice(0, 3)
           : [
               { hour: 8, minute: 0 },
               { hour: 13, minute: 0 },
@@ -814,20 +791,7 @@ export function SchedulerView() {
       setIntervalMinutes(
         Number.isFinite(draft.intervalMinutes) ? Number(draft.intervalMinutes) : 60,
       );
-      const supportedFrequencyModes: FrequencyMode[] = [
-        "preset-business",
-        "preset-morning",
-        "preset-evening",
-        "every-1h",
-        "every-2h",
-        "every-4h",
-        "every-6h",
-        "every-12h",
-        "custom",
-      ];
-      if (supportedFrequencyModes.includes(draft.frequencyMode as FrequencyMode)) {
-        setFrequencyMode(draft.frequencyMode as FrequencyMode);
-      }
+      setFrequencyMode("custom");
     } catch {
       window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
     }
@@ -967,14 +931,14 @@ export function SchedulerView() {
     setDateTo(nextWindow.to);
     setIncludeTopComments(true);
     setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS });
-    setCommentSelectionStrategy("representative");
+    setCommentSelectionStrategy("top_engagement");
     setScheduleTimes([
       { hour: 8, minute: 0 },
       { hour: 13, minute: 0 },
       { hour: 20, minute: 0 },
     ]);
     setIntervalMinutes(60);
-    setFrequencyMode("preset-business");
+    setFrequencyMode("custom");
   };
 
   const clearSchedulerDraft = () => {
@@ -1034,8 +998,9 @@ export function SchedulerView() {
         Math.max(1, Math.trunc(Number(configuration.commentLimits?.twitter ?? 100))),
       ),
     });
-    setCommentSelectionStrategy(configuration.commentSelectionStrategy ?? "representative");
-    setScheduleTimes(configuration.scheduleTimes ?? []);
+    setCommentSelectionStrategy("top_engagement");
+    setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 3));
+    setFrequencyMode("custom");
     setShowCreate(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -1074,7 +1039,7 @@ export function SchedulerView() {
         analysisContext,
         can("report.comments.enrich") && includeTopComments,
         commentLimits,
-        commentSelectionStrategy,
+        "top_engagement",
         scheduleTimes,
         recommendation?.requiredTermGroups ?? [],
         recommendation?.excludedTerms ?? [],
@@ -1651,12 +1616,15 @@ export function SchedulerView() {
                     max={SCHEDULER_POST_MAX}
                     value={maxItems}
                     onChange={(e) =>
-                      setMaxItems(clampSchedulerPostLimit(Number(e.target.value) || SCHEDULER_POST_MIN))
+                      setMaxItems(
+                        clampSchedulerPostLimit(Number(e.target.value) || SCHEDULER_POST_MIN),
+                      )
                     }
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Top 5-50 postingan per platform setelah filter, deduplikasi, dan ranking kandidat.
+                    Top 5-50 postingan per platform setelah filter, deduplikasi, dan ranking
+                    kandidat.
                   </p>
                 </div>
 
@@ -1729,40 +1697,12 @@ export function SchedulerView() {
                   <div className="space-y-4 border-t border-border pt-4">
                     <div className="space-y-2">
                       <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                        Strategi Seleksi AI
-                      </p>
-                      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-                        {COMMENT_SELECTION_OPTIONS.map((option) => (
-                          <label
-                            key={option.value}
-                            className={`cursor-pointer rounded-lg border p-3 transition-colors ${
-                              commentSelectionStrategy === option.value
-                                ? "border-primary bg-primary/10"
-                                : "border-border bg-background hover:border-primary/50"
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 text-xs font-semibold">
-                              <input
-                                type="radio"
-                                name="comment-selection-strategy"
-                                value={option.value}
-                                checked={commentSelectionStrategy === option.value}
-                                onChange={() => setCommentSelectionStrategy(option.value)}
-                                className="accent-primary"
-                              />
-                              {option.label}
-                            </span>
-                            <span className="mt-2 block text-[10px] leading-relaxed text-muted-foreground">
-                              {option.description}
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
                         Jumlah Maksimal Kandidat
+                      </p>
+                      <p className="text-[10px] leading-relaxed text-muted-foreground">
+                        Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
+                        duplikasi, lalu memilih maksimal 10 komentar dengan engagement tertinggi
+                        untuk analisis.
                       </p>
                       <div className="grid gap-3 sm:grid-cols-3">
                         {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
@@ -2804,32 +2744,7 @@ function SchedulerExecutionResults({
                             onClick={() => {
                               const report = detailQuery.data?.dailyReport;
                               if (!report) return;
-                              saveExecutiveReportPdf({
-                                id: report.id,
-                                title: report.title,
-                                status: report.status,
-                                updatedAt: report.updatedAt,
-                                context: report.context,
-                                queries: report.queries,
-                                summary: report.summary,
-                                sourceOverview: report.sourceOverview,
-                                controversialCommentInsights: report.controversialCommentInsights,
-                                issues: report.issues,
-                                findings: report.findings,
-                                recommendations: report.recommendations,
-                                sentiment: report.sentiment,
-                                sourceCount: report.sourceCount,
-                                executiveSummary: report.executiveSummary,
-                                situationOverview: report.situationOverview,
-                                impactAssessment: report.impactAssessment,
-                                outlook: report.outlook,
-                                keyJudgments: report.keyJudgments,
-                                threatAssessment: report.threatAssessment,
-                                indicators: report.indicators,
-                                priorityActions: report.priorityActions,
-                                confidence: report.confidence,
-                                sources: report.sources,
-                              });
+                              saveSchedulerExecutivePdf(report);
                               setPdfAlertOpen(true);
                             }}
                           >
@@ -2879,29 +2794,10 @@ function SchedulerExecutionResults({
                                 const report = detailQuery.data?.dailyReport;
                                 if (!report) return;
                                 await copyText(
-                                  resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
-                                    title: report.title,
-                                    context: report.context,
-                                    generatedAt: report.updatedAt,
-                                    executiveSummary: report.executiveSummary,
-                                    situationOverview: report.situationOverview,
-                                    impactAssessment: report.impactAssessment,
-                                    outlook: report.outlook,
-                                    keyJudgments: report.keyJudgments,
-                                    threatAssessment: report.threatAssessment,
-                                    priorityActions: report.priorityActions,
-                                    confidence: report.confidence,
-                                    sourceCount: report.sources.length,
-                                    newsCount: report.sources.filter((source) =>
-                                      source.platform.toLocaleLowerCase().includes("news"),
-                                    ).length,
-                                    sentiment: report.sentiment,
-                                    topics: report.issues,
-                                    reportUrl: `${window.location.origin}/schedulers/${encodeURIComponent(
-                                      schedulerId,
-                                    )}/analysis?execution=${encodeURIComponent(
-                                      effectiveExecutionId,
-                                    )}`,
+                                  buildSchedulerWhatsAppBrief(report, {
+                                    schedulerId,
+                                    executionId: effectiveExecutionId,
+                                    origin: window.location.origin,
                                   }),
                                 );
                                 setCopyAlertOpen(true);

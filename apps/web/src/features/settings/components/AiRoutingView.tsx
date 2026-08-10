@@ -2,7 +2,6 @@
 
 import { FormEvent, useState } from "react";
 import {
-  AlertTriangle,
   CheckCircle2,
   Check,
   Eye,
@@ -179,9 +178,6 @@ export function AiRoutingView() {
                           : "text-xs text-emerald-500"
                     }
                   >
-                    {route.quotaStatus !== "available" && (
-                      <AlertTriangle className="mr-1 inline h-3.5 w-3.5" />
-                    )}
                     {route.quotaMessage}
                   </p>
                 )}

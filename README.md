@@ -274,12 +274,12 @@ cd OMEGA
 5. Isi secret dan URL produksi.
 6. Set `WEB_ORIGIN` ke domain publik VPS.
 7. Set `SIOS_API_URL` ke URL internal API service yang dipakai oleh Next.js.
-8. Jalankan Docker Compose dari root repository.
+8. Jalankan Docker Compose core dari `infrastructure/docker-compose.yml`.
 9. Setelah container hidup, jalankan migrasi database dan seed user awal:
 
 ```bash
-docker compose exec api pnpm --filter api db:deploy
-docker compose exec api pnpm --filter api db:seed
+docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
+docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
 ```
 
 Contoh nilai penting untuk VPS:
@@ -296,7 +296,7 @@ AI_MODEL=ComboChatBot
 Contoh start stack:
 
 ```bash
-docker compose up -d --build
+docker compose --env-file .env -f infrastructure/docker-compose.yml up -d --build
 ```
 
 Kalau ingin akses yang lebih rapi dan aman, letakkan reverse proxy seperti Caddy, Nginx, atau Traefik di depan Web. Dengan begitu yang dibuka ke internet cukup domain publik dan port 80/443, bukan port internal service.
@@ -369,6 +369,10 @@ Biasanya karena:
 - [Core API Docs](docs/api/README.md)
 - [Database Docs](docs/database/README.md)
 - [Enterprise Implementation Report](docs/ENTERPRISE_IMPLEMENTATION_REPORT.md)
+- [Panduan Repository dan Monorepo](docs/REPOSITORY_GUIDE.md)
+- [Deployment VPS](docs/VPS_DEPLOYMENT.md)
+- [Operasi dan Perawatan](docs/OPERATIONS_MAINTENANCE.md)
+- [Inventaris Fungsi Setiap File](docs/FILE_INVENTORY.md)
 
 ## Catatan Untuk Sharing Ke Orang Lain
 

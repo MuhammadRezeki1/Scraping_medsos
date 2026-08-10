@@ -22,5 +22,6 @@ import { SchedulerService } from "./scheduler.service";
     QueueInfrastructureService,
     IpoleksosbudhankamScheduleService,
   ],
+  exports: [QueueInfrastructureService],
 })
 export class SchedulerModule {}

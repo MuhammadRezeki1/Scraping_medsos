@@ -4,3 +4,5 @@ dist
 coverage
 .turbo
 pnpm-lock.yaml
+apps/api/prisma/dataset-snapshot.seed.json
+docs/FILE_INVENTORY.md

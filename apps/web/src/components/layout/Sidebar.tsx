@@ -22,6 +22,7 @@ import {
   Database,
   Radar,
   Gauge,
+  ServerCog,
   Route,
   type LucideIcon,
 } from "lucide-react";
@@ -270,6 +271,13 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/ai-routing",
     icon: Route,
     module: "ai-routing",
+    group: "Administration",
+  },
+  {
+    label: "System Monitor",
+    href: "/system-workload",
+    icon: ServerCog,
+    module: "system-workload",
     group: "Administration",
   },
   {

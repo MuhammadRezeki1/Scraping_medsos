@@ -94,11 +94,41 @@ export class DatasetPostsQueryDto {
 export class UpdateDatasetKeywordDto {
   @ApiPropertyOptional()
   @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  keyword?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  masterTopicId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsBoolean()
   active?: boolean;
 
   @ApiPropertyOptional({ minimum: 1, maximum: 5 })
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  priority?: number;
+}
+
+export class CreateDatasetKeywordDto {
+  @ApiProperty({ example: "demo mahasiswa" })
+  @IsString()
+  @MaxLength(180)
+  keyword!: string;
+
+  @ApiProperty()
+  @IsString()
+  masterTopicId!: string;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 5, default: 5 })
+  @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(5)

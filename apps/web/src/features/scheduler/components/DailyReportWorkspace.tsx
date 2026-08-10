@@ -5,6 +5,7 @@ import {
   BrainCircuit,
   Clock3,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   Heart,
@@ -28,8 +29,12 @@ import { cn } from "../../../lib/utils";
 import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
-import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
+import { copyText } from "../../report/utils/executive-brief";
 import type { SchedulerExecutionDetail } from "../types/scheduler.types";
+import {
+  buildSchedulerWhatsAppBrief,
+  saveSchedulerExecutivePdf,
+} from "../utils/scheduler-report-export";
 
 type DailySource = NonNullable<SchedulerExecutionDetail["dailyReport"]>["sources"][number];
 type PlatformFilter = "all" | "instagram" | "tiktok" | "twitter" | "news";
@@ -158,42 +163,36 @@ export function DailyReportWorkspace({
               <Badge variant="outline">Scrape → laporan: {formatDuration(totalDurationMs)}</Badge>
             ) : null}
             {report.executiveSummary || report.summary ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-2"
-                onClick={async () => {
-                  await copyText(
-                    resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
-                      title: report.title,
-                      context: report.context,
-                      generatedAt: report.updatedAt,
-                      executiveSummary: report.executiveSummary,
-                      situationOverview: report.situationOverview,
-                      impactAssessment: report.impactAssessment,
-                      outlook: report.outlook,
-                      keyJudgments: report.keyJudgments,
-                      threatAssessment: report.threatAssessment,
-                      priorityActions: report.priorityActions,
-                      confidence: report.confidence,
-                      sourceCount: report.sources.length,
-                      newsCount: report.sources.filter((source) =>
-                        source.platform.toLocaleLowerCase().includes("news"),
-                      ).length,
-                      sentiment: report.sentiment,
-                      topics: report.issues,
-                      reportUrl: `${window.location.origin}/schedulers/${encodeURIComponent(
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-2"
+                  onClick={() => saveSchedulerExecutivePdf(report)}
+                >
+                  <Download className="h-4 w-4" />
+                  Simpan PDF
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-2"
+                  onClick={async () => {
+                    await copyText(
+                      buildSchedulerWhatsAppBrief(report, {
                         schedulerId,
-                      )}/analysis?execution=${encodeURIComponent(executionId)}`,
-                    }),
-                  );
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 2_000);
-                }}
-              >
-                <Copy className="h-4 w-4" />
-                {copied ? "Tersalin" : "Salin Ringkasan WhatsApp"}
-              </Button>
+                        executionId,
+                        origin: window.location.origin,
+                      }),
+                    );
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 2_000);
+                  }}
+                >
+                  <Copy className="h-4 w-4" />
+                  {copied ? "Tersalin" : "Copy WA"}
+                </Button>
+              </>
             ) : null}
             <Link
               href={`/schedulers/${schedulerId}/analysis?execution=${executionId}`}

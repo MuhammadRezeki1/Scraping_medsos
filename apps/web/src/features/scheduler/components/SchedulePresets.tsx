@@ -1,20 +1,13 @@
 "use client";
 
 import React from "react";
-import { Clock3, Sparkles, X, Check, Plus, Pencil, Save } from "lucide-react";
+import { Clock3, X, Check, Plus, Pencil, Save } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
 import type { DailyScheduleSlot } from "../types/scheduler.types";
 
-export type FrequencyMode =
-  | "preset-business"
-  | "preset-morning"
-  | "preset-evening"
-  | "every-1h"
-  | "every-2h"
-  | "every-4h"
-  | "every-6h"
-  | "every-12h"
-  | "custom";
+export type FrequencyMode = "custom";
+
+const MAX_DAILY_SCHEDULE_SLOTS = 3;
 
 interface SchedulePresetsProps {
   selectedSlots: DailyScheduleSlot[];
@@ -30,7 +23,6 @@ interface SchedulePresetsProps {
 export function SchedulePresets({
   selectedSlots,
   onSlotsChange,
-  frequencyMode,
   onFrequencyModeChange,
   triggerType,
   onTriggerTypeChange,
@@ -55,54 +47,8 @@ export function SchedulePresets({
             ) === index,
         )
         .sort((left, right) => left.hour - right.hour || left.minute - right.minute)
-        .slice(0, 24),
+        .slice(0, MAX_DAILY_SCHEDULE_SLOTS),
     );
-  };
-
-  const applyPreset = (mode: FrequencyMode) => {
-    onFrequencyModeChange(mode);
-    onTriggerTypeChange("CRON");
-
-    switch (mode) {
-      case "preset-business":
-        updateSlots([
-          { hour: 8, minute: 0 },
-          { hour: 13, minute: 0 },
-          { hour: 20, minute: 0 },
-        ]);
-        break;
-      case "preset-morning":
-        updateSlots([{ hour: 7, minute: 0 }]);
-        break;
-      case "preset-evening":
-        updateSlots([
-          { hour: 19, minute: 0 },
-          { hour: 22, minute: 0 },
-        ]);
-        break;
-      case "every-1h":
-        updateSlots(Array.from({ length: 24 }, (_, hour) => ({ hour, minute: 0 })));
-        break;
-      case "every-2h":
-        updateSlots(
-          [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map((hour) => ({ hour, minute: 0 })),
-        );
-        break;
-      case "every-4h":
-        updateSlots([0, 4, 8, 12, 16, 20].map((hour) => ({ hour, minute: 0 })));
-        break;
-      case "every-6h":
-        updateSlots([0, 6, 12, 18].map((hour) => ({ hour, minute: 0 })));
-        break;
-      case "every-12h":
-        updateSlots([
-          { hour: 8, minute: 0 },
-          { hour: 20, minute: 0 },
-        ]);
-        break;
-      case "custom":
-        break;
-    }
   };
 
   const toggleHourChip = (hour: number) => {
@@ -110,6 +56,11 @@ export function SchedulePresets({
     if (selectedSlots.some((slot) => slot.hour === hour)) {
       updateSlots(selectedSlots.filter((slot) => slot.hour !== hour));
     } else {
+      if (selectedSlots.length >= MAX_DAILY_SCHEDULE_SLOTS) {
+        setTimeError("Maksimal 3 waktu eksekusi untuk setiap schedule per hari.");
+        return;
+      }
+      setTimeError(null);
       updateSlots([...selectedSlots, { hour, minute: 0 }]);
     }
   };
@@ -164,8 +115,8 @@ export function SchedulePresets({
       setTimeError("Waktu tersebut sudah ada di daftar jadwal.");
       return;
     }
-    if (!editingSlot && selectedSlots.length >= 24) {
-      setTimeError("Maksimal 24 waktu eksekusi dalam satu hari.");
+    if (!editingSlot && selectedSlots.length >= MAX_DAILY_SCHEDULE_SLOTS) {
+      setTimeError("Maksimal 3 waktu eksekusi untuk setiap schedule per hari.");
       return;
     }
 
@@ -240,211 +191,113 @@ export function SchedulePresets({
         </button>
       </div>
 
-      {/* CRON MODE: SMART PRESETS & HOURLY CHIPS */}
+      {/* CRON MODE: CUSTOM SCHEDULE, MAXIMUM THREE DAILY SLOTS */}
       {triggerType === "CRON" && (
         <div className="space-y-5 border-t border-border pt-4">
-          {/* SMART QUICK PRESETS ROW */}
           <div className="space-y-2">
-            <span className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-              Preset Rekomendasi
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+              Jadwal Kustom
             </span>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => applyPreset("preset-business")}
-                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs font-bold uppercase transition-all ${
-                  frequencyMode === "preset-business"
-                    ? "border-primary bg-primary text-primary-foreground shadow-xs"
-                    : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                }`}
-              >
-                <span>Monitoring Kantor (08.00, 13.00, 20.00 WIB)</span>
-                <span className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] text-amber-600 dark:text-amber-300">
-                  REKOMENDASI UTAMA
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => applyPreset("preset-morning")}
-                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold uppercase transition-all ${
-                  frequencyMode === "preset-morning"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                }`}
-              >
-                Monitoring Pagi (07.00 WIB)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => applyPreset("preset-evening")}
-                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold uppercase transition-all ${
-                  frequencyMode === "preset-evening"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                }`}
-              >
-                Monitoring Malam (19.00, 22.00 WIB)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => applyPreset("every-2h")}
-                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold uppercase transition-all ${
-                  frequencyMode === "every-2h"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                }`}
-              >
-                Monitoring Intensif (Setiap 2 Jam)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => applyPreset("every-1h")}
-                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold uppercase transition-all ${
-                  frequencyMode === "every-1h"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-muted/50 text-foreground hover:bg-muted"
-                }`}
-              >
-                Monitoring 24 Jam (Setiap Jam)
-              </button>
-            </div>
+            <p className="font-sans text-xs text-muted-foreground">
+              Pilih satu sampai tiga waktu eksekusi per hari. Semua waktu menggunakan zona WIB.
+            </p>
           </div>
 
-          {/* FREQUENCY PRESETS ROW */}
-          <div className="space-y-2">
-            <span className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Frekuensi Interval Eksekusi
-            </span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-              {(
-                [
-                  { id: "every-1h", label: "Setiap Jam" },
-                  { id: "every-2h", label: "Setiap 2 Jam" },
-                  { id: "every-4h", label: "Setiap 4 Jam" },
-                  { id: "every-6h", label: "Setiap 6 Jam" },
-                  { id: "every-12h", label: "Setiap 12 Jam" },
-                  { id: "custom", label: "Jadwal Kustom" },
-                ] as const
-              ).map((preset) => (
+          <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="space-y-1">
+                <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
+                  Jam (00-23)
+                </span>
+                <input
+                  ref={hourInputRef}
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={23}
+                  step={1}
+                  value={customHour}
+                  onChange={(event) => {
+                    setCustomHour(event.target.value);
+                    setTimeError(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") saveCustomSlot();
+                  }}
+                  className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </label>
+              <span className="pb-2 font-mono text-lg font-bold text-muted-foreground">:</span>
+              <label className="space-y-1">
+                <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
+                  Menit (00-59)
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={59}
+                  step={1}
+                  value={customMinute}
+                  onChange={(event) => {
+                    setCustomMinute(event.target.value);
+                    setTimeError(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") saveCustomSlot();
+                  }}
+                  className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={saveCustomSlot}
+                className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 font-mono text-xs font-bold uppercase text-primary-foreground hover:bg-primary/90"
+              >
+                {editingSlot ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                {editingSlot ? "Simpan Perubahan" : "Tambah Waktu"}
+              </button>
+              {editingSlot ? (
                 <button
-                  key={preset.id}
                   type="button"
-                  onClick={() => applyPreset(preset.id as FrequencyMode)}
-                  className={`h-9 rounded-lg border font-mono text-xs font-semibold uppercase transition-all ${
-                    frequencyMode === preset.id
-                      ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
-                      : "border-border bg-card text-muted-foreground hover:bg-muted"
+                  onClick={() => {
+                    setEditingSlot(null);
+                    setTimeError(null);
+                  }}
+                  className="h-10 rounded-md border border-border px-3 font-mono text-xs font-semibold uppercase text-muted-foreground hover:bg-muted"
+                >
+                  Batal Edit
+                </button>
+              ) : null}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[10px] font-bold uppercase text-muted-foreground">
+                Pilih menit cepat:
+              </span>
+              {[0, 10, 15, 20, 30, 40, 45, 50].map((minute) => (
+                <button
+                  key={minute}
+                  type="button"
+                  onClick={() => {
+                    setCustomMinute(String(minute).padStart(2, "0"));
+                    setTimeError(null);
+                  }}
+                  className={`h-7 min-w-10 rounded border px-2 font-mono text-xs font-bold ${
+                    Number(customMinute) === minute
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-muted-foreground hover:border-primary/40"
                   }`}
                 >
-                  {preset.label}
+                  .{String(minute).padStart(2, "0")}
                 </button>
               ))}
             </div>
+
+            {timeError ? (
+              <p className="mt-2 font-sans text-xs font-medium text-destructive">{timeError}</p>
+            ) : null}
           </div>
-
-          {frequencyMode === "custom" ? (
-            <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="space-y-1">
-                  <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
-                    Jam (00-23)
-                  </span>
-                  <input
-                    ref={hourInputRef}
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={23}
-                    step={1}
-                    value={customHour}
-                    onChange={(event) => {
-                      setCustomHour(event.target.value);
-                      setTimeError(null);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") saveCustomSlot();
-                    }}
-                    className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
-                  />
-                </label>
-                <span className="pb-2 font-mono text-lg font-bold text-muted-foreground">:</span>
-                <label className="space-y-1">
-                  <span className="block font-mono text-[11px] font-bold uppercase text-muted-foreground">
-                    Menit (00-59)
-                  </span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={59}
-                    step={1}
-                    value={customMinute}
-                    onChange={(event) => {
-                      setCustomMinute(event.target.value);
-                      setTimeError(null);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") saveCustomSlot();
-                    }}
-                    className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm font-bold text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={saveCustomSlot}
-                  className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 font-mono text-xs font-bold uppercase text-primary-foreground hover:bg-primary/90"
-                >
-                  {editingSlot ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                  {editingSlot ? "Simpan Perubahan" : "Tambah Waktu"}
-                </button>
-                {editingSlot ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingSlot(null);
-                      setTimeError(null);
-                    }}
-                    className="h-10 rounded-md border border-border px-3 font-mono text-xs font-semibold uppercase text-muted-foreground hover:bg-muted"
-                  >
-                    Batal Edit
-                  </button>
-                ) : null}
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="font-mono text-[10px] font-bold uppercase text-muted-foreground">
-                  Pilih menit cepat:
-                </span>
-                {[0, 10, 15, 20, 30, 40, 45, 50].map((minute) => (
-                  <button
-                    key={minute}
-                    type="button"
-                    onClick={() => {
-                      setCustomMinute(String(minute).padStart(2, "0"));
-                      setTimeError(null);
-                    }}
-                    className={`h-7 min-w-10 rounded border px-2 font-mono text-xs font-bold ${
-                      Number(customMinute) === minute
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-background text-muted-foreground hover:border-primary/40"
-                    }`}
-                  >
-                    .{String(minute).padStart(2, "0")}
-                  </button>
-                ))}
-              </div>
-
-              {timeError ? (
-                <p className="mt-2 font-sans text-xs font-medium text-destructive">{timeError}</p>
-              ) : null}
-            </div>
-          ) : null}
 
           {/* SELECTED HOURS REMOVABLE BADGES ROW */}
           {selectedSlots.length > 0 && (
@@ -480,7 +333,7 @@ export function SchedulePresets({
                     </button>
                   </div>
                 ))}
-                {selectedSlots.length < 24 ? (
+                {selectedSlots.length < MAX_DAILY_SCHEDULE_SLOTS ? (
                   <button
                     type="button"
                     title="Tambah waktu custom"
@@ -502,15 +355,20 @@ export function SchedulePresets({
             <div className="grid grid-cols-6 gap-2 sm:grid-cols-8 lg:grid-cols-12">
               {Array.from({ length: 24 }, (_, h) => {
                 const isSelected = selectedSlots.some((slot) => slot.hour === h);
+                const selectionLimitReached =
+                  !isSelected && selectedSlots.length >= MAX_DAILY_SCHEDULE_SLOTS;
                 return (
                   <button
                     key={h}
                     type="button"
                     onClick={() => toggleHourChip(h)}
+                    disabled={selectionLimitReached}
                     className={`flex h-9 items-center justify-center rounded-lg border font-mono text-xs font-bold transition-all ${
                       isSelected
                         ? "border-primary bg-primary text-primary-foreground shadow-xs scale-[1.02]"
-                        : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:bg-muted/60"
+                        : selectionLimitReached
+                          ? "cursor-not-allowed border-border bg-muted/30 text-muted-foreground/40"
+                          : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:bg-muted/60"
                     }`}
                   >
                     {String(h).padStart(2, "0")}.00

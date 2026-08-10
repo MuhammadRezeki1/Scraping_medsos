@@ -20,9 +20,14 @@ import {
   MessageCircle,
   Newspaper,
   Play,
+  Plus,
+  Pencil,
   RefreshCw,
+  Save,
   Search,
   Square,
+  Trash2,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
@@ -35,6 +40,7 @@ import { PostCollectionIntelligence } from "../../../components/intelligence/Pos
 import { PostThumbnail } from "../../../components/intelligence/PostThumbnail";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { dashboardService } from "../../dashboard/services/dashboard.service";
+import { usePermission } from "../../auth/hooks/usePermission";
 import { datasetService } from "../services/dataset.service";
 import type { DatasetPlatform, DatasetPost } from "../types/dataset.types";
 import { formatViewMetric, viewMetricTitle } from "../utils/engagement";
@@ -53,6 +59,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const queryClient = useQueryClient();
   const router = useRouter();
+  const { can } = usePermission();
   const [view, setView] = useState<"dataset" | "keywords" | "saved">("dataset");
   const [platform, setPlatform] = useState<DatasetPlatform | "">(lockedPlatform ?? "");
   const [topicId, setTopicId] = useState("");
@@ -66,6 +73,14 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const [page, setPage] = useState(1);
   const [keywordPage, setKeywordPage] = useState(1);
   const [keywordPageSize, setKeywordPageSize] = useState(20);
+  const [newKeyword, setNewKeyword] = useState("");
+  const [newKeywordTopicId, setNewKeywordTopicId] = useState("");
+  const [editingKeyword, setEditingKeyword] = useState<{
+    id: string;
+    keyword: string;
+    masterTopicId: string;
+    priority: number;
+  } | null>(null);
   const [sortBy, setSortBy] = useState<Array<"likes" | "comments" | "views" | "shares">>(["likes"]);
   const postFilters = {
     ...(view === "saved" ? { permanent: true } : {}),
@@ -153,6 +168,35 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const toggleKeyword = useMutation({
     mutationFn: ({ id, active }: { id: string; active: boolean }) =>
       datasetService.updateKeyword(id, { active }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
+  });
+  const createKeyword = useMutation({
+    mutationFn: () =>
+      datasetService.createKeyword({
+        keyword: newKeyword.trim(),
+        masterTopicId: newKeywordTopicId,
+        priority: 5,
+      }),
+    onSuccess: () => {
+      setNewKeyword("");
+      setNewKeywordTopicId("");
+      void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] });
+    },
+  });
+  const updateKeyword = useMutation({
+    mutationFn: (value: NonNullable<typeof editingKeyword>) =>
+      datasetService.updateKeyword(value.id, {
+        keyword: value.keyword.trim(),
+        masterTopicId: value.masterTopicId,
+        priority: value.priority,
+      }),
+    onSuccess: () => {
+      setEditingKeyword(null);
+      void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] });
+    },
+  });
+  const deleteKeyword = useMutation({
+    mutationFn: datasetService.deleteKeyword,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
   });
   const openIssueMonitoring = () => {
@@ -640,6 +684,110 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               </Button>
             </div>
           </div>
+          {can("system.manage") && (
+            <div className="rounded-md border border-border bg-card/60 p-3">
+              <div className="mb-2 flex items-center gap-2">
+                <Plus className="h-4 w-4 text-primary" />
+                <p className="text-xs font-semibold uppercase">Tambah keyword prioritas</p>
+              </div>
+              <div className="grid gap-2 md:grid-cols-[1fr_260px_auto]">
+                <Input
+                  value={newKeyword}
+                  onChange={(event) => setNewKeyword(event.target.value)}
+                  maxLength={180}
+                  placeholder="Masukkan keyword baru"
+                />
+                <select
+                  value={newKeywordTopicId}
+                  onChange={(event) => setNewKeywordTopicId(event.target.value)}
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">Pilih master topic</option>
+                  {(topics.data?.items ?? []).map((topic) => (
+                    <option key={topic.id} value={topic.id}>
+                      {topic.category} / {topic.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  onClick={() => createKeyword.mutate()}
+                  disabled={
+                    createKeyword.isPending || newKeyword.trim().length < 2 || !newKeywordTopicId
+                  }
+                >
+                  {createKeyword.isPending ? (
+                    <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="mr-2 h-4 w-4" />
+                  )}
+                  Tambah ke antrean
+                </Button>
+              </div>
+              {(createKeyword.error || updateKeyword.error || deleteKeyword.error) && (
+                <p className="mt-2 text-xs text-red-400">
+                  {(createKeyword.error ?? updateKeyword.error ?? deleteKeyword.error)?.message}
+                </p>
+              )}
+            </div>
+          )}
+          {editingKeyword && (
+            <div className="rounded-md border border-primary/40 bg-primary/5 p-3">
+              <p className="mb-2 text-xs font-semibold uppercase text-primary">Edit keyword</p>
+              <div className="grid gap-2 md:grid-cols-[1fr_240px_100px_auto]">
+                <Input
+                  value={editingKeyword.keyword}
+                  onChange={(event) =>
+                    setEditingKeyword({ ...editingKeyword, keyword: event.target.value })
+                  }
+                  maxLength={180}
+                />
+                <select
+                  value={editingKeyword.masterTopicId}
+                  onChange={(event) =>
+                    setEditingKeyword({ ...editingKeyword, masterTopicId: event.target.value })
+                  }
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {(topics.data?.items ?? []).map((topic) => (
+                    <option key={topic.id} value={topic.id}>
+                      {topic.category} / {topic.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={editingKeyword.priority}
+                  onChange={(event) =>
+                    setEditingKeyword({ ...editingKeyword, priority: Number(event.target.value) })
+                  }
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {[5, 4, 3, 2, 1].map((priority) => (
+                    <option key={priority} value={priority}>
+                      P{priority}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-1">
+                  <Button
+                    size="icon"
+                    title="Simpan perubahan"
+                    disabled={updateKeyword.isPending || editingKeyword.keyword.trim().length < 2}
+                    onClick={() => updateKeyword.mutate(editingKeyword)}
+                  >
+                    <Save className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    title="Batal"
+                    onClick={() => setEditingKeyword(null)}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="border-b border-border pb-3">
             <p className="mb-2 text-[11px] font-semibold uppercase text-muted-foreground">
               Urutan prioritas
@@ -655,7 +803,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           </div>
           <div className="overflow-x-auto rounded-md border border-border">
             <div className="min-w-[1050px]">
-              <div className="grid grid-cols-[1fr_140px_320px_80px_110px_110px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
+              <div className="grid grid-cols-[1fr_140px_320px_80px_110px_150px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
                 <span>Keyword / Master Topic</span>
                 <span>Status</span>
                 <span>Progres Platform</span>
@@ -666,7 +814,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               {(keywords.data?.items ?? []).map((keyword) => (
                 <div
                   key={keyword.id}
-                  className="grid grid-cols-[1fr_140px_320px_80px_110px_110px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
+                  className="grid grid-cols-[1fr_140px_320px_80px_110px_150px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
                 >
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{keyword.keyword}</p>
@@ -736,6 +884,40 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                     >
                       <Archive className={`h-4 w-4 ${keyword.active ? "" : "text-red-400"}`} />
                     </Button>
+                    {can("system.manage") && (
+                      <>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          title="Edit keyword"
+                          onClick={() =>
+                            setEditingKeyword({
+                              id: keyword.id,
+                              keyword: keyword.keyword,
+                              masterTopicId: keyword.masterTopicId,
+                              priority: keyword.priority,
+                            })
+                          }
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          title="Hapus keyword"
+                          disabled={deleteKeyword.isPending || keyword.status === "RUNNING"}
+                          onClick={() => {
+                            if (
+                              window.confirm(`Hapus keyword "${keyword.keyword}" dari prioritas?`)
+                            ) {
+                              deleteKeyword.mutate(keyword.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4 text-red-400" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               ))}

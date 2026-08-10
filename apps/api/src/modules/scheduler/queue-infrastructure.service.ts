@@ -71,6 +71,27 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
     }
   }
 
+  async status() {
+    const channel = await this.ensureRabbit();
+    const queue = process.env.RABBITMQ_SCHEDULER_QUEUE ?? "sios.scheduler.jobs";
+    const state = await channel.checkQueue(queue);
+    return {
+      adapter: "rabbitmq",
+      connected: true,
+      queue,
+      messageCount: state.messageCount,
+      consumerCount: state.consumerCount,
+      concurrency: this.prefetchCount(),
+    };
+  }
+
+  async applyConcurrency(concurrency: number): Promise<void> {
+    const safe = Math.min(32, Math.max(1, Math.trunc(concurrency)));
+    process.env.SCHEDULER_QUEUE_CONCURRENCY = String(safe);
+    if (this.rabbitChannel) await this.rabbitChannel.prefetch(safe);
+    this.logger.log(`Scheduler queue concurrency applied: ${safe}`);
+  }
+
   async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -168,6 +189,7 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
     if (!message) return;
     try {
       const payload = JSON.parse(message.content.toString("utf8")) as SchedulerQueueMessage;
+      await this.waitForQueuePermission(payload.workspaceId);
       await this.processor.process(payload);
       this.safeAck(channel, message);
     } catch (error) {
@@ -178,6 +200,42 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
       );
       this.safeNack(channel, message);
     }
+  }
+
+  private async waitForQueuePermission(workspaceId: string): Promise<void> {
+    for (;;) {
+      if (this.shuttingDown)
+        throw new ServiceUnavailableException("Scheduler queue is shutting down");
+      const setting = await this.repository.queuePolicy(workspaceId);
+      const policy = this.record(setting?.value);
+      if (policy.paused === true) {
+        await this.delay(2_000);
+        continue;
+      }
+      const limit = this.safeInteger(policy.rateLimitPerMinute, 30, 1, 1_000);
+      await this.ensureRedis();
+      const minute = Math.floor(Date.now() / 60_000);
+      const key = `system-workload:rate:${workspaceId}:${minute}`;
+      const used = await this.redis.incr(key);
+      if (used === 1) await this.redis.expire(key, 120);
+      if (used <= limit) return;
+      await this.delay(Math.max(1_000, 60_000 - (Date.now() % 60_000)));
+    }
+  }
+
+  private record(value: unknown): Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
+  private safeInteger(value: unknown, fallback: number, minimum: number, maximum: number): number {
+    const parsed = Number(value);
+    return Number.isInteger(parsed) ? Math.min(maximum, Math.max(minimum, parsed)) : fallback;
+  }
+
+  private delay(milliseconds: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
 
   private safeAck(channel: Channel, message: ConsumeMessage): void {

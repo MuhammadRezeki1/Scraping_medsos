@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
@@ -40,6 +41,8 @@ interface CommentEnrichmentContext {
 
 @Injectable()
 export class ReportService {
+  private readonly logger = new Logger(ReportService.name);
+
   constructor(
     private readonly repository: ReportRepository,
     private readonly audit: AuditService,
@@ -609,7 +612,7 @@ export class ReportService {
     context: string,
     title: string,
     sources: Array<Record<string, unknown>>,
-    options: { requireLiveAi?: boolean } = {},
+    options: { requireLiveAi?: boolean; skipLiveAi?: boolean } = {},
   ) {
     if (sources.length === 0) {
       throw new ConflictException("Database belum memiliki sumber untuk dianalisis");
@@ -622,7 +625,9 @@ export class ReportService {
         : `Gunakan ${stanceComments.length} komentar yang tersedia secara proporsional dan jangan menganggap komentar yang tidak tersedia sebagai sentimen tertentu.`;
     const commentStance =
       stanceComments.length > 0
-        ? await this.ai.analyzeCommentStance({ context, comments: stanceComments })
+        ? options.skipLiveAi
+          ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
+          : await this.ai.analyzeCommentStance({ context, comments: stanceComments })
         : null;
     if (options.requireLiveAi && commentStance) {
       this.assertLiveAiResult("analisis pro dan kontra", commentStance);
@@ -661,7 +666,7 @@ export class ReportService {
             `URL: ${String(source.url ?? "")}`,
             `Content: ${String(source.caption ?? "")
               .replace(/\s+/g, " ")
-              .slice(0, 260)}`,
+              .trim()}`,
             `COMMENT_SELECTION_STRATEGY: ${String(rankedComments[0]?.selectionStrategy ?? "representative")}`,
             `SELECTED_COMMENTS (${selectedComments.length})`,
             ...selectedComments.map(
@@ -675,32 +680,38 @@ export class ReportService {
         .join("\n\n"),
     ]
       .filter(Boolean)
-      .join("\n\n")
-      .slice(0, 8_000);
+      .join("\n\n");
+    const compactSourceText = this.truncateAtWord(sourceText, 6_000);
     // A single configured combo may serialize or throttle large generations.
     // Keep these two source-heavy requests sequential so they do not compete
     // for the same provider connection and cause one half of the report to
     // time out while the other succeeds.
-    const analysis = await this.ai.summarize({
+    const analysisInput = {
       context: `${context}\n${commentCoverageGuidance}\nGunakan HASIL_PRO_KONTRA sebagai dasar pembacaan opini publik sebelum menyusun isu, temuan, dan rekomendasi.`,
       sourceCount: sources.length,
-      sourceText,
-      maxTokens: 2_600,
-    });
+      sourceText: compactSourceText,
+      maxTokens: 1_800,
+    };
+    const analysis = options.skipLiveAi
+      ? this.ai.summarizeLocally(analysisInput)
+      : await this.ai.summarize(analysisInput);
     if (options.requireLiveAi) this.assertLiveAiResult("rangkuman dan isu utama", analysis);
     const intelligenceSourceText = this.compactIntelligenceSourceText(
       coverageText,
       analysis,
       stanceText,
     );
-    const intelligence = await this.ai.generateIntelligence({
+    const intelligenceInput = {
       context: `${context}\n${commentCoverageGuidance}`,
       sourceCount: sources.length,
       sourceText: intelligenceSourceText,
-      maxTokens: 2_600,
-    });
+      maxTokens: 1_800,
+    };
+    const intelligence = options.skipLiveAi
+      ? this.ai.generateIntelligenceLocally(intelligenceInput)
+      : await this.ai.generateIntelligence(intelligenceInput);
     if (options.requireLiveAi) this.assertLiveAiResult("laporan eksekutif", intelligence);
-    const whatsapp = await this.ai.summarizeWhatsapp({
+    const whatsappInput = {
       title,
       report: {
         ...analysis,
@@ -708,7 +719,10 @@ export class ReportService {
         ...(commentStance ? { commentStance } : {}),
         sourceCount: sources.length,
       },
-    });
+    };
+    const whatsapp = options.skipLiveAi
+      ? this.ai.summarizeWhatsappLocally(whatsappInput)
+      : await this.ai.summarizeWhatsapp(whatsappInput);
     if (options.requireLiveAi) this.assertLiveAiResult("brief Copy WA", whatsapp);
     return {
       analysis: {
@@ -727,25 +741,34 @@ export class ReportService {
   private scheduledStanceComments(sources: Array<Record<string, unknown>>) {
     return sources
       .flatMap((source, sourceIndex) => {
-        const comments = Array.isArray(source.topComments) ? source.topComments : [];
-        return comments
-          .map((value) => this.jsonRecord(value))
-          .filter((comment): comment is Record<string, unknown> => comment !== null)
+        const comments = Array.isArray(source.topComments)
+          ? source.topComments
+              .map((value) => this.jsonRecord(value))
+              .filter((comment): comment is Record<string, unknown> => comment !== null)
+          : [];
+        const selected = selectComments(comments, {
+          strategy: "top_engagement",
+          maxCandidates: 400,
+          selectedLimit: 10,
+        }).selected;
+        return selected
           .map((comment, commentIndex) => ({
             ...comment,
             id:
-              String(comment.id ?? comment.externalId ?? "").trim() ||
+              String(comment.externalId ?? "").trim() ||
               `schedule-${sourceIndex + 1}-${commentIndex + 1}`,
-            text: String(comment.text ?? comment.comment ?? "").trim(),
-            authorUsername: String(
-              comment.authorUsername ?? comment.authorDisplayName ?? comment.author ?? "anonim",
-            ),
-            likeCount: Number(comment.likeCount ?? comment.likes ?? 0),
+            text: comment.text.trim(),
+            authorUsername: comment.author || "anonim",
+            likeCount: comment.likes,
           }))
           .filter((comment) => comment.text.length > 0);
       })
-      .sort((left, right) => right.likeCount - left.likeCount)
-      .slice(0, 120);
+      .sort(
+        (left, right) =>
+          right.likeCount - left.likeCount ||
+          Number(right.replies ?? 0) - Number(left.replies ?? 0) ||
+          String(left.id).localeCompare(String(right.id)),
+      );
   }
 
   private reportSourceCoverage(sources: Array<Record<string, unknown>>): string {
@@ -804,7 +827,7 @@ export class ReportService {
       previousSummary,
       stanceText.slice(0, 1_800),
     ].filter(Boolean);
-    return lines.join("\n\n").slice(0, 9_500);
+    return this.truncateAtWord(lines.join("\n\n"), 6_500);
   }
 
   private compactReportComments(comments: Array<Record<string, unknown>>): Array<{
@@ -817,8 +840,7 @@ export class ReportService {
     for (const comment of comments) {
       const text = String(comment.text ?? "")
         .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 180);
+        .trim();
       if (!text) continue;
       const normalized = text.toLocaleLowerCase("id-ID");
       if (seen.has(normalized)) continue;
@@ -830,12 +852,20 @@ export class ReportService {
         author: String(comment.author ?? "pengguna")
           .replace(/[|\]\r\n]/g, " ")
           .slice(0, 80),
-        text: text.replace(/[|\]]/g, " "),
+        text: this.truncateAtWord(text.replace(/[|\]]/g, " "), 180),
         categories: categories.length > 0 ? categories.slice(0, 3) : ["representative"],
       });
       if (selected.length >= 1) break;
     }
     return selected;
+  }
+
+  private truncateAtWord(value: string, maximum: number): string {
+    const normalized = value.trim();
+    if (normalized.length <= maximum) return normalized;
+    const prefix = normalized.slice(0, maximum + 1);
+    const boundary = prefix.lastIndexOf(" ");
+    return (boundary > 0 ? prefix.slice(0, boundary) : normalized.slice(0, maximum)).trim();
   }
 
   private assertLiveAiResult(
@@ -1711,7 +1741,7 @@ export class ReportService {
       visit(value, 0, true);
     }
     return selectComments(comments, {
-      strategy: "representative",
+      strategy: "top_engagement",
       maxCandidates: 400,
       selectedLimit: 10,
     }).selected.map((comment) => ({

@@ -27,6 +27,9 @@ importers:
       '@eslint/js':
         specifier: ^9.39.5
         version: 9.39.5
+      '@next/eslint-plugin-next':
+        specifier: 16.2.10
+        version: 16.2.10
       '@sios/prettier-config':
         specifier: workspace:*
         version: link:packages/prettier-config
@@ -138,6 +141,9 @@ importers:
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
+      systeminformation:
+        specifier: ^5.33.1
+        version: 5.33.1
     devDependencies:
       '@nestjs/cli':
         specifier: ^11.0.0
@@ -4905,6 +4911,12 @@ packages:
   symbol-observable@4.0.0:
     resolution: {integrity: sha512-b19dMThMV4HVFynSAM1++gBHAbk2Tc/osgLIBZMKsyqh34jb2e8Os7T6ZW/Bt3pJFdBTd2JwAnAAEQV7rSNvcQ==}
     engines: {node: '>=0.10'}
+
+  systeminformation@5.33.1:
+    resolution: {integrity: sha512-DEN6ICHk3Tk0Uf/hrAHh7xlt7iL5CJFBtPZinA0H62DrGG/KPKqq/Nzj6lCXPS4Ay/sf/14zNnk9LpqKzBIc+w==}
+    engines: {node: '>=10.0.0'}
+    os: [darwin, linux, win32, freebsd, openbsd, netbsd, sunos, android]
+    hasBin: true
 
   tailwind-merge@2.6.1:
     resolution: {integrity: sha512-Oo6tHdpZsGpkKG88HJ8RR1rg/RdnEkQEfMoEk2x1XRI3F1AxeU+ijRXpiVUF4UbLfcxxRGw6TbUINKYdWVsQTQ==}
@@ -10350,6 +10362,8 @@ snapshots:
       '@scarf/scarf': 1.4.0
 
   symbol-observable@4.0.0: {}
+
+  systeminformation@5.33.1: {}
 
   tailwind-merge@2.6.1: {}
 

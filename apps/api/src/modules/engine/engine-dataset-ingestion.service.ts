@@ -118,7 +118,7 @@ export class EngineDatasetIngestionService {
           );
           return;
         }
-        await this.ingestComments(parentDatasetPostId, records, commentSelection);
+        await this.ingestComments(parentDatasetPostId, records, commentSelection, input.platform);
       } else {
         for (const record of records) {
           await this.ingestPost({
@@ -428,6 +428,7 @@ export class EngineDatasetIngestionService {
       keyword: string;
       maxCandidates: number;
     } = { strategy: "representative", keyword: "", maxCandidates: 100 },
+    platform = "unknown",
   ): Promise<void> {
     const result = selectComments(records, {
       strategy: selection.strategy,
@@ -435,6 +436,27 @@ export class EngineDatasetIngestionService {
       maxCandidates: selection.maxCandidates,
       selectedLimit: 10,
     });
+    const finalCutoff = result.selected.at(-1);
+    this.logger.log(
+      JSON.stringify({
+        event: "COMMENT_COLLECTION",
+        platform,
+        post: datasetPostId,
+        candidateLimit: selection.maxCandidates,
+        batchSize: 20,
+        batchCount: Math.max(1, Math.ceil(result.candidateCount / 20)),
+        candidateCount: result.candidateCount,
+        validCount: result.validCandidateCount,
+        duplicateOrInvalidCount: Math.max(0, result.candidateCount - result.validCandidateCount),
+        top10CutoffLikes: finalCutoff?.likes ?? null,
+        finalSelectedCount: result.selected.length,
+        earlyStop: false,
+        reason:
+          result.candidateCount >= selection.maxCandidates
+            ? "candidate_limit_reached"
+            : "source_exhausted",
+      }),
+    );
     const rankedByRecord = new Map(result.selected.map((selected) => [selected.raw, selected]));
     const candidates = new Map<
       string,

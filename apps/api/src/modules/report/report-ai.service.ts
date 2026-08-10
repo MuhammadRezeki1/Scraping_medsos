@@ -105,6 +105,61 @@ export class ReportAiService {
 
   constructor(private readonly aiRouting?: AiRoutingService) {}
 
+  summarizeLocally(input: {
+    context: string;
+    sourceText: string;
+    sourceCount: number;
+    maxTokens?: number;
+  }): ReportAiAnalysis {
+    return {
+      ...this.localFallback(input),
+      model: "local-extractive-fallback",
+      generatedAt: new Date().toISOString(),
+      degraded: true,
+      providerWarning: "Layanan AI belum merespons; analisis lokal terstruktur digunakan.",
+    };
+  }
+
+  generateIntelligenceLocally(input: {
+    context: string;
+    sourceText: string;
+    sourceCount: number;
+    maxTokens?: number;
+  }): ReportIntelligenceAnalysis {
+    return {
+      ...this.localIntelligenceFallback(input),
+      model: "local-extractive-fallback",
+      generatedAt: new Date().toISOString(),
+      degraded: true,
+      providerWarning: "Layanan AI belum merespons; laporan lokal terstruktur digunakan.",
+    };
+  }
+
+  analyzeCommentStanceLocally(input: {
+    context: string;
+    comments: Array<Record<string, unknown>>;
+  }): CommentStanceAnalysis {
+    return {
+      ...this.localCommentStance(input),
+      model: "local-keyword-fallback",
+      generatedAt: new Date().toISOString(),
+      degraded: true,
+      providerWarning: "Layanan AI belum merespons; klasifikasi lokal digunakan.",
+    };
+  }
+
+  summarizeWhatsappLocally(input: {
+    title: string;
+    report: Record<string, unknown>;
+  }): WhatsappBrief {
+    return {
+      text: this.localWhatsappBrief(input),
+      model: "local-structured-fallback",
+      degraded: true,
+      providerWarning: "Layanan AI belum merespons; brief lokal terstruktur digunakan.",
+    };
+  }
+
   private executiveEditorialStandard(): string {
     return [
       "Anda adalah executive intelligence report writer sekaligus senior editorial report designer untuk laporan pimpinan.",
@@ -457,8 +512,8 @@ export class ReportAiService {
       // Keep each response small enough to avoid a valid provider response being
       // cut in the middle of its JSON payload. A truncated JSON response used to
       // surface as HTTP 500 on issues with many comments.
-      const batches = Array.from({ length: Math.ceil(input.comments.length / 40) }, (_, index) =>
-        input.comments.slice(index * 40, (index + 1) * 40),
+      const batches = Array.from({ length: Math.ceil(input.comments.length / 25) }, (_, index) =>
+        input.comments.slice(index * 25, (index + 1) * 25),
       ).filter((batch) => batch.length > 0);
       const assigned = {
         ...fallback,
@@ -497,11 +552,11 @@ export class ReportAiService {
         );
         const content = payload.choices?.[0]?.message?.content?.trim();
         if (!content) throw new BadGatewayException("AI provider mengembalikan klasifikasi kosong");
-        const decoded = JSON.parse(this.extractJsonObject(content)) as Record<string, unknown>;
-        if (![decoded.pro, decoded.kontra, decoded.netral].every(Array.isArray)) {
+        const canonical = this.canonicalCommentStanceJson(content);
+        if (!canonical) {
           throw new BadGatewayException("Format klasifikasi AI tidak lengkap");
         }
-        const batchAssigned = this.parseCommentStance(content, batchFallback, batch);
+        const batchAssigned = this.parseCommentStance(canonical, batchFallback, batch);
         assigned.pro.push(...batchAssigned.pro);
         assigned.kontra.push(...batchAssigned.kontra);
         assigned.netral.push(...batchAssigned.netral);
@@ -1235,7 +1290,7 @@ export class ReportAiService {
         .trim();
     const firstLine = clean(context).split(/\n/)[0] ?? "";
     const explicitIssue = firstLine.match(/(?:Issue|Isu)\s*:\s*([^.\n]+)/i)?.[1]?.trim();
-    if (explicitIssue && explicitIssue.length >= 3) return explicitIssue.slice(0, 160);
+    if (explicitIssue && explicitIssue.length >= 3) return this.truncateAtWord(explicitIssue, 160);
     const contextTopic =
       firstLine
         .split(/\.\s*Analisis\b/i)[0]
@@ -1243,9 +1298,9 @@ export class ReportAiService {
         .replace(/\buntuk\s*$/i, "")
         .replace(/[.]+$/g, "")
         .trim() ?? "";
-    if (contextTopic.length >= 12) return contextTopic.slice(0, 160);
+    if (contextTopic.length >= 12) return this.truncateAtWord(contextTopic, 160);
     const sentence = this.analysisSentences(fallbackText)[0];
-    return (sentence || "isu yang dianalisis").slice(0, 160);
+    return this.truncateAtWord(sentence || "isu yang dianalisis", 160);
   }
 
   private analysisSentences(value: string): string[] {
@@ -2085,7 +2140,7 @@ export class ReportAiService {
   }): Omit<CommentStanceAnalysis, "model" | "generatedAt" | "degraded" | "providerWarning"> {
     const item = (comment: Record<string, unknown>, reason: string) => ({
       commentId: String(comment.id ?? comment.externalId ?? ""),
-      text: String(comment.text ?? comment.comment ?? "").slice(0, 1000),
+      text: this.truncateAtWord(String(comment.text ?? comment.comment ?? ""), 1000),
       author: String(comment.authorUsername ?? comment.authorDisplayName ?? "anonim"),
       reason,
     });
@@ -2139,7 +2194,7 @@ export class ReportAiService {
           String(comment.id ?? comment.externalId ?? ""),
           {
             commentId: String(comment.id ?? comment.externalId ?? ""),
-            text: String(comment.text ?? comment.comment ?? "").slice(0, 1000),
+            text: this.truncateAtWord(String(comment.text ?? comment.comment ?? ""), 1000),
             author: String(comment.authorUsername ?? comment.authorDisplayName ?? "anonim"),
           },
         ]),
@@ -2202,12 +2257,33 @@ export class ReportAiService {
     }
   }
 
+  private canonicalCommentStanceJson(content: string): string | null {
+    try {
+      const decoded = JSON.parse(this.extractJsonObject(content)) as Record<string, unknown>;
+      const pro = decoded.pro ?? decoded.support ?? decoded.positive;
+      const kontra = decoded.kontra ?? decoded.contra ?? decoded.anti ?? decoded.negative;
+      const netral = decoded.netral ?? decoded.neutral;
+      if (![pro, kontra, netral].every(Array.isArray)) return null;
+      return JSON.stringify({ pro, kontra, netral });
+    } catch {
+      return null;
+    }
+  }
+
   private compactCommentStanceInput(comments: Array<Record<string, unknown>>) {
     return comments.map((comment) => ({
       commentId: String(comment.id ?? comment.externalId ?? ""),
       author: String(comment.authorUsername ?? comment.authorDisplayName ?? "anonim"),
-      text: String(comment.text ?? comment.comment ?? "").slice(0, 240),
+      text: this.truncateAtWord(String(comment.text ?? comment.comment ?? ""), 240),
     }));
+  }
+
+  private truncateAtWord(value: string, maximum: number): string {
+    const normalized = value.replace(/\s+/g, " ").trim();
+    if (normalized.length <= maximum) return normalized;
+    const prefix = normalized.slice(0, maximum + 1);
+    const boundary = prefix.lastIndexOf(" ");
+    return (boundary > 0 ? prefix.slice(0, boundary) : normalized.slice(0, maximum)).trim();
   }
 
   private describeAssignedStance(
@@ -2261,9 +2337,14 @@ export class ReportAiService {
   ): Promise<{ payload: ChatCompletionResponse; model: string }> {
     let lastError: unknown = new ServiceUnavailableException("Tidak ada combo AI aktif");
     const deadline = Date.now() + timeoutMs;
-    for (const provider of providers) {
+    for (let index = 0; index < providers.length; index += 1) {
+      const provider = providers[index]!;
       try {
-        const modelBudgetMs = deadline - Date.now();
+        const remainingProviders = providers.length - index;
+        const remainingTotalMs = deadline - Date.now();
+        const providerDeadline =
+          Date.now() + Math.max(10_000, Math.floor(remainingTotalMs / remainingProviders));
+        const modelBudgetMs = Math.min(remainingTotalMs, providerDeadline - Date.now());
         if (modelBudgetMs <= 0) {
           throw new BadGatewayException(`AI melewati batas waktu total ${timeoutMs} ms`);
         }
@@ -2274,7 +2355,7 @@ export class ReportAiService {
             provider.apiKey,
             Math.max(1, Math.min(30_000, modelBudgetMs)),
           ));
-        const completionBudgetMs = deadline - Date.now();
+        const completionBudgetMs = Math.min(deadline - Date.now(), providerDeadline - Date.now());
         if (completionBudgetMs <= 0) {
           throw new BadGatewayException(`AI melewati batas waktu total ${timeoutMs} ms`);
         }
@@ -2463,14 +2544,14 @@ export class ReportAiService {
   private cleanProviderText(content: string): string {
     return this.sanitizeReportText(
       content
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "")
-      .replace(/^\s*\{?\s*"(?:summary|executiveSummary)"\s*:\s*"?/i, "")
-      .replace(
-        /"?\s*,?\s*"(?:sourceOverview|situationOverview|findings|keyJudgments)"[\s\S]*$/i,
-        "",
-      )
-      .trim(),
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .replace(/^\s*\{?\s*"(?:summary|executiveSummary)"\s*:\s*"?/i, "")
+        .replace(
+          /"?\s*,?\s*"(?:sourceOverview|situationOverview|findings|keyJudgments)"[\s\S]*$/i,
+          "",
+        )
+        .trim(),
     );
   }
 

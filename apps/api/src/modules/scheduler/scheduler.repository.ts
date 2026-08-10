@@ -17,6 +17,18 @@ import {
 export class SchedulerRepository {
   constructor(private readonly prisma: PrismaService) {}
 
+  queuePolicy(workspaceId: string) {
+    return this.prisma.systemSetting.findUnique({
+      where: {
+        workspaceId_key: {
+          workspaceId,
+          key: "system-workload.queue-policy",
+        },
+      },
+      select: { value: true },
+    });
+  }
+
   list(workspaceId: string) {
     return this.prisma.scheduler.findMany({
       where: { workspaceId, deletedAt: null },
@@ -133,6 +145,14 @@ export class SchedulerRepository {
         },
       },
     });
+  }
+
+  async hasPriorExecution(workspaceId: string, schedulerId: string): Promise<boolean> {
+    return (
+      (await this.prisma.schedulerExecution.count({
+        where: { workspaceId, schedulerId },
+      })) > 0
+    );
   }
 
   async hasDatasetForMission(
@@ -896,8 +916,13 @@ export class SchedulerRepository {
         keyword: { select: { keyword: true } },
         masterTopic: { select: { name: true } },
         comments: {
-          orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
-          take: 10,
+          orderBy: [
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ],
+          take: 400,
         },
       },
       orderBy: { updatedAt: "desc" },

@@ -32,6 +32,13 @@ export interface ExecutivePdfInput {
   priorityActions?: string[] | undefined;
   confidence?: string | undefined;
   classification?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | undefined;
+  proContra?:
+    | {
+        proCount: number;
+        kontraCount: number;
+        neutralCount: number;
+      }
+    | undefined;
   sources: ExecutivePdfSource[];
 }
 
@@ -97,10 +104,14 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     [],
     4,
   );
-  const keyFindingTexts = semanticUnique(
-    cleanItems(report.keyJudgments ?? report.findings, 8),
-    [],
-    4,
+  const keyFindingTexts = editorialCandidates(
+    [
+      ...(report.keyJudgments ?? []),
+      report.executiveSummary ?? "",
+      report.summary,
+      ...report.findings,
+    ],
+    3,
   );
   const keyFindings = keyFindingTexts.map(toExecutiveInsight);
   const situation = executiveParagraphs(
@@ -111,27 +122,51 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const publicResponse = semanticUnique(
     [
       commentCoverageStatement(availableComments, postsWithComments, report.sources.length),
+      sentimentBreakdownStatement(report.proContra),
       ...(isExtractiveFallbackSentiment(report.sentiment)
         ? []
         : executiveParagraphs(report.sentiment, 3, 220)),
-      ...cleanItems(report.controversialCommentInsights, 3),
+      ...editorialCandidates(report.controversialCommentInsights, 3),
     ],
     [],
     3,
   );
-  const platformOverview = buildPlatformOverview(platformCounts, report.sourceOverview);
-  const narrativeTexts = semanticUnique(cleanItems(report.issues, 8), keyFindingTexts, 5);
+  const platformOverview = buildPlatformOverview(
+    platformCounts,
+    report.sourceOverview,
+    report.sources,
+  );
+  const narrativeTexts = semanticUnique(
+    editorialCandidates(
+      [...report.issues, report.situationOverview ?? "", report.executiveSummary ?? ""],
+      10,
+    ),
+    keyFindingTexts,
+    5,
+  );
   const narratives = narrativeTexts.map(toExecutiveInsight);
   const criticalIssueTexts = semanticUnique(
-    cleanItems([...report.findings, ...report.issues, ...(report.indicators ?? [])], 18),
+    editorialCandidates(
+      [
+        report.impactAssessment ?? "",
+        report.threatAssessment ?? "",
+        ...report.findings,
+        ...report.issues,
+        ...(report.indicators ?? []),
+      ],
+      18,
+    ),
     [...keyFindingTexts, ...narrativeTexts],
     5,
   );
   const criticalIssues = criticalIssueTexts.map(toExecutiveInsight);
-  const risk = firstAvailable(report.threatAssessment);
-  const implication = firstAvailable(report.impactAssessment);
+  const risk = limitWords(firstAvailable(report.threatAssessment), 135);
+  const implication = limitWords(firstAvailable(report.impactAssessment), 135);
+  const requestedActions = cleanItems(report.priorityActions ?? report.recommendations, 8).filter(
+    (item) => !isNonSubstantiveAction(item),
+  );
   const actionTexts = semanticUnique(
-    cleanItems(report.priorityActions ?? report.recommendations, 8),
+    requestedActions.length > 0 ? requestedActions : fallbackPriorityActions(issue),
     [],
     4,
   );
@@ -144,9 +179,9 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const conclusion = semanticUnique(
     [report.outlook, report.impactAssessment]
       .filter((value): value is string => Boolean(value?.trim()))
-      .flatMap((value) => executiveParagraphs(value, 2, 180)),
+      .flatMap((value) => executiveParagraphs(value, 2, 110)),
     [],
-    3,
+    2,
   );
 
   const document = new PdfDocument(sanitizeExecutiveText(report.title) || issue);
@@ -201,12 +236,31 @@ function commentCoverageStatement(
     return "Komentar publik belum tersedia. Pembacaan respons publik dibatasi pada framing posting dan pemberitaan yang terkumpul.";
   }
   if (availableComments === 1) {
-    return `Satu komentar publik tersedia dari ${postsWithComments} posting. Pembacaan respons publik bersifat indikatif dan tidak mewakili keseluruhan audiens.`;
+    return `Satu komentar publik tersedia dari ${postsWithComments} postingan. Pembacaan respons publik bersifat indikatif dan tidak mewakili keseluruhan audiens.`;
   }
   if (postsWithComments < totalSources) {
-    return `${availableComments} komentar publik tersedia pada ${postsWithComments} posting. Sebagian posting tidak menyediakan komentar sehingga interpretasi tetap bersifat terbatas.`;
+    return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan. Sebagian postingan tidak menyediakan komentar sehingga interpretasi tetap bersifat terbatas.`;
   }
-  return `${availableComments} komentar publik tersedia pada ${postsWithComments} posting untuk mendukung pembacaan respons publik.`;
+  return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan untuk mendukung pembacaan respons publik.`;
+}
+
+function sentimentBreakdownStatement(breakdown: ExecutivePdfInput["proContra"]): string {
+  if (!breakdown) return "";
+  const pro = validNonNegativeInteger(breakdown.proCount);
+  const kontra = validNonNegativeInteger(breakdown.kontraCount);
+  const neutral = validNonNegativeInteger(breakdown.neutralCount);
+  if (pro === null || kontra === null || neutral === null) return "";
+  const total = pro + kontra + neutral;
+  if (total === 0) return "";
+  return `Dari ${total} komentar yang dianalisis, ${kontra} komentar (${percentage(kontra, total)}) bersikap kontra atau kritis, ${pro} komentar (${percentage(pro, total)}) bersikap pro atau mendukung, dan ${neutral} komentar (${percentage(neutral, total)}) bersifat netral.`;
+}
+
+function validNonNegativeInteger(value: number): number | null {
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function percentage(value: number, total: number): string {
+  return `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 }).format((value / total) * 100)} persen`;
 }
 
 function hasSectionContent(section: ReportSection) {
@@ -221,13 +275,25 @@ function hasSectionContent(section: ReportSection) {
 }
 
 function executiveParagraphs(value: string, maximumParagraphs: number, maximumWords: number) {
-  const cleaned = limitWords(sanitizeExecutiveText(value), maximumWords);
+  const cleaned = sanitizeExecutiveText(value);
   if (!cleaned || isTechnicalMetadataText(cleaned)) return [];
-  const sentences = cleaned
+  const availableSentences = cleaned
     .split(/(?<=[.!?])\s+/)
     .map((sentence) => sentence.trim())
     .filter(Boolean);
-  if (sentences.length <= 1) return [cleaned];
+  const sentences: string[] = [];
+  let wordsUsed = 0;
+  for (const sentence of availableSentences) {
+    const sentenceWords = sentence.split(/\s+/).filter(Boolean).length;
+    if (sentences.length > 0 && wordsUsed + sentenceWords > maximumWords) break;
+    sentences.push(
+      sentences.length === 0 && sentenceWords > maximumWords
+        ? limitWords(sentence, maximumWords)
+        : sentence,
+    );
+    wordsUsed += sentenceWords;
+  }
+  if (sentences.length <= 1) return [sentences[0] ?? cleaned];
   if (sentences.length <= maximumParagraphs) return sentences;
   const paragraphs = sentences.slice(0, maximumParagraphs - 1);
   paragraphs.push(sentences.slice(maximumParagraphs - 1).join(" "));
@@ -245,6 +311,14 @@ function toExecutiveInsight(value: string): ExecutiveInsight {
     return { headline: sentences[0]!.trim(), detail: sentences.slice(1).join(" ").trim() };
   }
   const clause = cleaned.match(/^(.{24,100}?)[;,]\s+(.+)$/);
+  if (!clause && cleaned.length > 110) {
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    const headlineWords = words.slice(0, 11);
+    return {
+      headline: headlineWords.join(" ").replace(/[,;:]$/g, ""),
+      detail: words.slice(headlineWords.length).join(" "),
+    };
+  }
   return clause
     ? { headline: clause[1]!.trim(), detail: clause[2]!.trim() }
     : { headline: cleaned, detail: "" };
@@ -253,8 +327,12 @@ function toExecutiveInsight(value: string): ExecutiveInsight {
 function buildPlatformOverview(
   platformCounts: Array<{ platform: string; count: number }>,
   sourceOverview: string[],
+  sources: ExecutivePdfSource[],
 ): PlatformInsight[] {
-  const available = cleanItems(sourceOverview, 20);
+  const available = cleanItems(
+    sourceOverview.filter((item) => !hasInternalExportMarkers(item)),
+    20,
+  );
   const used = new Set<number>();
   return platformCounts.flatMap(({ platform, count }) => {
     const aliases = platformAliases(platform);
@@ -265,14 +343,35 @@ function buildPlatformOverview(
           ` ${normalizeComparison(item)} `.includes(` ${normalizeComparison(alias)} `),
         ),
     );
-    if (index < 0) return [];
-    used.add(index);
-    const rawInsight = available[index]!;
+    const rawInsight = index >= 0 ? available[index]! : "";
+    if (index >= 0) used.add(index);
     const prefix = new RegExp(`^(?:${aliases.map(escapeRegExp).join("|")})\\s*(?::|-)?\\s*`, "i");
-    const insight = sentenceCase(sanitizeExecutiveText(rawInsight.replace(prefix, "")));
+    const configuredInsight = sentenceCase(sanitizeExecutiveText(rawInsight.replace(prefix, "")));
+    const insight =
+      configuredInsight && !isTechnicalMetadataText(configuredInsight)
+        ? configuredInsight
+        : platformNarrativeFromSources(platform, sources);
     if (!insight || isTechnicalMetadataText(insight)) return [];
     return [{ platform: platformLabel(platform), insight, count }];
   });
+}
+
+function platformNarrativeFromSources(platform: string, sources: ExecutivePdfSource[]): string {
+  const captions = semanticUnique(
+    sources
+      .filter((source) => source.platform.toLocaleLowerCase("id-ID") === platform)
+      .map((source) => sanitizeExecutiveText(source.caption ?? ""))
+      .filter((value) => value.length >= 30 && !isTechnicalMetadataText(value))
+      .map((value) => limitWords(firstSentence(value), 34)),
+    [],
+    2,
+  );
+  if (captions.length === 0) return "";
+  return `Materi yang tersedia menyoroti ${captions.join(" Sementara itu, ")}`;
+}
+
+function firstSentence(value: string): string {
+  return value.split(/(?<=[.!?])\s+/).find((item) => item.trim().length >= 20) ?? value;
 }
 
 function platformAliases(platform: string) {
@@ -281,7 +380,7 @@ function platformAliases(platform: string) {
   }
   if (platform === "tiktok") return ["tiktok", "tik tok"];
   if (platform === "instagram") return ["instagram", "ig"];
-  if (platform === "news") return ["news", "berita", "media"];
+  if (platform === "news") return ["news", "berita"];
   return [platform];
 }
 
@@ -293,12 +392,13 @@ function buildPriorityAction(actionValue: string, evidence: string[]): PriorityA
   const explicitRationale = segments
     .find((item) => /^alasan\s*:/i.test(item))
     ?.replace(/^alasan\s*:\s*/i, "");
-  const pipeLevel = segments.find((item) => /^(?:HIGH|MEDIUM|LOW|TINGGI|SEDANG|RENDAH)$/i.test(item));
+  const pipeLevel = segments.find((item) =>
+    /^(?:HIGH|MEDIUM|LOW|TINGGI|SEDANG|RENDAH)$/i.test(item),
+  );
   const actionSegment =
     segments.find(
       (item) =>
-        !/^alasan\s*:/i.test(item) &&
-        !/^(?:HIGH|MEDIUM|LOW|TINGGI|SEDANG|RENDAH)$/i.test(item),
+        !/^alasan\s*:/i.test(item) && !/^(?:HIGH|MEDIUM|LOW|TINGGI|SEDANG|RENDAH)$/i.test(item),
     ) ?? actionValue;
   const parsed = actionSegment.match(
     /^(?:(?:priority|prioritas)\s*\d+\s*[-:]?\s*)?(?:(HIGH|MEDIUM|LOW|TINGGI|SEDANG|RENDAH)\s*[-:]\s*)?(.+)$/i,
@@ -319,7 +419,7 @@ function buildPriorityAction(actionValue: string, evidence: string[]): PriorityA
   const rationale =
     sanitizeExecutiveText(explicitRationale ?? "") ||
     (ranked[0] && ranked[0].score >= 0.06 ? ranked[0].candidate : "");
-  return { action, rationale, level };
+  return { action, rationale: limitWords(rationale, 75), level };
 }
 
 function semanticUnique(values: string[], blocked: string[], maximum: number) {
@@ -457,6 +557,41 @@ function cleanItems(values: string[], maximum: number) {
   ).slice(0, maximum);
 }
 
+function editorialCandidates(values: string[], maximum: number): string[] {
+  const candidates = values.flatMap((raw) => {
+    if (!raw.trim() || hasInternalExportMarkers(raw)) {
+      return [];
+    }
+    return narrativeItems(raw).flatMap((item) =>
+      item
+        .split(/(?<=[.!?])\s+/)
+        .map(sanitizeExecutiveText)
+        .filter((value) => value.length >= 28 && !isTechnicalMetadataText(value))
+        .map((value) => limitWords(value, 85)),
+    );
+  });
+  return semanticUnique(candidates, [], maximum);
+}
+
+function hasInternalExportMarkers(value: string): boolean {
+  return /https?:\/\/|\b(?:[a-z0-9-]+\.)+(?:com|id|net|org|co)(?:\/\S*)?|\bSOURCE\s*\d+|\bconfidence\b|HASIL_PRO_KONTRA|hasil\s+scraping/i.test(
+    value,
+  );
+}
+
+function isNonSubstantiveAction(value: string): boolean {
+  return /\b(?:review\s+manual|data\s+terstruktur|hasil_pro_kontra|scrap(?:er|ing)|crawler|engine|api|endpoint|database|job\s*id|pipeline|ranking|jadwalkan\s+pemantauan\s+ulang|bandingkan\s+perubahan\s+komentar)\b/i.test(
+    value,
+  );
+}
+
+function fallbackPriorityActions(issue: string): string[] {
+  return [
+    `Sampaikan penjelasan faktual dan terkoordinasi mengenai perkembangan ${issue}.`,
+    "Prioritaskan respons pada isu yang paling material dengan membedakan fakta terverifikasi, dugaan, dan persepsi publik.",
+  ];
+}
+
 function narrativeItems(value: string): string[] {
   const trimmed = value.trim();
   if (!trimmed) return [];
@@ -478,13 +613,20 @@ function narrativeItems(value: string): string[] {
 
 export function sanitizeExecutiveText(value: string): string {
   const cleaned = value
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/\[([^\]]+)]\(https?:\/\/[^)]+\)/gi, "$1")
     .replace(/(?:link\s+postingan|url|tautan)\s*:\s*https?:\/\/\S+/gi, "")
     .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\b(?:[a-z0-9-]+\.)+(?:com|id|net|org|co)(?:\/[^\s)]*)?/gi, "")
     .replace(/\bSOURCE\s*\d+(?:\s*[-\u2013]\s*\d+)?\b/gi, "")
     .replace(/\b(?:sources?|sumber(?:\s+data)?)\b/gi, "data")
     .replace(/\b(?:N\/?A|TBD|Unknown|null|undefined)\b/gi, "")
     .replace(/\bWhat\s+to\s+Watch\b/gi, "")
+    .replace(/\bGunakan\s+HASIL_PRO_KONTRA\b[^.!?]*(?:[.!?]|$)/gi, "")
+    .replace(/\b(?:analisis|temuan)\s+AI\b/gi, "analisis")
+    .replace(/\bPenilaian\s+AI\s*:/gi, "Pembacaan:")
+    .replace(/\bhasil\s+scraping\b/gi, "hasil pemantauan")
+    .replace(/\bpost\b/gi, "postingan")
     .replace(/[;,]?\s*confidence\b[^.!?]*(?:[.!?]|$)/gi, ".")
     .replace(/\bDasar\s*(?:data)?\s*[,;:]?\s*(?=[.!?]|$)/gi, "")
     .replace(/\b(?:dari|berdasarkan)\s*:\s*/gi, "")
@@ -492,7 +634,8 @@ export function sanitizeExecutiveText(value: string): string {
     // decision-relevant actors. They must not leak into a leadership brief.
     .replace(/@?_?bangkumiso8\b/gi, "")
     .replace(/\b(?:Mang\s+Doel(?:\s+Doel)?|Bang\s+Kumis)\b/gi, "")
-    .replace(/\(\s*(?:,\s*)?\)/g, "")
+    .replace(/\(\s*[:;,]?\s*\)/g, "")
+    .replace(/\(\s*:\s*/g, "")
     .replace(/\(\s*,\s*/g, "(")
     .replace(/,\s*\)/g, ")")
     .replace(/^\s*(?:\[|])\s*$/gm, "")
@@ -525,7 +668,24 @@ function uniqueStrings(values: string[]) {
 
 function limitWords(value: string, maximum: number) {
   const words = value.split(/\s+/).filter(Boolean);
-  return words.length <= maximum ? value : `${words.slice(0, maximum).join(" ")}.`;
+  if (words.length <= maximum) return value;
+  const completeSentences = value
+    .split(/(?<=[.!?])\s+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const selected: string[] = [];
+  let used = 0;
+  for (const sentence of completeSentences) {
+    const count = sentence.split(/\s+/).filter(Boolean).length;
+    if (used + count > maximum) break;
+    selected.push(sentence);
+    used += count;
+  }
+  if (selected.length > 0) return selected.join(" ");
+  return `${words
+    .slice(0, maximum)
+    .join(" ")
+    .replace(/[.;,:]+$/g, "")}...`;
 }
 
 function isExtractiveFallbackSentiment(value: string | undefined): boolean {

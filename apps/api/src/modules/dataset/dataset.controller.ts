@@ -7,6 +7,7 @@ import type { AuthenticatedUser } from "../../common/types/request-context";
 import { DatasetService } from "./dataset.service";
 import {
   CreateDatasetIssueDto,
+  CreateDatasetKeywordDto,
   CreateDatasetAnalysisDto,
   DatasetPostsQueryDto,
   RunDatasetAnalysisStepDto,
@@ -50,6 +51,16 @@ export class DatasetController {
     return this.service.runAllKeywords(workspaceId, user.id);
   }
 
+  @Post("keywords")
+  @RequirePermissions("system.manage")
+  createKeyword(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() input: CreateDatasetKeywordDto,
+  ) {
+    return this.service.createKeyword(workspaceId, user.id, input);
+  }
+
   @Post("keywords/run-priority")
   runPriorityKeywords(
     @CurrentWorkspace() workspaceId: string,
@@ -64,12 +75,24 @@ export class DatasetController {
   }
 
   @Patch("keywords/:id")
+  @RequirePermissions("system.manage")
   updateKeyword(
     @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
     @Body() input: UpdateDatasetKeywordDto,
   ) {
-    return this.service.updateKeyword(workspaceId, id, input);
+    return this.service.updateKeyword(workspaceId, id, input, user.id);
+  }
+
+  @Delete("keywords/:id")
+  @RequirePermissions("system.manage")
+  deleteKeyword(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.deleteKeyword(workspaceId, user.id, id);
   }
 
   @Post("keywords/:id/run")

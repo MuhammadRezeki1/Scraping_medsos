@@ -31,6 +31,7 @@ describe("DatasetService collector priority scope", () => {
     const prisma = {
       systemSetting: {
         findUnique: jest.fn().mockResolvedValue({ value: { paused: false } }),
+        upsert: jest.fn().mockResolvedValue({}),
       },
       datasetKeyword: { findMany },
       datasetAnalysis: {

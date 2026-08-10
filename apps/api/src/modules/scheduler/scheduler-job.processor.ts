@@ -14,6 +14,7 @@ import {
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
+import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
 import { ReportService } from "../report/report.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
@@ -58,6 +59,7 @@ export interface SchedulerQueueMessage {
   recurring: boolean;
   manualRun?: boolean;
   missionType?: "immediate" | "dataset_empty" | "scheduled" | "manual_refresh";
+  reuseLatestDataset?: boolean;
   missionPriority?: "CRITICAL" | "HIGH" | "NORMAL" | "LOW";
   queuePriority?: number;
   maxRetries: number;
@@ -78,6 +80,7 @@ export interface SchedulerQueueMessage {
     dateTo?: string;
     context?: string;
     requiredTermGroups?: string[][];
+    excludedTerms?: string[];
     includeTopComments?: boolean;
     targetPerPlatform?: number;
     commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
@@ -456,6 +459,7 @@ export class SchedulerJobProcessor {
     const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
     const pendingCommentStoredSources: Array<Record<string, unknown>> = [];
     const enrichedDatasetUrls = new Set<string>();
+    const refreshedQueries = new Set<string>();
     const platformOrder: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
     const queryOrder = [
       ...new Set(
@@ -474,6 +478,33 @@ export class SchedulerJobProcessor {
     // Satu keyword harus menuntaskan Instagram -> TikTok -> Twitter -> News
     // sebelum worker berpindah ke keyword berikutnya.
     for (const query of queryOrder) {
+      const requiredPlatforms = [
+        ...new Set(
+          tasks
+            .filter(
+              (task) =>
+                String(
+                  task.params.schedule_query ??
+                    task.params.keyword ??
+                    task.params.hashtag ??
+                    task.params.query ??
+                    task.params.target ??
+                    "",
+                ).trim() === query,
+            )
+            .map((task) => task.platform),
+        ),
+      ];
+      const queryHasCachedSources = requiredPlatforms.every((platform) => {
+        const concrete = preloadedSources.some(
+          (source) =>
+            String(source.platform ?? "") === platform &&
+            this.sourceMatchesScheduledQuery(source, query),
+        );
+        return concrete || (queryOrder.length === 1 && (preloadedCounts[platform] ?? 0) > 0);
+      });
+      const reuseCachedQuery = message.reuseLatestDataset === true && queryHasCachedSources;
+      if (!reuseCachedQuery) refreshedQueries.add(query);
       for (const platform of platformOrder) {
         const platformJobs: SchedulerManagedJob[] = [];
         const matchingTasks = tasks.filter(
@@ -505,23 +536,29 @@ export class SchedulerJobProcessor {
             : queryOrder.length === 1
               ? (preloadedCounts[platform] ?? 0)
               : 0;
-        if (matchingTasks.length > 0 && availableForQuery >= target) {
-          const completedPlatforms = platformOrder.filter(
-            (candidate) =>
-              preloadedSources.filter(
-                (source) =>
-                  String(source.platform ?? "") === candidate &&
-                  this.sourceMatchesScheduledQuery(source, query),
-              ).length >= target ||
-              (queryOrder.length === 1 && (preloadedCounts[candidate] ?? 0) >= target),
-          ).length;
+        const reuseCachedPlatform = message.reuseLatestDataset === true && availableForQuery > 0;
+        if (matchingTasks.length > 0 && (reuseCachedPlatform || availableForQuery >= target)) {
+          const completedPlatforms =
+            message.reuseLatestDataset === true
+              ? platformOrder.indexOf(platform) + 1
+              : platformOrder.filter(
+                  (candidate) =>
+                    preloadedSources.filter(
+                      (source) =>
+                        String(source.platform ?? "") === candidate &&
+                        this.sourceMatchesScheduledQuery(source, query),
+                    ).length >= target ||
+                    (queryOrder.length === 1 && (preloadedCounts[candidate] ?? 0) >= target),
+                ).length;
           await this.updateMissionProgress(message.workspaceId, message.executionId, {
             progress: Math.min(
               90,
               Math.max(5, Math.round((completedPlatforms / platformOrder.length) * 90)),
             ),
             currentPlatform: platform,
-            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
+            currentTask: reuseCachedPlatform
+              ? `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai snapshot terbaru Dataset Center (${availableForQuery} posting)`
+              : `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
             worker: "Dataset Center",
             datasets: preloadedCounts,
             updatedAt: new Date().toISOString(),
@@ -569,7 +606,8 @@ export class SchedulerJobProcessor {
     if (
       this.reliability &&
       message.configuration.type === "engine_actor_group" &&
-      queryOrder.length === 1
+      queryOrder.length === 1 &&
+      refreshedQueries.has(queryOrder[0]!)
     ) {
       const configuredTarget = Math.max(
         1,
@@ -1317,6 +1355,7 @@ export class SchedulerJobProcessor {
       typeof message.configuration.context === "string" && message.configuration.context.trim()
         ? message.configuration.context.trim()
         : `Analisa otomatis dari pantauan issue harian untuk ${queries.join(", ")}.`;
+    const analysisContext = `Isu: ${queries.join(", ")}. ${context}`;
 
     if (await this.isExecutionCancelled(message)) return;
     const references = [...searchReferences, ...commentReferences];
@@ -1364,7 +1403,7 @@ export class SchedulerJobProcessor {
     let generated;
     if (typeof databaseAnalyzer === "function") {
       generated = await this.withMissionHeartbeat(
-        this.generateScheduledAnalysis(databaseAnalyzer, context, title, sources),
+        this.generateScheduledAnalysis(databaseAnalyzer, analysisContext, title, sources),
         message,
         {
           progress: 97,
@@ -1379,14 +1418,14 @@ export class SchedulerJobProcessor {
         (async () => {
           return {
             analysis: await this.reports.summarizeScraping(message.workspaceId, message.userId, {
-              context,
+              context: analysisContext,
               jobs: references,
             }),
             intelligence: await this.reports.generateIntelligence(
               message.workspaceId,
               message.userId,
               {
-                context,
+                context: analysisContext,
                 jobs: references,
               },
             ),
@@ -1501,9 +1540,15 @@ export class SchedulerJobProcessor {
         }
       }
     }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("Analisis AI schedule gagal setelah retry");
+    const finalMessage =
+      lastError instanceof Error ? lastError.message : "Analisis AI schedule gagal setelah retry";
+    this.logger.warn(
+      `Provider AI belum stabil setelah ${attempts} percobaan (${finalMessage}); laporan schedule tetap dibentuk dengan fallback terstruktur dari data valid yang tersedia`,
+    );
+    return databaseAnalyzer.call(this.reports, context, title, sources, {
+      requireLiveAi: false,
+      skipLiveAi: true,
+    });
   }
 
   private scheduledAnalysisAttempts(): number {
@@ -1566,9 +1611,8 @@ export class SchedulerJobProcessor {
           freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
         }
       }
-      const combinedSources = this.limitSourcesForSchedule(
+      const combinedSources = this.eligibleScheduledCommentSources(
         message,
-        this.queries(message, []),
         this.mergeReportSources(freshSources, storedSources),
       );
       expectedCommentTargets = combinedSources.filter((source) =>
@@ -1714,15 +1758,32 @@ export class SchedulerJobProcessor {
           ...(typeof item.parentPostUrl === "string" ? { parentPostUrl: item.parentPostUrl } : {}),
         }));
       const pendingPlatform = pendingReferences[0]?.platform ?? "comments";
+      const platformReferences = references.filter(
+        (reference) => reference.platform === pendingPlatform,
+      );
+      const platformPending = pendingReferences.filter(
+        (reference) => reference.platform === pendingPlatform,
+      );
       const completedComments = references.length - pendingReferences.length;
+      const completedPlatformComments = platformReferences.length - platformPending.length;
       await this.updateMissionProgress(message.workspaceId, message.executionId, {
         progress: Math.min(
           96,
           91 + Math.round((completedComments / Math.max(1, references.length)) * 5),
         ),
         currentPlatform: pendingPlatform,
-        currentTask: `Mengambil komentar ${pendingPlatform === "twitter" ? "X / Twitter" : pendingPlatform} (${completedComments}/${references.length} selesai)`,
+        currentTask: `Mengambil komentar ${this.commentPlatformLabel(pendingPlatform)} - Post ${Math.min(completedPlatformComments + 1, platformReferences.length)}/${platformReferences.length} (${completedPlatformComments} selesai)`,
         worker: `${pendingPlatform}-comment-worker`,
+        commentProgress: Object.fromEntries(
+          (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
+            const total = references.filter((reference) => reference.platform === platform).length;
+            if (total === 0) return [];
+            const pending = pendingReferences.filter(
+              (reference) => reference.platform === platform,
+            ).length;
+            return [[platform, { completed: total - pending, total }]];
+          }),
+        ),
         retryCount: 0,
         synchronizedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1735,6 +1796,56 @@ export class SchedulerJobProcessor {
       }
       await this.delay(2_000);
     }
+  }
+
+  private eligibleScheduledCommentSources(
+    message: SchedulerQueueMessage,
+    sources: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const queries = this.queries(message, []);
+    const enabledPlatforms = new Set<string>(
+      this.configuredPlatforms(message).filter((platform) => platform !== "news"),
+    );
+    const excludedTerms = (message.configuration.excludedTerms ?? [])
+      .map((term) => normalizeEntityText(term))
+      .filter(Boolean);
+    const { from, to } = this.scheduledSourceDateBounds(message);
+    return this.limitSourcesForSchedule(message, queries, sources).filter((source) => {
+      const platform = String(source.platform ?? "").toLocaleLowerCase();
+      if (!enabledPlatforms.has(platform)) return false;
+      if (!queries.some((query) => this.sourceMatchesScheduledQuery(source, query))) return false;
+      const sourceText = ` ${normalizeEntityText(this.sourceSearchText(source))} `;
+      if (excludedTerms.some((term) => sourceText.includes(` ${term} `))) return false;
+      const postedAt = new Date(String(source.postedAt ?? ""));
+      return (
+        Number.isFinite(postedAt.getTime()) &&
+        postedAt.getTime() >= from.getTime() &&
+        postedAt.getTime() <= to.getTime()
+      );
+    });
+  }
+
+  private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const fallbackTo = nowWib.toISOString().slice(0, 10);
+    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
+      ? Number(message.configuration.lookbackDays)
+      : 7;
+    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
+    const fallbackFrom = nowWib.toISOString().slice(0, 10);
+    const dateFrom = message.configuration.dateFrom ?? fallbackFrom;
+    const dateTo = message.configuration.dateTo ?? fallbackTo;
+    return {
+      from: new Date(`${dateFrom}T00:00:00.000+07:00`),
+      to: new Date(`${dateTo}T23:59:59.999+07:00`),
+    };
+  }
+
+  private commentPlatformLabel(platform: string): string {
+    if (platform === "twitter") return "X / Twitter";
+    if (platform === "tiktok") return "TikTok";
+    if (platform === "instagram") return "Instagram";
+    return "komentar";
   }
 
   private scheduledCommentLimits(
@@ -2366,8 +2477,13 @@ export class SchedulerJobProcessor {
                 include: {
                   keyword: { select: { keyword: true } },
                   comments: {
-                    orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
-                    take: 35,
+                    orderBy: [
+                      { likeCount: "desc" },
+                      { replyCount: "desc" },
+                      { postedAt: "desc" },
+                      { externalId: "asc" },
+                    ],
+                    take: 400,
                   },
                 },
                 orderBy: [
@@ -2407,8 +2523,13 @@ export class SchedulerJobProcessor {
           include: {
             keyword: { select: { keyword: true } },
             comments: {
-              orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
-              take: 35,
+              orderBy: [
+                { likeCount: "desc" },
+                { replyCount: "desc" },
+                { postedAt: "desc" },
+                { externalId: "asc" },
+              ],
+              take: 400,
             },
           },
           orderBy: [
@@ -2526,22 +2647,7 @@ export class SchedulerJobProcessor {
           viewsCount: Number(post.viewCount),
           commentsCount: Number(post.commentCount),
           sharesCount: Number(post.shareCount),
-          topComments: post.comments.map((comment) => {
-            const metadata = this.jsonRecord(comment.metadata);
-            const selection = this.jsonRecord(metadata?.commentSelection);
-            return {
-              author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
-              text: comment.text,
-              likes: Number(comment.likeCount),
-              replies: Number(comment.replyCount),
-              postedAt: comment.postedAt?.toISOString() ?? "",
-              selectionScore: Number(selection?.score ?? 0),
-              selectionStrategy: String(selection?.strategy ?? "representative"),
-              selectionCategories: Array.isArray(selection?.categories)
-                ? selection.categories.map(String)
-                : ["representative"],
-            };
-          }),
+          topComments: this.finalTopComments(post.comments),
         });
       }
     }
@@ -2626,7 +2732,15 @@ export class SchedulerJobProcessor {
       },
       include: {
         keyword: { select: { keyword: true } },
-        comments: { orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }], take: 10 },
+        comments: {
+          orderBy: [
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ],
+          take: 400,
+        },
       },
       orderBy: { updatedAt: "desc" },
     });
@@ -2659,13 +2773,7 @@ export class SchedulerJobProcessor {
           post.keyword?.keyword ? [post.keyword.keyword] : [],
         ),
         topComments:
-          post.comments.length > 0
-            ? post.comments.map((comment) => ({
-                author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
-                text: comment.text,
-                likes: Number(comment.likeCount),
-              }))
-            : source.topComments,
+          post.comments.length > 0 ? this.finalTopComments(post.comments) : source.topComments,
       };
     });
   }
@@ -2677,6 +2785,46 @@ export class SchedulerJobProcessor {
       Number(source.viewsCount ?? 0) +
       Number(source.sharesCount ?? 0)
     );
+  }
+
+  private finalTopComments(
+    comments: Array<{
+      externalId: string;
+      text: string;
+      authorUsername: string | null;
+      authorDisplayName: string | null;
+      likeCount: bigint;
+      replyCount: bigint;
+      postedAt: Date | null;
+      metadata: Prisma.JsonValue | null;
+    }>,
+  ): Array<Record<string, unknown>> {
+    const selection = selectComments(
+      comments.map((comment) => ({
+        id: comment.externalId,
+        author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+        text: comment.text,
+        likes: Number(comment.likeCount),
+        replies: Number(comment.replyCount),
+        posted_at: comment.postedAt?.toISOString() ?? null,
+      })),
+      {
+        strategy: "top_engagement",
+        maxCandidates: 400,
+        selectedLimit: FINAL_TOP_COMMENT_LIMIT,
+      },
+    );
+    return selection.selected.map((comment) => ({
+      id: comment.externalId,
+      author: comment.author,
+      text: comment.text,
+      likes: comment.likes,
+      replies: comment.replies,
+      postedAt: comment.postedAt ?? "",
+      selectionScore: comment.score,
+      selectionStrategy: "top_engagement",
+      selectionCategories: comment.categories,
+    }));
   }
 
   private validDate(value: unknown, fallback: Date, endOfDay = false): Date {

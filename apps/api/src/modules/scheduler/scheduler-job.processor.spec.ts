@@ -411,6 +411,206 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
+  it("reuses every available platform snapshot without keyword search after the first run", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = { crawl: jest.fn() };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+        datasetCounts: Record<string, number>,
+        datasetSources: Array<Record<string, unknown>>,
+      ): Promise<{ jobs: unknown[] }>;
+    };
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        reuseLatestDataset: true,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Demo Mahasiswa",
+          queries: ["Demo Mahasiswa"],
+          targetPerPlatform: 50,
+          tasks: platforms.map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: {
+              keyword: "Demo Mahasiswa",
+              ...(platform === "news" ? { max_articles: 50 } : { max_posts: 50 }),
+            },
+          })),
+        },
+      },
+      [],
+      { instagram: 26, tiktok: 37, twitter: 31, news: 3 },
+      platforms.map((platform, index) => ({
+        platform,
+        query: "Demo Mahasiswa",
+        matchedQueries: ["Demo Mahasiswa"],
+        caption: `Demo Mahasiswa ${platform}`,
+        url: `https://example.com/${platform}/${index}`,
+      })),
+    );
+
+    expect(result.jobs).toEqual([]);
+    expect(engines.crawl).not.toHaveBeenCalled();
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
+        currentTask: expect.stringContaining("snapshot terbaru Dataset Center"),
+      }),
+      undefined,
+    );
+  });
+
+  it("reuses cache per platform and still searches platforms whose snapshot is empty", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
+        jobId: `${task.platform}-job`,
+        registryJobId: `${task.platform}-registry`,
+        platform: task.platform,
+        actor: "keyword_search",
+        query: "Demo Mahasiswa",
+        status: "completed",
+        records: 1,
+      }),
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+        datasetCounts: Record<string, number>,
+        datasetSources: Array<Record<string, unknown>>,
+      ): Promise<{ jobs: Array<{ platform: string }> }>;
+      executeTask: typeof executeTask;
+    };
+    internals.executeTask = executeTask;
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        reuseLatestDataset: true,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Demo Mahasiswa",
+          queries: ["Demo Mahasiswa"],
+          targetPerPlatform: 50,
+          tasks: platforms.map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: { keyword: "Demo Mahasiswa", max_posts: 50 },
+          })),
+        },
+      },
+      [],
+      { instagram: 1, tiktok: 0, twitter: 0, news: 0 },
+      [
+        {
+          platform: "instagram",
+          query: "Demo Mahasiswa",
+          matchedQueries: ["Demo Mahasiswa"],
+          caption: "Demo Mahasiswa Instagram",
+          url: "https://example.com/instagram/1",
+        },
+      ],
+    );
+
+    expect(executeTask).toHaveBeenCalledTimes(3);
+    expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
+    expect(result.jobs.map((job) => job.platform)).toEqual(["tiktok", "twitter", "news"]);
+  });
+
+  it("selects comment targets only from schedule platforms, query, date range, and exclusions", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      eligibleScheduledCommentSources(
+        value: SchedulerQueueMessage,
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Demo Mahasiswa",
+        queries: ["Demo Mahasiswa"],
+        dateFrom: "2026-08-04",
+        dateTo: "2026-08-10",
+        excludedTerms: ["spam"],
+        targetPerPlatform: 50,
+        tasks: ["instagram", "tiktok"].map((platform) => ({
+          type: "engine_actor" as const,
+          platform: platform as "instagram" | "tiktok",
+          actor: "keyword_search",
+          mode: "async" as const,
+          params: { keyword: "Demo Mahasiswa", max_posts: 50 },
+        })),
+      },
+    };
+    const selected = internals.eligibleScheduledCommentSources(value, [
+      {
+        platform: "instagram",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa berlangsung tertib",
+        postedAt: "2026-08-09T03:00:00.000Z",
+        url: "https://www.instagram.com/p/valid/",
+      },
+      {
+        platform: "tiktok",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa terbaru",
+        postedAt: "2026-08-08T03:00:00.000Z",
+        url: "https://www.tiktok.com/@media/video/valid",
+      },
+      {
+        platform: "tiktok",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa lama",
+        postedAt: "2026-08-03T03:00:00.000Z",
+        url: "https://www.tiktok.com/@media/video/old",
+      },
+      {
+        platform: "tiktok",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa spam promosi",
+        postedAt: "2026-08-08T03:00:00.000Z",
+        url: "https://www.tiktok.com/@media/video/spam",
+      },
+      {
+        platform: "twitter",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa",
+        postedAt: "2026-08-08T03:00:00.000Z",
+        url: "https://x.com/media/status/not-selected",
+      },
+    ]);
+
+    expect(selected.map((source) => source.url)).toEqual([
+      "https://www.instagram.com/p/valid/",
+      "https://www.tiktok.com/@media/video/valid",
+    ]);
+  });
+
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -866,6 +1066,95 @@ describe("SchedulerJobProcessor", () => {
     ).resolves.toEqual([expect.objectContaining({ registryJobId: "comment-ok" })]);
   });
 
+  it("reports comment progress with the active platform total instead of the cross-platform total", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      updateMissionProgress: jest.fn(async () => undefined),
+    };
+    const reports = {
+      enrichComments: jest.fn(async () => ({
+        requestedPosts: 3,
+        queuedJobs: 3,
+        jobs: [
+          { platform: "instagram", registryJobId: "ig-1", query: "Demo Mahasiswa" },
+          { platform: "tiktok", registryJobId: "tt-1", query: "Demo Mahasiswa" },
+          { platform: "tiktok", registryJobId: "tt-2", query: "Demo Mahasiswa" },
+        ],
+        errors: [],
+      })),
+      scrapingResults: jest
+        .fn()
+        .mockResolvedValueOnce({
+          pending: 1,
+          items: [
+            { platform: "instagram", registryJobId: "ig-1", status: "completed" },
+            { platform: "tiktok", registryJobId: "tt-1", status: "completed" },
+            { platform: "tiktok", registryJobId: "tt-2", status: "running" },
+          ],
+        })
+        .mockResolvedValueOnce({
+          pending: 0,
+          items: [
+            { platform: "instagram", registryJobId: "ig-1", status: "completed" },
+            { platform: "tiktok", registryJobId: "tt-1", status: "completed" },
+            { platform: "tiktok", registryJobId: "tt-2", status: "completed" },
+          ],
+        }),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, reports as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: Array<{
+          platform: "instagram" | "tiktok";
+          registryJobId: string;
+          query: string;
+          kind: "search";
+        }>,
+      ): Promise<unknown>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        includeTopComments: true,
+        commentLimits: { instagram: 50, tiktok: 50 },
+        tasks: ["instagram", "tiktok"].map((platform) => ({
+          type: "engine_actor" as const,
+          platform: platform as "instagram" | "tiktok",
+          actor: "keyword_search",
+          mode: "async" as const,
+          params: { keyword: "Demo Mahasiswa", max_posts: 50 },
+        })),
+      },
+    };
+
+    await internals.enrichScheduledComments(value, [
+      {
+        platform: "tiktok",
+        registryJobId: "search-1",
+        query: "Demo Mahasiswa",
+        kind: "search",
+      },
+    ]);
+
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
+        currentPlatform: "tiktok",
+        currentTask: "Mengambil komentar TikTok - Post 2/2 (1 selesai)",
+        commentProgress: {
+          instagram: { completed: 1, total: 1 },
+          tiktok: { completed: 1, total: 2 },
+        },
+      }),
+      undefined,
+    );
+  });
+
   it("resumes a queued engine job before an upstream id exists without dispatching a duplicate", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({
@@ -1082,7 +1371,7 @@ describe("SchedulerJobProcessor", () => {
     await processor.process(newsMessage);
 
     expect(reports.analyzeDatabaseSources).toHaveBeenCalledWith(
-      "Analisis isu utama pemberitaan nasional.",
+      "Isu: prabowo. Analisis isu utama pemberitaan nasional.",
       expect.stringContaining("Pantau Issue Harian"),
       expect.arrayContaining([
         expect.objectContaining({

@@ -1,7 +1,7 @@
 import { selectComments } from "./comment-selection";
 
 describe("comment selection strategy", () => {
-  it("uses Representative by default and applies the requested relevance weights", () => {
+  it("keeps the configured strategy as metadata but always selects final Top Engagement", () => {
     const result = selectComments(
       [
         { id: "viral", username: "viral", text: "Topik lain yang sangat ramai", likes: 10_000 },
@@ -19,10 +19,10 @@ describe("comment selection strategy", () => {
     );
 
     expect(result.strategy).toBe("representative");
-    expect(result.selected[0]?.externalId).toBe("relevant");
+    expect(result.selected[0]?.externalId).toBe("viral");
   });
 
-  it("supports Top Engagement and Latest Activity ranking", () => {
+  it("uses the same deterministic Top Engagement final selection for every strategy", () => {
     const records = [
       {
         id: "popular",
@@ -40,12 +40,12 @@ describe("comment selection strategy", () => {
       },
     ];
 
-    expect(
-      selectComments(records, { strategy: "top_engagement" }).selected[0]?.externalId,
-    ).toBe("popular");
-    expect(
-      selectComments(records, { strategy: "latest_activity" }).selected[0]?.externalId,
-    ).toBe("latest");
+    expect(selectComments(records, { strategy: "top_engagement" }).selected[0]?.externalId).toBe(
+      "popular",
+    );
+    expect(selectComments(records, { strategy: "latest_activity" }).selected[0]?.externalId).toBe(
+      "popular",
+    );
   });
 
   it("removes empty, emoji-only, spam, and duplicate comments", () => {
@@ -53,12 +53,12 @@ describe("comment selection strategy", () => {
       { id: "empty", text: "" },
       { id: "emoji", text: "🔥🔥🔥" },
       { id: "spam", text: "promo cuan klik https://spam.example" },
-      { id: "valid", author: "publik", text: "Kebijakan ini perlu dievaluasi" },
-      { id: "duplicate", author: "akun-lain", text: "Kebijakan ini perlu dievaluasi" },
+      { author: "publik", text: "Kebijakan ini perlu dievaluasi" },
+      { author: "publik", text: "Kebijakan ini perlu dievaluasi" },
     ]);
 
     expect(result.validCandidateCount).toBe(1);
-    expect(result.selected.map((comment) => comment.externalId)).toEqual(["valid"]);
+    expect(result.selected).toHaveLength(1);
   });
 
   it("caps candidates internally at 400 and never returns the full pool to AI", () => {
@@ -72,7 +72,45 @@ describe("comment selection strategy", () => {
 
     expect(result.candidateCount).toBe(400);
     expect(result.validCandidateCount).toBe(400);
-    expect(result.selected.length).toBeLessThan(400);
+    expect(result.selected).toHaveLength(10);
+  });
+
+  it("breaks engagement ties by replies, newest timestamp, then comment id ascending", () => {
+    const result = selectComments(
+      [
+        {
+          id: "z",
+          text: "Komentar z valid",
+          likes: 10,
+          replies: 3,
+          created_at: "2026-08-09T01:00:00Z",
+        },
+        {
+          id: "b",
+          text: "Komentar b valid",
+          likes: 10,
+          replies: 4,
+          created_at: "2026-08-09T01:00:00Z",
+        },
+        {
+          id: "a",
+          text: "Komentar a valid",
+          likes: 10,
+          replies: 4,
+          created_at: "2026-08-09T01:00:00Z",
+        },
+        {
+          id: "new",
+          text: "Komentar baru valid",
+          likes: 10,
+          replies: 4,
+          created_at: "2026-08-10T01:00:00Z",
+        },
+      ],
+      { selectedLimit: 10 },
+    );
+
+    expect(result.selected.map((comment) => comment.externalId)).toEqual(["new", "a", "b", "z"]);
   });
 
   it("retains all five ranked category outputs", () => {

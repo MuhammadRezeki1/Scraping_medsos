@@ -1,4 +1,5 @@
 import js from "@eslint/js";
+import nextPlugin from "@next/eslint-plugin-next";
 import tseslint from "typescript-eslint";
 import globals from "globals";
 
@@ -29,7 +30,11 @@ export default [
   },
 
   {
+    plugins: {
+      "@next/next": nextPlugin,
+    },
     rules: {
+      "@next/next/no-img-element": "warn",
       "@typescript-eslint/no-unused-vars": "warn",
       "no-console": "warn",
       "no-debugger": "error",

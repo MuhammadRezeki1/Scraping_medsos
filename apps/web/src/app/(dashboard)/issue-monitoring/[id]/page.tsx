@@ -1578,31 +1578,46 @@ function statusText(step: StepKey, source?: string, comments?: string) {
 }
 
 function downloadStep(item: DatasetIssue, step: StepKey) {
-  const content =
-    step === "sentiment"
-      ? item.sentimentStep
-      : step === "summary"
-        ? item.summaryStep
-        : step === "final"
-          ? item.finalStep
-          : item.datasetStep;
+  const summary = objectValue(item.summaryStep) ?? {};
+  const sentiment = objectValue(item.sentimentStep) ?? {};
+  const final = objectValue(item.finalStep) ?? {};
+  const context = String(
+    item.datasetFilter.analysisContext ?? item.datasetFilter.issueKeyword ?? "",
+  );
+  const pro = Array.isArray(sentiment.pro) ? sentiment.pro.length : 0;
+  const kontra = Array.isArray(sentiment.kontra) ? sentiment.kontra.length : 0;
+  const neutral = Array.isArray(sentiment.netral) ? sentiment.netral.length : 0;
   saveExecutiveReportPdf({
     id: item.id,
     title: `${item.title} - ${STEPS.find((entry) => entry.key === step)?.label}`,
     status: item.status,
     updatedAt: item.updatedAt,
-    context: String(item.datasetFilter.analysisContext ?? item.datasetFilter.issueKeyword ?? ""),
+    context,
     queries: Array.isArray(item.datasetFilter.expandedTerms)
       ? item.datasetFilter.expandedTerms.map(String)
       : [],
-    summary: JSON.stringify(content ?? {}, null, 2),
-    sourceOverview: [],
-    controversialCommentInsights: [],
-    issues: [],
-    findings: [],
-    recommendations: [],
-    sentiment: step === "sentiment" ? "Pro, kontra, dan netral" : "-",
+    summary: textValue(summary.summary) || textValue(final.executiveSummary) || context,
+    sourceOverview: stringArray(summary.sourceOverview),
+    controversialCommentInsights: stringArray(summary.controversialCommentInsights),
+    issues: stringArray(summary.issues),
+    findings: stringArray(summary.findings),
+    recommendations:
+      stringArray(final.recommendations).length > 0
+        ? stringArray(final.recommendations)
+        : stringArray(summary.recommendations),
+    sentiment: textValue(summary.sentiment) || textValue(sentiment.overview),
     sourceCount: item.posts.length,
+    executiveSummary: textValue(final.executiveSummary),
+    situationOverview: textValue(final.situationOverview),
+    impactAssessment: textValue(final.impactAssessment),
+    outlook: textValue(final.outlook),
+    keyJudgments: stringArray(final.keyJudgments),
+    threatAssessment: textValue(final.threatAssessment),
+    indicators: stringArray(final.indicators),
+    priorityActions: stringArray(final.priorityActions),
+    confidence: textValue(final.confidence),
+    classification: "CONFIDENTIAL",
+    proContra: { proCount: pro, kontraCount: kontra, neutralCount: neutral },
     sources: item.posts
       .filter((post) => post.sourceUrl)
       .map((post) => ({
@@ -1610,6 +1625,11 @@ function downloadStep(item: DatasetIssue, step: StepKey) {
         author: post.authorDisplayName || post.authorUsername,
         caption: post.text,
         url: post.sourceUrl!,
+        topComments: (post.comments ?? []).slice(0, 10).map((comment) => ({
+          author: comment.authorDisplayName || comment.authorUsername || "pengguna",
+          text: comment.text,
+          likes: comment.likeCount,
+        })),
       })),
   });
 }

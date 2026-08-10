@@ -93,6 +93,7 @@ export interface DatasetOverview {
 
 export interface DatasetKeyword {
   id: string;
+  masterTopicId: string;
   keyword: string;
   priority: number;
   status: string;
