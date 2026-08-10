@@ -161,3 +161,4 @@ node_modules
 .husky/
 .vscode/
 output/pdf/
+deploy/cloudflare/
