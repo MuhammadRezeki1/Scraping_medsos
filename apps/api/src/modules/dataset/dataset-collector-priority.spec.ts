@@ -64,6 +64,180 @@ describe("DatasetService collector priority scope", () => {
     ]);
   });
 
+  it("keeps every operational keyword without truncating the queue to 20", async () => {
+    const operational = Array.from({ length: 25 }, (_, index) => ({
+      id: `keyword-${index + 1}`,
+      keyword: `Keyword ${index + 1}`,
+      normalizedKeyword: `keyword ${index + 1}`,
+      active: true,
+      priority: 5,
+      masterTopic: { name: "Politik" },
+    }));
+    const findMany = jest.fn().mockResolvedValueOnce(operational).mockResolvedValueOnce([]);
+    const prisma = {
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue({ value: { paused: false } }),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      datasetKeyword: { findMany },
+      datasetAnalysis: { findMany: jest.fn().mockResolvedValue([]) },
+      scheduler: {
+        findMany: jest.fn().mockResolvedValue(
+          operational.map((item) => ({
+            name: item.keyword,
+            configuration: { query: item.keyword, queries: [item.keyword] },
+          })),
+        ),
+      },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+
+    await service.runNextKeyword("workspace-1", "user-1");
+
+    expect(findMany.mock.calls[0]?.[0]?.where.normalizedKeyword.in).toHaveLength(25);
+    expect(findMany.mock.calls[1]?.[0]?.where.id.in).toHaveLength(25);
+  });
+
+  it("keeps the existing priority order before appending a new source keyword", async () => {
+    const oldKeyword = {
+      id: "keyword-old",
+      keyword: "Keyword Lama",
+      normalizedKeyword: "keyword lama",
+      active: true,
+      priority: 5,
+      masterTopic: { name: "Politik" },
+    };
+    const newKeyword = {
+      id: "keyword-new",
+      keyword: "Keyword Baru",
+      normalizedKeyword: "keyword baru",
+      active: true,
+      priority: 5,
+      masterTopic: { name: "Politik" },
+    };
+    const findMany = jest
+      .fn()
+      .mockResolvedValueOnce([oldKeyword])
+      .mockResolvedValueOnce([oldKeyword, newKeyword])
+      .mockResolvedValueOnce([]);
+    const upsert = jest.fn().mockResolvedValue({});
+    const prisma = {
+      systemSetting: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({ value: { paused: false } })
+          .mockResolvedValueOnce({ value: { ids: [oldKeyword.id] } }),
+        upsert,
+      },
+      datasetKeyword: { findMany },
+      datasetAnalysis: { findMany: jest.fn().mockResolvedValue([]) },
+      scheduler: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            name: newKeyword.keyword,
+            configuration: { query: newKeyword.keyword, queries: [newKeyword.keyword] },
+          },
+        ]),
+      },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+
+    await service.runNextKeyword("workspace-1", "user-1");
+
+    expect(findMany.mock.calls[1]?.[0]?.where.normalizedKeyword.in).toEqual([
+      oldKeyword.normalizedKeyword,
+      newKeyword.normalizedKeyword,
+    ]);
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: { value: { ids: [oldKeyword.id, newKeyword.id] } } }),
+    );
+  });
+
+  it("shows a running job from the latest unfinished cycle in the keyword table", async () => {
+    const keyword = {
+      id: "keyword-demo",
+      workspaceId: "workspace-1",
+      masterTopicId: "topic-1",
+      keyword: "Demo Mahasiswa",
+      normalizedKeyword: "demo mahasiswa",
+      priority: 5,
+      status: "WAITING",
+      active: true,
+      platformCursor: 1,
+      crawlCount: 2,
+      resultCount: 0,
+      retryCount: 0,
+      lastCrawlAt: new Date(),
+      nextCrawlAt: new Date(),
+      errorMessage: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      masterTopic: { name: "Sosial", category: "Sosial", trending: false },
+    };
+    const findJobs = jest.fn().mockResolvedValue([
+      {
+        status: "RUNNING",
+        input: {
+          params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T18" },
+        },
+        output: null,
+        engine: { platform: "tiktok" },
+      },
+      {
+        status: "COMPLETED",
+        input: {
+          params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T18" },
+        },
+        output: {
+          items: Array.from({ length: 30 }, (_, index) => ({
+            external_id: `ig-${index}`,
+            text: `Posting Instagram ${index}`,
+          })),
+        },
+        engine: { platform: "instagram" },
+      },
+      {
+        status: "COMPLETED",
+        input: {
+          params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T17" },
+        },
+        output: {
+          items: Array.from({ length: 30 }, (_, index) => ({
+            external_id: `old-${index}`,
+            text: `Posting lama ${index}`,
+          })),
+        },
+        engine: { platform: "news" },
+      },
+    ]);
+    const prisma = {
+      datasetKeyword: {
+        findMany: jest.fn().mockResolvedValue([keyword]),
+        count: jest.fn().mockResolvedValue(1),
+      },
+      engineJob: { findMany: findJobs },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+    jest.spyOn(service as never, "seedWorkspace" as never).mockResolvedValue(undefined as never);
+    jest
+      .spyOn(service as never, "ensureOperationalPriorityKeywords" as never)
+      .mockResolvedValue([keyword] as never);
+
+    const result = await service.keywords("workspace-1", {
+      page: 1,
+      limit: 20,
+      scope: "priority",
+    });
+
+    expect(result.items[0]).toMatchObject({
+      keyword: "Demo Mahasiswa",
+      status: "RUNNING",
+      activeJob: { status: "RUNNING", platform: "tiktok" },
+      platformProgress: { instagram: 30, tiktok: 0, twitter: 0, news: 0 },
+    });
+    expect(findJobs.mock.calls[0]?.[0]?.where).not.toHaveProperty("input");
+  });
+
   it("recovers stale running keywords that no longer have an active engine job", async () => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const prisma = {

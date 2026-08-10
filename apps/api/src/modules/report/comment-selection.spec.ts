@@ -58,6 +58,8 @@ describe("comment selection strategy", () => {
     ]);
 
     expect(result.validCandidateCount).toBe(1);
+    expect(result.invalidCandidateCount).toBe(3);
+    expect(result.duplicateCandidateCount).toBe(1);
     expect(result.selected).toHaveLength(1);
   });
 

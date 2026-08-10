@@ -15,7 +15,6 @@ import subprocess
 import sys
 import json
 import time
-import threading
 import traceback
 from datetime import datetime
 from typing import List, Optional, Any
@@ -23,6 +22,7 @@ from typing import List, Optional, Any
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from tiktok_browser_runtime import BROWSER_EXECUTION_LOCK, prepare_search
 
 # ============================================================================
 # PATH CONFIGURATION
@@ -40,10 +40,9 @@ os.makedirs(_OUTPUT_VIDEO_DIR, exist_ok=True)
 
 tiktok_search_router = APIRouter()
 
-# Synchronous search routes can outlive the HTTP client that started them. Keep
-# one process-tree at a time so a timed-out adapter request cannot overlap its
-# replacement and contend for the same constrained container resources.
-_search_execution_lock = threading.Lock()
+# Synchronous search routes can outlive the HTTP client that started them. The
+# shared runtime lock also excludes comment-browser jobs, so only one Chromium
+# process tree performs TikTok work at a time.
 
 # ============================================================================
 # HELPER
@@ -382,7 +381,8 @@ def search_discover(req: DiscoverRequest):
     if not q:
         return _failure("Query kosong")
     try:
-        with _search_execution_lock:
+        with BROWSER_EXECUTION_LOCK:
+            prepare_search()
             result = _run_discover(q)
         if not result.get("success"):
             return _failure(result.get("error") or "Discover gagal", result)
@@ -395,7 +395,8 @@ def search_discover(req: DiscoverRequest):
 def search_hashtag_endpoint(req: SearchHashtagRequest):
     max_posts = max(1, min(req.max_posts, 500))
     try:
-        with _search_execution_lock:
+        with BROWSER_EXECUTION_LOCK:
+            prepare_search()
             result = _run_search_hashtag(req.hashtag, max_posts)
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -411,7 +412,8 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 def search_keyword_endpoint(req: SearchKeywordRequest):
     max_posts = max(1, min(req.max_posts, 500))
     try:
-        with _search_execution_lock:
+        with BROWSER_EXECUTION_LOCK:
+            prepare_search()
             result = _run_search_keyword(
                 req.keyword,
                 max_posts,

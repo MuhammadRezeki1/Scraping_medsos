@@ -12,13 +12,12 @@ Dokumen ini adalah prosedur deployment untuk monorepo pada VPS Linux. Compose ya
 ## Persiapan repository
 
 ```bash
-git clone --recurse-submodules https://github.com/rezeki-ux/OMEGA.git
-cd OMEGA
+git clone --recurse-submodules https://github.com/ATIOSLab/Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-.git
+cd Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-
 git submodule update --init --recursive
-cp .env.example .env
 ```
 
-Isi `.env` dengan secret produksi yang baru. Jangan memakai password seed atau secret dari mesin pengembangan. Variabel minimum mencakup PostgreSQL, RabbitMQ, `DATABASE_URL`, `JWT_SECRET`, `ENGINE_ORCHESTRATOR_INTERNAL_KEY`, `WEB_ORIGIN`, URL engine, dan kredensial provider AI. Jalankan pemeriksaan tanpa mencetak nilai secret:
+Repository deployment menyertakan environment snapshot. Sebelum service dijalankan, periksa nilainya dan ganti seluruh secret untuk VPS tujuan. Jangan memakai password seed atau secret mesin lain sebagai secret produksi. Variabel minimum mencakup PostgreSQL, RabbitMQ, `DATABASE_URL`, `JWT_SECRET`, `ENGINE_ORCHESTRATOR_INTERNAL_KEY`, `WEB_ORIGIN`, URL engine, dan kredensial provider AI. Jalankan pemeriksaan tanpa mencetak nilai secret:
 
 ```bash
 corepack enable
@@ -36,6 +35,13 @@ docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api
 docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
 docker compose --env-file .env -f infrastructure/docker-compose.yml up -d api web
 ```
+
+`db:seed` wajib berhasil dengan exit code `0` sebelum API/Web dianggap siap.
+Perintah tersebut membaca `apps/api/prisma/dataset-snapshot.seed.json` dan
+mengimpor Dataset Center bersama role, workspace, user awal, registry engine,
+serta konfigurasi sistem. Script memakai upsert untuk data utama dan aman
+dijalankan kembali setelah `db:deploy`; jangan menggantinya dengan
+`prisma migrate reset`.
 
 Core API, database, Redis, RabbitMQ, dan Orchestrator hanya dipublikasikan ke loopback VPS. Hanya Web port 3000 yang perlu diteruskan oleh reverse proxy ke HTTPS.
 
@@ -62,6 +68,7 @@ git pull --ff-only origin main
 git submodule update --init --recursive
 docker compose --env-file .env -f infrastructure/docker-compose.yml build
 docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
+docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
 docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
 ```
 
@@ -73,4 +80,4 @@ Catat commit sebelum update. Jika aplikasi gagal setelah update, checkout commit
 
 ## Catatan `.env` dan dataset seed
 
-Repository saat ini tidak dapat dibaca melalui GitHub API publik, konsisten dengan repository privat. `.env` sudah terlacak secara historis. Untuk VPS tetap buat secret baru dan batasi akses repository. `apps/api/prisma/dataset-snapshot.seed.json` adalah snapshot data untuk bootstrap; perbarui dengan `pnpm db:seed:export` hanya dari database yang memang diizinkan untuk didistribusikan.
+`.env`, environment Web, dan dataset snapshot disertakan untuk kebutuhan deployment. Karena itu repository wajib diperlakukan sebagai repository privat, secret harus dirotasi untuk setiap lingkungan, dan akses anggota harus diaudit. `apps/api/prisma/dataset-snapshot.seed.json` adalah snapshot bootstrap yang dijalankan oleh `pnpm --filter api db:seed`; perbarui dengan `pnpm db:seed:export` hanya dari database yang memang diizinkan untuk didistribusikan.

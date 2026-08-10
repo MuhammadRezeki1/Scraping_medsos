@@ -1766,13 +1766,34 @@ export class SchedulerJobProcessor {
       );
       const completedComments = references.length - pendingReferences.length;
       const completedPlatformComments = platformReferences.length - platformPending.length;
+      const candidateLimit = Math.min(
+        400,
+        Math.max(
+          1,
+          Math.trunc(
+            Number(
+              message.configuration.commentLimits?.[
+                pendingPlatform as "instagram" | "tiktok" | "twitter"
+              ] ?? 100,
+            ),
+          ),
+        ),
+      );
+      const activeCommentJob = batch.items.find(
+        (item) => item.registryJobId === pendingReferences[0]?.registryJobId,
+      );
+      const collectedCandidates = Math.min(
+        candidateLimit,
+        Math.max(0, Math.trunc(Number(activeCommentJob?.records ?? 0))),
+      );
+      const activeBatch = Math.max(1, Math.ceil(Math.max(1, collectedCandidates) / 20));
       await this.updateMissionProgress(message.workspaceId, message.executionId, {
         progress: Math.min(
           96,
           91 + Math.round((completedComments / Math.max(1, references.length)) * 5),
         ),
         currentPlatform: pendingPlatform,
-        currentTask: `Mengambil komentar ${this.commentPlatformLabel(pendingPlatform)} - Post ${Math.min(completedPlatformComments + 1, platformReferences.length)}/${platformReferences.length} (${completedPlatformComments} selesai)`,
+        currentTask: `Mengambil komentar ${this.commentPlatformLabel(pendingPlatform)} - Post ${Math.min(completedPlatformComments + 1, platformReferences.length)}/${platformReferences.length} · Batch ${activeBatch} · ${collectedCandidates}/${candidateLimit} kandidat (${completedPlatformComments} selesai)`,
         worker: `${pendingPlatform}-comment-worker`,
         commentProgress: Object.fromEntries(
           (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {

@@ -31,6 +31,8 @@ export interface CommentSelectionResult {
   strategy: CommentSelectionStrategy;
   candidateCount: number;
   validCandidateCount: number;
+  invalidCandidateCount: number;
+  duplicateCandidateCount: number;
   selected: RankedComment[];
   groups: Record<CommentSelectionCategory, RankedComment[]>;
 }
@@ -89,21 +91,34 @@ export function selectComments(
       "likeNorm" | "replyNorm" | "recency" | "relevance" | "semantic" | "narrative" | "contrarian"
     >
   >();
+  let invalidCandidateCount = 0;
+  let duplicateCandidateCount = 0;
   records.slice(0, maximum).forEach((raw) => {
     const text = textField(raw, ["text", "comment", "content", "body", "full_text"]);
-    if (!validText(text) || SPAM_PATTERNS.some((pattern) => pattern.test(text))) return;
+    if (!validText(text) || SPAM_PATTERNS.some((pattern) => pattern.test(text))) {
+      invalidCandidateCount += 1;
+      return;
+    }
     const authorRecord = record(raw.author) ?? record(raw.user) ?? {};
     const author =
       textField(raw, ["username", "author", "screen_name", "display_name", "nickname"]) ||
       textField(authorRecord, ["username", "unique_id", "screen_name", "display_name", "name"]) ||
       "unknown";
-    const postedAt = dateField(raw, ["created_at", "create_time", "timestamp", "posted_at"]);
+    const postedAt = dateField(raw, [
+      "created_at",
+      "create_time",
+      "timestamp",
+      "posted_at",
+      "postedAt",
+      "date",
+    ]);
     const sourceExternalId = textField(raw, [
       "id",
       "comment_id",
       "commentId",
       "cid",
       "reply_tweet_id",
+      "externalId",
     ]);
     // A platform comment id is the authoritative identity. If it is absent,
     // use only fields already supplied by the actor; this remains stable across
@@ -115,8 +130,21 @@ export function selectComments(
       externalId: sourceExternalId || duplicateKey,
       author,
       text: text.trim(),
-      likes: metric(raw, ["like_count", "likes", "likes_count", "digg_count", "favorite_count"]),
-      replies: metric(raw, ["reply_count", "replies", "replies_count", "child_comment_count"]),
+      likes: metric(raw, [
+        "like_count",
+        "likes",
+        "likes_count",
+        "digg_count",
+        "favorite_count",
+        "likeCount",
+      ]),
+      replies: metric(raw, [
+        "reply_count",
+        "replies",
+        "replies_count",
+        "child_comment_count",
+        "replyCount",
+      ]),
       postedAt,
       verified:
         bool(raw, ["is_verified", "verified"]) || bool(authorRecord, ["is_verified", "verified"]),
@@ -125,6 +153,7 @@ export function selectComments(
       raw,
     };
     const current = deduplicated.get(duplicateKey);
+    if (current) duplicateCandidateCount += 1;
     if (!current || compareTopEngagement(candidate, current) < 0) {
       deduplicated.set(duplicateKey, candidate);
     }
@@ -257,6 +286,8 @@ export function selectComments(
     strategy,
     candidateCount: Math.min(records.length, maximum),
     validCandidateCount: candidates.length,
+    invalidCandidateCount,
+    duplicateCandidateCount,
     selected,
     groups: publicGroups,
   };

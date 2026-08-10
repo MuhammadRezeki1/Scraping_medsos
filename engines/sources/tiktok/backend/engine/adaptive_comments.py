@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -18,6 +17,7 @@ _PROMO_RE = re.compile(
     re.I,
 )
 _SPACE_RE = re.compile(r"\s+")
+FINAL_TOP_COMMENT_LIMIT = 10
 
 
 def _number(value: Any) -> float:
@@ -34,7 +34,15 @@ def comment_key(comment: Dict[str, Any]) -> str:
         return explicit
     text = _SPACE_RE.sub(" ", str(comment.get("text") or "").strip().lower())
     author = str(comment.get("username") or comment.get("author") or "").strip().lower()
-    return hashlib.sha256(f"{author}|{text}".encode("utf-8")).hexdigest()[:24]
+    author_id = str(comment.get("author_id") or comment.get("user_id") or "").strip()
+    created = str(
+        comment.get("created_at")
+        or comment.get("create_time")
+        or comment.get("timestamp")
+        or comment.get("posted_at")
+        or ""
+    ).strip()
+    return hashlib.sha256(f"{author_id}|{author}|{text}|{created}".encode("utf-8")).hexdigest()[:24]
 
 
 def quality_reason(comment: Dict[str, Any]) -> Optional[str]:
@@ -59,39 +67,38 @@ def filter_quality(comments: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str, A
     accepted: List[Dict[str, Any]] = []
     rejected: Dict[str, int] = {}
     seen = set()
-    seen_content = set()
     for source in comments:
         if not isinstance(source, dict):
             continue
         reason = quality_reason(source)
         key = comment_key(source)
-        text_fingerprint = _SPACE_RE.sub(" ", str(source.get("text") or "").strip().lower())
-        author_fingerprint = str(source.get("username") or source.get("author") or "").strip().lower()
-        content_key = f"{author_fingerprint}|{text_fingerprint}"
-        if not reason and (key in seen or content_key in seen_content):
+        if not reason and key in seen:
             reason = "duplicate"
         if reason:
             rejected[reason] = rejected.get(reason, 0) + 1
             continue
         seen.add(key)
-        seen_content.add(content_key)
         accepted.append(dict(source))
     return accepted, rejected
 
 
-def _recency(created_at: Any) -> float:
+def _created_timestamp(comment: Dict[str, Any]) -> float:
+    created_at = (
+        comment.get("created_at")
+        or comment.get("create_time")
+        or comment.get("timestamp")
+        or comment.get("published_at")
+        or comment.get("posted_at")
+    )
     if isinstance(created_at, str) and created_at.strip():
         try:
             created_at = datetime.fromisoformat(created_at.strip().replace("Z", "+00:00")).timestamp()
         except ValueError:
-            created_at = 0
+            return 0.0
     timestamp = _number(created_at)
     if timestamp > 1_000_000_000_000:
         timestamp /= 1000
-    if timestamp <= 0:
-        return 0.0
-    age_days = max(0.0, (time.time() - timestamp) / 86_400)
-    return math.exp(-age_days / 30.0)
+    return max(0.0, timestamp)
 
 
 def rank_comments(comments: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -100,32 +107,15 @@ def rank_comments(comments: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         item = dict(source)
         likes = _number(item.get("like_count", item.get("likes", 0)))
         replies = _number(item.get("reply_count", item.get("replies_count", 0)))
-        pinned = 1.0 if item.get("is_pinned") or item.get("pinned") else 0.0
-        creator_reply = 1.0 if item.get("is_creator_reply") or item.get("creator_reply") else 0.0
-        verified = 1.0 if item.get("is_verified") or item.get("verified") else 0.0
-        score = (
-            math.log1p(max(0.0, likes)) * 0.45
-            + math.log1p(max(0.0, replies)) * 0.25
-            + pinned * 0.15
-            + creator_reply * 0.10
-            + verified * 0.03
-            + _recency(
-                item.get("created_at")
-                or item.get("create_time")
-                or item.get("timestamp")
-                or item.get("published_at")
-            )
-            * 0.02
-        )
-        item["ranking_score"] = round(score, 6)
+        item["ranking_score"] = likes
         item["comment_key"] = comment_key(item)
         ranked.append(item)
     return sorted(
         ranked,
         key=lambda item: (
-            -_number(item.get("ranking_score")),
             -_number(item.get("like_count", item.get("likes", 0))),
-            -_number(item.get("reply_count", 0)),
+            -_number(item.get("reply_count", item.get("replies_count", 0))),
+            -_created_timestamp(item),
             item.get("comment_key", ""),
         ),
     )
@@ -201,8 +191,7 @@ def evaluate(
 ) -> Dict[str, Any]:
     quality, rejected = filter_quality(comments)
     ranked = rank_comments(quality)
-    top_k = max(1, _env_int("TIKTOK_ADAPTIVE_TOP_K", 10))
-    top = ranked[:top_k]
+    top = ranked[:FINAL_TOP_COMMENT_LIMIT]
     keys = [str(item.get("comment_key") or comment_key(item)) for item in top]
     stability_metrics = top_stability(keys, previous_top_keys or [])
     stability = float(stability_metrics["stability_score"])
@@ -224,38 +213,12 @@ def evaluate(
     if batch_count <= 1 and not previous_top_keys:
         confidence = min(confidence, 0.74)
 
-    representative: List[Dict[str, Any]] = []
-    representative_keys = set()
-
-    def add(items: Iterable[Dict[str, Any]], sample_type: str, maximum: int) -> None:
-        added = 0
-        for source in items:
-            key = str(source.get("comment_key") or comment_key(source))
-            if key in representative_keys:
-                continue
-            item = dict(source)
-            item["sample_type"] = sample_type
-            representative.append(item)
-            representative_keys.add(key)
-            added += 1
-            if added >= maximum:
-                break
-
-    add(top, "top_engagement", 10)
-    add(sorted(ranked, key=lambda item: -_number(item.get("reply_count", 0))), "top_reply", 2)
-    add((item for item in ranked if item.get("is_pinned") or item.get("pinned")), "pinned", 1)
-    add(
-        (item for item in ranked if item.get("is_creator_reply") or item.get("creator_reply")),
-        "creator_reply",
-        1,
-    )
-    add((item for item in ranked if item.get("is_verified") or item.get("verified")), "verified", 1)
-    add(sorted(ranked, key=lambda item: -_number(item.get("created_at"))), "recent", 2)
+    representative = [{**item, "sample_type": "top_engagement"} for item in top]
 
     return {
         "ranked": ranked,
         "top_comments": top,
-        "representative_comments": representative[:15],
+        "representative_comments": representative,
         "top_keys": keys,
         "confidence_score": round(confidence, 4),
         "top10_stability": round(stability, 4),

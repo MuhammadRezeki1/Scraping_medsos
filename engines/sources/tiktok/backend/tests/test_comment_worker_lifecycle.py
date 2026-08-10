@@ -19,6 +19,7 @@ class FakeScraper:
         self.close_calls = 0
         self.warm_up_calls = 0
         self.scrape_calls = 0
+        self.page = None
 
     def session_health(self) -> dict:
         return {"healthy": self.healthy, "reason": "test"}
@@ -96,6 +97,29 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
         self.assertIs(worker._scraper, fake)
         self.assertEqual(fake.initialize_calls, 0)
         self.assertEqual(fake.close_calls, 0)
+
+    def test_completed_job_parks_browser_page(self) -> None:
+        class FakePage:
+            def __init__(self) -> None:
+                self.calls = []
+
+            def goto(self, url: str, **kwargs) -> None:
+                self.calls.append((url, kwargs))
+
+        fake = FakeScraper(healthy=True)
+        fake.page = FakePage()
+        worker._scraper = fake
+        worker._session_ready = True
+
+        worker._handle(
+            {
+                "url": "https://www.tiktok.com/@example/video/1",
+                "batch_size": 20,
+                "max_total": 100,
+            }
+        )
+
+        self.assertEqual(fake.page.calls[0][0], "about:blank")
 
 
 if __name__ == "__main__":

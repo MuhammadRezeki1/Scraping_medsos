@@ -102,6 +102,16 @@ def _recover_after_failure() -> None:
         _close_scraper()
 
 
+def _park_browser(scraper: Any) -> None:
+    """Keep cookies/profile alive while stopping TikTok's idle page workload."""
+    page = getattr(scraper, "page", None)
+    if page is None:
+        return
+    with contextlib.suppress(Exception):
+        page.goto("about:blank", wait_until="commit", timeout=5_000)
+        _log("browser_parked")
+
+
 def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
     scraper, reused = _get_healthy_scraper()
     _log(f"job start; session_reused={str(reused).lower()}")
@@ -122,6 +132,7 @@ def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
         f"comments={result.get('comments_count', 0)} "
         f"batches={result.get('batches', 0)}"
     )
+    _park_browser(scraper)
     return result
 
 

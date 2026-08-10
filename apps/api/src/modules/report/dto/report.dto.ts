@@ -140,7 +140,8 @@ export class StartReportScrapingDto {
 
   @ApiPropertyOptional({
     type: "object",
-    additionalProperties: { type: "integer", minimum: 10, maximum: 100 },
+    description: "Batas kandidat komentar per posting untuk setiap platform sosial.",
+    additionalProperties: { type: "integer", minimum: 1, maximum: 400 },
   })
   @IsOptional()
   @IsObject()
@@ -244,5 +245,4 @@ export class EnrichReportCommentsDto extends ReportScrapingResultsDto {
   })
   @IsObject()
   commentLimits!: Record<string, number>;
-
 }

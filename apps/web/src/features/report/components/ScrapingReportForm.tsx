@@ -46,6 +46,16 @@ const DEFAULT_LIMITS: Record<ScrapingPlatform, number> = {
   news: 10,
 };
 
+type SocialPlatform = Exclude<ScrapingPlatform, "news">;
+
+const DEFAULT_COMMENT_CANDIDATE_LIMITS: Record<SocialPlatform, number> = {
+  instagram: 100,
+  tiktok: 100,
+  twitter: 100,
+};
+
+const COMMENT_CANDIDATE_LIMIT = 400;
+
 function parseQueries(value: string) {
   return [
     ...new Map(
@@ -131,6 +141,9 @@ export function ScrapingReportForm({
   const [dateTo, setDateTo] = useState(defaultDateWindow.to);
   const [platforms, setPlatforms] = useState<ScrapingPlatform[]>(["instagram"]);
   const [limits, setLimits] = useState<Record<ScrapingPlatform, number>>(DEFAULT_LIMITS);
+  const [commentCandidateLimits, setCommentCandidateLimits] = useState<
+    Record<SocialPlatform, number>
+  >(DEFAULT_COMMENT_CANDIDATE_LIMITS);
   const [includeTopComments, setIncludeTopComments] = useState(canEnrichComments);
   const [validationMessage, setValidationMessage] = useState("");
   const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
@@ -227,10 +240,7 @@ export function ScrapingReportForm({
             commentLimits: Object.fromEntries(
               platforms
                 .filter((platform) => platform !== "news")
-                .map((platform) => [
-                  platform,
-                  Math.min(400, limits[platform] * queries.length * 10),
-                ]),
+                .map((platform) => [platform, commentCandidateLimits[platform]]),
             ),
           }
         : {}),
@@ -660,23 +670,52 @@ export function ScrapingReportForm({
                 </span>
               </label>
               {includeTopComments ? (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {PLATFORM_OPTIONS.filter(
-                    (platform) => platform.id !== "news" && platforms.includes(platform.id),
-                  ).map((platform) => (
-                    <div
-                      key={platform.id}
-                      className="flex min-h-16 items-center justify-between gap-3 rounded-md border p-3 text-xs"
-                    >
-                      <span className="font-semibold">{platform.label}</span>
-                      <span className="text-right text-muted-foreground">
-                        10/post
-                        <span className="block font-semibold text-foreground">
-                          hingga {limits[platform.id] * 10} komentar
-                        </span>
-                      </span>
-                    </div>
-                  ))}
+                <div className="space-y-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Jumlah kandidat adalah batas maksimal komentar yang dikumpulkan dari setiap
+                    posting. Sistem otomatis memvalidasi, menghapus duplikasi, dan memilih maksimal
+                    10 komentar dengan engagement tertinggi untuk analisis.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {PLATFORM_OPTIONS.filter(
+                      (
+                        platform,
+                      ): platform is (typeof PLATFORM_OPTIONS)[number] & {
+                        id: SocialPlatform;
+                      } => platform.id !== "news" && platforms.includes(platform.id),
+                    ).map((platform) => (
+                      <div key={platform.id} className="space-y-2 rounded-md border p-3 text-xs">
+                        <Label
+                          htmlFor={`search-comment-candidates-${platform.id}`}
+                          className="font-semibold"
+                        >
+                          {platform.label}
+                        </Label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id={`search-comment-candidates-${platform.id}`}
+                            type="number"
+                            min={1}
+                            max={COMMENT_CANDIDATE_LIMIT}
+                            step={10}
+                            value={commentCandidateLimits[platform.id]}
+                            onChange={(event) => {
+                              const value = Number(event.target.value);
+                              setCommentCandidateLimits((current) => ({
+                                ...current,
+                                [platform.id]: Math.min(
+                                  COMMENT_CANDIDATE_LIMIT,
+                                  Math.max(1, Number.isFinite(value) ? Math.trunc(value) : 1),
+                                ),
+                              }));
+                            }}
+                            className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 font-mono text-xs tabular-nums"
+                          />
+                          <span className="whitespace-nowrap text-muted-foreground">/ post</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : null}
             </div>

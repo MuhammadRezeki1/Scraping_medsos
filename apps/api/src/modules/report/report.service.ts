@@ -26,7 +26,7 @@ import type {
 } from "./dto/report.dto";
 import { ReportAiService } from "./report-ai.service";
 import { ReportRepository } from "./report.repository";
-import { selectComments } from "./comment-selection";
+import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "./comment-selection";
 
 type SocialCommentPlatform = "instagram" | "tiktok" | "twitter";
 
@@ -218,7 +218,9 @@ export class ReportService {
           finishedAt: job.finishedAt?.toISOString() ?? null,
           records:
             reference.kind === "comments"
-              ? topComments.length
+              ? job.status === JobStatus.COMPLETED
+                ? topComments.length
+                : engineResultRecords(normalizedOutput)
               : engineResultRecords(normalizedOutput),
           errorMessage: job.errorMessage,
           failureCode: failure?.code ?? null,
@@ -232,7 +234,9 @@ export class ReportService {
                   status: "completed",
                   records:
                     reference.kind === "comments"
-                      ? topComments.length
+                      ? job.status === JobStatus.COMPLETED
+                        ? topComments.length
+                        : engineResultRecords(normalizedOutput)
                       : engineResultRecords(normalizedOutput),
                   result: normalizedResult,
                   retrievedAt:
@@ -353,21 +357,22 @@ export class ReportService {
           return [];
         }
 
-        // Public report enrichment keeps its historical total-budget behaviour.
-        // Scheduler calls can additionally provide internal post-count and
-        // per-post budgets without changing the public endpoint contract.
+        // The existing commentLimits field is mapped internally to the
+        // candidate ceiling per post. Search jobs already enforce their own
+        // post limit, so comment collection must not derive a second post cap
+        // from the comment budget.
         const scheduledPostLimit = Number(context?.maxPostsPerPlatform?.[platform]);
         const scheduledCommentBudget = Number(context?.commentBudgetsPerPost?.[platform]);
         const maxPosts =
           Number.isInteger(scheduledPostLimit) && scheduledPostLimit > 0
             ? Math.min(400, scheduledPostLimit)
-            : Math.min(400, Math.max(1, Math.floor(requestedComments / 10)));
+            : 400;
         const commentBudget =
           Number.isInteger(scheduledCommentBudget) &&
           scheduledCommentBudget >= 1 &&
           scheduledCommentBudget <= 400
             ? scheduledCommentBudget
-            : 20;
+            : requestedComments;
         return targets
           .filter((target) => target.platform === platform)
           .sort(
@@ -855,7 +860,7 @@ export class ReportService {
         text: this.truncateAtWord(text.replace(/[|\]]/g, " "), 180),
         categories: categories.length > 0 ? categories.slice(0, 3) : ["representative"],
       });
-      if (selected.length >= 1) break;
+      if (selected.length >= FINAL_TOP_COMMENT_LIMIT) break;
     }
     return selected;
   }
@@ -1182,9 +1187,7 @@ export class ReportService {
       return {
         post_url: url,
         max_comments: budget,
-        // A scheduled report needs the complete requested candidate pool.
-        // Adaptive mode intentionally returns only a representative sample.
-        adaptive: false,
+        adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
       };
@@ -1195,7 +1198,7 @@ export class ReportService {
         post_url: url,
         max_comments: budget,
         adaptive_maximum: budget,
-        adaptive: false,
+        adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
       };
@@ -1207,7 +1210,7 @@ export class ReportService {
       tweet_id: tweetId,
       tweet_url: url,
       limit: budget,
-      adaptive: false,
+      adaptive: true,
       batch_size: 20,
       confidence_threshold: 0.92,
     };
@@ -1656,6 +1659,12 @@ export class ReportService {
       .toLocaleLowerCase();
   }
 
+  private commentTimestamp(value: unknown): number {
+    if (typeof value !== "string" || !value.trim()) return Number.NEGATIVE_INFINITY;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+  }
+
   private topComments(value: unknown): Array<Record<string, unknown>> {
     const comments: Array<Record<string, unknown>> = [];
     const seenObjects = new Set<unknown>();
@@ -1701,7 +1710,18 @@ export class ReportService {
           .find((field) => Number.isFinite(field)) ?? 0;
       const createdValue = record.created_at ?? record.create_time ?? record.timestamp;
       const author = commentAuthor(record);
-      const key = `${author.toLocaleLowerCase()}|${comment.trim().toLocaleLowerCase()}`;
+      const commentId = String(
+        record.id ??
+          record.comment_id ??
+          record.commentId ??
+          record.cid ??
+          record.reply_tweet_id ??
+          record.externalId ??
+          "",
+      ).trim();
+      const key = commentId
+        ? `id:${commentId}`
+        : `${author.toLocaleLowerCase()}|${comment.trim().toLocaleLowerCase()}|${String(createdValue ?? "")}`;
       if (seenComments.has(key)) return;
       seenComments.add(key);
       comments.push({
@@ -1709,6 +1729,7 @@ export class ReportService {
         text: comment.trim(),
         likes,
         replies,
+        ...(commentId ? { id: commentId } : {}),
         verified: record.is_verified === true || record.verified === true,
         creator_reply: record.is_creator_reply === true || record.creator_reply === true,
         ...(createdValue !== undefined ? { created_at: createdValue } : {}),
@@ -1850,8 +1871,14 @@ export class ReportService {
             ]),
           ).values(),
         ]
-          .sort((left, right) => Number(right.likes ?? 0) - Number(left.likes ?? 0))
-          .slice(0, 10);
+          .sort(
+            (left, right) =>
+              Number(right.likes ?? 0) - Number(left.likes ?? 0) ||
+              Number(right.replies ?? 0) - Number(left.replies ?? 0) ||
+              this.commentTimestamp(right.postedAt) - this.commentTimestamp(left.postedAt) ||
+              String(left.externalId ?? "").localeCompare(String(right.externalId ?? "")),
+          )
+          .slice(0, FINAL_TOP_COMMENT_LIMIT);
         if (unique.length === 0) return null;
         const platformStats = platformCoverage(platform);
         platformStats.commentGroups += 1;

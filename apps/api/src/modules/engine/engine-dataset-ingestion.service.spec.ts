@@ -2,6 +2,43 @@ import type { PrismaService } from "../../database/prisma.service";
 import { EngineDatasetIngestionService } from "./engine-dataset-ingestion.service";
 
 describe("EngineDatasetIngestionService", () => {
+  it("reads adaptive batch telemetry without exposing the full engine envelope", () => {
+    const service = new EngineDatasetIngestionService({} as PrismaService);
+    const retrieval = (
+      service as unknown as {
+        commentRetrieval(
+          value: unknown,
+          records: Array<Record<string, unknown>>,
+        ): Record<string, unknown>;
+      }
+    ).commentRetrieval(
+      {
+        result: {
+          comments: [{ id: "comment-1", text: "Komentar valid" }],
+          adaptive_retrieval: {
+            batch_count: 3,
+            batch_size: 20,
+            candidate_count: 60,
+            quality_count: 57,
+            duplicate_count: 3,
+            stop_reason: "source_exhausted",
+          },
+        },
+      },
+      [],
+    );
+
+    expect(retrieval).toEqual(
+      expect.objectContaining({
+        batch_count: 3,
+        candidate_count: 60,
+        quality_count: 57,
+        duplicate_count: 3,
+        stop_reason: "source_exhausted",
+      }),
+    );
+  });
+
   it("links scheduler comments to their Dataset post by URL", async () => {
     const findFirst = jest.fn(async () => ({ id: "dataset-post-1" }));
     const upsert = jest.fn(async () => undefined);
@@ -708,9 +745,7 @@ describe("EngineDatasetIngestionService", () => {
 
     expect(
       upsert.mock.calls.find((call) => call[0].create.externalId === "high")?.[0].create,
-    ).toEqual(
-      expect.objectContaining({ externalId: "high", likeCount: 250n }),
-    );
+    ).toEqual(expect.objectContaining({ externalId: "high", likeCount: 250n }));
   });
 
   it("does not ingest a social post from an account outside the official registry", async () => {

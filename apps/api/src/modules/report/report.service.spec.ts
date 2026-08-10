@@ -181,7 +181,7 @@ describe("ReportService scraping", () => {
         params: {
           post_url: "https://www.instagram.com/reel/Example123/",
           max_comments: 100,
-          adaptive: false,
+          adaptive: true,
           batch_size: 20,
           confidence_threshold: 0.92,
         },
@@ -218,7 +218,7 @@ describe("ReportService scraping", () => {
         params: expect.objectContaining({
           max_comments: 100,
           adaptive_maximum: 100,
-          adaptive: false,
+          adaptive: true,
         }),
       }),
       expect.objectContaining({
@@ -254,7 +254,7 @@ describe("ReportService scraping", () => {
           dataset_post_id: "dataset-tweet-1",
           tweet_id: "123456789",
           tweet_url: "https://x.com/omega/status/123456789",
-          adaptive: false,
+          adaptive: true,
         }),
       }),
       expect.objectContaining({
@@ -551,12 +551,15 @@ describe("ReportService scraping", () => {
       { schedulerExecutionId: "execution-1" },
     );
 
-    expect(result.queuedJobs).toBe(2);
+    expect(result.queuedJobs).toBe(3);
     expect(engines.crawl.mock.calls.map((call) => call[3].actor)).toEqual([
       "post_comments",
       "post_comments",
+      "post_comments",
     ]);
-    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([20, 20]);
+    expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([
+      20, 20, 20,
+    ]);
     expect(engines.crawl.mock.calls.map((call) => call[4])).toEqual([
       {
         schedulerExecutionId: "execution-1",
@@ -577,6 +580,16 @@ describe("ReportService scraping", () => {
         },
         schedulerTaskKey:
           "scheduler-comment:execution-1:instagram:https://www.instagram.com/p/post-1/",
+      },
+      {
+        schedulerExecutionId: "execution-1",
+        commentSelection: {
+          strategy: "representative",
+          keyword: "prabowo",
+          maxCandidates: 20,
+        },
+        schedulerTaskKey:
+          "scheduler-comment:execution-1:instagram:https://www.instagram.com/p/post-2/",
       },
     ]);
   });

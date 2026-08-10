@@ -1089,7 +1089,7 @@ describe("SchedulerJobProcessor", () => {
           items: [
             { platform: "instagram", registryJobId: "ig-1", status: "completed" },
             { platform: "tiktok", registryJobId: "tt-1", status: "completed" },
-            { platform: "tiktok", registryJobId: "tt-2", status: "running" },
+            { platform: "tiktok", registryJobId: "tt-2", status: "running", records: 37 },
           ],
         })
         .mockResolvedValueOnce({
@@ -1145,7 +1145,7 @@ describe("SchedulerJobProcessor", () => {
       "execution-1",
       expect.objectContaining({
         currentPlatform: "tiktok",
-        currentTask: "Mengambil komentar TikTok - Post 2/2 (1 selesai)",
+        currentTask: "Mengambil komentar TikTok - Post 2/2 · Batch 2 · 37/50 kandidat (1 selesai)",
         commentProgress: {
           instagram: { completed: 1, total: 1 },
           tiktok: { completed: 1, total: 2 },

@@ -88,7 +88,7 @@ class TwitterService:
         confidence_threshold: float = 0.92,
     ) -> list[dict[str, Any]]:
         if adaptive:
-            maximum = min(40, max(20, int(limit)))
+            maximum = max(1, int(limit))
             batch_size = 20
             snapshot = load_snapshot(settings.TWITTER_DB_PATH, tweet_id)
             previous_top_keys = list(snapshot.get("top_keys") or [])
@@ -96,17 +96,17 @@ class TwitterService:
                 item
                 for item in snapshot.get("representative_comments") or []
                 if isinstance(item, dict)
-            ]
+            ][:maximum]
             seen = {str(item.get("id") or item.get("id_str") or "") for item in replies}
             state: dict[str, Any] = {}
-            stable_rounds = 0
             fetched = 0
             batch_count = 0
+            evaluated_count = 0
             stop_reason = "source_exhausted"
             stream = self.api.tweet_replies(int(tweet_id), limit=maximum)
             async for reply in stream:
-                if fetched >= maximum:
-                    stop_reason = "maximum_reached"
+                if len(replies) >= maximum:
+                    stop_reason = "candidate_limit_reached"
                     break
                 item = object_to_dict(reply)
                 key = str(item.get("id") or item.get("id_str") or "")
@@ -125,28 +125,28 @@ class TwitterService:
                     max_total=maximum,
                     batch_count=batch_count,
                 )
-                current_keys = list(state.get("top_keys") or [])
-                stable_rounds = stable_rounds + 1 if current_keys == previous_top_keys else 0
-                previous_top_keys = current_keys
-                if float(state.get("confidence_score", 0) or 0) >= confidence_threshold:
-                    stop_reason = "confidence_threshold"
+                evaluated_count = len(replies)
+                previous_top_keys = list(state.get("top_keys") or [])
+                save_snapshot(
+                    settings.TWITTER_DB_PATH,
+                    tweet_id,
+                    {
+                        "top_keys": state.get("top_keys", []),
+                        "representative_comments": state.get("top_comments", []),
+                        "confidence_score": state.get("confidence_score", 0),
+                        "coverage": state.get("coverage", 0),
+                        "retrieval_stage": batch_count,
+                    },
+                )
+                if len(replies) >= maximum:
+                    stop_reason = "candidate_limit_reached"
                     break
-                if stable_rounds >= 3:
-                    stop_reason = "top10_stable_three_batches"
-                    break
-                if fetched >= maximum:
-                    stop_reason = "maximum_reached"
-                    break
-            if (
-                fetched > 0
-                and fetched % batch_size != 0
-                and stop_reason == "source_exhausted"
-            ):
+            if len(replies) != evaluated_count:
                 # The provider may exhaust the stream before filling a complete
                 # 20-item batch. Evaluate that final partial batch so coverage,
                 # confidence, and the representative sample describe everything
                 # actually fetched instead of only the previous full batch.
-                batch_count += 1
+                batch_count = max(1, batch_count + 1)
                 state = evaluate(
                     replies,
                     previous_top_keys=previous_top_keys,
@@ -162,7 +162,7 @@ class TwitterService:
                     max_total=maximum,
                     batch_count=batch_count,
                 )
-            selected = list(state.get("representative_comments") or [])
+            selected = list(state.get("top_comments") or [])[:10]
             metadata = {
                 "confidence_score": state.get("confidence_score", 0),
                 "coverage": state.get("coverage", 0),
@@ -174,7 +174,11 @@ class TwitterService:
                 "fetched_this_run": fetched,
                 "quality_count": state.get("quality_count", 0),
                 "quality_rejected": state.get("quality_rejected", {}),
-                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "candidate_count": len(replies),
+                "duplicate_count": int(
+                    (state.get("quality_rejected") or {}).get("duplicate", 0)
+                ),
+                "early_stop": stop_reason == "source_exhausted",
                 "stop_reason": stop_reason,
                 "incremental_refresh": bool(snapshot),
             }

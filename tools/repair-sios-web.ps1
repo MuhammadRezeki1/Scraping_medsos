@@ -17,18 +17,31 @@ function Get-WebListener {
 }
 
 function Get-BrokenAssets {
-  $page = Invoke-WebRequest `
-    -Uri "http://127.0.0.1:$Port/engines" `
-    -UseBasicParsing `
-    -TimeoutSec 10
-  $assets = [regex]::Matches(
-    $page.Content,
-    '(?:href|src)="([^"]+\.(?:css|js)[^"]*)"'
-  ) | ForEach-Object {
-    $_.Groups[1].Value
-  } | Where-Object {
-    $_ -like "/_next/static/*"
-  } | Select-Object -Unique
+  # A running Next.js process keeps its route manifests in memory. A build that
+  # replaces `.next` underneath that process can therefore break only selected
+  # routes while another route still looks healthy. Check every critical shell
+  # entry point, including Dataset Center, so a partial manifest mismatch is
+  # detected and repaired automatically.
+  $criticalRoutes = @("/engines", "/dataset-center", "/schedulers", "/issue-monitoring")
+  $assets = @()
+  foreach ($route in $criticalRoutes) {
+    $page = Invoke-WebRequest `
+      -Uri "http://127.0.0.1:$Port$route" `
+      -UseBasicParsing `
+      -TimeoutSec 10
+    if (-not $page.Content.Contains("O.M.E.G.A")) {
+      return @("$route tidak dikenali sebagai halaman O.M.E.G.A")
+    }
+    $assets += [regex]::Matches(
+      $page.Content,
+      '(?:href|src)="([^"]+\.(?:css|js)[^"]*)"'
+    ) | ForEach-Object {
+      $_.Groups[1].Value
+    } | Where-Object {
+      $_ -like "/_next/static/*"
+    }
+  }
+  $assets = @($assets | Select-Object -Unique)
 
   if (-not $assets) {
     return @("Halaman tidak merujuk asset Next.js")
@@ -67,8 +80,14 @@ function Stop-SiosWeb {
   }
   $normalizedWebDirectory = $webDirectory.ToLowerInvariant()
   $normalizedArguments = (($normalizedCommandLine -replace '"', ' ') -replace '\s+', ' ')
+  $usesRelativeSiosNextExecutable = $normalizedArguments.Contains(
+    " node_modules\next\dist\bin\next start "
+  )
   $isSiosNextProcess = (
-    $normalizedCommandLine.Contains($normalizedWebDirectory) -and
+    (
+      $normalizedCommandLine.Contains($normalizedWebDirectory) -or
+      $usesRelativeSiosNextExecutable
+    ) -and
     $normalizedCommandLine.Contains("next\dist\bin\next") -and
     $normalizedArguments.Contains(" start ") -and
     $normalizedArguments.Contains(" -p $Port")
@@ -137,7 +156,7 @@ if ($listener -and -not $ForceRestart) {
   try {
     $brokenAssets = @(Get-BrokenAssets)
     if ($brokenAssets.Count -eq 0) {
-      Write-Output "SIOS web sehat; seluruh asset Engine tersedia."
+      Write-Output "SIOS web sehat; seluruh asset rute kritis tersedia."
       exit 0
     }
     Write-Output "Build web tidak sinkron: $($brokenAssets -join ', ')"

@@ -74,6 +74,7 @@ services:
     container_name: sios-tiktok-backend
     restart: "no"
     init: true
+    cpus: "${TIKTOK_CPU_LIMIT:-2.0}"
     mem_limit: "1536m"
     pids_limit: 512
     shm_size: "512mb"
@@ -81,6 +82,7 @@ services:
       CORS_ORIGINS: http://tiktok-adapter:8601
       TIKTOK_HEADLESS: "true"
       CHROME_NO_SANDBOX: "true"
+      TIKTOK_BROWSER_CPU_HINT: "${TIKTOK_BROWSER_CPU_HINT:-2}"
       TIKTOK_WARMUP_MODE: adaptive
       TIKTOK_WARMUP_MIN: "3"
       TIKTOK_WARMUP_MAX: "5"

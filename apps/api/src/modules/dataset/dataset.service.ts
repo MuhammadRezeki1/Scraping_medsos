@@ -20,6 +20,7 @@ import { AuditService } from "../audit/audit.service";
 import { EngineService } from "../engine/engine.service";
 import { ReportAiService } from "../report/report-ai.service";
 import { ReportService } from "../report/report.service";
+import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
 import type {
   CreateDatasetAnalysisDto,
   CreateDatasetIssueDto,
@@ -74,6 +75,12 @@ const PRIORITY_KEYWORDS_SETTING_KEY = "dataset-priority-keywords";
 const ISSUE_MAX_SOURCE_ATTEMPTS = PLATFORMS.length * 3;
 const ISSUE_MAX_STALLED_ATTEMPTS = 2;
 const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
+const ACTIVE_ENGINE_JOB_STATUSES: JobStatus[] = [
+  JobStatus.CREATED,
+  JobStatus.QUEUED,
+  JobStatus.RUNNING,
+  JobStatus.RETRYING,
+];
 type DatasetPlatform = DatasetKeywordPlatform;
 type AnalysisStep = "summary" | "entity" | "sentiment" | "trend" | "network" | "final";
 type EngagementMetric = "likes" | "comments" | "views" | "shares";
@@ -370,18 +377,42 @@ export class DatasetService {
     ]);
     const jobs = await this.keywordProgressJobs(
       workspaceId,
-      [JobStatus.COMPLETED, JobStatus.QUEUED, JobStatus.RUNNING],
+      [JobStatus.COMPLETED, ...ACTIVE_ENGINE_JOB_STATUSES],
       items.map((item) => item.id),
-      datasetCycleDay(),
     );
-    const progressByKeyword = this.progressByKeyword(jobs);
-    const completedKeywordIds = this.completedKeywordIds(jobs);
-    const activeKeywordIds = new Set(
-      jobs
-        .filter((job) => job.status === JobStatus.QUEUED || job.status === JobStatus.RUNNING)
-        .map((job) => datasetKeywordId(job.input))
-        .filter((id): id is string => Boolean(id)),
-    );
+    const latestCycleByKeyword = new Map<string, string>();
+    for (const job of jobs) {
+      const keywordId = datasetKeywordId(job.input);
+      if (!keywordId || latestCycleByKeyword.has(keywordId)) continue;
+      const params = this.record(this.record(job.input).params);
+      latestCycleByKeyword.set(
+        keywordId,
+        typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy",
+      );
+    }
+    const latestCycleJobs = jobs.filter((job) => {
+      const keywordId = datasetKeywordId(job.input);
+      if (!keywordId) return false;
+      const params = this.record(this.record(job.input).params);
+      const cycle =
+        typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy";
+      return latestCycleByKeyword.get(keywordId) === cycle;
+    });
+    const progressByKeyword = this.progressByKeyword(latestCycleJobs);
+    const completedKeywordIds = this.completedKeywordIds(latestCycleJobs);
+    const activeJobByKeyword = new Map<
+      string,
+      { status: JobStatus; platform: DatasetKeywordPlatform }
+    >();
+    for (const job of jobs) {
+      if (!ACTIVE_ENGINE_JOB_STATUSES.includes(job.status)) continue;
+      const keywordId = datasetKeywordId(job.input);
+      if (!keywordId || activeJobByKeyword.has(keywordId)) continue;
+      activeJobByKeyword.set(keywordId, {
+        status: job.status,
+        platform: job.engine.platform as DatasetKeywordPlatform,
+      });
+    }
     const orderedItems =
       query.scope === "priority"
         ? [...items].sort(
@@ -394,20 +425,25 @@ export class DatasetService {
       items: orderedItems.map((item) => {
         const platformProgress = progressByKeyword.get(item.id) ?? emptyKeywordProgress();
         const complete = completedKeywordIds.has(item.id);
-        const running = activeKeywordIds.has(item.id);
+        const activeJob = activeJobByKeyword.get(item.id) ?? null;
         const status = !item.active
           ? DatasetKeywordStatus.PAUSED
-          : running
+          : activeJob?.status === JobStatus.RUNNING
             ? DatasetKeywordStatus.RUNNING
-            : complete
-              ? DatasetKeywordStatus.COMPLETED
-              : item.status === DatasetKeywordStatus.RUNNING ||
-                  item.status === DatasetKeywordStatus.COMPLETED
+            : activeJob?.status === JobStatus.RETRYING
+              ? DatasetKeywordStatus.RETRY
+              : activeJob
                 ? DatasetKeywordStatus.WAITING
-                : item.status;
+                : complete
+                  ? DatasetKeywordStatus.COMPLETED
+                  : item.status === DatasetKeywordStatus.RUNNING ||
+                      item.status === DatasetKeywordStatus.COMPLETED
+                    ? DatasetKeywordStatus.WAITING
+                    : item.status;
         return {
           ...item,
           status,
+          activeJob,
           resultCount: keywordProgressTotal(platformProgress),
           platformProgress,
           targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
@@ -530,7 +566,15 @@ export class DatasetService {
         masterTopic: true,
         keyword: true,
         snapshots: { orderBy: { capturedAt: "desc" }, take: 100 },
-        comments: { orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }], take: 10 },
+        comments: {
+          orderBy: [
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ],
+          take: FINAL_TOP_COMMENT_LIMIT,
+        },
       },
     });
     if (!item) throw new NotFoundException("Dataset post tidak ditemukan");
@@ -673,7 +717,6 @@ export class DatasetService {
     });
     if (!topic) throw new NotFoundException("Master topic aktif tidak ditemukan");
     const setting = await this.priorityKeywordIds(workspaceId);
-    if (setting.length >= 20) throw new ConflictException("Maksimal 20 keyword prioritas aktif");
     const normalizedKeyword = keyword.toLocaleLowerCase();
     const created = await this.prisma.datasetKeyword.upsert({
       where: {
@@ -771,7 +814,7 @@ export class DatasetService {
     const activeJob = await this.prisma.engineJob.findFirst({
       where: {
         workspaceId,
-        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING] },
+        status: { in: ACTIVE_ENGINE_JOB_STATUSES },
         input: { path: ["params", "dataset_keyword_id"], equals: id },
       },
       select: { id: true },
@@ -853,7 +896,7 @@ export class DatasetService {
     const activeJob = await this.prisma.engineJob.findFirst({
       where: {
         workspaceId,
-        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] },
+        status: { in: ACTIVE_ENGINE_JOB_STATUSES },
         input: { path: ["params", "dataset_keyword_id"], equals: keyword.id },
       },
       select: { id: true },
@@ -1102,7 +1145,7 @@ export class DatasetService {
     const activeJobs = await this.prisma.engineJob.findMany({
       where: {
         workspaceId,
-        status: { in: [JobStatus.QUEUED, JobStatus.RUNNING] },
+        status: { in: ACTIVE_ENGINE_JOB_STATUSES },
       },
       select: {
         id: true,
@@ -1249,7 +1292,6 @@ export class DatasetService {
         AND: [{ OR: [{ nextCrawlAt: null }, { nextCrawlAt: { lte: new Date() } }] }],
       },
       orderBy: [{ priority: "desc" }, { nextCrawlAt: "asc" }, { updatedAt: "asc" }],
-      take: 100,
     });
     const prioritizedCandidates = [...candidates].sort((left, right) => {
       const leftRank = priorityRank.get(left.normalizedKeyword) ?? Number.MAX_SAFE_INTEGER;
@@ -1295,13 +1337,11 @@ export class DatasetService {
         },
         select: { datasetFilter: true, updatedAt: true },
         orderBy: { updatedAt: "desc" },
-        take: 40,
       }),
       this.prisma.scheduler.findMany({
         where: { workspaceId, deletedAt: null },
         select: { name: true, configuration: true, updatedAt: true },
         orderBy: { updatedAt: "desc" },
-        take: 40,
       }),
     ]);
     const pinned =
@@ -1335,8 +1375,7 @@ export class DatasetService {
           values.findIndex(
             (candidate) => candidate.toLocaleLowerCase() === value.toLocaleLowerCase(),
           ) === index,
-      )
-      .slice(0, 20);
+      );
     if (requested.length === 0) return [];
 
     const normalized = requested.map((keyword) => keyword.toLocaleLowerCase());
@@ -1400,7 +1439,7 @@ export class DatasetService {
     if (!setting) {
       // One-time migration for installations that predate persistent priorities.
       // Only recently collected, active priority keywords are adopted so stale
-      // seed keywords do not fill the 20-slot operational queue.
+      // seed keywords do not enter the operational queue.
       const recent = await this.prisma.datasetKeyword.findMany({
         where: {
           workspaceId,
@@ -1410,7 +1449,6 @@ export class DatasetService {
         },
         select: { id: true },
         orderBy: { updatedAt: "desc" },
-        take: 20,
       });
       const migratedIds = recent.map((item) => item.id);
       if (migratedIds.length > 0) await this.savePriorityKeywordIds(workspaceId, migratedIds);
@@ -1418,12 +1456,12 @@ export class DatasetService {
     }
     const ids = this.record(setting?.value).ids;
     return Array.isArray(ids)
-      ? [...new Set(ids.filter((value): value is string => typeof value === "string"))].slice(0, 20)
+      ? [...new Set(ids.filter((value): value is string => typeof value === "string"))]
       : [];
   }
 
   private async savePriorityKeywordIds(workspaceId: string, ids: string[]): Promise<void> {
-    const unique = [...new Set(ids)].slice(0, 20);
+    const unique = [...new Set(ids)];
     await this.prisma.systemSetting.upsert({
       where: { workspaceId_key: { workspaceId, key: PRIORITY_KEYWORDS_SETTING_KEY } },
       create: { workspaceId, key: PRIORITY_KEYWORDS_SETTING_KEY, value: { ids: unique } },
@@ -1444,7 +1482,6 @@ export class DatasetService {
         where: { workspaceId, deletedAt: null },
         select: { name: true, configuration: true },
         orderBy: { updatedAt: "desc" },
-        take: 40,
       }),
       this.prisma.datasetAnalysis.findMany({
         where: {
@@ -1453,7 +1490,6 @@ export class DatasetService {
         },
         select: { datasetFilter: true },
         orderBy: { updatedAt: "desc" },
-        take: 40,
       }),
     ]);
     const matched = schedulers.find((scheduler) => {
@@ -1940,7 +1976,15 @@ export class DatasetService {
         include: {
           masterTopic: { select: { id: true, name: true, category: true } },
           keyword: { select: { id: true, keyword: true } },
-          comments: { orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }], take: 10 },
+          comments: {
+            orderBy: [
+              { likeCount: "desc" },
+              { replyCount: "desc" },
+              { postedAt: "desc" },
+              { externalId: "asc" },
+            ],
+            take: FINAL_TOP_COMMENT_LIMIT,
+          },
           _count: { select: { snapshots: true, comments: true } },
         },
       });
@@ -2164,7 +2208,15 @@ export class DatasetService {
       include: {
         masterTopic: { select: { id: true, name: true, category: true } },
         keyword: { select: { id: true, keyword: true } },
-        comments: { orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }], take: 10 },
+        comments: {
+          orderBy: [
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ],
+          take: FINAL_TOP_COMMENT_LIMIT,
+        },
         _count: { select: { snapshots: true, comments: true } },
       },
     });
@@ -2379,18 +2431,44 @@ export class DatasetService {
             page: 1,
           });
       if (dataset.total === 0) throw new BadRequestException("Dataset untuk analisis masih kosong");
-      const enrichedItems = this.serializable(
+      const candidateItems = this.serializable(
         await this.prisma.datasetPost.findMany({
           where: { workspaceId, id: { in: dataset.items.map((item) => item.id) } },
           include: {
             comments: {
-              orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
-              take: 10,
+              orderBy: [
+                { likeCount: "desc" },
+                { replyCount: "desc" },
+                { postedAt: "desc" },
+                { externalId: "asc" },
+              ],
+              take: 400,
             },
             masterTopic: { select: { name: true, category: true } },
           },
         }),
       ) as unknown as Array<Record<string, unknown>>;
+      const enrichedItems: Array<Record<string, unknown>> = candidateItems.map((post) => {
+        const candidates = Array.isArray(post.comments)
+          ? post.comments
+              .map((comment) => this.record(comment))
+              .filter((comment) => Object.keys(comment).length > 0)
+          : [];
+        const comments = selectComments(candidates, {
+          strategy: "top_engagement",
+          maxCandidates: 400,
+          selectedLimit: FINAL_TOP_COMMENT_LIMIT,
+        }).selected.map((comment) => ({
+          ...comment.raw,
+          id: comment.externalId,
+          text: comment.text,
+          authorUsername: comment.author,
+          likeCount: comment.likes,
+          replyCount: comment.replies,
+          postedAt: comment.postedAt,
+        }));
+        return { ...post, comments } as Record<string, unknown>;
+      });
       const sourceText = this.analysisSource(enrichedItems);
       const context = [
         `${analysis.title}. Analisis ${step} untuk dataset OSINT Indonesia.`,
@@ -2451,16 +2529,9 @@ export class DatasetService {
         if (!userContext?.trim()) {
           throw new BadRequestException("Masukkan konteks pro dan kontra terlebih dahulu");
         }
-        const rankedComments = comments
-          .sort(
-            (left, right) =>
-              Number((right as Record<string, unknown>).likeCount ?? 0) -
-              Number((left as Record<string, unknown>).likeCount ?? 0),
-          )
-          .slice(0, 120);
         const stance = await this.ai.analyzeCommentStance({
           context: userContext.trim(),
-          comments: rankedComments,
+          comments,
         });
         result = { ...stance, context: userContext.trim() };
       } else {
@@ -2944,7 +3015,11 @@ export class DatasetService {
         dataset_post_id: post.id,
         max_comments: 100,
         limit: 100,
+        adaptive: true,
+        batch_size: 20,
+        confidence_threshold: 0.92,
       };
+      if (post.platform === "tiktok") params.adaptive_maximum = 100;
       if (post.platform === "twitter") {
         const tweetId = post.externalId || post.sourceUrl.match(/status\/(\d+)/)?.[1];
         if (!tweetId) continue;
@@ -3206,7 +3281,11 @@ export class DatasetService {
         dataset_post_id: post.id,
         max_comments: 100,
         limit: 100,
+        adaptive: true,
+        batch_size: 20,
+        confidence_threshold: 0.92,
       };
+      if (post.platform === "tiktok") params.adaptive_maximum = 100;
       if (post.platform === "twitter") {
         const tweetId = post.externalId || post.sourceUrl.match(/status\/(\d+)/)?.[1];
         if (!tweetId) continue;
@@ -4358,7 +4437,7 @@ export class DatasetService {
           `Author: ${source}`,
           `Content: ${postText}`,
           `[SOCIAL_POST platform=${platform} | source=${source} | url=${sourceUrl}]`,
-          ...comments.slice(0, 6).map((comment) => {
+          ...comments.slice(0, FINAL_TOP_COMMENT_LIMIT).map((comment) => {
             const record = this.record(comment);
             const author = String(record.authorUsername ?? record.authorDisplayName ?? "publik")
               .replace(/[|\]\r\n]/g, " ")

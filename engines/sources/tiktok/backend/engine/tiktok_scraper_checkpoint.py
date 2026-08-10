@@ -22,12 +22,11 @@ Cara pasang di tiktok_scraper.py:
 import os
 import time
 import random
-import hashlib
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 
 from colorama import Fore
-from adaptive_comments import evaluate, load_snapshot, save_snapshot
+from adaptive_comments import comment_key, evaluate, load_snapshot, save_snapshot
 
 
 DEFAULT_SORT_TYPE = int(os.getenv("TIKTOK_CHECKPOINT_SORT_TYPE", "0"))
@@ -319,19 +318,16 @@ class TikTokCheckpointMixin:
         previous_top_keys = list(previous_snapshot.get("top_keys") or [])
         if adaptive:
             for previous in previous_snapshot.get("representative_comments") or []:
+                if len(all_comments) >= max_total:
+                    break
                 if not isinstance(previous, dict):
                     continue
-                key = str(previous.get("comment_key") or previous.get("comment_id") or "")
-                if key and key in seen:
+                key = comment_key(previous)
+                if key in seen:
                     continue
-                if key:
-                    seen.add(key)
+                seen.add(key)
                 all_comments.append(dict(previous))
         fetched_this_run = 0
-        stable_rounds = 0
-        stable_rounds_required = max(
-            1, int(os.getenv("TIKTOK_ADAPTIVE_STABLE_ROUNDS", "1"))
-        )
         adaptive_state: Dict = {}
         stop_reason = "SOURCE_EXHAUSTED"
 
@@ -381,9 +377,9 @@ class TikTokCheckpointMixin:
             print(Fore.GREEN + f"✅ Video ID: {video_id} — mulai checkpoint (sort_type={st})")
 
             # ── LOOP BATCH: TANPA navigasi ulang ──
-            while fetched_this_run < max_total:
+            while len(all_comments) < max_total:
                 batch_idx += 1
-                remaining = max_total - fetched_this_run
+                remaining = max_total - len(all_comments)
                 this_batch = min(batch_size, remaining)
 
                 print(Fore.MAGENTA + f"\n{'='*70}\n🔁 CHECKPOINT BATCH #{batch_idx} "
@@ -405,8 +401,7 @@ class TikTokCheckpointMixin:
                 for c in raw[:this_batch]:
                     if fetched_this_run >= max_total:
                         break
-                    cid = c.get("comment_id", "")
-                    key = cid or hashlib.md5(f"{c.get('username','')}::{c.get('text','')}".encode()).hexdigest()
+                    key = comment_key(c)
                     if key in seen:
                         continue
                     seen.add(key)
@@ -421,9 +416,7 @@ class TikTokCheckpointMixin:
                         max_total=max_total,
                         batch_count=batch_idx,
                     )
-                    current_top_keys = list(adaptive_state.get("top_keys") or [])
-                    stable_rounds = stable_rounds + 1 if adaptive_state.get("is_stable") else 0
-                    previous_top_keys = current_top_keys
+                    previous_top_keys = list(adaptive_state.get("top_keys") or [])
                     confidence = float(adaptive_state.get("confidence_score", 0) or 0)
                     print(
                         Fore.CYAN
@@ -432,10 +425,22 @@ class TikTokCheckpointMixin:
                         f"overlap={adaptive_state.get('membership_overlap', 0)} "
                         f"rank_movement={adaptive_state.get('rank_movement', 1)} "
                         f"new_entrants={adaptive_state.get('new_entrant_ratio', 1)} "
-                        f"stable_rounds={stable_rounds}"
+                        f"candidates={len(all_comments)}/{max_total}"
                     )
-                    if stable_rounds >= stable_rounds_required or confidence >= confidence_threshold:
-                        stop_reason = "STABLE_EARLY_STOP"
+                    save_snapshot(
+                        snapshot_directory,
+                        "tiktok",
+                        post_url,
+                        {
+                            "top_keys": adaptive_state.get("top_keys", []),
+                            "representative_comments": adaptive_state.get("top_comments", []),
+                            "confidence_score": adaptive_state.get("confidence_score", 0),
+                            "coverage": adaptive_state.get("coverage", 0),
+                            "retrieval_stage": batch_idx,
+                        },
+                    )
+                    if len(all_comments) >= max_total:
+                        stop_reason = "MAX_BUDGET_REACHED"
                         break
 
                 if getattr(self, "_checkpoint_interrupted_reason", None):
@@ -457,7 +462,7 @@ class TikTokCheckpointMixin:
                     print(Fore.YELLOW + f"\n😴 Cooldown antar batch {cd:.0f}s (tanpa reload)...")
                     time.sleep(cd)
 
-            if fetched_this_run >= max_total and stop_reason == "SOURCE_EXHAUSTED":
+            if len(all_comments) >= max_total and stop_reason == "SOURCE_EXHAUSTED":
                 stop_reason = "MAX_BUDGET_REACHED"
 
         except Exception as e:
@@ -474,8 +479,9 @@ class TikTokCheckpointMixin:
                 max_total=max_total,
                 batch_count=batch_idx,
             )
+        candidate_count = len(all_comments)
         if adaptive:
-            all_comments = list(adaptive_state.get("representative_comments") or [])
+            all_comments = list(adaptive_state.get("top_comments") or [])[:10]
             save_snapshot(
                 snapshot_directory,
                 "tiktok",
@@ -540,15 +546,20 @@ class TikTokCheckpointMixin:
                 "fetched_this_run": fetched_this_run,
                 "quality_count": adaptive_state.get("quality_count", 0),
                 "quality_rejected": adaptive_state.get("quality_rejected", {}),
-                "early_stop": stop_reason == "STABLE_EARLY_STOP",
+                "candidate_count": candidate_count,
+                "duplicate_count": int(
+                    (adaptive_state.get("quality_rejected") or {}).get("duplicate", 0)
+                ),
+                "early_stop": stop_reason == "SOURCE_EXHAUSTED",
                 "stop_reason": stop_reason,
                 "sampling_status": stop_reason,
                 "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
+                "failure_reason": run_error or getattr(self, "_checkpoint_interrupted_reason", None),
                 "incremental_refresh": bool(previous_snapshot),
                 "last_update": datetime.now().isoformat(),
             }
             result["comment_ranking"] = {
-                "formula": "like=.45 reply=.25 pinned=.15 creator_reply=.10 verified=.03 recency=.02",
+                "formula": "likes_desc,replies_desc,posted_at_desc,comment_id_asc",
                 "top10": adaptive_state.get("top_comments", []),
             }
             result["representative_comments"] = all_comments

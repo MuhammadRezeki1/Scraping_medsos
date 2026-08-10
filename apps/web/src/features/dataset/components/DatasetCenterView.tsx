@@ -151,7 +151,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       }),
     enabled: Boolean(workspaceId && view === "keywords"),
     placeholderData: (previous) => previous,
-    refetchInterval: 15_000,
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: true,
   });
   const runKeyword = useMutation({
     mutationFn: datasetService.runKeyword,
@@ -636,8 +637,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                 Keyword prioritas Schedule Report dan Search Issue
               </p>
               <p className="text-xs text-muted-foreground">
-                Maksimal 20 keyword aktif; keyword baru otomatis masuk dari Schedule Report atau
-                Search Issue.
+                Tanpa batas jumlah; urutan keyword lama tetap didahulukan dan keyword baru dari
+                Schedule Report atau Search Issue otomatis ditambahkan ke antrean.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -679,8 +680,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   : runPriorityKeywords.isSuccess || collector?.priorityActive
                     ? "Prioritas aktif"
                     : collector?.paused
-                      ? "Jalankan 20 Prioritas"
-                      : "Prioritaskan 20 Keyword"}
+                      ? "Jalankan antrean prioritas"
+                      : "Aktifkan antrean prioritas"}
               </Button>
             </div>
           </div>
@@ -825,7 +826,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   <span
                     className={`font-mono text-[11px] ${keywordStatusMeta(keyword.status).className}`}
                   >
-                    {keywordStatusMeta(keyword.status).label}
+                    {keywordStatusMeta(keyword.status, keyword.activeJob?.platform).label}
                   </span>
                   <div className="grid grid-cols-4 gap-2 font-mono text-[11px]">
                     {(["instagram", "tiktok", "twitter", "news"] as const).map((item) => (
@@ -945,8 +946,16 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   );
 }
 
-function keywordStatusMeta(status: string): { label: string; className: string } {
-  if (status === "RUNNING") return { label: "SEDANG SCRAPING", className: "text-sky-400" };
+function keywordStatusMeta(
+  status: string,
+  platform?: DatasetPlatform,
+): { label: string; className: string } {
+  if (status === "RUNNING") {
+    return {
+      label: `SEDANG SCRAPING${platform ? ` · ${PLATFORM_META[platform].label.toUpperCase()}` : ""}`,
+      className: "text-sky-400",
+    };
+  }
   if (status === "COMPLETED") return { label: "LENGKAP", className: "text-emerald-400" };
   if (status === "RETRY") return { label: "COBA LAGI", className: "text-amber-400" };
   if (status === "PAUSED") return { label: "DIJEDA", className: "text-muted-foreground" };

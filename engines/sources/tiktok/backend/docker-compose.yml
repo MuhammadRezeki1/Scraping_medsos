@@ -20,6 +20,7 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    cpus: "${TIKTOK_CPU_LIMIT:-2.0}"
 
     # Chrome/Playwright butuh shared memory besar
     shm_size: "2gb"
@@ -48,6 +49,7 @@ services:
       TIKTOK_HEADLESS: ${TIKTOK_HEADLESS:-True}
       CHROME_NO_SANDBOX: ${CHROME_NO_SANDBOX:-True}
       TIKTOK_SCRAPER_CLASS: ${TIKTOK_SCRAPER_CLASS:-TikTokScraperV58}
+      TIKTOK_BROWSER_CPU_HINT: ${TIKTOK_BROWSER_CPU_HINT:-2}
       TIKTOK_DEBUG: ${TIKTOK_DEBUG:-False}
       TIKTOK_DEBUG_HTML: ${TIKTOK_DEBUG_HTML:-false}
 

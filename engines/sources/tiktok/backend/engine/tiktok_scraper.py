@@ -125,6 +125,10 @@ class TikTokScraperV58(TikTokCheckpointMixin):
         self.playwright = sync_playwright().start()
         proxy_config = self._build_proxy_config()
 
+        try:
+            cpu_hint = max(1, min(4, int(os.getenv("TIKTOK_BROWSER_CPU_HINT", "2"))))
+        except ValueError:
+            cpu_hint = 2
         args = [
             "--window-size=1920,1080",
             "--window-position=0,0",
@@ -132,9 +136,7 @@ class TikTokScraperV58(TikTokCheckpointMixin):
             "--disable-notifications",
             "--mute-audio",
             "--disable-infobars",
-            "--disable-background-timer-throttling",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding",
+            f"--renderer-process-limit={cpu_hint}",
             "--disable-features=IsolateOrigins,site-per-process,AutomationControlled",
             "--exclude-switches=enable-automation",
             "--no-first-run",
@@ -164,7 +166,7 @@ class TikTokScraperV58(TikTokCheckpointMixin):
             window.chrome = { runtime: {} };
             Object.defineProperty(navigator, 'languages', {get: () => ['id-ID', 'id', 'en-US', 'en']});
             Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
-            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => %d});
             Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
             try { delete Object.getPrototypeOf(navigator).webdriver; } catch(e) {}
             try { delete navigator.__proto__.webdriver; } catch(e) {}
@@ -191,7 +193,7 @@ class TikTokScraperV58(TikTokCheckpointMixin):
                     get: () => ({downlink: 10, effectiveType: '4g', rtt: 50, saveData: false})
                 });
             }
-        """
+        """ % cpu_hint
 
         if self._use_cookie_mode:
             persistent_profile = os.getenv("TIKTOK_BROWSER_PROFILE_DIR", "").strip() or os.path.join(

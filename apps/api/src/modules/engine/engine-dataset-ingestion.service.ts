@@ -118,7 +118,13 @@ export class EngineDatasetIngestionService {
           );
           return;
         }
-        await this.ingestComments(parentDatasetPostId, records, commentSelection, input.platform);
+        await this.ingestComments(
+          parentDatasetPostId,
+          records,
+          commentSelection,
+          input.platform,
+          this.commentRetrieval(input.output, records),
+        );
       } else {
         for (const record of records) {
           await this.ingestPost({
@@ -429,6 +435,7 @@ export class EngineDatasetIngestionService {
       maxCandidates: number;
     } = { strategy: "representative", keyword: "", maxCandidates: 100 },
     platform = "unknown",
+    retrieval: JsonRecord = {},
   ): Promise<void> {
     const result = selectComments(records, {
       strategy: selection.strategy,
@@ -437,24 +444,47 @@ export class EngineDatasetIngestionService {
       selectedLimit: 10,
     });
     const finalCutoff = result.selected.at(-1);
+    const qualityRejected = this.record(retrieval.quality_rejected) ?? {};
+    const loggedCandidateCount = this.safeCount(
+      retrieval.candidate_count ?? retrieval.fetched_this_run,
+      result.candidateCount,
+    );
+    const loggedValidCount = this.safeCount(retrieval.quality_count, result.validCandidateCount);
+    const loggedDuplicateCount = this.safeCount(
+      retrieval.duplicate_count ?? qualityRejected.duplicate,
+      result.duplicateCandidateCount,
+    );
+    const batchSize = Math.max(1, this.safeCount(retrieval.batch_size, 20));
+    const batchCount = Math.max(
+      1,
+      this.safeCount(
+        retrieval.batch_count ?? retrieval.retrieval_stage,
+        Math.max(1, Math.ceil(loggedCandidateCount / Math.max(1, batchSize))),
+      ),
+    );
+    const stopReason =
+      this.text(retrieval.stop_reason)?.toLocaleLowerCase() ??
+      (loggedCandidateCount >= selection.maxCandidates
+        ? "candidate_limit_reached"
+        : "source_exhausted");
     this.logger.log(
       JSON.stringify({
         event: "COMMENT_COLLECTION",
         platform,
         post: datasetPostId,
         candidateLimit: selection.maxCandidates,
-        batchSize: 20,
-        batchCount: Math.max(1, Math.ceil(result.candidateCount / 20)),
-        candidateCount: result.candidateCount,
-        validCount: result.validCandidateCount,
-        duplicateOrInvalidCount: Math.max(0, result.candidateCount - result.validCandidateCount),
+        batchSize,
+        batchCount,
+        candidateCount: loggedCandidateCount,
+        validCount: loggedValidCount,
+        duplicateCount: loggedDuplicateCount,
+        invalidCount: this.safeCount(retrieval.invalid_count, result.invalidCandidateCount),
         top10CutoffLikes: finalCutoff?.likes ?? null,
         finalSelectedCount: result.selected.length,
-        earlyStop: false,
-        reason:
-          result.candidateCount >= selection.maxCandidates
-            ? "candidate_limit_reached"
-            : "source_exhausted",
+        earlyStop: retrieval.early_stop === true,
+        reason: stopReason,
+        failureReason:
+          this.text(retrieval.failure_reason) ?? this.text(retrieval.interrupted_reason) ?? null,
       }),
     );
     const rankedByRecord = new Map(result.selected.map((selected) => [selected.raw, selected]));
@@ -467,7 +497,18 @@ export class EngineDatasetIngestionService {
       if (!text) continue;
       const externalId =
         this.pickText(record, ["id", "comment_id", "commentId", "cid", "reply_tweet_id"]) ??
-        createHash("sha256").update(`${datasetPostId}|${text}`).digest("hex").slice(0, 40);
+        createHash("sha256")
+          .update(
+            [
+              platform,
+              datasetPostId,
+              this.pickText(record, ["author_id", "user_id", "uid", "username"]) ?? "",
+              text.replace(/\s+/g, " ").trim().toLocaleLowerCase(),
+              this.pickText(record, ["created_at", "create_time", "timestamp", "posted_at"]) ?? "",
+            ].join("|"),
+          )
+          .digest("hex")
+          .slice(0, 40);
       const engagement =
         this.commentMetric(record, ["like_count", "likes", "digg_count"]) +
         this.commentMetric(record, ["reply_count", "replies"]);
@@ -866,6 +907,45 @@ export class EngineDatasetIngestionService {
     const root = this.record(value);
     const result = root && "result" in root ? root.result : value;
     return this.findRecords(result, 0);
+  }
+
+  private commentRetrieval(value: unknown, records: JsonRecord[]): JsonRecord {
+    for (const record of records) {
+      const metadata = this.record(record.adaptive_retrieval);
+      if (metadata) return metadata;
+    }
+    return this.findCommentRetrieval(value, 0, new Set<unknown>()) ?? {};
+  }
+
+  private findCommentRetrieval(
+    value: unknown,
+    depth: number,
+    seen: Set<unknown>,
+  ): JsonRecord | null {
+    if (depth > 8 || value === null || seen.has(value)) return null;
+    if (typeof value === "object") seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = this.findCommentRetrieval(item, depth + 1, seen);
+        if (found) return found;
+      }
+      return null;
+    }
+    const record = this.record(value);
+    if (!record) return null;
+    const adaptive = this.record(record.adaptive_retrieval);
+    if (adaptive) return adaptive;
+    for (const nested of Object.values(record)) {
+      if (nested === null || typeof nested !== "object") continue;
+      const found = this.findCommentRetrieval(nested, depth + 1, seen);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  private safeCount(value: unknown, fallback: number): number {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : fallback;
   }
 
   private findRecords(value: unknown, depth: number): JsonRecord[] {

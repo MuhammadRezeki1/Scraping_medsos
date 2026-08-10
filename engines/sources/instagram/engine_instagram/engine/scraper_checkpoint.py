@@ -29,7 +29,7 @@ from typing import List, Dict, Optional, Tuple
 
 from colorama import Fore
 from datetime import datetime
-from adaptive_comments import evaluate, load_snapshot, save_snapshot
+from adaptive_comments import comment_key, evaluate, load_snapshot, save_snapshot
 
 # HARUS sama dengan GRAPHQL_QUERY_HASH di scraper_post.py
 CHECKPOINT_GRAPHQL_QUERY_HASH = "97b41c52301f77ce508f55e66d17620e"
@@ -457,7 +457,12 @@ class CheckpointMixin:
         max_replies_per_comment: int = 5,
         snapshot_dir: Optional[str] = None,
     ) -> Dict:
-        """Retrieve comment pages incrementally and stop when the top sample is stable."""
+        """Retrieve candidates in batches and return the deterministic Top 10.
+
+        Instagram does not expose a verified engagement-descending pagination
+        guarantee here, so confidence/stability are diagnostics only. Collection
+        stops only at the per-post candidate limit or a terminal source condition.
+        """
         match = re.search(r"/(p|reel|tv)/([A-Za-z0-9_-]+)", post_url)
         shortcode = match.group(2) if match else "unknown"
         snapshot_directory = snapshot_dir or os.getenv(
@@ -473,13 +478,14 @@ class CheckpointMixin:
         collected: List[Dict] = []
         seen = set()
         for previous in previous_snapshot.get("representative_comments") or []:
+            if len(collected) >= max_total:
+                break
             if not isinstance(previous, dict):
                 continue
-            key = str(previous.get("comment_key") or previous.get("comment_id") or "")
-            if key and key in seen:
+            key = comment_key(previous)
+            if key in seen:
                 continue
-            if key:
-                seen.add(key)
+            seen.add(key)
             collected.append(dict(previous))
 
         meta: Dict = {}
@@ -489,8 +495,8 @@ class CheckpointMixin:
         has_more = True
         batch_count = 0
         fetched_this_run = 0
-        stable_rounds = 0
         stop_reason = "source_exhausted"
+        run_error: Optional[str] = None
 
         try:
             self.initialize_browser()
@@ -531,9 +537,9 @@ class CheckpointMixin:
             except Exception:
                 meta["caption"] = ""
 
-            while fetched_this_run < max_total and has_more:
+            while len(collected) < max_total and has_more:
                 batch_count += 1
-                current_size = min(batch_size, max_total - fetched_this_run)
+                current_size = min(batch_size, max_total - len(collected))
                 raw, new_cursor, has_more, method = self._fetch_one_batch(
                     shortcode,
                     media_id or "",
@@ -545,11 +551,10 @@ class CheckpointMixin:
                     stop_reason = "empty_batch"
                     break
                 for comment in raw[:current_size]:
-                    key = str(comment.get("comment_id") or "")
-                    if key and key in seen:
+                    key = comment_key(comment)
+                    if key in seen:
                         continue
-                    if key:
-                        seen.add(key)
+                    seen.add(key)
                     collected.append(dict(comment))
                     fetched_this_run += 1
 
@@ -560,20 +565,30 @@ class CheckpointMixin:
                     max_total=max_total,
                     batch_count=batch_count,
                 )
-                current_top_keys = list(state.get("top_keys") or [])
-                stable_rounds = stable_rounds + 1 if current_top_keys == previous_top_keys else 0
-                previous_top_keys = current_top_keys
+                previous_top_keys = list(state.get("top_keys") or [])
                 confidence = float(state.get("confidence_score", 0) or 0)
                 print(
                     Fore.CYAN
                     + f"   Adaptive confidence={confidence:.3f} "
-                    f"coverage={state.get('coverage', 0)} stable={stable_rounds}"
+                    f"coverage={state.get('coverage', 0)} candidates={len(collected)}/{max_total}"
                 )
-                if confidence >= confidence_threshold:
-                    stop_reason = "confidence_threshold"
-                    break
-                if stable_rounds >= 3:
-                    stop_reason = "top10_stable_three_batches"
+                # Persist the current valid Top 10 so the existing job retry can
+                # resume without losing completed batches. The cursor/session
+                # mechanism remains unchanged.
+                save_snapshot(
+                    snapshot_directory,
+                    "instagram",
+                    post_url,
+                    {
+                        "top_keys": state.get("top_keys", []),
+                        "representative_comments": state.get("top_comments", []),
+                        "confidence_score": state.get("confidence_score", 0),
+                        "coverage": state.get("coverage", 0),
+                        "retrieval_stage": batch_count,
+                    },
+                )
+                if len(collected) >= max_total:
+                    stop_reason = "candidate_limit_reached"
                     break
                 if not has_more or not new_cursor:
                     stop_reason = "source_exhausted"
@@ -581,13 +596,16 @@ class CheckpointMixin:
                 cursor_value = new_cursor
                 time.sleep(random.uniform(3.0, 6.0))
         except Exception as error:
-            return {
-                "success": False,
-                "error": str(error),
-                "url": post_url,
-                "comments": [],
-                "comments_count": 0,
-            }
+            run_error = str(error)
+            stop_reason = "source_interrupted"
+            if not collected:
+                return {
+                    "success": False,
+                    "error": run_error,
+                    "url": post_url,
+                    "comments": [],
+                    "comments_count": 0,
+                }
 
         if not state:
             state = evaluate(
@@ -597,7 +615,7 @@ class CheckpointMixin:
                 max_total=max_total,
                 batch_count=batch_count,
             )
-        representatives = list(state.get("representative_comments") or [])
+        representatives = list(state.get("top_comments") or [])[:10]
         total_replies = 0
         final_comments: List[Dict] = []
         for index, raw in enumerate(representatives, 1):
@@ -664,7 +682,7 @@ class CheckpointMixin:
             "method": f"adaptive-{method or 'none'}",
             "representative_comments": formatted,
             "comment_ranking": {
-                "formula": "like=.45 reply=.25 pinned=.15 creator_reply=.10 verified=.03 recency=.02",
+                "formula": "likes_desc,replies_desc,posted_at_desc,comment_id_asc",
                 "top10": state.get("top_comments", []),
             },
             "adaptive_retrieval": {
@@ -680,12 +698,17 @@ class CheckpointMixin:
                 "fetched_this_run": fetched_this_run,
                 "quality_count": state.get("quality_count", 0),
                 "quality_rejected": state.get("quality_rejected", {}),
-                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "candidate_count": len(collected),
+                "duplicate_count": int((state.get("quality_rejected") or {}).get("duplicate", 0)),
+                "early_stop": stop_reason in {"source_exhausted", "empty_batch"},
                 "stop_reason": stop_reason,
+                "failure_reason": run_error,
                 "incremental_refresh": bool(previous_snapshot),
                 "last_update": datetime.now().isoformat(),
             },
             "ai_sentiment_ready": len(formatted) > 0,
         }
+        if run_error:
+            result["partial_error"] = run_error
         result["post"] = self._build_post_payload(result, post_url, shortcode)
         return result

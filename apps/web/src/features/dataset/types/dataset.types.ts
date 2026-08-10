@@ -104,6 +104,10 @@ export interface DatasetKeyword {
   lastCrawlAt: string | null;
   nextCrawlAt: string | null;
   errorMessage: string | null;
+  activeJob: {
+    status: "CREATED" | "QUEUED" | "RUNNING" | "RETRYING";
+    platform: DatasetPlatform;
+  } | null;
   platformProgress: Record<DatasetPlatform, number>;
   targetPerPlatform: number;
   totalTarget: number;

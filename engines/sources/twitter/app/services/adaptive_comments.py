@@ -16,6 +16,7 @@ _PROMO_RE = re.compile(
     r"\b(?:promo|diskon|voucher|follow\s+back|cek\s+bio|link\s+bio|jual|murah|whatsapp|wa\s*\d{6,})\b",
     re.I,
 )
+FINAL_TOP_COMMENT_LIMIT = 10
 
 
 def _number(value: Any) -> float:
@@ -32,8 +33,10 @@ def _key(item: dict[str, Any]) -> str:
         return explicit
     user = item.get("user") if isinstance(item.get("user"), dict) else {}
     author = str(user.get("username") or item.get("username") or "").strip().lower()
+    author_id = str(user.get("id") or item.get("user_id") or item.get("author_id") or "").strip()
     text = " ".join(str(item.get("rawContent") or item.get("text") or "").lower().split())
-    return hashlib.sha256(f"{author}|{text}".encode()).hexdigest()[:24]
+    created = str(item.get("date") or item.get("created_at") or item.get("createdAt") or "")
+    return hashlib.sha256(f"{author_id}|{author}|{text}|{created}".encode()).hexdigest()[:24]
 
 
 def _text(item: dict[str, Any]) -> str:
@@ -62,12 +65,8 @@ def evaluate(
     accepted: list[dict[str, Any]] = []
     rejected: dict[str, int] = {}
     seen: set[str] = set()
-    seen_content: set[str] = set()
-    now = datetime.now(timezone.utc).timestamp()
     for source in items:
         text = _text(source)
-        user = source.get("user") if isinstance(source.get("user"), dict) else {}
-        content_key = f"{str(user.get('username') or '').lower()}|{text.lower()}"
         reason = None
         if len(text) < 3:
             reason = "too_short"
@@ -79,40 +78,29 @@ def evaluate(
             reason = "url_spam"
         elif _PROMO_RE.search(text):
             reason = "promotion"
-        elif _key(source) in seen or content_key in seen_content:
+        elif _key(source) in seen:
             reason = "duplicate"
         if reason:
             rejected[reason] = rejected.get(reason, 0) + 1
             continue
         seen.add(_key(source))
-        seen_content.add(content_key)
         item = dict(source)
         likes = _number(item.get("likeCount", item.get("like_count", 0)))
         replies = _number(item.get("replyCount", item.get("reply_count", 0)))
-        user = item.get("user") if isinstance(item.get("user"), dict) else {}
-        created = _created_timestamp(item)
-        recency = math.exp(-max(0.0, now - created) / (30 * 86_400)) if created else 0.0
-        score = (
-            math.log1p(max(0.0, likes)) * 0.45
-            + math.log1p(max(0.0, replies)) * 0.25
-            + (0.15 if item.get("pinned") or item.get("is_pinned") else 0.0)
-            + (0.10 if item.get("creator_reply") or item.get("is_creator_reply") else 0.0)
-            + (0.03 if user.get("verified") or user.get("blue") else 0.0)
-            + recency * 0.02
-        )
-        item["ranking_score"] = round(score, 6)
+        item["ranking_score"] = likes
         item["comment_key"] = _key(item)
         accepted.append(item)
 
     ranked = sorted(
         accepted,
         key=lambda item: (
-            -_number(item.get("ranking_score")),
             -_number(item.get("likeCount", item.get("like_count", 0))),
+            -_number(item.get("replyCount", item.get("reply_count", 0))),
+            -_created_timestamp(item),
             str(item.get("comment_key") or ""),
         ),
     )
-    top = ranked[:10]
+    top = ranked[:FINAL_TOP_COMMENT_LIMIT]
     top_keys = [str(item.get("comment_key")) for item in top]
     if top_keys and previous_top_keys:
         overlap = len(set(top_keys) & set(previous_top_keys)) / max(
@@ -143,45 +131,11 @@ def evaluate(
     if batch_count <= 1 and not previous_top_keys:
         confidence = min(confidence, 0.74)
 
-    representatives: list[dict[str, Any]] = []
-    representative_keys: set[str] = set()
-
-    def add(candidates: list[dict[str, Any]], sample_type: str, maximum: int) -> None:
-        added = 0
-        for source in candidates:
-            key = str(source.get("comment_key"))
-            if key in representative_keys:
-                continue
-            item = dict(source)
-            item["sample_type"] = sample_type
-            representatives.append(item)
-            representative_keys.add(key)
-            added += 1
-            if added >= maximum:
-                break
-
-    add(top, "top_engagement", 10)
-    add(
-        sorted(ranked, key=lambda item: -_number(item.get("replyCount", item.get("reply_count", 0)))),
-        "top_reply",
-        2,
-    )
-    add([item for item in ranked if item.get("pinned") or item.get("is_pinned")], "pinned", 1)
-    add([item for item in ranked if item.get("creator_reply") or item.get("is_creator_reply")], "creator_reply", 1)
-    add(
-        [
-            item
-            for item in ranked
-            if isinstance(item.get("user"), dict)
-            and (item["user"].get("verified") or item["user"].get("blue"))
-        ],
-        "verified",
-        1,
-    )
-    add(sorted(ranked, key=_created_timestamp, reverse=True), "recent", 2)
+    representatives = [{**item, "sample_type": "top_engagement"} for item in top]
     return {
         "top_keys": top_keys,
-        "representative_comments": representatives[:15],
+        "top_comments": top,
+        "representative_comments": representatives,
         "confidence_score": round(confidence, 4),
         "top10_stability": round(stability, 4),
         "coverage": round(coverage, 4),

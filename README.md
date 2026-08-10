@@ -200,8 +200,8 @@ Prasyarat:
 Clone repo bersama submodule:
 
 ```bash
-git clone --recurse-submodules https://github.com/rezeki-ux/OMEGA.git
-cd OMEGA
+git clone --recurse-submodules https://github.com/ATIOSLab/Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-.git
+cd Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-
 ```
 
 Kalau repo sudah terlanjur di-clone, jalankan:
@@ -266,21 +266,30 @@ Alur deploy yang disarankan:
 3. Clone repo ke VPS dengan submodule:
 
 ```bash
-git clone --recurse-submodules https://github.com/rezeki-ux/OMEGA.git
-cd OMEGA
+git clone --recurse-submodules https://github.com/ATIOSLab/Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-.git
+cd Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-
 ```
 
-4. Copy semua file environment yang dibutuhkan.
-5. Isi secret dan URL produksi.
+4. Periksa seluruh file environment yang disertakan.
+5. Ganti secret dan URL untuk lingkungan produksi.
 6. Set `WEB_ORIGIN` ke domain publik VPS.
 7. Set `SIOS_API_URL` ke URL internal API service yang dipakai oleh Next.js.
 8. Jalankan Docker Compose core dari `infrastructure/docker-compose.yml`.
-9. Setelah container hidup, jalankan migrasi database dan seed user awal:
+9. Setelah container database hidup, jalankan migrasi dan dataset seed. Langkah
+   seed ini wajib pada instalasi baru karena mengimpor
+   `apps/api/prisma/dataset-snapshot.seed.json`, selain membuat role, workspace,
+   akun awal, registry engine, dan konfigurasi sistem:
 
 ```bash
 docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
 docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
 ```
+
+Jangan melewati perintah `db:seed`. Script menggunakan upsert untuk data utama,
+sehingga dapat dijalankan kembali setelah migrasi atau ketika snapshot seed
+diperbarui. Jika seed gagal, jangan menjalankan Web/API sebagai deployment siap
+pakai sampai penyebabnya diperbaiki dan perintah tersebut selesai dengan exit
+code `0`.
 
 Contoh nilai penting untuk VPS:
 
@@ -308,19 +317,21 @@ Kalau ingin akses yang lebih rapi dan aman, letakkan reverse proxy seperti Caddy
 - Browser user hanya bertemu Web.
 - Web meneruskan request API lewat rewrite `/api/v1`.
 
-Jadi untuk deployment temanmu nanti, alurnya cukup:
+Jadi untuk deployment berikutnya, alurnya:
 
 ```text
-clone repo -> isi env -> docker compose up -d --build -> buka domain
+clone repo -> periksa env -> build service -> db:deploy -> db:seed -> jalankan API/Web -> buka domain
 ```
 
 ## Keamanan
 
 Hal yang wajib dijaga:
 
-- Jangan commit file `.env`.
-- Jangan commit API key, cookie session, JWT secret, atau internal key.
-- Rotate semua secret setelah dibagikan ke orang lain.
+- Repository ini menyertakan environment snapshot sesuai kebutuhan deployment;
+  repository harus privat dan akses anggotanya harus dibatasi.
+- Jangan menggunakan kembali token, cookie session, JWT secret, atau internal
+  key yang telah tersebar di luar pihak berwenang.
+- Rotate semua secret sebelum deployment baru dan setelah akses repository berubah.
 - Jangan expose PostgreSQL, Redis, RabbitMQ, atau engine internal ke internet kalau tidak perlu.
 - Pakai HTTPS untuk deployment publik.
 - Batasi akses admin dan engine management ke user yang benar-benar butuh.

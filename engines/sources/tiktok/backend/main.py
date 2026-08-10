@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 # ── Integrasi Deep Search TikTok ───────────────────────────────────────────
 # File tiktok_search_endpoints.py berada di folder yang sama dengan main.py
+from tiktok_browser_runtime import BROWSER_EXECUTION_LOCK, register_before_search
 from tiktok_search_endpoints import tiktok_search_router
 
 # `tiktok_search_checkpoint` di-import secara lazy oleh endpoint terkait,
@@ -257,7 +258,7 @@ class CookieSaveRequest(BaseModel):
 _jobs: Dict[str, Dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
 
-_engine_lock = threading.Lock()
+_engine_lock = BROWSER_EXECUTION_LOCK
 
 
 def _new_job(kind: str, label: str) -> str:
@@ -578,12 +579,7 @@ def _run_persistent_comment_worker(payload: dict, timeout: int) -> dict:
 
 
 atexit.register(_stop_comment_worker)
-
-
-@app.on_event("startup")
-def _startup_comment_worker() -> None:
-    with _comment_worker_lock:
-        _ensure_comment_worker()
+register_before_search(_stop_comment_worker)
 
 
 @app.on_event("shutdown")
