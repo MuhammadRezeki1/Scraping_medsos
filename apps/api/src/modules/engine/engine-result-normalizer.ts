@@ -6,8 +6,9 @@ import {
   scoreDynamicEntityCandidate,
   type DynamicEntityProfile,
 } from "./dynamic-entity-matcher";
+import { resolveEvidenceQuery } from "./evidence-query-resolution";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 9;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 12;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -210,7 +211,13 @@ function requestedOfficialSources(input: unknown): Set<string> {
   return new Set(
     raw
       .filter((value): value is string => typeof value === "string")
-      .map((value) => value.trim().toLowerCase().replace(/^@/, ""))
+      .flatMap((value) => {
+        const normalized = value.trim().toLowerCase().replace(/^@/, "");
+        const compact = normalized.replace(/[^a-z0-9]/g, "");
+        const alias = PRIORITY_MEDIA_SOURCE_ALIASES.get(compact);
+        return [normalized, compact, alias];
+      })
+      .filter((value): value is string => typeof value === "string")
       .filter(Boolean),
   );
 }
@@ -312,7 +319,7 @@ function requestedRequiredTermGroups(input: unknown): string[][] {
 
 function requestedSearchText(input: unknown): string {
   if (!isRecord(input) || !isRecord(input.params)) return "";
-  for (const key of ["keyword", "query", "hashtag", "search"]) {
+  for (const key of ["issue_query", "schedule_query", "keyword", "query", "hashtag", "search"]) {
     const value = input.params[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
@@ -911,9 +918,25 @@ function contentIdentity(value: JsonRecord): string {
       return `${key}:${candidate.trim().toLowerCase()}`;
     }
   }
-  for (const key of ["tweet_id", "post_id", "video_id", "shortcode", "id", "url", "permalink"]) {
+  for (const key of ["tweet_id", "post_id", "video_id", "article_id", "shortcode", "id"]) {
     const candidate = value[key];
     if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  for (const key of ["canonical_url", "canonicalUrl", "url", "permalink", "source_url"]) {
+    const candidate = value[key];
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    try {
+      const url = new URL(candidate.trim());
+      url.hash = "";
+      for (const parameter of [...url.searchParams.keys()]) {
+        if (/^(?:utm_.+|fbclid|gclid|ref|source)$/i.test(parameter)) {
+          url.searchParams.delete(parameter);
+        }
+      }
+      return url.toString().replace(/\/$/, "").toLowerCase();
+    } catch {
+      return candidate.trim().toLowerCase();
+    }
   }
   return contentSearchText(value).slice(0, 500);
 }
@@ -1015,6 +1038,127 @@ function logScore(weighted: number): number {
   return Math.max(0, Math.min(100, Math.log10(Math.max(0, weighted) + 1) * 18));
 }
 
+const SOCIAL_METRIC_KEYS = {
+  views: ["view_count", "views", "play_count", "viewCount", "playCount", "impressions"],
+  likes: ["like_count", "likes", "likes_count", "likeCount", "digg_count", "diggCount"],
+  comments: ["comment_count", "comments_count", "commentCount", "reply_count", "replyCount"],
+  shares: ["share_count", "shareCount", "retweet_count", "retweetCount", "shares"],
+  quotes: ["quote_count", "quoteCount"],
+  saves: [
+    "save_count",
+    "saves",
+    "bookmark_count",
+    "bookmarkCount",
+    "favorite_count",
+    "favoriteCount",
+  ],
+} as const;
+
+const GENERAL_RANKING_WEIGHTS = {
+  relevance: 0.4,
+  engagement: 0.25,
+  reach: 0.2,
+  freshness: 0.1,
+  diversity: 0.05,
+} as const;
+
+const INSTAGRAM_GENERAL_RANKING_WEIGHTS = {
+  relevance: 0.4,
+  engagement: 0.27,
+  creator: 0.1,
+  recency: 0.1,
+  confidence: 0.08,
+  diversity: 0.05,
+} as const;
+
+const SAMPLE_QUALITY_PRIORITY: Record<string, number> = {
+  STRONG: 4,
+  QUALIFIED: 3,
+  WEAK: 2,
+  DISCOVERY: 1,
+};
+
+type GeneralSortPreference = "likes" | "comments" | "views" | "shares" | "latest";
+
+type SocialMetricName = keyof typeof SOCIAL_METRIC_KEYS;
+
+function hasNumericMetric(value: JsonRecord, keys: readonly string[], depth = 0): boolean {
+  for (const key of keys) {
+    const candidate = value[key];
+    if (typeof candidate === "number" && Number.isFinite(candidate)) return true;
+    if (typeof candidate === "bigint") return true;
+    if (
+      typeof candidate === "string" &&
+      candidate.trim() &&
+      Number.isFinite(Number(candidate.replace(/[^\d.-]/g, "")))
+    ) {
+      return true;
+    }
+  }
+  if (depth >= 3) return false;
+  return ["stats", "statistics", "raw", "author", "user", "owner"].some(
+    (key) => isRecord(value[key]) && hasNumericMetric(value[key], keys, depth + 1),
+  );
+}
+
+function socialMetricSource(value: JsonRecord, platform: string): JsonRecord {
+  if (platform !== "instagram" || !isRecord(value.metadata)) return value;
+  let source = value.metadata;
+  for (let depth = 0; depth < 2 && isRecord(source.source); depth += 1) {
+    source = source.source;
+  }
+  return source;
+}
+
+function socialMetrics(
+  value: JsonRecord,
+  platform: string,
+): Record<SocialMetricName, number> & {
+  available: SocialMetricName[];
+} {
+  const source = socialMetricSource(value, platform);
+  const available = (Object.keys(SOCIAL_METRIC_KEYS) as SocialMetricName[]).filter((name) =>
+    hasNumericMetric(source, SOCIAL_METRIC_KEYS[name]),
+  );
+  return {
+    views: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.views]),
+    likes: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.likes]),
+    comments: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.comments]),
+    shares: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.shares]),
+    quotes: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.quotes]),
+    saves: nestedNumeric(source, [...SOCIAL_METRIC_KEYS.saves]),
+    available,
+  };
+}
+
+function platformEvidence(value: JsonRecord, platform: string) {
+  const metrics = socialMetrics(value, platform);
+  const interactionValue =
+    platform === "twitter"
+      ? metrics.likes + metrics.comments * 2 + metrics.shares * 1.5 + metrics.quotes * 2
+      : platform === "tiktok"
+        ? metrics.likes + metrics.comments * 4 + metrics.shares * 5
+        : metrics.likes + metrics.comments * 3 + metrics.shares * 4 + metrics.saves * 3;
+  const interactionTotal =
+    metrics.likes + metrics.comments + metrics.shares + metrics.saves + metrics.quotes;
+  const interactionRate =
+    metrics.available.includes("views") && metrics.views > 0
+      ? (interactionTotal / metrics.views) * 100
+      : null;
+  return {
+    metrics,
+    interactionValue,
+    reachValue: metrics.available.includes("views") ? metrics.views : 0,
+    interactionRate,
+  };
+}
+
+function percentileRank(values: number[], current: number): number | null {
+  if (values.length === 0) return null;
+  const belowOrEqual = values.filter((value) => value <= current).length;
+  return Math.round((belowOrEqual / values.length) * 10000) / 100;
+}
+
 function platformRelevanceScore(value: JsonRecord, platform: string, entityPhrase: string): number {
   const phrase = normalizeSearchText(entityPhrase.replace(/^[#@]/, ""));
   if (!phrase) return 100;
@@ -1114,6 +1258,35 @@ function socialQualityScore(value: JsonRecord, platform: string): number {
   ).length;
   if (emojiCount > Math.max(8, rawCaption.length * 0.25)) score -= 20;
   if (/(.)\1{5,}/u.test(rawCaption) || /(?:!|\?){6,}/.test(rawCaption)) score -= 15;
+  if (value.entity_match_type === "raw_identity_exact") {
+    const bodyWithoutTags = normalizeSearchText(
+      rawCaption.replace(/https?:\/\/\S+/gi, " ").replace(/(?:^|\s)[#@]\S+/g, " "),
+    );
+    const matchedEntity = normalizeSearchText(String(value.matched_entity ?? ""));
+    const hasIdentityToken = matchedEntity
+      .split(/\s+/)
+      .filter((token) => token.length >= 4)
+      .some((token) => bodyWithoutTags.includes(token));
+    if (
+      matchedEntity &&
+      !bodyWithoutTags.includes(matchedEntity) &&
+      !compactSearchText(bodyWithoutTags).includes(compactSearchText(matchedEntity)) &&
+      !hasIdentityToken
+    ) {
+      score -= 45;
+    }
+  }
+  if (
+    platform === "instagram" &&
+    /\b(?:selamat (?:pagi|siang|sore|malam)|semoga (?:sehat|sukses)|inspirasi|motivasi diri)\b/i.test(
+      rawCaption,
+    )
+  ) {
+    score -= 20;
+  }
+  const normalizedWords = normalizeSearchText(rawCaption).split(/\s+/).filter(Boolean);
+  const uniqueWords = new Set(normalizedWords);
+  if (normalizedWords.length >= 12 && uniqueWords.size / normalizedWords.length < 0.45) score -= 20;
   if (platform === "tiktok") {
     const raw = isRecord(value.raw) ? value.raw : value;
     if (raw.reposted === true || raw.is_repost === true || raw.watermark_repost === true)
@@ -1125,50 +1298,7 @@ function socialQualityScore(value: JsonRecord, platform: string): number {
 }
 
 function platformEngagementScore(value: JsonRecord, platform: string): number {
-  const views = nestedNumeric(value, [
-    "view_count",
-    "views",
-    "play_count",
-    "viewCount",
-    "playCount",
-    "impressions",
-  ]);
-  const likes = nestedNumeric(value, [
-    "like_count",
-    "likes",
-    "likes_count",
-    "likeCount",
-    "digg_count",
-    "diggCount",
-  ]);
-  const comments = nestedNumeric(value, [
-    "comment_count",
-    "comments_count",
-    "commentCount",
-    "reply_count",
-    "replyCount",
-  ]);
-  const shares = nestedNumeric(value, [
-    "share_count",
-    "shareCount",
-    "retweet_count",
-    "retweetCount",
-    "shares",
-  ]);
-  const quotes = nestedNumeric(value, ["quote_count", "quoteCount"]);
-  const saves = nestedNumeric(value, [
-    "save_count",
-    "saves",
-    "bookmark_count",
-    "bookmarkCount",
-    "favorite_count",
-    "favoriteCount",
-  ]);
-  if (platform === "twitter")
-    return logScore(comments * 0.4 + quotes * 0.25 + shares * 0.2 + likes * 0.15 + saves * 0.1);
-  if (platform === "tiktok")
-    return logScore(views * 0.2 + comments * 4 + shares * 5 + saves * 3 + likes);
-  return logScore(likes + comments * 3 + views * 0.05 + saves * 3 + shares * 4);
+  return logScore(platformEvidence(value, platform).interactionValue);
 }
 
 function velocityScore(value: JsonRecord): number {
@@ -1201,50 +1331,298 @@ function platformRankingScores(
   entityPhrase: string,
 ): JsonRecord {
   const lexicalRelevance = platformRelevanceScore(value, platform, entityPhrase);
+  const upstreamInstagramRelevance =
+    platform === "instagram" && value.ranking_strategy === "instagram_general_search_v4"
+      ? Number(value.relevance_score ?? 0)
+      : 0;
   const dynamicRelevance =
     value.entity_match_accepted === true
-      ? nestedNumeric(value, ["entity_matching_score", "caption_relevance_score"])
+      ? Math.max(
+          nestedNumeric(value, ["entity_matching_score"]),
+          nestedNumeric(value, ["caption_relevance_score"]),
+          nestedNumeric(value, ["semantic_context_score"]),
+        )
       : 0;
-  const relevance = Math.max(lexicalRelevance, dynamicRelevance);
+  const relevance = Math.max(
+    lexicalRelevance,
+    dynamicRelevance,
+    Number.isFinite(upstreamInstagramRelevance) ? upstreamInstagramRelevance : 0,
+  );
+  const evidence = platformEvidence(value, platform);
   const engagement = platformEngagementScore(value, platform);
+  const reach = logScore(evidence.reachValue);
   const freshness = freshnessScore(value);
   const quality = socialQualityScore(value, platform);
   const authorQuality = isVerifiedAuthor(value)
     ? 95
     : Math.min(
         85,
-        45 + Math.log10(nestedNumeric(value, ["followers_count", "followersCount"]) + 1) * 8,
+        45 +
+          Math.log10(
+            nestedNumeric(
+              platform === "instagram" ? socialMetricSource(value, platform) : value,
+              platform === "instagram"
+                ? ["follower_count", "followers_count", "followerCount", "followersCount"]
+                : ["followers_count", "followersCount"],
+            ) + 1,
+          ) *
+            8,
       );
   const velocity = platform === "tiktok" ? velocityScore(value) : 0;
   const conversationQuality = platform === "twitter" ? conversationQualityScore(value) : 0;
+  const engagementMetricNames = ["views", "likes", "comments", "shares", "saves"];
+  const engagementMetricCount = evidence.metrics.available.filter((metric) =>
+    engagementMetricNames.includes(metric),
+  ).length;
+  const engagementConfidence = engagementMetricCount / engagementMetricNames.length;
+  const engagementUnknown = engagementMetricCount === 0;
+  const qualityConfidence = quality * 0.75 + engagementConfidence * 100 * 0.25;
+  // The shared base score deliberately keeps relevance dominant. Cohort-level
+  // quality and creator diversity are added after all candidates are known.
   const finalScore =
-    platform === "tiktok"
-      ? relevance * 0.4 +
-        engagement * 0.25 +
-        velocity * 0.2 +
-        freshness * 0.1 +
-        authorQuality * 0.05
-      : platform === "twitter"
-        ? relevance * 0.4 +
-          conversationQuality * 0.25 +
-          engagement * 0.2 +
-          freshness * 0.1 +
-          authorQuality * 0.05
-        : relevance * 0.45 + engagement * 0.3 + freshness * 0.15 + quality * 0.1;
+    platform === "instagram"
+      ? relevance * INSTAGRAM_GENERAL_RANKING_WEIGHTS.relevance +
+        engagement * INSTAGRAM_GENERAL_RANKING_WEIGHTS.engagement +
+        authorQuality * INSTAGRAM_GENERAL_RANKING_WEIGHTS.creator +
+        freshness * INSTAGRAM_GENERAL_RANKING_WEIGHTS.recency +
+        qualityConfidence * INSTAGRAM_GENERAL_RANKING_WEIGHTS.confidence +
+        100 * INSTAGRAM_GENERAL_RANKING_WEIGHTS.diversity
+      : relevance * GENERAL_RANKING_WEIGHTS.relevance +
+        engagement * GENERAL_RANKING_WEIGHTS.engagement +
+        reach * GENERAL_RANKING_WEIGHTS.reach +
+        freshness * GENERAL_RANKING_WEIGHTS.freshness +
+        100 * GENERAL_RANKING_WEIGHTS.diversity;
   const rounded = (number: number) => Math.round(number * 100) / 100;
   return {
     ...value,
     relevance_score: rounded(relevance),
     engagement_score: rounded(engagement),
+    reach_score: rounded(reach),
     freshness_score: rounded(freshness),
     quality_score: rounded(quality),
     ...(platform === "tiktok" ? { velocity_score: rounded(velocity) } : {}),
     ...(platform === "twitter" ? { conversation_quality_score: rounded(conversationQuality) } : {}),
     author_quality_score: rounded(authorQuality),
+    ...(platform === "instagram"
+      ? {
+          creator_score: rounded(authorQuality),
+          recency_score: rounded(freshness),
+          quality_confidence: rounded(qualityConfidence),
+          engagement_unknown: engagementUnknown,
+          engagement_confidence: rounded(engagementConfidence),
+          engagement_metrics_known: Object.fromEntries(
+            engagementMetricNames.map((name) => [
+              name,
+              evidence.metrics.available.includes(name as SocialMetricName),
+            ]),
+          ),
+        }
+      : {}),
+    interaction_rate: evidence.interactionRate === null ? null : rounded(evidence.interactionRate),
+    available_metrics: evidence.metrics.available,
+    evidence_value: rounded(Math.max(evidence.interactionValue, evidence.reachValue)),
     final_score: rounded(finalScore),
     intelligence_score: rounded(finalScore),
-    ranking_strategy: `${platform}_general_search_v2`,
+    ranking_strategy:
+      platform === "instagram" ? "instagram_general_search_v4" : `${platform}_general_search_v3`,
   };
+}
+
+function newsRankingScores(value: JsonRecord, entityPhrase: string): JsonRecord {
+  const lexicalRelevance = platformRelevanceScore(value, "news", entityPhrase);
+  const resolverRelevance =
+    value.entity_match_accepted === true
+      ? Math.max(
+          nestedNumeric(value, ["entity_matching_score"]),
+          nestedNumeric(value, ["caption_relevance_score"]),
+          nestedNumeric(value, ["semantic_context_score"]),
+        )
+      : 0;
+  const relevance = Math.max(lexicalRelevance, resolverRelevance);
+  const title = directFieldText(value, ["title", "headline", "name"]);
+  const summary = directFieldText(value, ["summary", "snippet", "description", "excerpt"]);
+  const body = directFieldText(value, ["content", "full_text", "rawContent", "article_body"]);
+  const headlineQuality = title.length >= 18 && title.length <= 220 ? 100 : title ? 65 : 20;
+  const contentQuality = Math.min(
+    100,
+    (title ? 35 : 0) +
+      (summary.length >= 40 ? 25 : summary ? 12 : 0) +
+      (body.length >= 200 ? 40 : body ? 20 : 0),
+  );
+  const sourceQuality = authorityScore(value);
+  const freshness = freshnessScore(value);
+  const finalScore =
+    relevance * 0.5 +
+    sourceQuality * 0.2 +
+    headlineQuality * 0.1 +
+    contentQuality * 0.1 +
+    freshness * 0.1;
+  const sampleQuality =
+    relevance >= 90 && sourceQuality >= 95 && contentQuality >= 60
+      ? "STRONG"
+      : relevance >= primaryRelevanceThreshold(entityPhrase) && sourceQuality >= 95
+        ? "QUALIFIED"
+        : "WEAK";
+  const rounded = (number: number) => Math.round(number * 100) / 100;
+  return {
+    ...value,
+    relevance_score: rounded(relevance),
+    source_quality_score: rounded(sourceQuality),
+    headline_quality_score: rounded(headlineQuality),
+    article_completeness_score: rounded(contentQuality),
+    freshness_score: rounded(freshness),
+    sample_quality: sampleQuality,
+    final_score: rounded(finalScore),
+    intelligence_score: rounded(finalScore),
+    ranking_strategy: "news_general_search_v1",
+  };
+}
+
+function classifySocialCandidateCohort(
+  items: JsonRecord[],
+  platform: string,
+  entityPhrase: string,
+): JsonRecord[] {
+  const relevanceThreshold = primaryRelevanceThreshold(entityPhrase);
+  const relevant = items.filter((item) => Number(item.relevance_score ?? 0) >= relevanceThreshold);
+  const evidenceValues = relevant
+    .filter((item) => platform !== "instagram" || item.engagement_unknown !== true)
+    .map((item) => Number(item.evidence_value ?? 0));
+  const creatorFrequency = new Map<string, number>();
+  for (const item of relevant) {
+    const creator = authorUsername(item) || `unknown:${contentIdentity(item)}`;
+    creatorFrequency.set(creator, (creatorFrequency.get(creator) ?? 0) + 1);
+  }
+  const sampleConfidence =
+    relevant.length >= 30 ? "HIGH" : relevant.length >= 10 ? "MEDIUM" : "LOW";
+  return items.map((item) => {
+    const relevance = Number(item.relevance_score ?? 0);
+    const evidence = Number(item.evidence_value ?? 0);
+    const engagementUnknown = platform === "instagram" && item.engagement_unknown === true;
+    const percentile =
+      relevance >= relevanceThreshold && !engagementUnknown
+        ? platform === "instagram" && evidenceValues.length < 10
+          ? null
+          : percentileRank(evidenceValues, evidence)
+        : null;
+    const creator = authorUsername(item) || `unknown:${contentIdentity(item)}`;
+    const creatorOccurrences = creatorFrequency.get(creator) ?? 1;
+    const diversity = Math.max(20, 100 / Math.sqrt(creatorOccurrences));
+    const engagement = Number(item.engagement_score ?? 0);
+    const reach = Number(item.reach_score ?? 0);
+    const freshness = Number(item.freshness_score ?? 0);
+    const creatorScore = Number(item.creator_score ?? item.author_quality_score ?? 0);
+    const confidence = Number(item.quality_confidence ?? item.quality_score ?? 0);
+    const creatorPenalty =
+      platform === "instagram" ? Math.min(8, Math.max(0, creatorOccurrences - 3) * 1.5) : 0;
+    const lowEngagementPenalty =
+      platform !== "instagram" || engagementUnknown
+        ? 0
+        : evidence <= 0
+          ? 5
+          : percentile !== null && percentile <= 20
+            ? ((20 - percentile) / 20) * 8
+            : 0;
+    const finalScore =
+      platform === "instagram"
+        ? relevance * INSTAGRAM_GENERAL_RANKING_WEIGHTS.relevance +
+          engagement * INSTAGRAM_GENERAL_RANKING_WEIGHTS.engagement +
+          creatorScore * INSTAGRAM_GENERAL_RANKING_WEIGHTS.creator +
+          freshness * INSTAGRAM_GENERAL_RANKING_WEIGHTS.recency +
+          confidence * INSTAGRAM_GENERAL_RANKING_WEIGHTS.confidence +
+          diversity * INSTAGRAM_GENERAL_RANKING_WEIGHTS.diversity -
+          creatorPenalty -
+          lowEngagementPenalty
+        : relevance * GENERAL_RANKING_WEIGHTS.relevance +
+          engagement * GENERAL_RANKING_WEIGHTS.engagement +
+          reach * GENERAL_RANKING_WEIGHTS.reach +
+          freshness * GENERAL_RANKING_WEIGHTS.freshness +
+          diversity * GENERAL_RANKING_WEIGHTS.diversity;
+    let sampleQuality = "DISCOVERY";
+    let qualityTier: "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN" | undefined;
+    if (platform === "instagram") {
+      qualityTier = engagementUnknown
+        ? "UNKNOWN"
+        : evidence <= 0
+          ? "LOW"
+          : percentile === null
+            ? relevance >= 85 && Math.max(engagement, reach) >= 70 && confidence >= 70
+              ? "HIGH"
+              : relevance >= 80 && confidence >= 50
+                ? "MEDIUM"
+                : "LOW"
+            : relevance >= 85 && percentile >= 75 && confidence >= 70
+              ? "HIGH"
+              : relevance >= 75 && percentile >= 25 && confidence >= 50
+                ? "MEDIUM"
+                : "LOW";
+      sampleQuality =
+        qualityTier === "HIGH"
+          ? "STRONG"
+          : qualityTier === "MEDIUM"
+            ? "QUALIFIED"
+            : qualityTier === "LOW"
+              ? "WEAK"
+              : "DISCOVERY";
+    } else if (relevance >= relevanceThreshold) {
+      if (relevant.length < 10) {
+        sampleQuality =
+          evidence <= 0
+            ? "DISCOVERY"
+            : relevance >= 80 && Math.max(engagement, reach) >= 70
+              ? "STRONG"
+              : "QUALIFIED";
+      } else if ((percentile ?? 0) >= 75 && relevance >= 80) {
+        sampleQuality = "STRONG";
+      } else if ((percentile ?? 0) >= 25) {
+        sampleQuality = "QUALIFIED";
+      } else {
+        sampleQuality = "WEAK";
+      }
+    }
+    const selectionReason = [
+      relevance >= 90 ? "exact_or_ordered_entity_match" : "contextually_relevant",
+      contentDate(item) ? "date_verified" : "date_unverified",
+      engagementUnknown
+        ? "engagement_unknown"
+        : evidence > 0
+          ? "engagement_evidence_available"
+          : "engagement_known_zero",
+      creatorOccurrences > 3 ? "creator_diversity_applied" : "creator_diversity_preserved",
+    ];
+    return {
+      ...item,
+      engagement_percentile: percentile,
+      engagement_class: engagementUnknown
+        ? "UNKNOWN"
+        : evidence <= 0
+          ? "LOW"
+          : percentile === null
+            ? "UNAVAILABLE"
+            : percentile >= 75
+              ? "HIGH"
+              : percentile >= 25
+                ? "MEDIUM"
+                : "LOW",
+      sample_quality: sampleQuality,
+      ...(qualityTier ? { quality_tier: qualityTier } : {}),
+      sample_confidence: sampleConfidence,
+      diversity_score: Math.round(diversity * 100) / 100,
+      ...(platform === "instagram"
+        ? {
+            diversity_adjustment:
+              Math.round(diversity * INSTAGRAM_GENERAL_RANKING_WEIGHTS.diversity * 100) / 100,
+            creator_domination_penalty: creatorPenalty,
+            low_engagement_penalty: Math.round(lowEngagementPenalty * 100) / 100,
+          }
+        : {}),
+      final_score: Math.round(finalScore * 100) / 100,
+      intelligence_score: Math.round(finalScore * 100) / 100,
+      selection_reason: selectionReason,
+      ranking_strategy:
+        platform === "instagram" ? "instagram_general_search_v4" : `${platform}_general_search_v3`,
+    };
+  });
 }
 
 function inferPlatform(payload: JsonRecord, input: unknown): string {
@@ -1257,41 +1635,147 @@ function inferPlatform(payload: JsonRecord, input: unknown): string {
   if ("tweet_id" in sample || "conversation_id" in sample) return "twitter";
   if ("video_id" in sample || "play_count" in sample || "create_time" in sample) return "tiktok";
   if ("shortcode" in sample || "taken_at" in sample || "owner" in sample) return "instagram";
+  if (
+    "article_id" in sample ||
+    "headline" in sample ||
+    "published_at" in sample ||
+    "publisher" in sample
+  ) {
+    return "news";
+  }
   return "";
+}
+
+function primaryRelevanceThreshold(entityPhrase: string): number {
+  const tokens = normalizeSearchText(entityPhrase).split(/\s+/).filter(Boolean);
+  return tokens.length >= 2 ? 80 : 70;
+}
+
+function passesGeneralRelevance(item: JsonRecord, entityPhrase: string): boolean {
+  return Number(item.relevance_score ?? 0) >= primaryRelevanceThreshold(entityPhrase);
+}
+
+function generalPreferenceValue(item: JsonRecord, preference: GeneralSortPreference): number {
+  if (preference === "latest") return contentDate(item)?.getTime() ?? 0;
+  const keys: Record<Exclude<GeneralSortPreference, "latest">, string[]> = {
+    likes: ["like_count", "likes", "likes_count", "likeCount"],
+    comments: ["comment_count", "comments_count", "commentCount", "reply_count", "replyCount"],
+    views: ["view_count", "views", "play_count", "viewCount", "playCount"],
+    shares: ["share_count", "shares", "shareCount", "retweet_count", "retweetCount"],
+  };
+  return nestedNumeric(item, keys[preference]);
+}
+
+function compareGeneralCandidates(
+  left: JsonRecord,
+  right: JsonRecord,
+  preferences: GeneralSortPreference[] = [],
+): number {
+  for (const preference of preferences) {
+    const difference =
+      generalPreferenceValue(right, preference) - generalPreferenceValue(left, preference);
+    if (difference !== 0) return difference;
+  }
+  const relevanceDifference =
+    Number(right.relevance_score ?? 0) - Number(left.relevance_score ?? 0);
+  if (Math.abs(relevanceDifference) >= 10) return relevanceDifference;
+  const qualityDifference =
+    (SAMPLE_QUALITY_PRIORITY[String(right.sample_quality ?? "")] ?? 0) -
+    (SAMPLE_QUALITY_PRIORITY[String(left.sample_quality ?? "")] ?? 0);
+  if (qualityDifference !== 0) return qualityDifference;
+  const matchPriorityDifference =
+    Number(right.entity_match_priority ?? 0) - Number(left.entity_match_priority ?? 0);
+  if (matchPriorityDifference !== 0) return matchPriorityDifference;
+  if (relevanceDifference !== 0) return relevanceDifference;
+  const scoreDifference = Number(right.final_score ?? 0) - Number(left.final_score ?? 0);
+  if (scoreDifference !== 0) return scoreDifference;
+  return (contentDate(right)?.getTime() ?? 0) - (contentDate(left)?.getTime() ?? 0);
+}
+
+function selectWithCreatorDiversity(
+  items: JsonRecord[],
+  target: number,
+  maximumPerCreator = 3,
+): JsonRecord[] {
+  const wanted = Math.max(1, Math.trunc(target));
+  const selected: JsonRecord[] = [];
+  const deferred: JsonRecord[] = [];
+  const creatorCounts = new Map<string, number>();
+  for (const item of items) {
+    const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
+    const creator = `${platform}:${authorUsername(item) || contentIdentity(item)}`;
+    const count = creatorCounts.get(creator) ?? 0;
+    if (count >= maximumPerCreator) {
+      deferred.push(item);
+      continue;
+    }
+    creatorCounts.set(creator, count + 1);
+    selected.push(item);
+    if (selected.length >= wanted) return selected;
+  }
+  // Diversity is not a relevance gate. Relax the cap only when the qualified
+  // pool is too small to satisfy the requested final target.
+  for (const item of deferred) {
+    selected.push(item);
+    if (selected.length >= wanted) break;
+  }
+  return selected;
 }
 
 export function rankGeneralSearchCandidates<T extends Record<string, unknown>>(
   items: T[],
   entityPhrase: string,
+  target = items.length,
+  sortPreferences: GeneralSortPreference[] = [],
 ): Array<T & JsonRecord> {
-  const sorted = items
-    .map((item) => {
-      const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
-      return ["instagram", "tiktok", "twitter"].includes(platform)
-        ? platformRankingScores(item, platform, entityPhrase)
-        : { ...item };
-    })
-    .sort((left, right) => Number(right.final_score ?? 0) - Number(left.final_score ?? 0));
+  const generalPlatforms = ["instagram", "tiktok", "twitter", "news"];
+  const evidenceAccepted = generalPlatforms.flatMap(
+    (platform) =>
+      resolveEvidenceQuery(
+        entityPhrase,
+        items.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
+      ).accepted,
+  );
+  const nonSocialInput = items.filter(
+    (item) => !generalPlatforms.includes(String(item.platform ?? "").toLowerCase()),
+  );
+  const scored = [...evidenceAccepted, ...nonSocialInput].map((item) => {
+    const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
+    if (["instagram", "tiktok", "twitter"].includes(platform)) {
+      return platformRankingScores(item, platform, entityPhrase);
+    }
+    return platform === "news" ? newsRankingScores(item, entityPhrase) : { ...item };
+  });
+  const enriched = ["instagram", "tiktok", "twitter"].flatMap((platform) =>
+    classifySocialCandidateCohort(
+      scored.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
+      platform,
+      entityPhrase,
+    ),
+  );
+  const news = scored.filter((item) => String(item.platform ?? "").toLowerCase() === "news");
+  const passthrough = scored.filter(
+    (item) => !generalPlatforms.includes(String(item.platform ?? "").toLowerCase()),
+  );
+  const sorted = [...enriched, ...news, ...passthrough].sort((left, right) =>
+    compareGeneralCandidates(left, right, sortPreferences),
+  );
   const identities = new Set<string>();
   const fingerprints = new Set<string>();
-  const creatorCounts = new Map<string, number>();
-  return sorted.filter((item) => {
+  const unique = sorted.filter((item) => {
     const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
-    if (!["instagram", "tiktok", "twitter"].includes(platform)) return true;
+    if (!generalPlatforms.includes(platform)) return true;
     if (platform === "twitter" && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item)))
       return false;
-    if (Number(item.relevance_score ?? 0) < 50) return false;
+    if (!passesGeneralRelevance(item, entityPhrase)) return false;
     const identity = contentIdentity(item);
     const fingerprint = contentFingerprint(item);
     if (identities.has(identity) || (fingerprint && fingerprints.has(fingerprint))) return false;
     identities.add(identity);
     if (fingerprint) fingerprints.add(fingerprint);
-    const creator = `${platform}:${authorUsername(item) || identity}`;
-    const count = creatorCounts.get(creator) ?? 0;
-    if (count >= 2) return false;
-    creatorCounts.set(creator, count + 1);
     return true;
-  }) as Array<T & JsonRecord>;
+  });
+  return selectWithCreatorDiversity(unique, target) as Array<T & JsonRecord>;
 }
 
 function matchesSelectedOfficialSource(value: JsonRecord, allowed: Set<string>): boolean {
@@ -1327,40 +1811,46 @@ function filterDeduplicateAndRank(
   entityPhrase: string,
   language: string,
   preferPriorityMedia = true,
+  finalTarget: number | null = null,
   depth = 0,
 ): unknown {
   if (depth > 8) return value;
   if (Array.isArray(value)) {
     if (value.some(looksLikeContent)) {
       const score = preferPriorityMedia ? engagementScore : commentEngagementScore;
-      const useGeneralSocialRanking =
+      const useGeneralPlatformRanking =
         preferPriorityMedia &&
-        !mediaOnly &&
-        ["instagram", "tiktok", "twitter"].includes(platform) &&
-        (relevanceMode === "broad" || platform === "instagram");
+        ((["instagram", "tiktok", "twitter"].includes(platform) &&
+          !mediaOnly &&
+          (relevanceMode === "broad" || platform === "instagram")) ||
+          (platform === "news" && mediaOnly && relevanceMode === "broad"));
       const scored = value
         .filter(looksLikeContent)
         .filter(
           (item) =>
             !(excludeRetweets && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))) &&
-            passesMinimumEngagement(item) &&
+            (useGeneralPlatformRanking || passesMinimumEngagement(item)) &&
             passesLanguage(item, language),
         )
         .map((item) =>
           preferPriorityMedia
-            ? useGeneralSocialRanking
-              ? platformRankingScores(item, platform, entityPhrase)
+            ? useGeneralPlatformRanking
+              ? platform === "news"
+                ? newsRankingScores(item, entityPhrase)
+                : platformRankingScores(item, platform, entityPhrase)
               : withRankingScores(item, groups)
             : item,
-        )
-        .filter(
-          (item) =>
-            !useGeneralSocialRanking ||
-            item.entity_match_accepted === true ||
-            Number(item.relevance_score ?? 0) >= 50,
         );
-      const sorted = scored.sort((left, right) => {
+      const cohortScored =
+        useGeneralPlatformRanking && platform !== "news"
+          ? classifySocialCandidateCohort(scored, platform, entityPhrase)
+          : scored;
+      const accepted = cohortScored.filter(
+        (item) => !useGeneralPlatformRanking || passesGeneralRelevance(item, entityPhrase),
+      );
+      const sorted = accepted.sort((left, right) => {
         if (!preferPriorityMedia) return score(right) - score(left);
+        if (useGeneralPlatformRanking) return compareGeneralCandidates(left, right);
         const finalDifference = Number(right.final_score ?? 0) - Number(left.final_score ?? 0);
         if (finalDifference !== 0) return finalDifference;
         for (const keys of [
@@ -1389,15 +1879,8 @@ function filterDeduplicateAndRank(
         matchesSelectedOfficialSource(item, allowedOfficialSources),
       );
       const selected = mediaOnly ? priorityMedia : ranked;
-      if (!useGeneralSocialRanking) return selected;
-      const creatorCounts = new Map<string, number>();
-      return selected.filter((item) => {
-        const creator = authorUsername(item) || `unknown:${contentIdentity(item)}`;
-        const count = creatorCounts.get(creator) ?? 0;
-        if (count >= 2) return false;
-        creatorCounts.set(creator, count + 1);
-        return true;
-      });
+      if (!useGeneralPlatformRanking) return selected;
+      return selectWithCreatorDiversity(selected, finalTarget ?? selected.length);
     }
     return value.map((item) =>
       filterDeduplicateAndRank(
@@ -1411,6 +1894,7 @@ function filterDeduplicateAndRank(
         entityPhrase,
         language,
         preferPriorityMedia,
+        finalTarget,
         depth + 1,
       ),
     );
@@ -1430,6 +1914,7 @@ function filterDeduplicateAndRank(
         entityPhrase,
         language,
         preferPriorityMedia,
+        finalTarget,
         depth + 1,
       );
       if (Array.isArray(ranked[key]))
@@ -1501,6 +1986,15 @@ function filterByDynamicEntity(value: unknown, profile: DynamicEntityProfile, de
             normalizedEngagementScore(item),
             normalizedSemanticHint(item),
           );
+          const upstreamV4 = item.ranking_strategy === "instagram_general_search_v4";
+          const upstreamRelevance = Number(item.relevance_score ?? 0);
+          const upstreamAccepted =
+            upstreamV4 &&
+            Number.isFinite(upstreamRelevance) &&
+            upstreamRelevance >= primaryRelevanceThreshold(profile.primaryPhrase);
+          const upstreamEngagement = Number(item.engagement_score);
+          const upstreamFinal = Number(item.final_score);
+          const upstreamIntelligence = Number(item.intelligence_score);
           return {
             ...item,
             dynamic_entity_matching: true,
@@ -1510,10 +2004,17 @@ function filterByDynamicEntity(value: unknown, profile: DynamicEntityProfile, de
             entity_matching_score: score.entityMatching,
             semantic_context_score: score.semanticContext,
             caption_relevance_score: score.captionRelevance,
-            engagement_score: score.engagement,
-            final_score: score.finalScore,
-            intelligence_score: score.finalScore,
-            entity_match_accepted: score.accepted,
+            engagement_score:
+              upstreamV4 && Number.isFinite(upstreamEngagement)
+                ? upstreamEngagement
+                : score.engagement,
+            final_score:
+              upstreamV4 && Number.isFinite(upstreamFinal) ? upstreamFinal : score.finalScore,
+            intelligence_score:
+              upstreamV4 && Number.isFinite(upstreamIntelligence)
+                ? upstreamIntelligence
+                : score.finalScore,
+            entity_match_accepted: score.accepted || upstreamAccepted,
           };
         })
         .filter((item) => item.entity_match_accepted)
@@ -1532,6 +2033,29 @@ function filterByDynamicEntity(value: unknown, profile: DynamicEntityProfile, de
   for (const key of ENVELOPE_KEYS) {
     if (value[key] !== undefined) {
       filtered[key] = filterByDynamicEntity(value[key], profile, depth + 1);
+    }
+  }
+  return filtered;
+}
+
+function filterByEvidenceQuery(value: unknown, rawQuery: string, depth = 0): unknown {
+  if (depth > 8) return value;
+  if (Array.isArray(value)) {
+    if (value.some(looksLikeContent)) {
+      return resolveEvidenceQuery(rawQuery, value.filter(looksLikeContent)).accepted;
+    }
+    return value.map((item) => filterByEvidenceQuery(item, rawQuery, depth + 1));
+  }
+  if (!isRecord(value)) return value;
+  const filtered: JsonRecord = { ...value };
+  for (const key of COLLECTION_KEYS) {
+    if (!Array.isArray(value[key])) continue;
+    filtered[key] = filterByEvidenceQuery(value[key], rawQuery, depth + 1);
+    updateCollectionCounts(filtered, primaryItems(filtered[key]).length);
+  }
+  for (const key of ENVELOPE_KEYS) {
+    if (value[key] !== undefined) {
+      filtered[key] = filterByEvidenceQuery(value[key], rawQuery, depth + 1);
     }
   }
   return filtered;
@@ -1792,9 +2316,18 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
   const commentActor = /(?:comment|repl)/i.test(actor);
   const mediaOnly = requestedMediaOnly(input);
   const platform = inferPlatform(payload, input);
+  const searchText = requestedSearchText(input);
+  const evidenceResolutionEnabled =
+    relevanceMode === "broad" &&
+    ((!mediaOnly && ["instagram", "tiktok", "twitter"].includes(platform)) ||
+      (mediaOnly && platform === "news")) &&
+    ["keyword_search", "hashtag_search", "twitter_search_tweets"].includes(actor);
   const dynamicEntityProfile =
-    platform === "instagram" && actor === "keyword_search" && !mediaOnly
-      ? buildDynamicEntityProfile(requestedSearchText(input))
+    !evidenceResolutionEnabled &&
+    platform === "instagram" &&
+    actor === "keyword_search" &&
+    !mediaOnly
+      ? buildDynamicEntityProfile(searchText)
       : null;
   const officialSources = requestedOfficialSources(input);
   const preserveUnfiltered = requestedPreserveUnfiltered(input);
@@ -1817,8 +2350,9 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
       : requiredTermGroups.length > 0 || excludedTerms.length > 0
         ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
         : dateFiltered;
-  const entityFiltered =
-    dynamicEntityProfile === null
+  const entityFiltered = evidenceResolutionEnabled
+    ? filterByEvidenceQuery(relevanceFiltered, searchText)
+    : dynamicEntityProfile === null
       ? relevanceFiltered
       : filterByDynamicEntity(relevanceFiltered, dynamicEntityProfile);
   const platformRanked = commentActor
@@ -1833,6 +2367,7 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
         entityPhrase,
         language,
         false,
+        limit,
       )
     : actor === "twitter_search_tweets" || actor === "keyword_search" || actor === "hashtag_search"
       ? filterDeduplicateAndRank(
@@ -1845,6 +2380,8 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
           relevanceMode,
           entityPhrase,
           language,
+          true,
+          limit,
         )
       : entityFiltered;
   const cappedResult =
@@ -1888,6 +2425,15 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
               captionRelevance: 0.2,
               engagement: 0.1,
             },
+          },
+        }
+      : {}),
+    ...(evidenceResolutionEnabled
+      ? {
+          entityMatching: {
+            ...resolveEvidenceQuery(searchText, primaryItems(dateFiltered)).observability,
+            rawQuery: searchText,
+            engagementUsedForRelevance: false,
           },
         }
       : {}),

@@ -129,6 +129,66 @@ test("keyword search forwards the existing general-search and official-source co
   }
 });
 
+test("search candidate pools scale with the requested result limit up to 500", async () => {
+  const originalFetch = globalThis.fetch;
+  const submittedBodies = [];
+  globalThis.fetch = async (_url, options = {}) => {
+    submittedBodies.push(JSON.parse(options.body));
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("keyword-50", "keyword_search", {
+      keyword: "politik",
+      max_posts: 50,
+    });
+    await runner.run("hashtag-125", "hashtag_search", {
+      hashtag: "politik",
+      max_posts: 125,
+    });
+    await runner.run("keyword-500", "keyword_search", {
+      keyword: "ekonomi",
+      max_posts: 500,
+    });
+
+    assert.equal(submittedBodies[0].max_posts, 200);
+    assert.equal(submittedBodies[1].max_posts, 500);
+    assert.equal(submittedBodies[2].max_posts, 500);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("scheduled video comments use the full requested pool without adaptive sampling", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedBody;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes("/api/jobs/")) {
+      return Response.json({
+        success: true,
+        data: { status: "done", result: { video_id: "1", comments: [] } },
+      });
+    }
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { job_id: "comment-job", status: "queued" } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("full-comments", "video_comments", {
+      post_url: "https://www.tiktok.com/@user/video/1",
+      max_comments: 100,
+      adaptive_maximum: 100,
+      adaptive: false,
+    });
+    assert.equal(submittedBody.max_total, 100);
+    assert.equal(submittedBody.adaptive, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("background session errors are surfaced as failed jobs", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -159,6 +219,26 @@ test("background session errors are surfaced as failed jobs", async () => {
         }),
       /session expired/i,
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("non-idempotent backend requests are never retried after transport failure", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts += 1;
+    throw new Error("transport disconnected");
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await assert.rejects(
+      () => runner.run("no-duplicate", "keyword_search", { keyword: "politik" }),
+      /transport disconnected/,
+    );
+    assert.equal(attempts, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }

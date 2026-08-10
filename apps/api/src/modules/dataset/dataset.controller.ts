@@ -203,6 +203,43 @@ export class DatasetController {
     return this.service.runAnalysisStep(workspaceId, id, input.step, input.context);
   }
 
+  @Post("analyses/:id/step-jobs")
+  startAnalysisStepJob(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Body() input: RunDatasetAnalysisStepDto,
+  ) {
+    return this.service.startAnalysisStepJob(workspaceId, id, input.step, input.context);
+  }
+
+  @Get("analyses/:id/step-jobs/:jobId")
+  analysisStepJobStatus(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Param("jobId") jobId: string,
+  ) {
+    return this.service.analysisStepJobStatus(workspaceId, id, jobId);
+  }
+
+  @Post("analyses/:id/reanalyze")
+  reanalyzeIssueIntelligence(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.service.reanalyzeIssueIntelligence(workspaceId, id);
+  }
+
+  @Post("analyses/:id/reanalysis-jobs")
+  startIssueReanalysis(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.service.startIssueReanalysis(workspaceId, id);
+  }
+
+  @Get("analyses/:id/reanalysis-jobs/:jobId")
+  issueReanalysisStatus(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Param("jobId") jobId: string,
+  ) {
+    return this.service.issueReanalysisStatus(workspaceId, id, jobId);
+  }
+
   @Post("analyses/:id/comments")
   comments(
     @CurrentWorkspace() workspaceId: string,

@@ -1,16 +1,6 @@
 import { EngineJobProcessor } from "./engine-job.processor";
 
 describe("EngineJobProcessor", () => {
-  const originalCooldown = process.env.ENGINE_PLATFORM_COOLDOWN_MS;
-
-  beforeEach(() => {
-    process.env.ENGINE_PLATFORM_COOLDOWN_MS = "0";
-  });
-
-  afterAll(() => {
-    process.env.ENGINE_PLATFORM_COOLDOWN_MS = originalCooldown;
-  });
-
   it("ingests an already-completed job when scheduler polling wins the terminal race", async () => {
     const completed = {
       id: "completed-by-scheduler",
@@ -49,7 +39,7 @@ describe("EngineJobProcessor", () => {
     });
   });
 
-  it("keeps report and scheduler jobs serial until the platform job is terminal", async () => {
+  it("does not impose a global processor lock; queue limiters own concurrency", async () => {
     let active = 0;
     let maximumActive = 0;
     const repository = {
@@ -115,12 +105,12 @@ describe("EngineJobProcessor", () => {
       ),
     );
 
-    expect(maximumActive).toBe(1);
+    expect(maximumActive).toBe(3);
     expect(orchestrator.crawl).toHaveBeenCalledTimes(3);
     expect(orchestrator.result).toHaveBeenCalledTimes(3);
   });
 
-  it("runs different platform jobs one at a time in queue order", async () => {
+  it("allows different platform jobs to progress independently", async () => {
     let active = 0;
     let maximumActive = 0;
     const startedPlatforms: string[] = [];
@@ -174,8 +164,10 @@ describe("EngineJobProcessor", () => {
       ),
     );
 
-    expect(maximumActive).toBe(1);
-    expect(startedPlatforms).toEqual(["instagram", "tiktok", "twitter", "news"]);
+    expect(maximumActive).toBe(4);
+    expect(startedPlatforms).toEqual(
+      expect.arrayContaining(["instagram", "tiktok", "twitter", "news"]),
+    );
   });
 
   it("completes a date-bounded search when the selected range has no results", async () => {

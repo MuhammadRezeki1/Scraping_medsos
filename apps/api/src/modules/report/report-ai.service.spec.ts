@@ -54,6 +54,46 @@ describe("ReportAiService", () => {
     );
   });
 
+  it("parses a valid provider JSON object even when trailing text is appended", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: [
+                  JSON.stringify({
+                    pro: ["comment-1"],
+                    kontra: [],
+                    netral: ["comment-2"],
+                  }),
+                  "Catatan: semua commentId sudah diklasifikasikan.",
+                ].join("\n"),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().analyzeCommentStance({
+      context: "Dukungan terhadap kebijakan",
+      comments: [
+        { id: "comment-1", text: "Saya dukung", authorUsername: "alpha" },
+        { id: "comment-2", text: "Perlu dilihat dulu", authorUsername: "beta" },
+      ],
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("test-model");
+    expect(result.pro).toHaveLength(1);
+    expect(result.netral).toHaveLength(1);
+    expect(result.providerWarning).toBeNull();
+  });
+
   it("normalizes provider arrays used for scalar report fields", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";
@@ -121,6 +161,266 @@ describe("ReportAiService", () => {
     expect(intelligence.priorityActions).toEqual(["Validasi lapangan"]);
   });
 
+  it("repairs incomplete AI analysis cards before returning a live result", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary:
+                      "Penilaian: isu sekolah di Jaksel dibingkai melalui klaim senjata dan respons warganet. Dasar SOURCE 1 dan SOURCE 2, confidence sedang, keterbatasan data hanya batch terpilih.",
+                    sourceOverview: ["Platform yang terwakili: twitter (1), news (1)."],
+                    issues: ["dataset OSINT Indonesia", "sekolah", "senjata"],
+                    findings: ["20 entri analisis terstruktur tersedia."],
+                    sentiment: "campuran",
+                    recommendations: ["Validasi silang narasi utama pada twitter dan news."],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary:
+                      "Penilaian: isu sekolah di Jaksel berkembang dari klaim senjata menuju kritik transparansi penegakan hukum. Dasar SOURCE 1 dan SOURCE 2, confidence sedang, keterbatasan komentar hanya sampel teratas.",
+                    sourceOverview: [
+                      "Twitter/X: SOURCE 1 memuat percakapan warganet soal klaim senjata di sekolah Jaksel; confidence sedang, terbatas pada komentar yang tersedia.",
+                      "News: SOURCE 2 menjadi pembanding faktual tentang pernyataan aparat; confidence sedang, terbatas pada satu artikel.",
+                    ],
+                    controversialCommentInsights: [
+                      "SOURCE 1 https://x.test/post/1: komentar mempertanyakan transparansi klaim senjata; confidence sedang, keterbatasan jumlah komentar.",
+                    ],
+                    issues: [
+                      "Validitas klaim senjata di lingkungan sekolah Jaksel menjadi isu utama berdasarkan SOURCE 1 dan SOURCE 2.",
+                      "Kepercayaan publik terhadap transparansi aparat melemah dalam komentar SOURCE 1.",
+                      "Narasi pengalihan isu muncul sebagai hipotesis dari perbandingan komentar SOURCE 1 dan berita SOURCE 2.",
+                    ],
+                    findings: [
+                      "SOURCE 1 menunjukkan komentar kritis lebih menonjol daripada dukungan eksplisit; confidence sedang, terbatas pada komentar teratas.",
+                      "SOURCE 2 menyediakan framing faktual aparat tentang objek yang disebut senjata; confidence sedang, terbatas pada artikel tunggal.",
+                      "Perbandingan SOURCE 1 dan SOURCE 2 menunjukkan jarak antara framing berita dan respons publik; confidence sedang.",
+                    ],
+                    sentiment: "kritis-campuran",
+                    recommendations: [
+                      "Bandingkan klaim pada SOURCE 2 dengan sumber primer aparat sebelum dipakai dalam laporan keputusan.",
+                      "Pantau komentar lanjutan pada SOURCE 1 untuk melihat apakah narasi pengalihan isu menguat.",
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService().summarize({
+      context: "Analisis isu sekolah Jaksel",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=twitter | query=sekolah Jaksel senjata | posts=1 | articles=0 | commentGroups=1 | comments=5]",
+        "[SOURCE_COVERAGE platform=news | query=sekolah Jaksel senjata | posts=0 | articles=1 | commentGroups=0 | comments=0]",
+        "SOURCE 1 [TWITTER]\nURL: https://x.test/post/1\nContent: Unggahan membahas klaim senjata di sekolah Jaksel.\nSOCIAL_COMMENT @warga: Ini seperti pengalihan isu, mana bukti transparannya?",
+        "SOURCE 2 [NEWS]\nURL: https://news.test/1\nContent: Aparat menjelaskan benda yang disebut senjata dalam kasus sekolah Jaksel.",
+      ].join("\n\n"),
+      sourceCount: 2,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("test-model");
+    expect(result.issues.join(" ")).toContain("Validitas klaim senjata");
+    expect(JSON.stringify(result)).not.toContain("dataset OSINT Indonesia");
+    expect(JSON.stringify(result)).not.toContain("entri analisis terstruktur tersedia");
+  });
+
+  it("repairs incomplete executive intelligence before returning a live result", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    executiveSummary: "Isu sekolah Jaksel perlu perhatian pimpinan.",
+                    situationOverview: "Gambaran situasi tidak tersedia.",
+                    impactAssessment: "Penilaian dampak tidak tersedia.",
+                    outlook: "Outlook belum dapat ditentukan.",
+                    keyJudgments: ["20 entri analisis terstruktur tersedia."],
+                    threatAssessment: "Penilaian ancaman tidak tersedia.",
+                    actorsAndNarratives: ["topik laporan"],
+                    indicators: ["Tersedia 20 entri analisis terstruktur."],
+                    intelligenceGaps: ["Perubahan narasi lintas waktu memerlukan pembandingan."],
+                    recommendations: ["Validasi sumber dengan engagement tertinggi."],
+                    priorityActions: ["Tinjau posting dengan engagement tertinggi."],
+                    confidence: "rendah-sedang (fallback ekstraktif)",
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    executiveSummary:
+                      "Penilaian eksekutif: isu sekolah Jaksel berisiko mengikis kepercayaan publik bila bukti klaim senjata tidak segera jelas. Dasar SOURCE 1 dan SOURCE 2, confidence sedang.",
+                    situationOverview:
+                      "Situasi saat ini didorong oleh jarak antara komentar kritis SOURCE 1 dan framing faktual SOURCE 2; confidence sedang, keterbatasan pada batch sumber.",
+                    impactAssessment:
+                      "Dampak utama adalah risiko reputasi dan kepercayaan terhadap transparansi aparat, bukan ancaman fisik terverifikasi; dasar SOURCE 1, confidence sedang.",
+                    outlook:
+                      "Jika klarifikasi primer tidak muncul, narasi pengalihan isu berpeluang bertahan dalam percakapan berikutnya; dasar SOURCE 1, confidence rendah-sedang.",
+                    keyJudgments: [
+                      "SOURCE 1 menunjukkan kritik transparansi menjadi sinyal utama respons publik; confidence sedang.",
+                      "SOURCE 2 belum cukup menutup celah bukti yang dipertanyakan komentar; confidence sedang.",
+                      "Narasi pengalihan isu perlu diperlakukan sebagai hipotesis, bukan fakta koordinasi; confidence rendah-sedang.",
+                    ],
+                    threatAssessment:
+                      "Risiko teridentifikasi berupa eskalasi narasi dan penurunan kepercayaan, belum ada dasar SOURCE untuk menyatakan ancaman terkoordinasi.",
+                    actorsAndNarratives: [
+                      "Publik/komentator SOURCE 1 mendorong narasi transparansi dan pengalihan isu.",
+                      "Aparat dalam SOURCE 2 membawa narasi klarifikasi faktual atas objek yang dipersoalkan.",
+                    ],
+                    indicators: [
+                      "Meningkatnya komentar yang meminta bukti pada SOURCE 1.",
+                      "Munculnya artikel pembanding baru yang mengonfirmasi atau membantah klaim SOURCE 2.",
+                    ],
+                    intelligenceGaps: [
+                      "Belum ada dokumen atau pernyataan primer yang dapat memverifikasi objek klaim senjata.",
+                      "Belum tersedia tren lintas waktu untuk mengukur apakah narasi pengalihan isu menguat.",
+                    ],
+                    recommendations: [
+                      "Verifikasi klaim utama ke sumber primer sebelum brief keputusan disebarkan.",
+                      "Pantau ulang komentar SOURCE 1 dan artikel lanjutan untuk perubahan narasi.",
+                    ],
+                    priorityActions: [
+                      "Tandai SOURCE 1 sebagai percakapan prioritas untuk monitoring lanjutan.",
+                      "Cari sumber primer yang menjelaskan objek senjata yang dibahas SOURCE 2.",
+                    ],
+                    confidence: "sedang, terbatas pada sumber terbuka dan komentar teratas",
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService().generateIntelligence({
+      context: "Brief eksekutif isu sekolah Jaksel",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=twitter | query=sekolah Jaksel senjata | posts=1 | articles=0 | commentGroups=1 | comments=5]",
+        "SOURCE 1 [TWITTER]\nURL: https://x.test/post/1\nContent: Komentar mempertanyakan transparansi klaim senjata.",
+        "SOURCE 2 [NEWS]\nURL: https://news.test/1\nContent: Aparat memberi klarifikasi awal.",
+        "RANGKUMAN_SEBELUMNYA",
+        JSON.stringify({
+          issues: ["Validitas klaim senjata di sekolah Jaksel menjadi isu utama."],
+          findings: ["Komentar SOURCE 1 mempertanyakan transparansi."],
+          recommendations: ["Verifikasi klaim ke sumber primer."],
+        }),
+      ].join("\n\n"),
+      sourceCount: 2,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.degraded).toBe(false);
+    expect(result.keyJudgments).toHaveLength(3);
+    expect(result.priorityActions.join(" ")).toContain("sumber primer");
+    expect(JSON.stringify(result)).not.toContain("fallback ekstraktif");
+    expect(JSON.stringify(result)).not.toContain("entri analisis terstruktur tersedia");
+  });
+
+  it("completes an incomplete executive draft from the previous AI summary", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const incomplete = {
+      executiveSummary: "Aktivitas TNI memerlukan perhatian pimpinan.",
+      situationOverview: "Gambaran situasi tidak tersedia.",
+      impactAssessment: "Penilaian dampak tidak tersedia.",
+      outlook: "Outlook belum dapat ditentukan.",
+      keyJudgments: [],
+      threatAssessment: "Penilaian ancaman tidak tersedia.",
+      actorsAndNarratives: [],
+      indicators: [],
+      intelligenceGaps: [],
+      recommendations: [],
+      priorityActions: [],
+      confidence: "tidak ditentukan",
+    };
+    const response = () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(incomplete) } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(response())
+      .mockResolvedValueOnce(response());
+
+    const result = await new ReportAiService().generateIntelligence({
+      context: "Brief eksekutif TNI",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=instagram | posts=5 | articles=0 | commentGroups=1 | comments=5]",
+        "[SOURCE_COVERAGE platform=tiktok | posts=5 | articles=0 | commentGroups=1 | comments=5]",
+        "[SOURCE_COVERAGE platform=twitter | posts=5 | articles=0 | commentGroups=1 | comments=5]",
+        "[SOURCE_COVERAGE platform=news | posts=0 | articles=5 | commentGroups=0 | comments=0]",
+        "RANGKUMAN_SEBELUMNYA",
+        JSON.stringify({
+          summary:
+            "Pembahasan TNI tersebar di empat platform dan memerlukan verifikasi sumber primer.",
+          issues: [
+            "Klarifikasi kebijakan TNI menjadi isu utama.",
+            "Perbedaan framing antarplatform perlu diperiksa.",
+            "Respons publik terhadap informasi TNI perlu dipantau.",
+          ],
+          findings: [
+            "Instagram menampilkan respons publik terhadap kebijakan TNI.",
+            "TikTok memperluas distribusi narasi terkait TNI.",
+            "Twitter dan News membawa framing pembanding terkait TNI.",
+          ],
+          recommendations: [
+            "Verifikasi klaim TNI melalui sumber primer.",
+            "Pantau perubahan narasi TNI lintas platform.",
+          ],
+        }),
+      ].join("\n\n"),
+      sourceCount: 20,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.degraded).toBe(false);
+    expect(result.keyJudgments.length).toBeGreaterThanOrEqual(3);
+    expect(result.actorsAndNarratives.length).toBeGreaterThanOrEqual(2);
+    expect(result.indicators.length).toBeGreaterThanOrEqual(2);
+    expect(result.recommendations.length).toBeGreaterThanOrEqual(2);
+    expect(result.priorityActions.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("returns a local fallback when the API key is not configured", async () => {
     delete process.env.AI_API_KEY;
     const result = await new ReportAiService().summarize({
@@ -132,6 +432,28 @@ describe("ReportAiService", () => {
     expect(result.degraded).toBe(true);
     expect(result.model).toBe("local-extractive-fallback");
     expect(result.providerWarning).toContain("AI_API_KEY belum dikonfigurasi");
+  });
+
+  it("returns a clear authorization message when the provider responds with HTTP 401", async () => {
+    process.env.AI_API_KEY = "invalid-test-key";
+    process.env.AI_MODEL = "test-model";
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: { message: "invalid API key" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const result = await new ReportAiService().summarize({
+      context: "Analisis kebijakan",
+      sourceText: "caption=contoh",
+      sourceCount: 1,
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(result.providerWarning).toBe(
+      "AI tidak terhubung: API key atau otorisasi provider ditolak.",
+    );
   });
 
   it("does not leak source envelopes or raw comment JSON into the local fallback", async () => {
@@ -169,9 +491,48 @@ describe("ReportAiService", () => {
 
     expect(result.issues).toContain("TNI");
     expect(result.sourceOverview.join(" ")).toContain("INSTAGRAM");
-    expect(result.controversialCommentInsights.join(" ")).toContain(
-      "Tukin TNI perlu diperhatikan",
-    );
+    expect(result.controversialCommentInsights.join(" ")).toContain("Tukin TNI perlu diperhatikan");
+  });
+
+  it("balances local fallback findings across every available platform", async () => {
+    delete process.env.AI_API_KEY;
+    const result = await new ReportAiService().summarize({
+      context: "Analisis Prabowo Subianto",
+      sourceText: [
+        "SOURCE 1 [INSTAGRAM]\nURL: https://instagram.test/1\nContent: Temuan Instagram.",
+        "SOURCE 2 [INSTAGRAM]\nURL: https://instagram.test/2\nContent: Temuan Instagram kedua.",
+        "SOURCE 3 [TIKTOK]\nURL: https://tiktok.test/3\nContent: Temuan TikTok.",
+        "SOURCE 4 [TWITTER]\nURL: https://x.test/4\nContent: Temuan Twitter.",
+        "SOURCE 5 [NEWS]\nURL: https://news.test/5\nContent: Temuan News.",
+      ].join("\n\n"),
+      sourceCount: 5,
+    });
+
+    const findings = result.findings.join(" ");
+    expect(findings).toContain("Fakta INSTAGRAM");
+    expect(findings).toContain("Fakta TIKTOK");
+    expect(findings).toContain("Fakta TWITTER");
+    expect(findings).toContain("Fakta NEWS");
+    expect(findings).not.toContain("Instagram.. Dasar");
+  });
+
+  it("selects the most query-relevant fallback source from each platform", async () => {
+    delete process.env.AI_API_KEY;
+    const result = await new ReportAiService().summarize({
+      context: "Analisis Prabowo Subianto",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=instagram | query=Prabowo Subianto | posts=2 | articles=0 | commentGroups=0 | comments=0]",
+        "SOURCE 1 [INSTAGRAM]\nURL: https://instagram.test/irrelevant\nContent: Informasi kebakaran kapal penumpang.",
+        "SOURCE 2 [INSTAGRAM]\nURL: https://instagram.test/relevant\nContent: Presiden Prabowo Subianto menyampaikan kebijakan pemerintah.",
+        "SOURCE 3 [TIKTOK]\nURL: https://tiktok.test/relevant\nContent: Prabowo Subianto bertemu masyarakat.",
+      ].join("\n\n"),
+      sourceCount: 3,
+    });
+
+    const instagramFinding = result.findings.find((finding) => finding.includes("Fakta INSTAGRAM"));
+    expect(instagramFinding).toContain("Prabowo Subianto");
+    expect(instagramFinding).toContain("https://instagram.test/relevant");
+    expect(instagramFinding).not.toContain("kebakaran kapal");
   });
 
   it("retries a transient provider failure and returns the analysis", async () => {
@@ -487,10 +848,10 @@ describe("ReportAiService", () => {
       comments,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.degraded).toBe(false);
-    expect(result.pro).toHaveLength(1);
-    expect(result.netral).toHaveLength(44);
+    expect(result.pro).toHaveLength(2);
+    expect(result.netral).toHaveLength(43);
     expect(
       new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
         .size,

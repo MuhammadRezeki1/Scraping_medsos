@@ -202,9 +202,7 @@ export function RoleReportView({
           ...(typeof scraping.sourceCount === "number"
             ? { sourceCount: scraping.sourceCount }
             : {}),
-          ...(typeof aiAnalysis.sentiment === "string"
-            ? { sentiment: aiAnalysis.sentiment }
-            : {}),
+          ...(typeof aiAnalysis.sentiment === "string" ? { sentiment: aiAnalysis.sentiment } : {}),
           reportUrl: `${window.location.origin}/reports?view=executive&report=${encodeURIComponent(
             report.id,
           )}`,
@@ -474,7 +472,9 @@ export function RoleReportView({
               <CardHeader className="border-b border-border p-4">
                 <div className="flex items-start justify-between gap-3">
                   <CardTitle className="line-clamp-2 text-sm">{report.title}</CardTitle>
-                  <Badge variant="success" className="shrink-0">Final</Badge>
+                  <Badge variant="success" className="shrink-0">
+                    Final
+                  </Badge>
                 </div>
                 <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                   <CalendarDays className="h-3.5 w-3.5" />
@@ -579,7 +579,10 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
         </Card>
         <Card>
           <CardContent className="space-y-3 p-4 text-xs">
-            <InfoRow label="Sentimen" value={analysis.sentiment} />
+            {!analysis.sentiment.toLocaleLowerCase("id-ID").includes("ekstraktif") &&
+            analysis.sentiment.toLocaleLowerCase("id-ID") !== "campuran/netral" ? (
+              <InfoRow label="Sentimen" value={analysis.sentiment} />
+            ) : null}
             <InfoRow label="Posting sumber" value={`${analysis.sourceCount} posting`} />
             <InfoRow label="Job selesai" value={`${analysis.completedJobs} job`} />
             <InfoRow label="Model" value={analysis.model} />

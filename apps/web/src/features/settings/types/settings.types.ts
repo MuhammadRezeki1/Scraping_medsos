@@ -36,7 +36,7 @@ export interface AiRouteProfile {
   lastTestStatus: "healthy" | "failed" | null;
   lastTestMessage: string | null;
   lastDiscoveryAt: string | null;
-  quotaStatus: "unknown" | "available" | "rate_limited" | "exhausted";
+  quotaStatus: "unknown" | "available" | "rate_limited" | "exhausted" | "auth_failed";
   quotaMessage: string | null;
   quotaCheckedAt: string | null;
   retryAfter: string | null;

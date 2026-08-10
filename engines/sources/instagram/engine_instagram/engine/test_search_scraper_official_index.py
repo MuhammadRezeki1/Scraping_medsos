@@ -1,3 +1,5 @@
+import hashlib
+import time
 import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
@@ -7,6 +9,48 @@ from search_scraper import InstagramSearchScraper
 
 
 class InstagramOfficialIndexFallbackTest(unittest.TestCase):
+    def test_general_search_collects_minimum_pool_before_top_n_selection(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_priority_media_profile_posts = MagicMock(return_value=[])
+        scraper._topsearch = MagicMock(return_value={"hashtags": [], "users": []})
+        batch = 0
+
+        def collect_batch(*_args, **_kwargs):
+            nonlocal batch
+            batch += 1
+            posts = []
+            for index in range(20):
+                identity = f"{batch}-{index}"
+                context = hashlib.sha256(identity.encode()).hexdigest()
+                posts.append({
+                    "media_id": f"candidate-{identity}",
+                    "shortcode": f"C{batch}{index}",
+                    "owner_username": f"creator_{batch}_{index}",
+                    "caption": f"Mayor Teddy menghadiri rapat kabinet {context}",
+                    "taken_at": int(time.time()),
+                    "like_count": batch * 1000 + index,
+                    "comment_count": batch * 10 + index,
+                    "view_count": batch * 10000 + index,
+                    "share_count": batch + index,
+                })
+            return {"posts": posts}
+
+        scraper._collect_hashtag_posts = MagicMock(side_effect=collect_batch)
+
+        with patch("builtins.print"):
+            result = scraper._legacy_search_keyword_hashtags(
+                "Mayor Teddy",
+                max_posts=40,
+                max_hashtags=1,
+                media_only=False,
+                result_limit=10,
+            )
+
+        self.assertGreaterEqual(scraper._collect_hashtag_posts.call_count, 3)
+        self.assertEqual(len(result["posts"]), 10)
+        self.assertTrue(all(post["ranking_strategy"] == "instagram_general_search_v4" for post in result["posts"]))
+
     def test_empty_but_accessible_feed_is_no_match_not_source_error(self):
         scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
         scraper._ensure_ready = MagicMock()

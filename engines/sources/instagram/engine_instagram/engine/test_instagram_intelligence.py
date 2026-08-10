@@ -1,3 +1,4 @@
+import hashlib
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from instagram_intelligence import (
     normalize_text,
     process_candidate_pipeline,
     rank_candidates,
+    score_candidate_cohort,
     validate_and_rank,
 )
 
@@ -282,7 +284,7 @@ class InstagramIntelligenceTest(unittest.TestCase):
         self.assertGreater(exact["relevance_score"], alias["relevance_score"])
         self.assertGreater(exact["final_score"], alias["final_score"])
 
-    def test_final_score_uses_required_four_component_formula(self):
+    def test_final_score_uses_configurable_general_quality_components(self):
         accepted, post = validate_and_rank(
             {
                 "owner_username": "warga_solo",
@@ -297,12 +299,120 @@ class InstagramIntelligenceTest(unittest.TestCase):
         )
         self.assertTrue(accepted)
         expected = (
-            post["relevance_score"] * 0.45
-            + post["engagement_score"] * 0.30
-            + post["freshness_score"] * 0.15
-            + post["quality_score"] * 0.10
+            post["relevance_score"] * 0.40
+            + post["engagement_score"] * 0.27
+            + post["creator_score"] * 0.10
+            + post["recency_score"] * 0.10
+            + post["quality_confidence"] * 0.08
+            + 100 * 0.05
         )
         self.assertAlmostEqual(post["final_score"], expected, places=1)
+
+    def test_missing_engagement_is_distinct_from_known_zero(self):
+        base = {
+            "owner_username": "warga_solo",
+            "caption": "Mayor Teddy menghadiri rapat kabinet hari ini.",
+            "taken_at": int(time.time()),
+        }
+        _, missing = validate_and_rank(
+            {**base, "media_id": "missing"},
+            "Mayor Teddy",
+            keyword_expansion("Mayor Teddy"),
+            self.registry,
+        )
+        _, zero = validate_and_rank(
+            {
+                **base,
+                "media_id": "zero",
+                "like_count": 0,
+                "comment_count": 0,
+                "view_count": 0,
+                "share_count": 0,
+            },
+            "Mayor Teddy",
+            keyword_expansion("Mayor Teddy"),
+            self.registry,
+        )
+
+        self.assertTrue(missing["engagement_unknown"])
+        self.assertFalse(zero["engagement_unknown"])
+        self.assertEqual(missing["engagement_metrics_known"]["likes"], False)
+        self.assertEqual(zero["engagement_metrics_known"]["likes"], True)
+
+    def test_candidate_relative_quality_prefers_healthy_engagement(self):
+        candidates = []
+        for index in range(20):
+            unique_context = hashlib.sha256(f"early-{index}".encode()).hexdigest()
+            accepted, post = validate_and_rank(
+                {
+                    "media_id": f"early-low-{index}",
+                    "owner_username": f"early_creator_{index}",
+                    "caption": f"Mayor Teddy menghadiri rapat kabinet {unique_context}.",
+                    "taken_at": int(time.time()),
+                    "like_count": 0,
+                    "comment_count": 0,
+                    "view_count": 0,
+                    "share_count": 0,
+                },
+                "Mayor Teddy",
+                keyword_expansion("Mayor Teddy"),
+                self.registry,
+            )
+            self.assertTrue(accepted)
+            candidates.append(post)
+        for index in range(20):
+            unique_context = hashlib.sha256(f"healthy-{index}".encode()).hexdigest()
+            accepted, post = validate_and_rank(
+                {
+                    "media_id": f"later-healthy-{index}",
+                    "owner_username": f"healthy_creator_{index}",
+                    "caption": f"Mayor Teddy menghadiri rapat kabinet terbaru {unique_context}.",
+                    "taken_at": int(time.time()),
+                    "like_count": 5000 + index * 100,
+                    "comment_count": 200 + index,
+                    "view_count": 100000 + index * 1000,
+                    "share_count": 50 + index,
+                },
+                "Mayor Teddy",
+                keyword_expansion("Mayor Teddy"),
+                self.registry,
+            )
+            self.assertTrue(accepted)
+            candidates.append(post)
+
+        ranked = rank_candidates(score_candidate_cohort(candidates), limit=20, creator_limit=3)
+        self.assertTrue(all(post["media_id"].startswith("later-healthy") for post in ranked))
+        self.assertTrue(all(post["quality_tier"] in {"HIGH", "MEDIUM"} for post in ranked))
+        self.assertEqual(ranked[0]["quality_tier"], "HIGH")
+
+    def test_general_pipeline_rejects_malformed_candidates_before_scoring(self):
+        now = int(time.time())
+        ranked, stats = process_candidate_pipeline(
+            [
+                {"caption": "Mayor Teddy rapat kabinet", "taken_at": now},
+                {
+                    "media_id": "missing-author",
+                    "caption": "Mayor Teddy rapat kabinet",
+                    "taken_at": now,
+                },
+                {
+                    "media_id": "valid",
+                    "owner_username": "warga_valid",
+                    "caption": "Mayor Teddy menghadiri rapat kabinet",
+                    "taken_at": now,
+                    "like_count": 100,
+                },
+            ],
+            "Mayor Teddy",
+            keyword_expansion("Mayor Teddy"),
+            self.registry,
+            limit=10,
+        )
+
+        self.assertEqual([post["media_id"] for post in ranked], ["valid"])
+        self.assertEqual(stats["rejected_basic_validity"], 2)
+        self.assertEqual(stats["validity_reasons"]["MISSING_POST_ID"], 1)
+        self.assertEqual(stats["validity_reasons"]["MISSING_CREATOR"], 1)
 
     def test_deduplication_keeps_best_copy_and_limits_creator_on_first_page(self):
         candidates = [

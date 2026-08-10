@@ -276,7 +276,7 @@ class InstagramScraperV16(CheckpointMixin):
         if "login" in page.url:
             print(Fore.RED + "❌ Session expired. Jalankan login_helper_playwright.py.")
             self.close()
-            exit(1)
+            raise RuntimeError("Instagram session expired; authenticated login is required")
 
         print(Fore.GREEN + "✅ Browser siap (LOGGED IN)")
 
@@ -303,6 +303,7 @@ class InstagramScraperV16(CheckpointMixin):
             if self.context:
                 self.context.close()
                 self.context = None
+                self.page = None
             if self.playwright:
                 self.playwright.stop()
                 self.playwright = None
@@ -312,7 +313,12 @@ class InstagramScraperV16(CheckpointMixin):
     # ── REQUESTS SESSION ───────────────────────────────────────
 
     def _build_requests_session(self) -> requests.Session:
-        sess = requests.Session()
+        # Reuse the HTTP connection pool together with the authenticated browser
+        # lifecycle. Jobs are serialized on the dedicated Instagram session
+        # thread, so refreshing cookies here is safe and avoids reconnecting for
+        # every post.
+        sess = self.session if self.session is not None else requests.Session()
+        sess.cookies.clear()
         context = self._require_context()
 
         cookies = context.cookies()
@@ -1557,6 +1563,13 @@ class InstagramScraperV16(CheckpointMixin):
                 result["comment_fetch_note"] = "post_has_zero_comments"
             elif declared_zero_comments and formatted_comments:
                 result["comment_fetch_note"] = "metadata_zero_but_comments_fetched"
+
+            declared_comments = result.get("declared_comment_count")
+            if not formatted_comments and declared_comments not in (0, "0"):
+                raise RuntimeError(
+                    "Endpoint komentar Instagram tidak mengembalikan data dan jumlah komentar "
+                    "posting tidak terverifikasi nol; hasil parsial tidak diterima"
+                )
 
 
             print(Fore.GREEN + f"\n✅ Phase 1 selesai: {len(final_comments)} komentar + {total_replies_fetched} balasan")

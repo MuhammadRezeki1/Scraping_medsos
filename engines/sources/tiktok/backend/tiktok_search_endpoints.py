@@ -15,6 +15,7 @@ import subprocess
 import sys
 import json
 import time
+import threading
 import traceback
 from datetime import datetime
 from typing import List, Optional, Any
@@ -38,6 +39,11 @@ _OUTPUT_VIDEO_DIR = os.path.join(ENGINE_DIR, "output_tiktok")
 os.makedirs(_OUTPUT_VIDEO_DIR, exist_ok=True)
 
 tiktok_search_router = APIRouter()
+
+# Synchronous search routes can outlive the HTTP client that started them. Keep
+# one process-tree at a time so a timed-out adapter request cannot overlap its
+# replacement and contend for the same constrained container resources.
+_search_execution_lock = threading.Lock()
 
 # ============================================================================
 # HELPER
@@ -310,7 +316,15 @@ with TikTokSearchScraper() as scraper:
         output.write(payload)
     print("__SIOS_JSON__" + payload, flush=True)
 """
-    timeout = max(360, 120 + max_posts * 2)
+    # Node/undici closes a request that has not produced response headers after
+    # roughly five minutes. Finish (or kill the complete browser process-tree)
+    # before that boundary so the adapter receives a deterministic response and
+    # does not leave an orphaned search behind.
+    budget = max(90, int(os.environ.get("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "240")))
+    configured_timeout = int(
+        os.environ.get("TIKTOK_KEYWORD_SUBPROCESS_TIMEOUT_SECONDS", str(budget + 30))
+    )
+    timeout = min(285, max(120, configured_timeout))
     return _run_search_subprocess(script, timeout=timeout, tag="tt-keyword")
 
 # ============================================================================
@@ -368,7 +382,8 @@ def search_discover(req: DiscoverRequest):
     if not q:
         return _failure("Query kosong")
     try:
-        result = _run_discover(q)
+        with _search_execution_lock:
+            result = _run_discover(q)
         if not result.get("success"):
             return _failure(result.get("error") or "Discover gagal", result)
         return _success(result, f"{len(result.get('hashtags', []))} hashtag ditemukan")
@@ -378,9 +393,10 @@ def search_discover(req: DiscoverRequest):
 
 @tiktok_search_router.post("/api/search/hashtag")
 def search_hashtag_endpoint(req: SearchHashtagRequest):
-    max_posts = max(1, min(req.max_posts, 300))
+    max_posts = max(1, min(req.max_posts, 500))
     try:
-        result = _run_search_hashtag(req.hashtag, max_posts)
+        with _search_execution_lock:
+            result = _run_search_hashtag(req.hashtag, max_posts)
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             _local_save_json(result, fn)
@@ -393,14 +409,15 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 
 @tiktok_search_router.post("/api/search/keyword")
 def search_keyword_endpoint(req: SearchKeywordRequest):
-    max_posts = max(1, min(req.max_posts, 300))
+    max_posts = max(1, min(req.max_posts, 500))
     try:
-        result = _run_search_keyword(
-            req.keyword,
-            max_posts,
-            req.media_only,
-            req.official_media_accounts,
-        )
+        with _search_execution_lock:
+            result = _run_search_keyword(
+                req.keyword,
+                max_posts,
+                req.media_only,
+                req.official_media_accounts,
+            )
         if result.get("success"):
             fn = f"tt_search_kw_{_sanitize(req.keyword)[:40]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             _local_save_json(result, fn)

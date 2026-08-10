@@ -27,7 +27,7 @@ interface StoredAiRoute {
   lastTestStatus?: "healthy" | "failed";
   lastTestMessage?: string;
   lastDiscoveryAt?: string;
-  quotaStatus?: "unknown" | "available" | "rate_limited" | "exhausted";
+  quotaStatus?: "unknown" | "available" | "rate_limited" | "exhausted" | "auth_failed";
   quotaMessage?: string;
   quotaCheckedAt?: string;
   retryAfter?: string;
@@ -108,8 +108,15 @@ export class AiRoutingService {
           "Pilih combo yang tersedia sebelum mengaktifkan rute",
         );
       }
-      if (input.enabled && updated.quotaStatus === "exhausted") {
-        throw new ServiceUnavailableException("Combo tidak dapat diaktifkan karena kuota habis");
+      if (
+        input.enabled &&
+        (updated.quotaStatus === "exhausted" || updated.quotaStatus === "auth_failed")
+      ) {
+        throw new ServiceUnavailableException(
+          updated.quotaStatus === "exhausted"
+            ? "Combo tidak dapat diaktifkan karena kuota habis"
+            : "Combo tidak dapat diaktifkan karena API key/otorisasi ditolak. Simpan API key yang valid lalu uji ulang.",
+        );
       }
       updated.enabled = input.enabled;
     }
@@ -163,7 +170,16 @@ export class AiRoutingService {
       route.enabled = false;
       route.lastTestAt = testedAt;
       route.lastTestStatus = "failed";
-      route.lastTestMessage = error instanceof Error ? error.message.slice(0, 180) : "Uji gagal";
+      const failureMessage = this.safeErrorMessage(error);
+      const classified = this.applyProviderFailureState(
+        route,
+        this.statusFromError(error),
+        failureMessage,
+        testedAt,
+      );
+      if (!classified || route.quotaStatus === "rate_limited") {
+        route.lastTestMessage = failureMessage;
+      }
       route.updatedAt = testedAt;
       await this.save(routes);
       throw new BadGatewayException(`9Router tidak dapat dihubungi: ${route.lastTestMessage}`);
@@ -200,7 +216,16 @@ export class AiRoutingService {
       route.lastDiscoveryAt = checkedAt;
       route.lastTestAt = checkedAt;
       route.lastTestStatus = "failed";
-      route.lastTestMessage = this.safeErrorMessage(error);
+      const failureMessage = this.safeErrorMessage(error);
+      const classified = this.applyProviderFailureState(
+        route,
+        this.statusFromError(error),
+        failureMessage,
+        checkedAt,
+      );
+      if (!classified || route.quotaStatus === "rate_limited") {
+        route.lastTestMessage = failureMessage;
+      }
       route.updatedAt = checkedAt;
       await this.save(routes);
       return this.publicRoute(route);
@@ -219,25 +244,9 @@ export class AiRoutingService {
 
   async recordProviderFailure(id: string, status: number | undefined, message: string) {
     if (id === "environment") return;
-    const quotaExhausted =
-      status === 402 ||
-      /(?:quota|credit|balance|token)[^\n]{0,80}(?:habis|exhausted|insufficient|depleted|limit)/i.test(
-        message,
-      );
-    const rateLimited = status === 429 || /rate.?limit|too many requests/i.test(message);
-    if (!quotaExhausted && !rateLimited) return;
+    if (!this.providerFailureKind(status, message)) return;
     await this.updateRuntimeState(id, (route, now) => {
-      route.quotaStatus = quotaExhausted ? "exhausted" : "rate_limited";
-      route.quotaMessage = quotaExhausted
-        ? "Kuota/token combo habis. Rute dinonaktifkan; aktifkan combo cadangan."
-        : "Combo terkena rate limit sementara dan akan dicoba kembali otomatis.";
-      route.quotaCheckedAt = now;
-      if (quotaExhausted) {
-        route.enabled = false;
-        delete route.retryAfter;
-      } else {
-        route.retryAfter = new Date(Date.now() + 5 * 60_000).toISOString();
-      }
+      this.applyProviderFailureState(route, status, message, now);
     });
   }
 
@@ -249,13 +258,14 @@ export class AiRoutingService {
           item.enabled &&
           Boolean(item.combo) &&
           item.quotaStatus !== "exhausted" &&
+          item.quotaStatus !== "auth_failed" &&
           !(
             item.quotaStatus === "rate_limited" &&
             item.retryAfter &&
             Date.parse(item.retryAfter) > Date.now()
           ),
       )
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))
       .map((item) => ({
         id: item.id,
         name: item.name,
@@ -395,10 +405,18 @@ export class AiRoutingService {
     return Math.max(1, Math.min(100, Math.trunc(value ?? 50)));
   }
 
+  private envTimeoutMs(name: string, fallbackMs: number, maxMs: number): number {
+    const configured = Number(process.env[name] ?? fallbackMs);
+    if (!Number.isFinite(configured)) return fallbackMs;
+    return Math.min(maxMs, Math.max(1_000, Math.trunc(configured)));
+  }
+
   private async fetchCombos(baseUrl: string, apiKey: string): Promise<string[]> {
     const response = await fetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(
+        this.envTimeoutMs("AI_ROUTER_MODELS_TIMEOUT_MS", 45_000, 120_000),
+      ),
     });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 160);
@@ -444,7 +462,9 @@ export class AiRoutingService {
         max_tokens: 8,
         messages: [{ role: "user", content: "Balas tepat: OK" }],
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(
+        this.envTimeoutMs("AI_ROUTER_VERIFY_TIMEOUT_MS", 90_000, 180_000),
+      ),
     });
     const raw = await response.text();
     if (!response.ok) {
@@ -478,6 +498,62 @@ export class AiRoutingService {
     update(route, now);
     route.updatedAt = now;
     await this.save(routes);
+  }
+
+  private providerFailureKind(status: number | undefined, message: string) {
+    if (
+      status === 401 ||
+      status === 403 ||
+      /unauthori[sz]ed|forbidden|invalid[^\n]{0,40}(?:api.?key|token|credential)/i.test(message)
+    ) {
+      return "auth_failed" as const;
+    }
+    if (
+      status === 402 ||
+      /(?:quota|credit|balance|token)[^\n]{0,80}(?:habis|exhausted|insufficient|depleted|limit)/i.test(
+        message,
+      )
+    ) {
+      return "exhausted" as const;
+    }
+    if (status === 429 || /rate.?limit|too many requests/i.test(message)) {
+      return "rate_limited" as const;
+    }
+    return null;
+  }
+
+  private applyProviderFailureState(
+    route: StoredAiRoute,
+    status: number | undefined,
+    message: string,
+    now: string,
+  ): boolean {
+    const kind = this.providerFailureKind(status, message);
+    if (!kind) return false;
+    route.quotaStatus = kind;
+    route.quotaMessage =
+      kind === "auth_failed"
+        ? `Otorisasi provider ditolak (HTTP ${status ?? 401}). API key mungkin salah, kedaluwarsa, atau tidak berhak memakai combo ini.`
+        : kind === "exhausted"
+          ? "Kuota/token combo habis. Rute dinonaktifkan; aktifkan combo cadangan."
+          : "Combo terkena rate limit sementara dan akan dicoba kembali otomatis.";
+    route.quotaCheckedAt = now;
+    if (kind === "auth_failed" || kind === "exhausted") {
+      route.enabled = false;
+      route.lastTestStatus = "failed";
+      route.lastTestAt = now;
+      route.lastTestMessage = route.quotaMessage;
+      delete route.retryAfter;
+    } else {
+      route.retryAfter = new Date(Date.now() + 5 * 60_000).toISOString();
+    }
+    return true;
+  }
+
+  private statusFromError(error: unknown): number | undefined {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    const match = message.match(/\bHTTP\s+(\d{3})\b/i);
+    return match ? Number(match[1]) : undefined;
   }
 
   private safeErrorMessage(error: unknown) {

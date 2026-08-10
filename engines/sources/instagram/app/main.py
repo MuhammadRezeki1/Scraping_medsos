@@ -14,6 +14,7 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.responses import fail
 from app.infrastructure.database import engine
+from app.scraping.instagram.engine import instagram_scraping_engine
 
 
 async def ensure_local_api_client() -> None:
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
     await ensure_local_api_client()
     await fail_interrupted_inline_jobs()
     yield
+    await instagram_scraping_engine.shutdown()
     await engine.dispose()
 
 

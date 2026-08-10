@@ -55,6 +55,22 @@ export function useSchedulerExecutionDetail(
   });
 }
 
+export function useDeleteSchedulerExecution(workspaceId: string | null, schedulerId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (executionId: string) => schedulerService.removeExecution(schedulerId, executionId),
+    onSuccess: async (_result, executionId) => {
+      queryClient.removeQueries({
+        queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
+        exact: true,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions"],
+      });
+    },
+  });
+}
+
 export function useSchedulerReanalysis(
   workspaceId: string | null,
   schedulerId: string,
@@ -63,7 +79,11 @@ export function useSchedulerReanalysis(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => schedulerService.reanalyzeExecution(schedulerId, executionId),
-    onSuccess: async () => {
+    onSuccess: async (result) => {
+      queryClient.setQueryData(
+        ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
+        result,
+      );
       await queryClient.invalidateQueries({
         queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
       });

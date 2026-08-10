@@ -181,56 +181,69 @@ export interface SchedulerExecutionResultJob extends EngineJobResult {
 }
 
 export interface SchedulerDailyReport {
-    id: string;
-    title: string;
-    status: string;
-    updatedAt: string;
-    mode: "keyword" | "hashtag";
-    context: string;
-    queries: string[];
-    summary: string;
-    sourceOverview: string[];
-    controversialCommentInsights: string[];
-    issues: string[];
-    findings: string[];
-    recommendations: string[];
-    sentiment: string;
-    sourceCount: number;
-    failedJobs: number;
-    executiveSummary: string;
-    situationOverview: string;
-    impactAssessment: string;
-    outlook: string;
-    keyJudgments: string[];
-    threatAssessment: string;
-    indicators: string[];
-    intelligenceGaps: string[];
-    priorityActions: string[];
-    confidence: string;
-    whatsappSummary: string;
-    processingMetrics: {
-      queuedAt: string | null;
-      reportStartedAt: string | null;
-      reportFinishedAt: string | null;
-      analysisDurationMs: number | null;
-      totalDurationMs: number | null;
-    };
-    sources: Array<{
-      datasetPostId?: string;
-      platform: string;
-      query: string;
-      matchedQueries?: string[];
-      author: string;
-      caption: string;
-      url: string;
-      imageUrl: string;
-      postedAt: string;
-      likesCount: number;
-      viewsCount: number;
-      commentsCount: number;
-      sharesCount: number;
-      topComments: Array<{ author: string; text: string; likes: number }>;
-    }>;
+  id: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+  mode: "keyword" | "hashtag";
+  context: string;
+  queries: string[];
+  summary: string;
+  sourceOverview: string[];
+  controversialCommentInsights: string[];
+  issues: string[];
+  findings: string[];
+  recommendations: string[];
+  sentiment: string;
+  proContra: {
+    overview: string;
+    proAnalysis: string;
+    kontraAnalysis: string;
+    neutralAnalysis: string;
+    keyDifferences: string[];
+    proCount: number;
+    kontraCount: number;
+    neutralCount: number;
+  };
+  sourceCount: number;
+  failedJobs: number;
+  executiveSummary: string;
+  situationOverview: string;
+  impactAssessment: string;
+  outlook: string;
+  keyJudgments: string[];
+  threatAssessment: string;
+  indicators: string[];
+  intelligenceGaps: string[];
+  priorityActions: string[];
+  confidence: string;
+  whatsappSummary: string;
+  aiModel: string | null;
+  aiDegraded: boolean;
+  aiProviderWarning: string | null;
+  processingMetrics: {
+    queuedAt: string | null;
+    reportStartedAt: string | null;
+    reportFinishedAt: string | null;
+    analysisDurationMs: number | null;
+    totalDurationMs: number | null;
+  };
+  sources: Array<{
+    datasetPostId?: string;
+    platform: string;
+    query: string;
+    matchedQueries?: string[];
+    author: string;
+    caption: string;
+    url: string;
+    imageUrl: string;
+    postedAt: string;
+    likesCount: number;
+    viewsCount: number;
+    commentsCount: number;
+    sharesCount: number;
+    topComments: Array<{ author: string; text: string; likes: number }>;
+  }>;
 }
 
 export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs"> {

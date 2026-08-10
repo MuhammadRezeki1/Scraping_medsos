@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { JobStatus, ReportExportFormat, ReportStatus, type Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "../../common/types/request-context";
@@ -408,7 +409,17 @@ export class ReportService {
     const targets = input.sources
       .flatMap((source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
-        const url = String(source.url ?? source.sourceUrl ?? "").trim();
+        const url = String(
+          source.url ??
+            source.sourceUrl ??
+            source.source_url ??
+            source.postUrl ??
+            source.post_url ??
+            source.video_url ??
+            source.permalink ??
+            source.link ??
+            "",
+        ).trim();
         if (
           (platform !== "instagram" && platform !== "tiktok" && platform !== "twitter") ||
           !this.isSocialPostUrl(platform, url)
@@ -420,8 +431,7 @@ export class ReportService {
         if (seen.has(key)) return [];
         seen.add(key);
         const datasetPostId = String(source.datasetPostId ?? source.id ?? "").trim();
-        const defaultBudget =
-          socialPlatform === "instagram" ? 80 : socialPlatform === "tiktok" ? 60 : 40;
+        const defaultBudget = 100;
         const configuredBudget = Number(
           input.commentBudgetsPerPost?.[socialPlatform] ?? defaultBudget,
         );
@@ -470,7 +480,7 @@ export class ReportService {
     const queuedByPlatform = new Map<string, number>();
     for (const [targetIndex, target] of selected.entries()) {
       try {
-        const actor = this.commentActor(target.platform, target.url);
+        const actor = this.commentActor(target.platform);
         const job = await this.engines.crawl(
           workspaceId,
           userId,
@@ -538,6 +548,13 @@ export class ReportService {
     return {
       requestedPosts: selected.length,
       queuedJobs: jobs.length,
+      requestedByPlatform: Object.fromEntries(
+        (["instagram", "tiktok", "twitter"] as const).map((platform) => [
+          platform,
+          selected.filter((target) => target.platform === platform).length,
+        ]),
+      ),
+      queuedByPlatform: Object.fromEntries(queuedByPlatform),
       jobs,
       errors,
       createdAt: new Date().toISOString(),
@@ -592,70 +609,244 @@ export class ReportService {
     context: string,
     title: string,
     sources: Array<Record<string, unknown>>,
+    options: { requireLiveAi?: boolean } = {},
   ) {
     if (sources.length === 0) {
       throw new ConflictException("Database belum memiliki sumber untuk dianalisis");
     }
-    const sourceText = sources
-      .map((source, index) => {
-        const rankedComments = Array.isArray(source.topComments)
-          ? source.topComments
-              .map((comment) => this.jsonRecord(comment))
-              .filter((comment): comment is Record<string, unknown> => comment !== null)
-          : [];
-        const categoryBlocks = (
-          [
-            ["top", "TOP COMMENTS"],
-            ["representative", "REPRESENTATIVE COMMENTS"],
-            ["narrative", "NARRATIVE COMMENTS"],
-            ["contrarian", "CONTRARIAN COMMENTS"],
-            ["influential", "INFLUENTIAL COMMENTS"],
-          ] as const
-        ).map(([category, label]) => {
-          const matched = rankedComments.filter((comment) => {
-            const categories = Array.isArray(comment.selectionCategories)
-              ? comment.selectionCategories.map(String)
-              : ["representative"];
-            return categories.includes(category);
-          });
+    const coverageText = this.reportSourceCoverage(sources);
+    const stanceComments = this.scheduledStanceComments(sources);
+    const commentCoverageGuidance =
+      stanceComments.length <= 1
+        ? `Cakupan komentar sangat terbatas (${stanceComments.length} komentar tersedia). Laporan tetap harus lengkap dan rapi, tetapi setiap pembacaan respons publik wajib disebut indikatif, tidak representatif, dan tidak boleh digeneralisasi.`
+        : `Gunakan ${stanceComments.length} komentar yang tersedia secara proporsional dan jangan menganggap komentar yang tidak tersedia sebagai sentimen tertentu.`;
+    const commentStance =
+      stanceComments.length > 0
+        ? await this.ai.analyzeCommentStance({ context, comments: stanceComments })
+        : null;
+    if (options.requireLiveAi && commentStance) {
+      this.assertLiveAiResult("analisis pro dan kontra", commentStance);
+    }
+    const stanceText = commentStance
+      ? [
+          "HASIL_PRO_KONTRA",
+          JSON.stringify({
+            overview: commentStance.overview,
+            proAnalysis: commentStance.proAnalysis,
+            kontraAnalysis: commentStance.kontraAnalysis,
+            neutralAnalysis: commentStance.neutralAnalysis,
+            keyDifferences: commentStance.keyDifferences,
+            counts: {
+              pro: commentStance.pro.length,
+              kontra: commentStance.kontra.length,
+              netral: commentStance.netral.length,
+            },
+          }),
+        ].join("\n")
+      : "HASIL_PRO_KONTRA\nKomentar tidak tersedia untuk klasifikasi pro dan kontra.";
+    const sourceText = [
+      coverageText,
+      stanceText,
+      sources
+        .map((source, index) => {
+          const rankedComments = Array.isArray(source.topComments)
+            ? source.topComments
+                .map((comment) => this.jsonRecord(comment))
+                .filter((comment): comment is Record<string, unknown> => comment !== null)
+            : [];
+          const selectedComments = this.compactReportComments(rankedComments);
           return [
-            `${label} (${matched.length})`,
-            ...matched.map(
+            `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
+            `Author: ${String(source.author ?? "")}`,
+            `URL: ${String(source.url ?? "")}`,
+            `Content: ${String(source.caption ?? "")
+              .replace(/\s+/g, " ")
+              .slice(0, 260)}`,
+            `COMMENT_SELECTION_STRATEGY: ${String(rankedComments[0]?.selectionStrategy ?? "representative")}`,
+            `SELECTED_COMMENTS (${selectedComments.length})`,
+            ...selectedComments.map(
               (comment) =>
-                `SOCIAL_COMMENT @${String(comment.author ?? "pengguna")}: ${String(comment.text ?? "")}`,
+                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}]: ${comment.text}`,
             ),
-          ].join("\n");
-        });
-        return [
-          `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
-          `Author: ${String(source.author ?? "")}`,
-          `URL: ${String(source.url ?? "")}`,
-          `Content: ${String(source.caption ?? "")}`,
-          `COMMENT_SELECTION_STRATEGY: ${String(rankedComments[0]?.selectionStrategy ?? "representative")}`,
-          ...categoryBlocks,
-        ]
-          .filter(Boolean)
-          .join("\n");
-      })
+          ]
+            .filter(Boolean)
+            .join("\n");
+        })
+        .join("\n\n"),
+    ]
+      .filter(Boolean)
       .join("\n\n")
-      .slice(0, 100_000);
-    const [analysis, intelligence] = await Promise.all([
-      this.ai.summarize({ context, sourceCount: sources.length, sourceText }),
-      this.ai.generateIntelligence({
-        context,
-        sourceCount: sources.length,
-        sourceText,
-      }),
-    ]);
+      .slice(0, 8_000);
+    // A single configured combo may serialize or throttle large generations.
+    // Keep these two source-heavy requests sequential so they do not compete
+    // for the same provider connection and cause one half of the report to
+    // time out while the other succeeds.
+    const analysis = await this.ai.summarize({
+      context: `${context}\n${commentCoverageGuidance}\nGunakan HASIL_PRO_KONTRA sebagai dasar pembacaan opini publik sebelum menyusun isu, temuan, dan rekomendasi.`,
+      sourceCount: sources.length,
+      sourceText,
+      maxTokens: 2_600,
+    });
+    if (options.requireLiveAi) this.assertLiveAiResult("rangkuman dan isu utama", analysis);
+    const intelligenceSourceText = this.compactIntelligenceSourceText(
+      coverageText,
+      analysis,
+      stanceText,
+    );
+    const intelligence = await this.ai.generateIntelligence({
+      context: `${context}\n${commentCoverageGuidance}`,
+      sourceCount: sources.length,
+      sourceText: intelligenceSourceText,
+      maxTokens: 2_600,
+    });
+    if (options.requireLiveAi) this.assertLiveAiResult("laporan eksekutif", intelligence);
     const whatsapp = await this.ai.summarizeWhatsapp({
       title,
-      report: { ...analysis, ...intelligence, sourceCount: sources.length },
+      report: {
+        ...analysis,
+        ...intelligence,
+        ...(commentStance ? { commentStance } : {}),
+        sourceCount: sources.length,
+      },
     });
+    if (options.requireLiveAi) this.assertLiveAiResult("brief Copy WA", whatsapp);
     return {
-      analysis: { ...analysis, sourceCount: sources.length, failedJobs: 0, pendingJobs: 0 },
+      analysis: {
+        ...analysis,
+        ...(commentStance ? { commentStance } : {}),
+        sourceCount: sources.length,
+        failedJobs: 0,
+        pendingJobs: 0,
+      },
       intelligence: { ...intelligence, sourceCount: sources.length, failedJobs: 0, pendingJobs: 0 },
       whatsapp,
+      commentStance,
     };
+  }
+
+  private scheduledStanceComments(sources: Array<Record<string, unknown>>) {
+    return sources
+      .flatMap((source, sourceIndex) => {
+        const comments = Array.isArray(source.topComments) ? source.topComments : [];
+        return comments
+          .map((value) => this.jsonRecord(value))
+          .filter((comment): comment is Record<string, unknown> => comment !== null)
+          .map((comment, commentIndex) => ({
+            ...comment,
+            id:
+              String(comment.id ?? comment.externalId ?? "").trim() ||
+              `schedule-${sourceIndex + 1}-${commentIndex + 1}`,
+            text: String(comment.text ?? comment.comment ?? "").trim(),
+            authorUsername: String(
+              comment.authorUsername ?? comment.authorDisplayName ?? comment.author ?? "anonim",
+            ),
+            likeCount: Number(comment.likeCount ?? comment.likes ?? 0),
+          }))
+          .filter((comment) => comment.text.length > 0);
+      })
+      .sort((left, right) => right.likeCount - left.likeCount)
+      .slice(0, 120);
+  }
+
+  private reportSourceCoverage(sources: Array<Record<string, unknown>>): string {
+    const coverage = new Map<
+      string,
+      { posts: number; articles: number; commentGroups: number; comments: number }
+    >();
+    for (const source of sources) {
+      const platform = String(source.platform ?? "unknown").trim() || "unknown";
+      const comments = Array.isArray(source.topComments) ? source.topComments.length : 0;
+      const current = coverage.get(platform) ?? {
+        posts: 0,
+        articles: 0,
+        commentGroups: 0,
+        comments: 0,
+      };
+      if (platform.toLowerCase() === "news") {
+        current.articles += 1;
+      } else {
+        current.posts += 1;
+      }
+      if (comments > 0) current.commentGroups += 1;
+      current.comments += comments;
+      coverage.set(platform, current);
+    }
+    return [...coverage.entries()]
+      .map(
+        ([platform, value]) =>
+          `[SOURCE_COVERAGE platform=${platform} | posts=${value.posts} | articles=${value.articles} | commentGroups=${value.commentGroups} | comments=${value.comments}]`,
+      )
+      .join("\n");
+  }
+
+  private compactIntelligenceSourceText(
+    coverageText: string,
+    analysis: Awaited<ReturnType<ReportAiService["summarize"]>>,
+    stanceText = "",
+  ): string {
+    const compactItems = (values: string[], limit: number) =>
+      values
+        .map((value) => value.replace(/\s+/g, " ").trim().slice(0, 280))
+        .filter(Boolean)
+        .slice(0, limit);
+    const previousSummary = JSON.stringify({
+      summary: analysis.summary.replace(/\s+/g, " ").trim().slice(0, 1_200),
+      sourceOverview: compactItems(analysis.sourceOverview, 4),
+      controversialCommentInsights: compactItems(analysis.controversialCommentInsights, 3),
+      issues: compactItems(analysis.issues, 4),
+      findings: compactItems(analysis.findings, 4),
+      sentiment: analysis.sentiment,
+      recommendations: compactItems(analysis.recommendations, 3),
+    });
+    const lines = [
+      coverageText,
+      "RANGKUMAN_SEBELUMNYA",
+      previousSummary,
+      stanceText.slice(0, 1_800),
+    ].filter(Boolean);
+    return lines.join("\n\n").slice(0, 9_500);
+  }
+
+  private compactReportComments(comments: Array<Record<string, unknown>>): Array<{
+    author: string;
+    text: string;
+    categories: string[];
+  }> {
+    const seen = new Set<string>();
+    const selected: Array<{ author: string; text: string; categories: string[] }> = [];
+    for (const comment of comments) {
+      const text = String(comment.text ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 180);
+      if (!text) continue;
+      const normalized = text.toLocaleLowerCase("id-ID");
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      const categories = Array.isArray(comment.selectionCategories)
+        ? comment.selectionCategories.map(String).filter(Boolean)
+        : ["representative"];
+      selected.push({
+        author: String(comment.author ?? "pengguna")
+          .replace(/[|\]\r\n]/g, " ")
+          .slice(0, 80),
+        text: text.replace(/[|\]]/g, " "),
+        categories: categories.length > 0 ? categories.slice(0, 3) : ["representative"],
+      });
+      if (selected.length >= 1) break;
+    }
+    return selected;
+  }
+
+  private assertLiveAiResult(
+    stage: string,
+    result: { degraded: boolean; providerWarning: string | null },
+  ): void {
+    if (!result.degraded) return;
+    const detail = result.providerWarning?.trim() || "provider AI tidak memberikan respons valid";
+    throw new ServiceUnavailableException(
+      `Analisis ulang dihentikan pada ${stage}: ${detail} Laporan sebelumnya tetap dipertahankan. Periksa AI Routing lalu uji combo aktif.`,
+    );
   }
 
   async detail(workspaceId: string, id: string, user: AuthenticatedUser) {
@@ -943,7 +1134,7 @@ export class ReportService {
     return parsed;
   }
 
-  private commentActor(platform: "instagram" | "tiktok" | "twitter", _url: string): string {
+  private commentActor(platform: "instagram" | "tiktok" | "twitter"): string {
     if (platform === "instagram") {
       return "post_comments";
     }
@@ -957,34 +1148,36 @@ export class ReportService {
     maxComments: number,
   ): Record<string, unknown> {
     if (platform === "instagram") {
-      const budget = Math.min(80, Math.max(10, Math.trunc(maxComments)));
+      const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
       return {
         post_url: url,
         max_comments: budget,
-        adaptive: true,
+        // A scheduled report needs the complete requested candidate pool.
+        // Adaptive mode intentionally returns only a representative sample.
+        adaptive: false,
         batch_size: 20,
         confidence_threshold: 0.92,
       };
     }
     if (platform === "tiktok") {
-      const budget = Math.min(60, Math.max(10, Math.trunc(maxComments)));
+      const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
       return {
         post_url: url,
         max_comments: budget,
         adaptive_maximum: budget,
-        adaptive: true,
+        adaptive: false,
         batch_size: 20,
         confidence_threshold: 0.92,
       };
     }
     const tweetId = url.match(/\/status\/(\d+)/)?.[1];
     if (!tweetId) throw new BadRequestException(`Invalid Twitter post URL: ${url}`);
-    const budget = Math.min(40, Math.max(10, Math.trunc(maxComments)));
+    const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
     return {
       tweet_id: tweetId,
       tweet_url: url,
       limit: budget,
-      adaptive: true,
+      adaptive: false,
       batch_size: 20,
       confidence_threshold: 0.92,
     };

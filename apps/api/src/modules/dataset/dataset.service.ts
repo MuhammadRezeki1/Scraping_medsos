@@ -1,16 +1,18 @@
+import { randomUUID } from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import {
   DatasetAnalysisStatus,
   DatasetKeywordStatus,
   InvestigationStatus,
   JobStatus,
-  type Prisma,
+  Prisma,
 } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
 import { EngineService } from "../engine/engine.service";
@@ -49,17 +51,23 @@ import {
   nextDatasetCycleAt,
 } from "./dataset-keyword-progress";
 import {
+  issueNewsSearchQueryVariant,
+  issueNewsSearchTerms,
   issueSearchQueryVariant,
   issueSearchQueryVariants,
   issueSourceFetchLimit,
+  nextIssueSourcePlatform,
 } from "./dataset-issue-relevance";
 import { latestUniqueDatasetPosts } from "./dataset-post-deduplication";
 import { rankGeneralSearchCandidates } from "../engine/engine-result-normalizer";
+import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 
 const PLATFORMS = DATASET_KEYWORD_PLATFORMS;
 const COLLECTOR_SETTING_KEY = "dataset-collector";
 const COLLECTOR_SCOPE_SETTING_KEY = "dataset-collector-scope";
-const ISSUE_MAX_SOURCE_ATTEMPTS = 4;
+// Search Issue dispatches one platform per turn. Three rotations give every
+// platform enough room for an original query plus a canonical fallback query.
+const ISSUE_MAX_SOURCE_ATTEMPTS = PLATFORMS.length * 3;
 const ISSUE_MAX_STALLED_ATTEMPTS = 2;
 const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 type DatasetPlatform = DatasetKeywordPlatform;
@@ -78,17 +86,56 @@ interface IssueDatasetStep {
   sourceStalledAttempts?: number;
   sourceEvaluatedAttempts?: number;
   sourceLastDeficit?: number;
+  sourceRefreshPlatforms?: DatasetPlatform[];
+  sourceRefreshStartedAt?: string;
   targetPosts?: number;
   commentJobIds?: string[];
   commentPostIds?: string[];
   commentsStatus?: "idle" | "collecting" | "ready" | "failed";
+  commentSequence?: IssueCommentSequence;
   generatedAt?: string;
 }
+
+type IssueCommentPlatform = "instagram" | "tiktok" | "twitter";
+
+interface IssueCommentBatch {
+  platform: IssueCommentPlatform;
+  postIds: string[];
+}
+
+interface IssueCommentSequence {
+  pending: IssueCommentBatch[];
+  active?: IssueCommentBatch & { jobIds: string[] };
+  completedJobIds: string[];
+  failedPostIds: string[];
+  startedAt: string;
+}
+
+interface IssueReanalysisJob {
+  id: string;
+  workspaceId: string;
+  analysisId: string;
+  status: "PROCESSING" | "COMPLETED" | "FAILED";
+  startedAt: string;
+  finishedAt: string | null;
+  errorMessage: string | null;
+}
+
+interface AnalysisStepJob extends IssueReanalysisJob {
+  step: AnalysisStep;
+}
+
+const ISSUE_COMMENT_PLATFORM_ORDER: IssueCommentPlatform[] = ["instagram", "tiktok", "twitter"];
 
 @Injectable()
 export class DatasetService {
   private readonly logger = new Logger(DatasetService.name);
   private readonly seedPromises = new Map<string, Promise<void>>();
+  private readonly issueSourceDispatches = new Map<string, Promise<void>>();
+  private readonly deletingIssueIds = new Set<string>();
+  private readonly issueCommentSequenceLocks = new Set<string>();
+  private readonly issueReanalysisJobs = new Map<string, IssueReanalysisJob>();
+  private readonly analysisStepJobs = new Map<string, AnalysisStepJob>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -410,7 +457,12 @@ export class DatasetService {
       }),
       this.prisma.datasetPost.count({ where }),
     ]);
-    return this.serializable({ items, total, page, limit });
+    const hydratedItems = items.map((item) => ({
+      ...item,
+      thumbnailUrl:
+        item.thumbnailUrl ?? this.thumbnailFromStoredMetadata(this.record(item.metadata)),
+    }));
+    return this.serializable({ items: hydratedItems, total, page, limit });
   }
 
   async commentsList(workspaceId: string, query: DatasetPostsQueryDto) {
@@ -477,7 +529,11 @@ export class DatasetService {
       },
     });
     if (!item) throw new NotFoundException("Dataset post tidak ditemukan");
-    return this.serializable(item);
+    return this.serializable({
+      ...item,
+      thumbnailUrl:
+        item.thumbnailUrl ?? this.thumbnailFromStoredMetadata(this.record(item.metadata)),
+    });
   }
 
   async setPermanent(workspaceId: string, id: string, permanent: boolean) {
@@ -512,7 +568,13 @@ export class DatasetService {
     const analysis = analyses[0];
     if (!analysis) return null;
 
-    const step = this.record(analysis.datasetStep) as IssueDatasetStep;
+    let step = this.record(analysis.datasetStep) as IssueDatasetStep;
+    step = await this.advanceIssueCommentSequence(
+      workspaceId,
+      analysis.createdBy,
+      analysis.id,
+      step,
+    );
     const commentJobs = await this.engineJobs(step.commentJobIds ?? []);
     const comments = await this.prisma.datasetComment.count({
       where: { datasetPostId: postId },
@@ -725,7 +787,9 @@ export class DatasetService {
         dataset_cycle_day: cycleDay,
         required_term_groups: [searchTerms],
         expanded_terms: searchTerms,
-        media_only: collectionSpec.relevanceMode === "strict" && platform !== "news",
+        // News remains restricted to verifiable publishers in both modes. Broad mode only
+        // removes the official-account lock for social platforms.
+        media_only: platform === "news" || collectionSpec.relevanceMode === "strict",
         dataset_keyword_id: keyword.id,
         master_topic_id: keyword.masterTopicId,
         master_topic: keyword.masterTopic.name,
@@ -1204,12 +1268,23 @@ export class DatasetService {
     lookbackDays: number;
     relevanceMode: "broad" | "strict";
   }> {
-    const schedulers = await this.prisma.scheduler.findMany({
-      where: { workspaceId, deletedAt: null },
-      select: { name: true, configuration: true },
-      orderBy: { updatedAt: "desc" },
-      take: 40,
-    });
+    const [schedulers, issueAnalyses] = await Promise.all([
+      this.prisma.scheduler.findMany({
+        where: { workspaceId, deletedAt: null },
+        select: { name: true, configuration: true },
+        orderBy: { updatedAt: "desc" },
+        take: 40,
+      }),
+      this.prisma.datasetAnalysis.findMany({
+        where: {
+          workspaceId,
+          datasetFilter: { path: ["kind"], equals: "issue" },
+        },
+        select: { datasetFilter: true },
+        orderBy: { updatedAt: "desc" },
+        take: 40,
+      }),
+    ]);
     const matched = schedulers.find((scheduler) => {
       const configuration = this.record(scheduler.configuration);
       const queries = Array.isArray(configuration.queries)
@@ -1226,9 +1301,30 @@ export class DatasetService {
         );
     });
     if (!matched) {
+      const matchedIssue = issueAnalyses
+        .map((analysis) => this.record(analysis.datasetFilter))
+        .find(
+          (filter) =>
+            typeof filter.issueKeyword === "string" &&
+            filter.issueKeyword.replace(/\s+/g, " ").trim().toLocaleLowerCase() ===
+              normalizedKeyword,
+        );
+      if (matchedIssue) {
+        const targetPosts = this.positiveInteger(matchedIssue.targetPosts, 20, 100);
+        const requestedPlatform =
+          typeof matchedIssue.platform === "string" && matchedIssue.platform.length > 0;
+        const range = typeof matchedIssue.range === "string" ? matchedIssue.range : "30d";
+        return {
+          targetPerPlatform: requestedPlatform
+            ? targetPosts
+            : Math.max(1, Math.ceil(targetPosts / 4)),
+          lookbackDays: range === "7d" ? 7 : range === "14d" ? 14 : 30,
+          relevanceMode: matchedIssue.relevanceMode === "strict" ? "strict" : "broad",
+        };
+      }
       return {
         targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
-        lookbackDays: 7,
+        lookbackDays: 30,
         relevanceMode: "broad",
       };
     }
@@ -1473,8 +1569,11 @@ export class DatasetService {
       targetPosts,
       savedKeyword.id,
     );
-    const needsInitialSources =
-      posts.length < targetPosts || this.issueNeedsPlatformCoverage(posts, input.platform);
+    // Cache yang masih sesuai filter langsung ditampilkan, tetapi setiap Search Issue baru
+    // tetap harus memvalidasi ulang sumbernya dengan satu crawl baru per platform.
+    const sourceRefreshPlatforms = this.issuePlatforms(input.platform);
+    const sourceRefreshStartedAt = new Date().toISOString();
+    const needsInitialSources = sourceRefreshPlatforms.length > 0;
     const analysis = await this.prisma.datasetAnalysis.create({
       data: {
         workspaceId,
@@ -1508,7 +1607,11 @@ export class DatasetService {
           sourceLastTotal: posts.length,
           sourceStalledAttempts: 0,
           sourceEvaluatedAttempts: 0,
-          sourceLastDeficit: this.issuePlatformDeficitTotal(posts, targetPosts, input.platform),
+          sourceLastDeficit:
+            this.issueTargetDeficit(posts, targetPosts) +
+            sourceRefreshPlatforms.length,
+          sourceRefreshPlatforms,
+          sourceRefreshStartedAt,
           targetPosts,
           commentsStatus: "idle",
           generatedAt: new Date().toISOString(),
@@ -1516,20 +1619,22 @@ export class DatasetService {
       },
     });
     if (needsInitialSources) {
-      void this.dispatchInitialIssueSources({
-        workspaceId,
-        userId,
-        analysisId: analysis.id,
-        datasetKeywordId: savedKeyword.id,
-        masterTopicId: topic.id,
-        keyword,
-        expandedTerms,
-        requiredTermGroups,
-        posts,
-        targetPosts,
-        ...(input.platform ? { requestedPlatform: input.platform } : {}),
-        query: issueQuery,
-      });
+      void this.runIssueSourceDispatch(analysis.id, () =>
+        this.dispatchInitialIssueSources({
+          workspaceId,
+          userId,
+          analysisId: analysis.id,
+          datasetKeywordId: savedKeyword.id,
+          masterTopicId: topic.id,
+          keyword,
+          expandedTerms,
+          requiredTermGroups,
+          posts,
+          targetPosts,
+          ...(input.platform ? { requestedPlatform: input.platform } : {}),
+          query: issueQuery,
+        }),
+      );
     }
     return this.issue(workspaceId, analysis.id, false);
   }
@@ -1550,11 +1655,14 @@ export class DatasetService {
   }): Promise<void> {
     try {
       await this.preemptAutomaticCollectorJobs(input.workspaceId, input.userId);
-      const limits = this.issuePlatformDeficits(
+      const refreshPlatforms = this.issuePlatforms(input.requestedPlatform);
+      const limits = this.issueSourceLimits(
         input.posts,
         input.targetPosts,
         input.requestedPlatform,
+        refreshPlatforms,
       );
+      const dispatchPlatform = nextIssueSourcePlatform(PLATFORMS, limits);
       const jobs = await this.dispatchIssueSources(
         input.workspaceId,
         input.userId,
@@ -1566,6 +1674,7 @@ export class DatasetService {
         input.requiredTermGroups,
         {
           ...(input.requestedPlatform ? { requestedPlatform: input.requestedPlatform } : {}),
+          ...(dispatchPlatform ? { dispatchPlatform } : {}),
           limits,
           query: input.query,
           queryVariantIndex: 0,
@@ -1608,11 +1717,11 @@ export class DatasetService {
               sourceLastTotal: input.posts.length,
               sourceStalledAttempts: 0,
               sourceEvaluatedAttempts: 0,
-              sourceLastDeficit: this.issuePlatformDeficitTotal(
-                input.posts,
-                input.targetPosts,
-                input.requestedPlatform,
-              ),
+              sourceLastDeficit:
+                this.issueTargetDeficit(input.posts, input.targetPosts) +
+                this.issuePlatforms(input.requestedPlatform).length,
+              sourceRefreshPlatforms: this.issuePlatforms(input.requestedPlatform),
+              sourceRefreshStartedAt: new Date().toISOString(),
               targetPosts: input.targetPosts,
               commentsStatus: "idle",
               generatedAt: new Date().toISOString(),
@@ -1686,10 +1795,9 @@ export class DatasetService {
     }
     if (filter.kind !== "issue") throw new NotFoundException("Search Issue tidak ditemukan");
     const step = this.record(analysis.datasetStep) as IssueDatasetStep;
-    const sourceJobs = await this.issueSourceJobs(
-      workspaceId,
-      analysis.id,
-      step.sourceJobIds ?? [],
+    const sourceJobs = this.issueSourceCycleJobs(
+      await this.issueSourceJobs(workspaceId, analysis.id, step.sourceJobIds ?? []),
+      step.sourceRefreshStartedAt,
     );
     const commentJobs = await this.engineJobs(step.commentJobIds ?? []);
     const sourceTerminal =
@@ -1738,8 +1846,15 @@ export class DatasetService {
       targetPosts,
       typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : undefined,
     );
-    const needsMore =
-      posts.length < targetPosts || this.issueNeedsPlatformCoverage(posts, requestedPlatform);
+    const currentDeficit = this.issueTargetDeficit(posts, targetPosts);
+    const refreshPendingPlatforms = this.pendingIssueRefreshPlatforms(
+      sourceJobs,
+      step.sourceRefreshPlatforms,
+      requestedPlatform,
+      step.sourceRefreshStartedAt,
+    );
+    const currentSourceWork = currentDeficit + refreshPendingPlatforms.length;
+    const needsMore = currentSourceWork > 0;
     const sourceActive = sourceJobs.some((job) =>
       ([JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING] as JobStatus[]).includes(
         job.status,
@@ -1754,7 +1869,7 @@ export class DatasetService {
     let sourceEvaluatedAttempts = step.sourceEvaluatedAttempts ?? 0;
     let sourceLastDeficit =
       step.sourceLastDeficit ??
-      this.issuePlatformDeficitTotal(posts, targetPosts, requestedPlatform);
+      currentSourceWork;
     let sourceStatus: IssueDatasetStep["sourceStatus"];
     const dispatchAgeMs = step.generatedAt
       ? Date.now() - new Date(step.generatedAt).getTime()
@@ -1767,40 +1882,59 @@ export class DatasetService {
       dispatchAgeMs < 120_000;
     const canRefill =
       !sourceActive && !sourceDispatchPending && (sourceTerminal || sourceJobs.length === 0);
-    const currentDeficit = this.issuePlatformDeficitTotal(posts, targetPosts, requestedPlatform);
     // A completed dispatch is evaluated once. Repeated HTTP polling is not a failed attempt.
     if (canRefill && sourceAttempts > sourceEvaluatedAttempts) {
-      const madeProgress = posts.length > sourceLastTotal || currentDeficit < sourceLastDeficit;
+      const madeProgress = posts.length > sourceLastTotal || currentSourceWork < sourceLastDeficit;
       sourceStalledAttempts = madeProgress ? 0 : sourceStalledAttempts + 1;
       sourceLastTotal = posts.length;
-      sourceLastDeficit = currentDeficit;
+      sourceLastDeficit = currentSourceWork;
       sourceEvaluatedAttempts = sourceAttempts;
     }
     if (
       allowRefill &&
       canRefill &&
       needsMore &&
-      sourceAttempts < ISSUE_MAX_SOURCE_ATTEMPTS &&
-      sourceStalledAttempts < ISSUE_MAX_STALLED_ATTEMPTS
+      this.canRefillIssueSources(
+        sourceAttempts,
+        sourceStalledAttempts,
+        refreshPendingPlatforms.length,
+      )
     ) {
       try {
         await this.preemptAutomaticCollectorJobs(workspaceId, analysis.createdBy);
-        const refillJobs = await this.dispatchIssueSources(
-          workspaceId,
-          analysis.createdBy,
-          analysis.id,
-          typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : "",
-          typeof filter.masterTopicId === "string" ? filter.masterTopicId : "",
-          typeof filter.issueKeyword === "string" ? filter.issueKeyword : analysis.title,
-          terms,
-          requiredTermGroups,
-          {
-            ...(requestedPlatform ? { requestedPlatform } : {}),
-            limits: this.issuePlatformDeficits(posts, targetPosts, requestedPlatform),
-            query: issueQuery,
-            queryVariantIndex: sourceAttempts,
-          },
+        const limits = this.issueSourceLimits(
+          posts,
+          targetPosts,
+          requestedPlatform,
+          refreshPendingPlatforms,
         );
+        const platformAttempts = Object.fromEntries(
+          PLATFORMS.map((platform) => [
+            platform,
+            sourceJobs.filter((job) => job.engine.platform === platform).length,
+          ]),
+        ) as Record<DatasetPlatform, number>;
+        const dispatchPlatform = nextIssueSourcePlatform(PLATFORMS, limits, platformAttempts);
+        const refillJobs =
+          (await this.runIssueSourceDispatch(analysis.id, () =>
+            this.dispatchIssueSources(
+              workspaceId,
+              analysis.createdBy,
+              analysis.id,
+              typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : "",
+              typeof filter.masterTopicId === "string" ? filter.masterTopicId : "",
+              typeof filter.issueKeyword === "string" ? filter.issueKeyword : analysis.title,
+              terms,
+              requiredTermGroups,
+              {
+                ...(requestedPlatform ? { requestedPlatform } : {}),
+                ...(dispatchPlatform ? { dispatchPlatform } : {}),
+                limits,
+                query: issueQuery,
+                queryVariantIndex: dispatchPlatform ? platformAttempts[dispatchPlatform] : 0,
+              },
+            ),
+          )) ?? [];
         replacementJobIds = refillJobs.map((job) => job.registryJobId);
         nextAttempts += refillJobs.length > 0 ? 1 : 0;
         sourceStatus =
@@ -1873,10 +2007,12 @@ export class DatasetService {
         return post ? [post] : [];
       }),
     );
-    const responseSourceJobs =
+    const responseSourceJobs = this.issueSourceCycleJobs(
       nextStep.sourceJobIds === step.sourceJobIds
         ? sourceJobs
-        : await this.issueSourceJobs(workspaceId, analysis.id, nextStep.sourceJobIds ?? []);
+        : await this.issueSourceJobs(workspaceId, analysis.id, nextStep.sourceJobIds ?? []),
+      nextStep.sourceRefreshStartedAt,
+    );
     return this.serializable({
       ...analysis,
       datasetStep: nextStep,
@@ -1936,6 +2072,10 @@ export class DatasetService {
           sourceEvaluatedAttempts: 0,
           sourceLastDeficit: Number.MAX_SAFE_INTEGER,
           sourceLastTotal: Math.max(0, (step.total ?? 0) - 1),
+          sourceRefreshPlatforms: this.issuePlatforms(
+            typeof filter.platform === "string" ? filter.platform : undefined,
+          ),
+          sourceRefreshStartedAt: new Date().toISOString(),
           sourceStatus: "collecting",
           generatedAt: new Date().toISOString(),
         } satisfies IssueDatasetStep),
@@ -1945,19 +2085,51 @@ export class DatasetService {
   }
 
   async removeIssue(workspaceId: string, userId: string, id: string) {
-    const issue = await this.issue(workspaceId, id, false);
-    const activeJobs = [...issue.sourceJobs, ...issue.commentJobs].filter((job) =>
-      ["created", "queued", "running"].includes(job.status),
+    this.deletingIssueIds.add(id);
+    try {
+      await this.issueSourceDispatches.get(id)?.catch(() => undefined);
+      const issue = await this.issue(workspaceId, id, false);
+      const activeJobs = [...issue.sourceJobs, ...issue.commentJobs].filter((job) =>
+        ["created", "queued", "running"].includes(job.status),
+      );
+      await Promise.allSettled(
+        activeJobs.map((job) =>
+          this.engines.cancel(workspaceId, userId, job.platform, job.id, undefined, {
+            force: true,
+          }),
+        ),
+      );
+      await this.prisma.datasetAnalysis.deleteMany({ where: { id, workspaceId } });
+      return { id, deleted: true, cancelledJobs: activeJobs.length };
+    } finally {
+      this.deletingIssueIds.delete(id);
+    }
+  }
+
+  private runIssueSourceDispatch<T>(
+    analysisId: string,
+    operation: () => Promise<T>,
+  ): Promise<T | null> {
+    if (this.deletingIssueIds.has(analysisId)) return Promise.resolve(null);
+
+    const previous = this.issueSourceDispatches.get(analysisId) ?? Promise.resolve();
+    const result = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.deletingIssueIds.has(analysisId)) return null;
+        return operation();
+      });
+    const tracked = result.then(
+      () => undefined,
+      () => undefined,
     );
-    await Promise.allSettled(
-      activeJobs.map((job) =>
-        this.engines.cancel(workspaceId, userId, job.platform, job.id, undefined, {
-          force: true,
-        }),
-      ),
-    );
-    await this.prisma.datasetAnalysis.deleteMany({ where: { id, workspaceId } });
-    return { id, deleted: true, cancelledJobs: activeJobs.length };
+    this.issueSourceDispatches.set(analysisId, tracked);
+    void tracked.finally(() => {
+      if (this.issueSourceDispatches.get(analysisId) === tracked) {
+        this.issueSourceDispatches.delete(analysisId);
+      }
+    });
+    return result;
   }
 
   async createAnalysis(workspaceId: string, userId: string, input: CreateDatasetAnalysisDto) {
@@ -2009,7 +2181,13 @@ export class DatasetService {
     return item;
   }
 
-  async runAnalysisStep(workspaceId: string, id: string, step: AnalysisStep, userContext?: string) {
+  async runAnalysisStep(
+    workspaceId: string,
+    id: string,
+    step: AnalysisStep,
+    userContext?: string,
+    requireLiveAi = false,
+  ) {
     const analysis = await this.analysis(workspaceId, id);
     await this.prisma.datasetAnalysis.update({
       where: { id },
@@ -2059,15 +2237,35 @@ export class DatasetService {
         .filter(Boolean)
         .join("\n");
       let result: unknown;
+      let whatsappResult: Awaited<ReturnType<ReportAiService["summarizeWhatsapp"]>> | null = null;
       if (step === "final") {
         if (scopedWorkflow && !analysis.summaryStep) {
           throw new BadRequestException("Jalankan rangkuman AI sebelum laporan eksekutif");
         }
-        result = await this.ai.generateIntelligence({
+        const intelligence = await this.ai.generateIntelligence({
           context,
           sourceText: `${sourceText}\n\nRANGKUMAN_SEBELUMNYA\n${JSON.stringify(analysis.summaryStep ?? {})}`,
           sourceCount: enrichedItems.length,
         });
+        if (requireLiveAi) this.assertLiveAiResult("laporan eksekutif", intelligence);
+        whatsappResult = await this.ai.summarizeWhatsapp({
+          title: analysis.title,
+          report: {
+            ...this.record(analysis.summaryStep),
+            ...intelligence,
+            sourceCount: enrichedItems.length,
+          },
+        });
+        if (requireLiveAi) this.assertLiveAiResult("brief Copy WA", whatsappResult);
+        result = {
+          ...intelligence,
+          whatsappSummary: whatsappResult.text,
+          whatsappModel: whatsappResult.model,
+          whatsappDegraded: whatsappResult.degraded,
+          whatsappProviderWarning: whatsappResult.providerWarning,
+          degraded: intelligence.degraded || whatsappResult.degraded,
+          aiModels: [...new Set([intelligence.model, whatsappResult.model].filter(Boolean))],
+        };
       } else if (step === "sentiment" && scopedWorkflow) {
         const comments = enrichedItems.flatMap((post) => {
           const postComments = Array.isArray(post.comments) ? post.comments : [];
@@ -2121,6 +2319,9 @@ export class DatasetService {
               : sourceText,
           sourceCount: enrichedItems.length,
         });
+        if (requireLiveAi && step === "summary") {
+          this.assertLiveAiResult("rangkuman dan isu utama", summary);
+        }
         result = {
           ...summary,
           step,
@@ -2151,35 +2352,34 @@ export class DatasetService {
               entry !== null && typeof entry === "object" && !Array.isArray(entry),
           )
         : [];
-      const analysisHistory =
-        Object.keys(previousResult).length > 0
-          ? [
-              {
-                id: `${step}-${analysis.updatedAt.getTime()}`,
-                step,
-                result: previousResult,
-                context:
-                  step === "sentiment"
-                    ? String(filter.sentimentContext ?? "")
-                    : step === "summary"
-                      ? String(filter.summaryContext ?? "")
-                      : String(filter.analysisContext ?? ""),
-                model:
-                  typeof previousResult.model === "string" ? previousResult.model : null,
-                degraded:
-                  typeof previousResult.degraded === "boolean" ? previousResult.degraded : null,
-                providerWarning:
-                  typeof previousResult.providerWarning === "string"
-                    ? previousResult.providerWarning
-                    : null,
-                createdAt:
-                  typeof previousResult.generatedAt === "string"
-                    ? previousResult.generatedAt
-                    : analysis.updatedAt.toISOString(),
-              },
-              ...previousHistory,
-            ].slice(0, 20)
-          : previousHistory;
+      const historyEntry = (historyStep: AnalysisStep, historyResult: Record<string, unknown>) => ({
+        id: `${historyStep}-${analysis.updatedAt.getTime()}`,
+        step: historyStep,
+        result: historyResult,
+        context:
+          historyStep === "sentiment"
+            ? String(filter.sentimentContext ?? "")
+            : historyStep === "summary"
+              ? String(filter.summaryContext ?? "")
+              : String(filter.analysisContext ?? ""),
+        model: typeof historyResult.model === "string" ? historyResult.model : null,
+        degraded: typeof historyResult.degraded === "boolean" ? historyResult.degraded : null,
+        providerWarning:
+          typeof historyResult.providerWarning === "string" ? historyResult.providerWarning : null,
+        createdAt:
+          typeof historyResult.generatedAt === "string"
+            ? historyResult.generatedAt
+            : analysis.updatedAt.toISOString(),
+      });
+      const invalidatedFinalResult =
+        step === "summary" && scopedWorkflow ? this.record(analysis.finalStep) : {};
+      const nextHistoryEntries = [
+        ...(Object.keys(previousResult).length > 0 ? [historyEntry(step, previousResult)] : []),
+        ...(Object.keys(invalidatedFinalResult).length > 0
+          ? [historyEntry("final", invalidatedFinalResult)]
+          : []),
+      ];
+      const analysisHistory = [...nextHistoryEntries, ...previousHistory].slice(0, 20);
       const nextFilter: Record<string, unknown> = {
         ...filter,
         ...(analysisHistory.length > 0 ? { analysisHistory } : {}),
@@ -2195,6 +2395,10 @@ export class DatasetService {
         where: { id },
         data: {
           [field]: this.json(result),
+          // A new summary makes every downstream artifact stale. Clearing the
+          // old executive report prevents Search Issue from displaying or
+          // copying a WA brief that belongs to a previous summary version.
+          ...(step === "summary" && scopedWorkflow ? { finalStep: Prisma.DbNull } : {}),
           datasetFilter: this.json(nextFilter),
           status: step === "final" ? DatasetAnalysisStatus.COMPLETED : DatasetAnalysisStatus.DRAFT,
         },
@@ -2211,6 +2415,30 @@ export class DatasetService {
           content: {
             aiAnalysis: analysis.summaryStep ?? {},
             intelligenceAnalysis: result,
+            whatsappSummary: whatsappResult?.text ?? "",
+            aiStatus: {
+              degraded:
+                this.record(analysis.summaryStep).degraded === true ||
+                this.record(result).degraded === true,
+              models: [
+                ...new Set(
+                  [
+                    this.record(analysis.summaryStep).model,
+                    this.record(result).model,
+                    whatsappResult?.model,
+                  ].filter((value): value is string => typeof value === "string" && Boolean(value)),
+                ),
+              ],
+              providerWarnings: [
+                ...new Set(
+                  [
+                    this.record(analysis.summaryStep).providerWarning,
+                    this.record(result).providerWarning,
+                    whatsappResult?.providerWarning,
+                  ].filter((value): value is string => typeof value === "string" && Boolean(value)),
+                ),
+              ],
+            },
             scraping: {
               mode: "keyword",
               queries: issueSearchQueryVariants(issueKeyword),
@@ -2261,6 +2489,189 @@ export class DatasetService {
     }
   }
 
+  async reanalyzeIssueIntelligence(workspaceId: string, id: string) {
+    const analysis = await this.analysis(workspaceId, id);
+    const filter = this.record(analysis.datasetFilter);
+    if (!["issue", "post", "period"].includes(String(filter.kind ?? ""))) {
+      throw new BadRequestException(
+        "Analisis ulang terpadu hanya tersedia untuk Search Issue dan analisis dataset terarah",
+      );
+    }
+    if (!analysis.sentimentStep) {
+      throw new BadRequestException(
+        "Jalankan analisis Pro & Kontra sebelum analisis ulang terpadu",
+      );
+    }
+    const summaryContext =
+      typeof filter.summaryContext === "string" && filter.summaryContext.trim()
+        ? filter.summaryContext.trim()
+        : "Rangkum opini publik terhadap issue ini, jelaskan isu utama, pola kelompok pro, kontra, dan netral, serta implikasinya.";
+
+    // Keep the sequence explicit: the executive report and WA brief must be
+    // derived from the newly persisted summary, never from an older version.
+    // If a later AI stage fails, restore both prior artifacts so the page can
+    // never mix a new summary with an old executive report.
+    try {
+      await this.runAnalysisStep(workspaceId, id, "summary", summaryContext, true);
+      return await this.runAnalysisStep(workspaceId, id, "final", undefined, true);
+    } catch (error) {
+      await this.prisma.datasetAnalysis.update({
+        where: { id },
+        data: {
+          summaryStep: analysis.summaryStep ?? Prisma.DbNull,
+          finalStep: analysis.finalStep ?? Prisma.DbNull,
+          datasetFilter: this.json(analysis.datasetFilter),
+          status: analysis.status,
+          errorMessage: error instanceof Error ? error.message.slice(0, 2_000) : "AI gagal",
+        },
+      });
+      throw error;
+    }
+  }
+
+  async startIssueReanalysis(workspaceId: string, id: string) {
+    await this.analysis(workspaceId, id);
+    const active = [...this.issueReanalysisJobs.values()].find(
+      (job) =>
+        job.workspaceId === workspaceId && job.analysisId === id && job.status === "PROCESSING",
+    );
+    if (active) return this.serializeIssueReanalysisJob(active);
+
+    const job: IssueReanalysisJob = {
+      id: randomUUID(),
+      workspaceId,
+      analysisId: id,
+      status: "PROCESSING",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      errorMessage: null,
+    };
+    this.issueReanalysisJobs.set(job.id, job);
+    void this.reanalyzeIssueIntelligence(workspaceId, id)
+      .then(() => {
+        const current = this.issueReanalysisJobs.get(job.id);
+        if (!current) return;
+        current.status = "COMPLETED";
+        current.finishedAt = new Date().toISOString();
+      })
+      .catch((error: unknown) => {
+        const current = this.issueReanalysisJobs.get(job.id);
+        if (!current) return;
+        const message = error instanceof Error ? error.message : "Analisis ulang AI gagal";
+        current.status = "FAILED";
+        current.finishedAt = new Date().toISOString();
+        current.errorMessage = message;
+        this.logger.error(
+          `Search Issue reanalysis ${job.id} failed for analysis ${id}: ${message}`,
+        );
+      });
+    return this.serializeIssueReanalysisJob(job);
+  }
+
+  async startAnalysisStepJob(
+    workspaceId: string,
+    id: string,
+    step: AnalysisStep,
+    userContext?: string,
+  ) {
+    await this.analysis(workspaceId, id);
+    const active = [...this.analysisStepJobs.values()].find(
+      (job) =>
+        job.workspaceId === workspaceId &&
+        job.analysisId === id &&
+        job.step === step &&
+        job.status === "PROCESSING",
+    );
+    if (active) return this.serializeAnalysisStepJob(active);
+
+    const job: AnalysisStepJob = {
+      id: randomUUID(),
+      workspaceId,
+      analysisId: id,
+      step,
+      status: "PROCESSING",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      errorMessage: null,
+    };
+    this.analysisStepJobs.set(job.id, job);
+    void this.runAnalysisStep(workspaceId, id, step, userContext)
+      .then(() => {
+        const current = this.analysisStepJobs.get(job.id);
+        if (!current) return;
+        current.status = "COMPLETED";
+        current.finishedAt = new Date().toISOString();
+      })
+      .catch((error: unknown) => {
+        const current = this.analysisStepJobs.get(job.id);
+        if (!current) return;
+        const message = error instanceof Error ? error.message : "Analisis AI gagal";
+        current.status = "FAILED";
+        current.finishedAt = new Date().toISOString();
+        current.errorMessage = message;
+        this.logger.error(
+          `Dataset analysis step job ${job.id} failed for analysis ${id}/${step}: ${message}`,
+        );
+      });
+    return this.serializeAnalysisStepJob(job);
+  }
+
+  async analysisStepJobStatus(workspaceId: string, id: string, jobId: string) {
+    await this.analysis(workspaceId, id);
+    const job = this.analysisStepJobs.get(jobId);
+    if (!job || job.workspaceId !== workspaceId || job.analysisId !== id) {
+      throw new NotFoundException("Job analisis tidak ditemukan atau API baru dimulai ulang");
+    }
+    return {
+      ...this.serializeAnalysisStepJob(job),
+      ...(job.status === "COMPLETED" ? { analysis: await this.analysis(workspaceId, id) } : {}),
+    };
+  }
+
+  private serializeAnalysisStepJob(job: AnalysisStepJob) {
+    return {
+      id: job.id,
+      step: job.step,
+      status: job.status,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
+      errorMessage: job.errorMessage,
+    };
+  }
+
+  async issueReanalysisStatus(workspaceId: string, id: string, jobId: string) {
+    await this.analysis(workspaceId, id);
+    const job = this.issueReanalysisJobs.get(jobId);
+    if (!job || job.workspaceId !== workspaceId || job.analysisId !== id) {
+      throw new NotFoundException("Job analisis ulang tidak ditemukan atau API baru dimulai ulang");
+    }
+    return {
+      ...this.serializeIssueReanalysisJob(job),
+      ...(job.status === "COMPLETED" ? { analysis: await this.analysis(workspaceId, id) } : {}),
+    };
+  }
+
+  private serializeIssueReanalysisJob(job: IssueReanalysisJob) {
+    return {
+      id: job.id,
+      status: job.status,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
+      errorMessage: job.errorMessage,
+    };
+  }
+
+  private assertLiveAiResult(
+    stage: string,
+    result: { degraded: boolean; providerWarning: string | null },
+  ) {
+    if (!result.degraded) return;
+    const detail = result.providerWarning?.trim() || "provider AI tidak memberikan respons valid";
+    throw new ServiceUnavailableException(
+      `Analisis ulang dihentikan pada ${stage}: ${detail} Hasil fallback lokal tidak disimpan sebagai versi baru. Periksa AI Routing dan kuota combo aktif.`,
+    );
+  }
+
   async scrapeComments(
     workspaceId: string,
     userId: string,
@@ -2277,9 +2688,7 @@ export class DatasetService {
       ? [...new Set(input.postIds.filter((value) => typeof value === "string" && value.trim()))]
       : [];
     const scopedPostIds = selectedPostIds.length > 0 ? selectedPostIds : (scopedStep.postIds ?? []);
-    // Search Issue intentionally enriches comments for at most ten selected
-    // posts so one analysis cannot monopolize the platform comment workers.
-    const requestedPostIds = scopedPostIds.slice(0, 10);
+    const requestedPostIds = scopedPostIds.slice(0, 100);
     const dataset = scopedWorkflow
       ? await (async () => {
           const items = await this.prisma.datasetPost.findMany({
@@ -2299,6 +2708,53 @@ export class DatasetService {
           limit: 12,
           page: 1,
         });
+    if (filter.kind === "issue") {
+      const missingPosts = dataset.items.filter(
+        (post) =>
+          post.platform !== "news" &&
+          Boolean(post.sourceUrl) &&
+          "_count" in post &&
+          Boolean(post._count) &&
+          post._count.comments < 10,
+      );
+      const pending = ISSUE_COMMENT_PLATFORM_ORDER.flatMap((platform) => {
+        const postIds = missingPosts
+          .filter((post) => post.platform === platform)
+          .map((post) => post.id);
+        return postIds.length > 0 ? [{ platform, postIds }] : [];
+      });
+      const sequence: IssueCommentSequence = {
+        pending,
+        completedJobIds: [],
+        failedPostIds: [],
+        startedAt: new Date().toISOString(),
+      };
+      const nextStep: IssueDatasetStep = {
+        ...scopedStep,
+        commentJobIds: [],
+        commentPostIds: requestedPostIds,
+        commentsStatus: pending.length > 0 ? "collecting" : "ready",
+        commentSequence: sequence,
+      };
+      await this.prisma.datasetAnalysis.update({
+        where: { id: analysisId },
+        data: { datasetStep: this.json(nextStep) },
+      });
+      if (pending.length === 0) return { queued: 0, jobs: [] };
+      const advancedStep = await this.advanceIssueCommentSequence(
+        workspaceId,
+        userId,
+        analysisId,
+        nextStep,
+      );
+      const activeJobIds = advancedStep.commentSequence?.active?.jobIds ?? [];
+      return {
+        queued: activeJobIds.length,
+        jobs: await this.engineJobs(activeJobIds),
+        sequence: advancedStep.commentSequence,
+      };
+    }
+
     const investigation = await this.collectorInvestigation(workspaceId, userId);
     const jobs: unknown[] = [];
     for (const post of dataset.items) {
@@ -2364,13 +2820,290 @@ export class DatasetService {
     return { queued: jobs.length, jobs };
   }
 
+  async advancePendingIssueCommentSequences(workspaceId: string): Promise<number> {
+    const analyses = await this.prisma.datasetAnalysis.findMany({
+      where: {
+        workspaceId,
+        datasetStep: { path: ["commentsStatus"], equals: "collecting" },
+      },
+      select: { id: true, createdBy: true, datasetFilter: true, datasetStep: true },
+      take: 25,
+    });
+    let advanced = 0;
+    for (const analysis of analyses) {
+      if (this.record(analysis.datasetFilter).kind !== "issue") continue;
+      const before = this.record(analysis.datasetStep) as IssueDatasetStep;
+      const after = await this.advanceIssueCommentSequence(
+        workspaceId,
+        analysis.createdBy,
+        analysis.id,
+        before,
+      );
+      if (JSON.stringify(before.commentSequence) !== JSON.stringify(after.commentSequence)) {
+        advanced += 1;
+      }
+    }
+    return advanced;
+  }
+
+  private async advanceIssueCommentSequence(
+    workspaceId: string,
+    userId: string,
+    analysisId: string,
+    suppliedStep: IssueDatasetStep,
+  ): Promise<IssueDatasetStep> {
+    if (this.issueCommentSequenceLocks.has(analysisId)) {
+      const current = await this.prisma.datasetAnalysis.findFirst({
+        where: { id: analysisId, workspaceId },
+        select: { datasetStep: true },
+      });
+      return current ? (this.record(current.datasetStep) as IssueDatasetStep) : suppliedStep;
+    }
+
+    this.issueCommentSequenceLocks.add(analysisId);
+    try {
+      const current = await this.prisma.datasetAnalysis.findFirst({
+        where: { id: analysisId, workspaceId },
+        select: { datasetStep: true },
+      });
+      const currentStep = current
+        ? (this.record(current.datasetStep) as IssueDatasetStep)
+        : suppliedStep;
+      return await this.advanceIssueCommentSequenceUnlocked(
+        workspaceId,
+        userId,
+        analysisId,
+        currentStep,
+      );
+    } finally {
+      this.issueCommentSequenceLocks.delete(analysisId);
+    }
+  }
+
+  private async advanceIssueCommentSequenceUnlocked(
+    workspaceId: string,
+    userId: string,
+    analysisId: string,
+    suppliedStep: IssueDatasetStep,
+  ): Promise<IssueDatasetStep> {
+    const sequence = suppliedStep.commentSequence;
+    if (!sequence || suppliedStep.commentsStatus !== "collecting") return suppliedStep;
+
+    const nextSequence: IssueCommentSequence = {
+      ...sequence,
+      pending: sequence.pending.map((batch) => ({ ...batch, postIds: [...batch.postIds] })),
+      completedJobIds: [...sequence.completedJobIds],
+      failedPostIds: [...sequence.failedPostIds],
+      ...(sequence.active
+        ? {
+            active: {
+              ...sequence.active,
+              postIds: [...sequence.active.postIds],
+              jobIds: [...sequence.active.jobIds],
+            },
+          }
+        : {}),
+    };
+
+    if (nextSequence.active) {
+      const activeJobs = await this.engineJobs(nextSequence.active.jobIds);
+      const terminal =
+        activeJobs.length > 0 && activeJobs.every((job) => this.isCommentJobTerminal(job.status));
+      if (!terminal) return suppliedStep;
+      nextSequence.completedJobIds = [
+        ...new Set([...nextSequence.completedJobIds, ...nextSequence.active.jobIds]),
+      ];
+      const failed = activeJobs.every(
+        (job) => job.status === JobStatus.FAILED || job.status === JobStatus.CANCELLED,
+      );
+      if (failed) {
+        nextSequence.failedPostIds = [
+          ...new Set([...nextSequence.failedPostIds, ...nextSequence.active.postIds]),
+        ];
+      }
+      delete nextSequence.active;
+    }
+
+    const activeScheduledMissions = await this.prisma.schedulerExecution.count({
+      where: {
+        workspaceId,
+        status: {
+          in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING],
+        },
+      },
+    });
+    if (activeScheduledMissions > 0 && !nextSequence.active) {
+      const deferredStep: IssueDatasetStep = {
+        ...suppliedStep,
+        commentJobIds: [...new Set(nextSequence.completedJobIds)],
+        commentsStatus: "collecting",
+        commentSequence: nextSequence,
+      };
+      if (JSON.stringify(deferredStep) !== JSON.stringify(suppliedStep)) {
+        await this.prisma.datasetAnalysis.update({
+          where: { id: analysisId },
+          data: { datasetStep: this.json(deferredStep) },
+        });
+      }
+      return deferredStep;
+    }
+
+    while (!nextSequence.active && nextSequence.pending.length > 0) {
+      const [batch, ...remaining] = nextSequence.pending;
+      nextSequence.pending = remaining;
+      if (!batch) continue;
+      const posts = await this.prisma.datasetPost.findMany({
+        where: { workspaceId, id: { in: batch.postIds }, platform: batch.platform },
+        include: { _count: { select: { comments: true } } },
+      });
+      const missingPosts = posts.filter((post) => post.sourceUrl && post._count.comments < 10);
+      if (missingPosts.length === 0) continue;
+      try {
+        const jobs = await this.queueCommentJobs(workspaceId, userId, missingPosts);
+        const jobIds = jobs
+          .map((job) =>
+            typeof job === "object" && job !== null && "registryJobId" in job
+              ? String(job.registryJobId)
+              : null,
+          )
+          .filter((value): value is string => Boolean(value));
+        if (jobIds.length === 0) {
+          nextSequence.failedPostIds = [
+            ...new Set([...nextSequence.failedPostIds, ...missingPosts.map((post) => post.id)]),
+          ];
+          continue;
+        }
+        nextSequence.active = {
+          platform: batch.platform,
+          postIds: missingPosts.map((post) => post.id),
+          jobIds,
+        };
+      } catch (error) {
+        this.logger.warn(
+          `Antrean komentar ${batch.platform} untuk issue ${analysisId} gagal: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        nextSequence.failedPostIds = [
+          ...new Set([...nextSequence.failedPostIds, ...missingPosts.map((post) => post.id)]),
+        ];
+      }
+    }
+
+    const currentJobIds = nextSequence.active?.jobIds ?? [];
+    const allJobIds = [...new Set([...nextSequence.completedJobIds, ...currentJobIds])];
+    const finished = !nextSequence.active && nextSequence.pending.length === 0;
+    const nextStep: IssueDatasetStep = {
+      ...suppliedStep,
+      commentJobIds: allJobIds,
+      commentsStatus: finished
+        ? allJobIds.length === 0 && nextSequence.failedPostIds.length > 0
+          ? "failed"
+          : "ready"
+        : "collecting",
+      commentSequence: nextSequence,
+    };
+    await this.prisma.datasetAnalysis.update({
+      where: { id: analysisId },
+      data: { datasetStep: this.json(nextStep) },
+    });
+    return nextStep;
+  }
+
+  private async queueCommentJobs(
+    workspaceId: string,
+    userId: string,
+    posts: Array<{
+      id: string;
+      platform: string;
+      sourceUrl: string | null;
+      externalId: string;
+    }>,
+  ): Promise<unknown[]> {
+    const investigation = await this.collectorInvestigation(workspaceId, userId);
+    const jobs: unknown[] = [];
+    for (const post of posts) {
+      if (!post.sourceUrl || post.platform === "news") continue;
+      const instagramReel =
+        post.platform === "instagram" && /instagram\.com\/reel(?:s)?\//i.test(post.sourceUrl);
+      const actor =
+        post.platform === "instagram"
+          ? instagramReel
+            ? "reels_comments"
+            : "post_comments"
+          : post.platform === "tiktok"
+            ? "video_comments"
+            : "twitter_tweet_replies";
+      const params: Record<string, unknown> = {
+        dataset_post_id: post.id,
+        max_comments: 100,
+        limit: 100,
+      };
+      if (post.platform === "twitter") {
+        const tweetId = post.externalId || post.sourceUrl.match(/status\/(\d+)/)?.[1];
+        if (!tweetId) continue;
+        params.tweet_id = tweetId;
+      } else if (post.platform === "instagram" && instagramReel) {
+        params.reel_url = post.sourceUrl;
+      } else {
+        params.post_url = post.sourceUrl;
+      }
+      jobs.push(
+        await this.engines.crawl(workspaceId, userId, post.platform, {
+          investigationId: investigation.id,
+          actor,
+          mode: "async",
+          params,
+          priority: 5,
+        }),
+      );
+    }
+    return jobs;
+  }
+
+  private isCommentJobTerminal(status: JobStatus): boolean {
+    return (
+      [
+        JobStatus.COMPLETED,
+        JobStatus.PARTIAL_SUCCESS,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+      ] as JobStatus[]
+    ).includes(status);
+  }
+
   async whatsappSummary(workspaceId: string, id: string) {
     const analysis = await this.analysis(workspaceId, id);
     const final = analysis.finalStep as Record<string, unknown> | null;
     if (!final) throw new BadRequestException("Jalankan Final Report terlebih dahulu");
+    const stored = typeof final.whatsappSummary === "string" ? final.whatsappSummary.trim() : "";
+    if (stored) {
+      return {
+        text: stored,
+        model: typeof final.whatsappModel === "string" ? final.whatsappModel : final.model,
+        degraded:
+          typeof final.whatsappDegraded === "boolean"
+            ? final.whatsappDegraded
+            : final.degraded === true,
+        providerWarning:
+          typeof final.whatsappProviderWarning === "string" ? final.whatsappProviderWarning : null,
+      };
+    }
     const result = await this.ai.summarizeWhatsapp({
       title: analysis.title,
       report: final,
+    });
+    await this.prisma.datasetAnalysis.update({
+      where: { id },
+      data: {
+        finalStep: this.json({
+          ...final,
+          whatsappSummary: result.text,
+          whatsappModel: result.model,
+          whatsappDegraded: result.degraded,
+          whatsappProviderWarning: result.providerWarning,
+        }),
+      },
     });
     return result;
   }
@@ -2590,7 +3323,63 @@ export class DatasetService {
     const uniqueCandidates = latestUniqueDatasetPosts(candidates);
     const rankedCandidates =
       query.relevanceMode === "broad"
-        ? rankGeneralSearchCandidates(uniqueCandidates, searchableTerms[0] ?? "")
+        ? PLATFORMS.flatMap((platform) => {
+            const platformCandidates = uniqueCandidates.filter(
+              (candidate) => candidate.platform === platform,
+            );
+            const sourceAcceptedCandidates =
+              platform === "news"
+                ? platformCandidates.filter((candidate) => candidate.official !== false)
+                : platformCandidates;
+            const resolution = resolveEvidenceQuery(
+              searchableTerms[0] ?? "",
+              sourceAcceptedCandidates,
+            );
+            this.logger.debug(
+              JSON.stringify({
+                event: "issue_query_resolution",
+                platform,
+                analysisMode: "broad",
+                rawQuery: resolution.rawQuery,
+                normalizedQuery: resolution.normalizedQuery,
+                state: resolution.state,
+                resolvedEntity: resolution.resolvedEntity,
+                activeVariants: resolution.activeVariants,
+                candidates: resolution.candidates.slice(0, 5).map((candidate) => ({
+                  value: candidate.value,
+                  confidence: candidate.confidence,
+                  supportCount: candidate.supportCount,
+                })),
+                ...resolution.observability,
+              }),
+            );
+            const ranked = rankGeneralSearchCandidates(
+              sourceAcceptedCandidates,
+              searchableTerms[0] ?? "",
+              targetPosts,
+              this.sortMetrics(query.sortBy),
+            );
+            this.logger.debug(
+              JSON.stringify({
+                event: "general_search_pipeline",
+                platform,
+                keyword: searchableTerms[0] ?? "",
+                normalizedQuery: resolution.normalizedQuery,
+                activeVariants: resolution.activeVariants,
+                candidateCount: platformCandidates.length,
+                resolverAccepted: resolution.observability.acceptedCount,
+                relevanceAccepted: ranked.length,
+                qualityAccepted: ranked.length,
+                qualityPreferred: ranked.filter((item) =>
+                  ["STRONG", "QUALIFIED"].includes(String(item.sample_quality ?? "")),
+                ).length,
+                duplicateRemoved: resolution.observability.duplicateCount,
+                sourceAccepted: platform === "news" ? sourceAcceptedCandidates.length : undefined,
+                finalReturned: ranked.length,
+              }),
+            );
+            return ranked;
+          })
         : uniqueCandidates;
     return this.balanceIssuePosts(rankedCandidates, targetPosts, query.platform);
   }
@@ -2606,6 +3395,7 @@ export class DatasetService {
     _requiredTermGroups: string[][],
     options: {
       requestedPlatform?: string;
+      dispatchPlatform?: DatasetPlatform;
       limits: Partial<Record<DatasetPlatform, number>>;
       query: Pick<
         DatasetPostsQueryDto,
@@ -2616,17 +3406,40 @@ export class DatasetService {
   ) {
     const investigation = await this.collectorInvestigation(workspaceId, userId);
     const requestedPlatform = options.requestedPlatform;
-    const platforms: DatasetPlatform[] = PLATFORMS.includes(requestedPlatform as DatasetPlatform)
-      ? [requestedPlatform as DatasetPlatform]
-      : [...PLATFORMS];
-    const jobs: Array<Awaited<ReturnType<EngineService["crawl"]>>> = [];
-    const queryVariant = issueSearchQueryVariant(keyword, options.queryVariantIndex ?? 0);
-    if (!queryVariant) return jobs;
+    const platforms: DatasetPlatform[] = options.dispatchPlatform
+      ? [options.dispatchPlatform]
+      : PLATFORMS.includes(requestedPlatform as DatasetPlatform)
+        ? [requestedPlatform as DatasetPlatform]
+        : [...PLATFORMS];
     const relevanceMode = options.query.relevanceMode === "broad" ? "broad" : "strict";
+    const jobs: Array<Awaited<ReturnType<EngineService["crawl"]>>> = [];
+    const queryVariants =
+      relevanceMode === "broad"
+        ? await this.issueEvidenceQueryVariants(workspaceId, keywordId, keyword)
+        : issueSearchQueryVariants(keyword);
+    const queryVariant =
+      queryVariants[(options.queryVariantIndex ?? 0) % Math.max(1, queryVariants.length)] ??
+      issueSearchQueryVariant(keyword, 0);
+    if (!queryVariant) return jobs;
     const officialMedia = this.selectedOfficialMedia(options.query.officialSources);
     for (const platform of platforms) {
       const requested = Math.min(40, Math.max(0, options.limits[platform] ?? 0));
       if (requested === 0) continue;
+      const platformExpandedTerms =
+        platform === "news"
+          ? issueNewsSearchTerms(keyword, expandedTerms)
+          : relevanceMode === "broad"
+            ? (options.queryVariantIndex ?? 0) === 0 && expandedTerms.length > 0
+              ? expandedTerms
+              : queryVariants
+            : expandedTerms.length > 0
+              ? expandedTerms
+              : [queryVariant];
+      const platformQueryVariant =
+        platform === "news"
+          ? issueNewsSearchQueryVariant(keyword, expandedTerms, options.queryVariantIndex ?? 0)
+          : queryVariant;
+      if (!platformQueryVariant) continue;
       const fetchLimit = issueSourceFetchLimit(requested);
       const dateParams = {
         ...(options.query.from
@@ -2649,7 +3462,7 @@ export class DatasetService {
             actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
             mode: "async",
             params: {
-              keyword: queryVariant,
+              keyword: platformQueryVariant,
               ...(platform === "news"
                 ? {
                     max_articles: fetchLimit,
@@ -2683,9 +3496,9 @@ export class DatasetService {
               issue_requested_results: requested,
               ...(keywordId ? { dataset_keyword_id: keywordId } : {}),
               ...(masterTopicId ? { master_topic_id: masterTopicId } : {}),
-              issue_expanded_terms: expandedTerms,
+              issue_expanded_terms: platformExpandedTerms,
               issue_query: keyword,
-              issue_query_variant: queryVariant,
+              issue_query_variant: platformQueryVariant,
               ...dateParams,
             },
             priority: 5,
@@ -2693,7 +3506,7 @@ export class DatasetService {
         );
       } catch (error) {
         this.logger.warn(
-          `Dispatch ${platform} untuk variasi "${queryVariant}" gagal: ${
+          `Dispatch ${platform} untuk variasi "${platformQueryVariant}" gagal: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
@@ -2701,6 +3514,43 @@ export class DatasetService {
       }
     }
     return jobs;
+  }
+
+  private async issueEvidenceQueryVariants(
+    workspaceId: string,
+    keywordId: string,
+    rawQuery: string,
+  ): Promise<string[]> {
+    const repository = (
+      this.prisma as
+        | {
+            datasetPost?: {
+              findMany(input: Prisma.DatasetPostFindManyArgs): Promise<Record<string, unknown>[]>;
+            };
+          }
+        | undefined
+    )?.datasetPost;
+    const evidence =
+      keywordId && repository
+        ? await repository.findMany({
+            where: { workspaceId, keywordId, archivedAt: null },
+            orderBy: { postedAt: "desc" },
+            take: 300,
+          })
+        : [];
+    const resolution = resolveEvidenceQuery(rawQuery, evidence);
+    (this.logger as { debug?: (message: string) => void }).debug?.(
+      JSON.stringify({
+        event: "issue_query_variant_selection",
+        keywordId,
+        state: resolution.state,
+        rawQuery: resolution.rawQuery,
+        normalizedQuery: resolution.normalizedQuery,
+        activeVariants: resolution.activeVariants,
+        candidateCount: resolution.candidates.length,
+      }),
+    );
+    return resolution.activeVariants.length > 0 ? resolution.activeVariants : [rawQuery.trim()];
   }
 
   private balanceIssuePosts<T extends { id: string; platform: string }>(
@@ -2735,18 +3585,39 @@ export class DatasetService {
     targetPosts: number,
     requestedPlatform?: string,
   ): Partial<Record<DatasetPlatform, number>> {
-    const platforms = requestedPlatform
-      ? [requestedPlatform as DatasetPlatform]
-      : ([...PLATFORMS] as DatasetPlatform[]);
+    const quotas = this.issuePlatformQuotas(targetPosts, requestedPlatform);
+    return Object.fromEntries(
+      Object.entries(quotas).map(([platform, quota]) => {
+        const current = posts.filter((post) => post.platform === platform).length;
+        return [platform, Math.max(0, (quota ?? 0) - current)];
+      }),
+    );
+  }
+
+  private issuePlatformQuotas(
+    targetPosts: number,
+    requestedPlatform?: string,
+  ): Partial<Record<DatasetPlatform, number>> {
+    const platforms = this.issuePlatforms(requestedPlatform);
     const baseQuota = Math.floor(targetPosts / platforms.length);
     let remainder = targetPosts % platforms.length;
     return Object.fromEntries(
-      platforms.map((platform) => {
-        const quota = baseQuota + (remainder-- > 0 ? 1 : 0);
-        const current = posts.filter((post) => post.platform === platform).length;
-        return [platform, Math.max(0, quota - current)];
-      }),
+      platforms.map((platform) => [platform, baseQuota + (remainder-- > 0 ? 1 : 0)]),
     );
+  }
+
+  private issueSourceLimits<T extends { platform: string }>(
+    posts: T[],
+    targetPosts: number,
+    requestedPlatform?: string,
+    refreshPendingPlatforms: DatasetPlatform[] = [],
+  ): Partial<Record<DatasetPlatform, number>> {
+    const limits = this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
+    const quotas = this.issuePlatformQuotas(targetPosts, requestedPlatform);
+    for (const platform of refreshPendingPlatforms) {
+      limits[platform] = Math.max(limits[platform] ?? 0, quotas[platform] ?? 0);
+    }
+    return limits;
   }
 
   private issuePlatformDeficitTotal<T extends { platform: string }>(
@@ -2760,12 +3631,72 @@ export class DatasetService {
     );
   }
 
-  private issueNeedsPlatformCoverage<T extends { platform: string }>(
-    posts: T[],
-    requestedPlatform?: string,
+  private issueTargetDeficit<T>(posts: T[], targetPosts: number): number {
+    return Math.max(0, targetPosts - posts.length);
+  }
+
+  private canRefillIssueSources(
+    sourceAttempts: number,
+    stalledAttempts: number,
+    refreshPendingPlatforms: number,
   ): boolean {
-    const platforms = requestedPlatform ? [requestedPlatform] : PLATFORMS;
-    return platforms.some((platform) => !posts.some((post) => post.platform === platform));
+    return (
+      sourceAttempts < ISSUE_MAX_SOURCE_ATTEMPTS &&
+      (refreshPendingPlatforms > 0 || stalledAttempts < ISSUE_MAX_STALLED_ATTEMPTS)
+    );
+  }
+
+  private issuePlatforms(requestedPlatform?: string): DatasetPlatform[] {
+    return requestedPlatform && PLATFORMS.includes(requestedPlatform as DatasetPlatform)
+      ? [requestedPlatform as DatasetPlatform]
+      : [...PLATFORMS];
+  }
+
+  private issueRefreshPlatforms(
+    value: DatasetPlatform[] | undefined,
+    requestedPlatform?: string,
+  ): DatasetPlatform[] {
+    if (!Array.isArray(value)) return [];
+    const allowed = new Set(this.issuePlatforms(requestedPlatform));
+    return [...new Set(value)].filter(
+      (platform): platform is DatasetPlatform =>
+        PLATFORMS.includes(platform as DatasetPlatform) && allowed.has(platform),
+    );
+  }
+
+  private pendingIssueRefreshPlatforms(
+    jobs: Array<{
+      status: JobStatus;
+      createdAt: Date;
+      engine: { platform: string };
+    }>,
+    value: DatasetPlatform[] | undefined,
+    requestedPlatform?: string,
+    refreshStartedAt?: string,
+  ): DatasetPlatform[] {
+    const startedAt = refreshStartedAt ? new Date(refreshStartedAt) : null;
+    const completed = new Set(
+      jobs
+        .filter(
+          (job) =>
+            job.status === JobStatus.COMPLETED && (!startedAt || job.createdAt >= startedAt),
+        )
+        .map((job) => job.engine.platform),
+    );
+    return this.issueRefreshPlatforms(value, requestedPlatform).filter(
+      (platform) => !completed.has(platform),
+    );
+  }
+
+  private issueSourceCycleJobs<
+    T extends {
+      createdAt: Date;
+    },
+  >(jobs: T[], refreshStartedAt?: string): T[] {
+    if (!refreshStartedAt) return jobs;
+    const startedAt = new Date(refreshStartedAt);
+    if (!Number.isFinite(startedAt.getTime())) return jobs;
+    return jobs.filter((job) => job.createdAt >= startedAt);
   }
 
   private issueRequiredTermGroups(_keyword: string, _suggested: string[][]): string[][] {
@@ -2862,6 +3793,7 @@ export class DatasetService {
       },
       select: {
         id: true,
+        createdAt: true,
         status: true,
         errorMessage: true,
         engine: { select: { platform: true } },
@@ -3095,6 +4027,73 @@ export class DatasetService {
       : [];
   }
 
+  private thumbnailFromStoredMetadata(value: unknown, depth = 0): string | null {
+    if (depth > 6) return null;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = this.thumbnailFromStoredMetadata(item, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    const record = this.record(value);
+    const directKeys = [
+      "thumbnail_url",
+      "thumbnailUrl",
+      "thumbnail_src",
+      "display_url",
+      "displayUrl",
+      "image_url",
+      "imageUrl",
+      "urlToImage",
+      "preview_image_url",
+      "previewImageUrl",
+      "media_url_https",
+      "mediaUrl",
+      "cover_url",
+      "coverUrl",
+      "image",
+      ...(depth > 0 ? ["url", "src", "uri"] : []),
+    ];
+    for (const key of directKeys) {
+      const candidate = record[key];
+      if (typeof candidate === "string" && /^https?:\/\//i.test(candidate.trim())) {
+        return candidate.trim();
+      }
+      if (candidate === null || candidate === undefined || typeof candidate === "string") continue;
+      const found = this.thumbnailFromStoredMetadata(candidate, depth + 1);
+      if (found) return found;
+    }
+    for (const key of [
+      "raw",
+      "media",
+      "card",
+      "binding_values",
+      "unified_card",
+      "extended_entities",
+      "attachments",
+      "image_versions2",
+      "candidates",
+      "carousel_media",
+      "display_resources",
+      "photos",
+      "images",
+      "videos",
+      "video",
+      "photo",
+      "cover",
+      "preview_image",
+      "quotedTweet",
+      "retweetedTweet",
+    ]) {
+      const nested = record[key];
+      if (nested === null || nested === undefined) continue;
+      const found = this.thumbnailFromStoredMetadata(nested, key === "raw" ? 0 : depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
   private record(value: unknown): Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -3147,8 +4146,36 @@ export class DatasetService {
   }
 
   private analysisSource(items: Array<Record<string, unknown>>): string {
-    return items
-      .map((item) => {
+    const coverage = new Map<
+      string,
+      { posts: number; articles: number; commentGroups: number; comments: number }
+    >();
+    for (const item of items) {
+      const platform = String(item.platform ?? "unknown").replace(/[|\]\r\n]/g, " ");
+      const comments = Array.isArray(item.comments) ? item.comments : [];
+      const current = coverage.get(platform) ?? {
+        posts: 0,
+        articles: 0,
+        commentGroups: 0,
+        comments: 0,
+      };
+      if (platform.toLowerCase() === "news") {
+        current.articles += 1;
+      } else {
+        current.posts += 1;
+      }
+      if (comments.length > 0) current.commentGroups += 1;
+      current.comments += comments.length;
+      coverage.set(platform, current);
+    }
+    const coverageText = [...coverage.entries()]
+      .map(
+        ([platform, value]) =>
+          `[SOURCE_COVERAGE platform=${platform} | posts=${value.posts} | articles=${value.articles} | commentGroups=${value.commentGroups} | comments=${value.comments}]`,
+      )
+      .join("\n");
+    const sourceText = items
+      .map((item, index) => {
         const comments = Array.isArray(item.comments) ? item.comments : [];
         const platform = String(item.platform ?? "unknown").replace(/[|\]\r\n]/g, " ");
         const source = String(item.authorUsername ?? "unknown").replace(/[|\]\r\n]/g, " ");
@@ -3157,11 +4184,14 @@ export class DatasetService {
           .replace(/\s+/g, " ")
           .replace(/[|\]]/g, " ")
           .trim()
-          .slice(0, 1800);
+          .slice(0, 900);
         return [
+          `SOURCE ${index + 1} [${platform.toUpperCase()}]`,
+          `URL: ${sourceUrl}`,
+          `Author: ${source}`,
+          `Content: ${postText}`,
           `[SOCIAL_POST platform=${platform} | source=${source} | url=${sourceUrl}]`,
-          `text=${postText}`,
-          ...comments.slice(0, 20).map((comment) => {
+          ...comments.slice(0, 6).map((comment) => {
             const record = this.record(comment);
             const author = String(record.authorUsername ?? record.authorDisplayName ?? "publik")
               .replace(/[|\]\r\n]/g, " ")
@@ -3170,7 +4200,7 @@ export class DatasetService {
               .replace(/\s+/g, " ")
               .replace(/[|\]]/g, " ")
               .trim()
-              .slice(0, 700);
+              .slice(0, 320);
             const likes =
               typeof record.likeCount === "bigint"
                 ? record.likeCount.toString()
@@ -3179,8 +4209,8 @@ export class DatasetService {
           }),
         ].join("\n");
       })
-      .join("\n\n")
-      .slice(0, 60_000);
+      .join("\n\n");
+    return [coverageText, sourceText].filter(Boolean).join("\n\n").slice(0, 60_000);
   }
 
   private entities(items: Array<Record<string, unknown>>) {

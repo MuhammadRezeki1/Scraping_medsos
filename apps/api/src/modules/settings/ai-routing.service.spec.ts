@@ -97,6 +97,88 @@ describe("AiRoutingService", () => {
     await expect(service.candidates()).resolves.toEqual([]);
   });
 
+  it("marks HTTP 401 as an authorization failure and removes the route from candidates", async () => {
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [{ id: "analyst" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const service = new AiRoutingService(prisma as never);
+    const route = await service.create({
+      name: "9Router utama",
+      baseUrl: "https://9router.netkrida.cloud/v1",
+      combo: "analyst",
+      apiKey: "sk-test-routing-key",
+      enabled: true,
+    });
+
+    await service.recordProviderFailure(route.id, 401, "invalid API key");
+
+    expect(await service.list()).toEqual([
+      expect.objectContaining({
+        enabled: false,
+        quotaStatus: "auth_failed",
+        lastTestStatus: "failed",
+        quotaMessage: expect.stringContaining("API key"),
+      }),
+    ]);
+    await expect(service.candidates()).resolves.toEqual([]);
+  });
+
+  it("persists a clear authorization diagnostic when the live combo test returns HTTP 401", async () => {
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "analyst" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: "invalid API key" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const service = new AiRoutingService(prisma as never);
+    const route = await service.create({
+      name: "9Router utama",
+      baseUrl: "https://9router.netkrida.cloud/v1",
+      combo: "analyst",
+      apiKey: "sk-test-routing-key",
+      enabled: true,
+    });
+
+    await expect(service.test(route.id)).rejects.toThrow("Otorisasi provider ditolak");
+    expect(await service.list()).toEqual([
+      expect.objectContaining({
+        enabled: false,
+        quotaStatus: "auth_failed",
+        lastTestStatus: "failed",
+        lastTestMessage: expect.stringContaining("API key"),
+      }),
+    ]);
+  });
+
   it("validates a real chat completion before reporting an applied combo as healthy", async () => {
     let storedValue: unknown = null;
     const prisma = {

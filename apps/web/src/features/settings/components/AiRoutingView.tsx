@@ -172,7 +172,7 @@ export function AiRoutingView() {
                 {route.quotaMessage && (
                   <p
                     className={
-                      route.quotaStatus === "exhausted"
+                      route.quotaStatus === "exhausted" || route.quotaStatus === "auth_failed"
                         ? "text-xs text-destructive"
                         : route.quotaStatus === "rate_limited"
                           ? "text-xs text-amber-500"

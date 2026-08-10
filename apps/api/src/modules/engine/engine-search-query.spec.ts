@@ -11,6 +11,12 @@ describe("engine search query normalization", () => {
     expect(normalizePlatformSearchQuery("twitter", query)).toBe(query);
   });
 
+  it("preserves News aliases as separate boolean phrases", () => {
+    const query =
+      '"mayor teddy" OR "teddy indra wijaya" OR "sekretaris kabinet teddy" OR "seskab teddy"';
+    expect(normalizePlatformSearchQuery("news", query)).toBe(query);
+  });
+
   it("turns Twitter boolean syntax into a focused Instagram/TikTok query", () => {
     const query =
       '"Andi Amran Sulaiman" ("pabrik gula" OR "pabrik gula rafinasi") ("wajib memiliki kebun tebu" OR "kewajiban kebun tebu") -filter:retweets';

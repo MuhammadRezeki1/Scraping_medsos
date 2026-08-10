@@ -8,9 +8,32 @@ import type {
   UpdateSchedulerInput,
 } from "../types/scheduler.types";
 
+function readableText(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.map(readableText).filter(Boolean).join("\n\n");
+  }
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) return parsed.map(readableText).filter(Boolean).join("\n\n");
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
 function normalizeDailyReport(report: SchedulerDailyReport): SchedulerDailyReport {
   return {
     ...report,
+    summary: readableText(report.summary),
+    executiveSummary: readableText(report.executiveSummary),
+    situationOverview: readableText(report.situationOverview),
+    impactAssessment: readableText(report.impactAssessment),
+    outlook: readableText(report.outlook),
+    threatAssessment: readableText(report.threatAssessment),
     queries: Array.isArray(report.queries) ? report.queries : [],
     sourceOverview: Array.isArray(report.sourceOverview) ? report.sourceOverview : [],
     controversialCommentInsights: Array.isArray(report.controversialCommentInsights)
@@ -90,6 +113,80 @@ function normalizeExecution(value: SchedulerExecution): SchedulerExecution {
   };
 }
 
+function normalizeExecutionDetail(response: SchedulerExecutionDetail): SchedulerExecutionDetail {
+  return {
+    ...response,
+    jobs: Array.isArray(response.jobs) ? response.jobs : [],
+    mission: normalizeMission(
+      response.mission as unknown as Record<string, unknown>,
+    ) as SchedulerExecutionDetail["mission"],
+    dailyReport: response.dailyReport ? normalizeDailyReport(response.dailyReport) : null,
+    analysisHistory: Array.isArray(response.analysisHistory)
+      ? response.analysisHistory.map(normalizeDailyReport)
+      : [],
+  };
+}
+
+interface SchedulerReanalysisJob {
+  id: string;
+  status: "PROCESSING" | "COMPLETED" | "FAILED";
+  startedAt: string;
+  finishedAt: string | null;
+  reportId: string | null;
+  errorMessage: string | null;
+  detail?: SchedulerExecutionDetail;
+}
+
+function wait(milliseconds: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+function reanalysisStorageKey(schedulerId: string, executionId: string) {
+  return `sios:scheduler-reanalysis:${schedulerId}:${executionId}`;
+}
+
+function storeReanalysisJob(schedulerId: string, executionId: string, jobId: string) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(reanalysisStorageKey(schedulerId, executionId), jobId);
+}
+
+function clearReanalysisJob(schedulerId: string, executionId: string, jobId?: string) {
+  if (typeof window === "undefined") return;
+  const key = reanalysisStorageKey(schedulerId, executionId);
+  if (jobId && window.localStorage.getItem(key) !== jobId) return;
+  window.localStorage.removeItem(key);
+}
+
+async function waitForReanalysisJob(
+  schedulerId: string,
+  executionId: string,
+  jobId: string,
+): Promise<SchedulerExecutionDetail> {
+  const deadline = Date.now() + 12 * 60_000;
+  while (Date.now() < deadline) {
+    const status = await api.get<SchedulerReanalysisJob, SchedulerReanalysisJob>(
+      `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalysis-jobs/${encodeURIComponent(jobId)}`,
+      { timeout: 30_000 },
+    );
+    if (status.status === "FAILED") {
+      clearReanalysisJob(schedulerId, executionId, jobId);
+      throw new Error(
+        status.errorMessage ||
+          "Analisis ulang AI gagal. Laporan sebelumnya tetap ditampilkan; periksa AI Routing.",
+      );
+    }
+    if (status.status === "COMPLETED") {
+      clearReanalysisJob(schedulerId, executionId, jobId);
+      if (status.detail) return normalizeExecutionDetail(status.detail);
+      return schedulerService.executionDetail(schedulerId, executionId);
+    }
+    await wait(2_000);
+  }
+  throw new Error(
+    "Analisis ulang AI belum selesai setelah 12 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi laporan terbaru.",
+  );
+}
+
 export const schedulerService = {
   list: async (): Promise<SchedulerItem[]> => {
     const response = await api.get<unknown, unknown>("/schedulers");
@@ -128,25 +225,32 @@ export const schedulerService = {
     const response = await api.get<SchedulerExecutionDetail, SchedulerExecutionDetail>(
       `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}`,
     );
-    return {
-      ...response,
-      jobs: Array.isArray(response.jobs) ? response.jobs : [],
-      mission: normalizeMission(
-        response.mission as unknown as Record<string, unknown>,
-      ) as SchedulerExecutionDetail["mission"],
-      dailyReport: response.dailyReport ? normalizeDailyReport(response.dailyReport) : null,
-      analysisHistory: Array.isArray(response.analysisHistory)
-        ? response.analysisHistory.map(normalizeDailyReport)
-        : [],
-    };
+    return normalizeExecutionDetail(response);
   },
-  reanalyzeExecution: (
+  removeExecution: (schedulerId: string, executionId: string) =>
+    api.delete(
+      `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}`,
+    ),
+  reanalyzeExecution: async (
     schedulerId: string,
     executionId: string,
-  ): Promise<SchedulerExecutionDetail> =>
-    api.post(
-      `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalyze`,
+  ): Promise<SchedulerExecutionDetail> => {
+    const ticket = await api.post<SchedulerReanalysisJob, SchedulerReanalysisJob>(
+      `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalysis-jobs`,
       undefined,
-      { timeout: 180_000 },
-    ),
+      { timeout: 30_000 },
+    );
+    storeReanalysisJob(schedulerId, executionId, ticket.id);
+    return waitForReanalysisJob(schedulerId, executionId, ticket.id);
+  },
+  storedReanalysisJob: (schedulerId: string, executionId: string): string | null => {
+    if (typeof window === "undefined") return null;
+    return window.localStorage.getItem(reanalysisStorageKey(schedulerId, executionId));
+  },
+  resumeReanalysis: (
+    schedulerId: string,
+    executionId: string,
+    jobId: string,
+  ): Promise<SchedulerExecutionDetail> => waitForReanalysisJob(schedulerId, executionId, jobId),
+  clearReanalysis: clearReanalysisJob,
 };

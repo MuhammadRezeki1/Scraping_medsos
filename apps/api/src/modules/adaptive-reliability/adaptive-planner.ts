@@ -1,11 +1,6 @@
 import type { SourcePlatform } from "@sios/engine-contracts";
 
-export const ASRE_PLATFORM_ORDER: SourcePlatform[] = [
-  "instagram",
-  "tiktok",
-  "twitter",
-  "news",
-];
+export const ASRE_PLATFORM_ORDER: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 
 export interface PlannerHealth {
   platform: string;
@@ -109,19 +104,23 @@ export function validateMissionDataset(
     (platform) => (counts[platform] ?? 0) < minimum,
   );
   const requiredTotal = ASRE_PLATFORM_ORDER.length * target;
+  const targetSatisfied = total >= requiredTotal;
   const reasons: string[] = [];
   if (total === 0) reasons.push("DATASET_EMPTY");
   if (missingPlatforms.length > 0) {
     reasons.push(`PLATFORM_MINIMUM_NOT_MET:${missingPlatforms.join(",")}`);
   }
-  if (total < requiredTotal) reasons.push(`TOTAL_TARGET_NOT_MET:${total}/${requiredTotal}`);
+  if (!targetSatisfied) {
+    reasons.push(`TOTAL_TARGET_NOT_MET:${total}/${requiredTotal}`);
+  }
   return {
     status:
-      missingPlatforms.length === 0 && total >= requiredTotal
-        ? "VALID"
-        : total > 0
-          ? "PARTIAL"
-          : "INVALID",
+      // Coverage is evidence quality, not execution health. A platform may
+      // legitimately return zero after the relevance gate, and target N is a
+      // qualified-result target rather than a quota to fill with weak posts.
+      // The scheduler processor separately marks genuine uncovered engine
+      // failures as PARTIAL; an entirely empty mission remains INVALID.
+      total > 0 ? "VALID" : "INVALID",
     total,
     requiredTotal,
     missingPlatforms,

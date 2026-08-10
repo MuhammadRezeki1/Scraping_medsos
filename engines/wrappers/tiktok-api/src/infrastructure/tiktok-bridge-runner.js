@@ -19,7 +19,7 @@ const ACTORS = {
     path: "/api/search/hashtag",
     body: (params) => ({
       hashtag: requiredText(params, "hashtag").replace(/^#/, ""),
-      max_posts: boundedNumber(params.max_posts, 60, 1, 300),
+      max_posts: discoveryPoolLimit(params),
     }),
   },
   deep_keyword_search: {
@@ -57,12 +57,17 @@ const ACTORS = {
     body: (params) => ({
       url: requiredText(params, "post_url"),
       batch_size: 20,
-      max_total: boundedNumber(params.adaptive_maximum, 60, 20, 60),
+      max_total: boundedNumber(
+        params.adaptive_maximum ?? params.max_comments,
+        100,
+        20,
+        500,
+      ),
       sort_type: 0,
       cooldown_min: boundedNumber(params.cooldown_min, 4, 3, 30),
       cooldown_max: boundedNumber(params.cooldown_max, 8, 4, 45),
       analyze_sentiment: false,
-      adaptive: params.adaptive !== false,
+      adaptive: params.adaptive === true,
       confidence_threshold: boundedDecimal(params.confidence_threshold, 0.92, 0.5, 1),
     }),
     background: true,
@@ -141,9 +146,9 @@ function boundedDecimal(value, fallback, minimum, maximum) {
 }
 
 function discoveryPoolLimit(params) {
-  const requested = boundedNumber(params.max_posts, 60, 1, 300);
-  const fallback = Math.min(120, Math.max(20, requested * 4));
-  return boundedNumber(params.discovery_candidate_limit, fallback, requested, 300);
+  const requested = boundedNumber(params.max_posts, 60, 1, 500);
+  const fallback = Math.min(500, Math.max(20, requested * 4));
+  return boundedNumber(params.discovery_candidate_limit, fallback, requested, 500);
 }
 
 function unwrap(payload) {
@@ -309,7 +314,10 @@ export class TikTokBridgeRunner {
 
   async #request(path, options = {}) {
     const method = options.method ?? "GET";
-    const attempts = method === "GET" ? 4 : 2;
+    // POST routes start scraper work and are not idempotent. Retrying a POST
+    // after a transport timeout can create a second browser process while the
+    // first request is still running in the Python backend.
+    const attempts = method === "GET" ? 4 : 1;
     let lastError;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       try {

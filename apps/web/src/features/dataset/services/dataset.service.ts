@@ -24,6 +24,23 @@ export interface DatasetPostFilters {
   limit?: number;
 }
 
+interface DatasetReanalysisJob {
+  id: string;
+  status: "PROCESSING" | "COMPLETED" | "FAILED";
+  startedAt: string;
+  finishedAt: string | null;
+  errorMessage: string | null;
+  analysis?: DatasetAnalysis;
+}
+
+interface DatasetAnalysisStepJob extends DatasetReanalysisJob {
+  step: "summary" | "entity" | "sentiment" | "trend" | "network" | "final";
+}
+
+function wait(milliseconds: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
 export const datasetService = {
   overview: (): Promise<DatasetOverview> => api.get("/dataset/overview"),
   savedPostsOverview: (): Promise<{
@@ -35,8 +52,7 @@ export const datasetService = {
     page: number;
     limit: number;
     scope?: "priority" | "all";
-  }): Promise<DatasetKeywordPage> =>
-    api.get("/dataset/keywords", { params }),
+  }): Promise<DatasetKeywordPage> => api.get("/dataset/keywords", { params }),
   posts: (
     params: DatasetPostFilters,
   ): Promise<{ items: DatasetPost[]; total: number; page: number; limit: number }> =>
@@ -90,12 +106,62 @@ export const datasetService = {
     id: string,
     step: "summary" | "entity" | "sentiment" | "trend" | "network" | "final",
     context?: string,
-  ): Promise<DatasetAnalysis> =>
-    api.post(
-      `/dataset/analyses/${encodeURIComponent(id)}/steps`,
+  ): Promise<DatasetAnalysis> => datasetService.runStepJob(id, step, context),
+  runStepJob: async (
+    id: string,
+    step: "summary" | "entity" | "sentiment" | "trend" | "network" | "final",
+    context?: string,
+  ): Promise<DatasetAnalysis> => {
+    const ticket = await api.post<DatasetAnalysisStepJob, DatasetAnalysisStepJob>(
+      `/dataset/analyses/${encodeURIComponent(id)}/step-jobs`,
       { step, context },
-      { timeout: 180_000 },
-    ),
+      { timeout: 30_000 },
+    );
+    const deadline = Date.now() + 12 * 60_000;
+    while (Date.now() < deadline) {
+      const status = await api.get<DatasetAnalysisStepJob, DatasetAnalysisStepJob>(
+        `/dataset/analyses/${encodeURIComponent(id)}/step-jobs/${encodeURIComponent(ticket.id)}`,
+        { timeout: 30_000 },
+      );
+      if (status.status === "FAILED") {
+        throw new Error(status.errorMessage || "Analisis AI gagal.");
+      }
+      if (status.status === "COMPLETED") {
+        return status.analysis ?? datasetService.analysis(id);
+      }
+      await wait(2_000);
+    }
+    throw new Error(
+      "Analisis belum selesai setelah 12 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi terbaru.",
+    );
+  },
+  reanalyzeIntelligence: async (id: string): Promise<DatasetAnalysis> => {
+    const ticket = await api.post<DatasetReanalysisJob, DatasetReanalysisJob>(
+      `/dataset/analyses/${encodeURIComponent(id)}/reanalysis-jobs`,
+      undefined,
+      { timeout: 30_000 },
+    );
+    const deadline = Date.now() + 12 * 60_000;
+    while (Date.now() < deadline) {
+      const status = await api.get<DatasetReanalysisJob, DatasetReanalysisJob>(
+        `/dataset/analyses/${encodeURIComponent(id)}/reanalysis-jobs/${encodeURIComponent(ticket.id)}`,
+        { timeout: 30_000 },
+      );
+      if (status.status === "FAILED") {
+        throw new Error(
+          status.errorMessage ||
+            "Analisis ulang AI gagal. Versi Search Issue sebelumnya tetap dipertahankan.",
+        );
+      }
+      if (status.status === "COMPLETED") {
+        return status.analysis ?? datasetService.analysis(id);
+      }
+      await wait(2_000);
+    }
+    throw new Error(
+      "Analisis ulang Search Issue belum selesai setelah 12 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi terbaru.",
+    );
+  },
   scrapeComments: (id: string, postIds?: string[]): Promise<{ queued: number }> =>
     api.post(
       `/dataset/analyses/${encodeURIComponent(id)}/comments`,

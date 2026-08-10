@@ -194,7 +194,10 @@ class TikTokScraperV58(TikTokCheckpointMixin):
         """
 
         if self._use_cookie_mode:
-            persistent_profile = os.path.join(os.getcwd(), "tiktok_cookie_profile_persistent")
+            persistent_profile = os.getenv("TIKTOK_BROWSER_PROFILE_DIR", "").strip() or os.path.join(
+                os.getcwd(), "tiktok_cookie_profile_persistent"
+            )
+            persistent_profile = os.path.abspath(persistent_profile)
             os.makedirs(persistent_profile, exist_ok=True)
             print(Fore.CYAN + f"   🍪 Cookie mode: persistent profile → {os.path.basename(persistent_profile)}")
 
@@ -338,7 +341,11 @@ class TikTokScraperV58(TikTokCheckpointMixin):
 
     def initialize_browser(self):
         if self.context:
-            return
+            if self.session_health().get("healthy"):
+                print(Fore.CYAN + "   Reusing healthy authenticated TikTok session")
+                return
+            print(Fore.YELLOW + "   Existing TikTok session is unhealthy; rebuilding once")
+            self.close()
         print(Fore.CYAN + "\n🌐 Membuka browser TikTok (mode: headful jika tidak headless)...")
         self.context = self._build_context()
         self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
@@ -390,6 +397,26 @@ class TikTokScraperV58(TikTokCheckpointMixin):
         print(Fore.GREEN + "✅ Browser TikTok siap (LOGGED IN ✓)")
 
     # ── WARMUP & COOLING (sama seperti V5.7) ──
+    def session_health(self) -> Dict:
+        """Cheap health check for the persistent authenticated browser session."""
+        if not self.context or not self.page:
+            return {"healthy": False, "reason": "not_initialized"}
+        try:
+            if self.page.is_closed():
+                return {"healthy": False, "reason": "page_closed"}
+            if "login" in str(self.page.url or "").lower():
+                return {"healthy": False, "reason": "login_redirect"}
+            cookies = self.context.cookies("https://www.tiktok.com")
+            authenticated = any(
+                cookie.get("name") in ("sessionid", "sessionid_ss") and cookie.get("value")
+                for cookie in cookies
+            )
+            if not authenticated:
+                return {"healthy": False, "reason": "auth_cookie_missing"}
+            return {"healthy": True, "reason": "authenticated"}
+        except Exception as error:
+            return {"healthy": False, "reason": f"health_check_error:{error}"}
+
     def _warm_up_session(self):
         if self._warmup_done:
             print(Fore.CYAN + "   ⏭️  Warm-up di-skip (sudah dilakukan sebelumnya)")
@@ -488,6 +515,12 @@ class TikTokScraperV58(TikTokCheckpointMixin):
                 self.playwright.stop()
         except:
             pass
+        finally:
+            self.page = None
+            self.context = None
+            self.playwright = None
+            self._block_images_enabled = False
+            self._warmup_done = False
 
     # ── URL PARSER, CAPTION, METADATA ───────────────────────────
     @staticmethod
@@ -1073,7 +1106,8 @@ class TikTokScraperV58(TikTokCheckpointMixin):
             else:
                 clean_url = post_url.split("?")[0].rstrip("/")
 
-            self._warm_up_session()
+            if not self._warmup_done:
+                self._warm_up_session()
             if self._scrape_count > 0:
                 self._inter_video_cooling()
 

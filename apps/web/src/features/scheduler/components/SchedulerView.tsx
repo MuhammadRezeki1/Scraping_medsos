@@ -27,7 +27,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
@@ -44,6 +44,7 @@ import { usePermission } from "../../auth/hooks/usePermission";
 import { EngineResultView } from "../../engine/components/EngineResultView";
 import { SocialTopPostsPanel } from "../../engine/components/SocialTopPostsPanel";
 import {
+  useDeleteSchedulerExecution,
   useSchedulerActions,
   useSchedulerExecutionDetail,
   useSchedulerExecutions,
@@ -57,7 +58,7 @@ import type {
   SchedulerExecutionDetail,
   SchedulerItem,
 } from "../types/scheduler.types";
-import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
+import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
 import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
 import { reportService } from "../../report/services/report.service";
@@ -75,9 +76,55 @@ import { DailyReportWorkspace } from "./DailyReportWorkspace";
 import { SchedulerDateRangePicker } from "./SchedulerDateRangePicker";
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
+const SCHEDULER_POST_MIN = 5;
+const SCHEDULER_POST_MAX = 50;
+const SCHEDULER_DRAFT_VERSION = 1;
+const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
+const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
+  "Tanggal selesai yang dipilih sudah masuk hari ini menurut WIB, tetapi server masih menghitung batas hari berdasarkan UTC. Pada pukul 00.00-06.59 WIB, UTC masih tanggal kemarin sehingga tanggal hari ini dapat ditolak. Pilih tanggal kemarin atau coba lagi setelah 07.00 WIB.";
+
+interface SchedulerFormDraft {
+  version: number;
+  showCreate: boolean;
+  editingId: string | null;
+  name: string;
+  triggerType: TriggerType;
+  searchType: SearchType;
+  relevanceMode: RelevanceMode;
+  selectedOfficialMedia: string[];
+  queryText: string;
+  showUrlRecommendation: boolean;
+  recommendationSourceUrl: string;
+  analysisContext: string;
+  selectedPlatforms: SourcePlatform[];
+  maxItems: number;
+  lookbackDays: LookbackDays;
+  dateFrom: string;
+  dateTo: string;
+  includeTopComments: boolean;
+  commentLimits: CommentBudgets;
+  commentSelectionStrategy: CommentSelectionStrategy;
+  scheduleTimes: DailyScheduleSlot[];
+  intervalMinutes: number;
+  frequencyMode: FrequencyMode;
+}
+
+function schedulerDraftKey(workspaceId: string) {
+  return `omega:scheduler-form-draft:v${SCHEDULER_DRAFT_VERSION}:${workspaceId}`;
+}
+
+function isExtractiveFallbackSentiment(value: string): boolean {
+  const normalized = value.trim().toLocaleLowerCase("id-ID");
+  return normalized.includes("ekstraktif") || normalized === "campuran/netral";
+}
+
 type SearchType = "keyword" | "hashtag";
 type RelevanceMode = "strict" | "broad";
 type TriggerType = CreateSchedulerInput["triggerType"];
+
+function clampSchedulerPostLimit(value: number): number {
+  return Math.max(SCHEDULER_POST_MIN, Math.min(Math.trunc(value), SCHEDULER_POST_MAX));
+}
 type LookbackDays = 7 | 14 | 30;
 type SocialPlatform = "instagram" | "tiktok" | "twitter";
 type CommentSelectionStrategy =
@@ -112,11 +159,6 @@ const COMMENT_SELECTION_OPTIONS: Array<{
     value: "latest_activity",
     label: "Latest Activity",
     description: "Mengutamakan opini dan aktivitas komentar terbaru.",
-  },
-  {
-    value: "deep_investigation",
-    label: "Deep Investigation",
-    description: "Mencari thread, aktor, kemiripan semantik, dan pola narasi.",
   },
 ];
 const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
@@ -372,7 +414,7 @@ function taskForPlatform(
   const hashtag = normalizeHashtag(query);
   const queryWithHash = `#${hashtag}`;
   // Target pada form adalah target PER PLATFORM, bukan dibagi ke semua platform.
-  const limit = Math.max(5, Math.min(Math.trunc(maxItems), 30));
+  const limit = clampSchedulerPostLimit(maxItems);
   const priority = 3;
   const timezone = "Asia/Jakarta";
   const window = dateWindow(dateFrom, dateTo);
@@ -559,11 +601,11 @@ function buildGroupConfiguration(
       : {}),
     includeTopComments,
     commentSelectionStrategy,
-    targetPerPlatform: Math.max(5, Math.min(Math.trunc(maxItems), 30)),
+    targetPerPlatform: clampSchedulerPostLimit(maxItems),
     commentLimits,
     scheduleTimes,
     tasks: platforms.flatMap((platform) => {
-      const platformTarget = Math.max(5, Math.min(Math.trunc(maxItems), 30));
+      const platformTarget = clampSchedulerPostLimit(maxItems);
       const platformTerms =
         platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries;
       const taskTarget = Math.max(5, Math.ceil(platformTarget / platformTerms.length));
@@ -628,6 +670,13 @@ export function SchedulerView() {
   const { can } = usePermission();
   const query = useSchedulers(activeWorkspaceId);
   const actions = useSchedulerActions(activeWorkspaceId ?? "");
+  const schedulerErrorMessage =
+    actions.create.error?.message ??
+    actions.run.error?.message ??
+    actions.stop.error?.message ??
+    actions.remove.error?.message ??
+    "";
+  const isTodayLimitError = schedulerErrorMessage === SCHEDULER_TODAY_LIMIT_ERROR;
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -677,6 +726,8 @@ export function SchedulerView() {
   ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("preset-business");
+  const [todayLimitErrorOpen, setTodayLimitErrorOpen] = useState(false);
+  const draftHydratedWorkspaceRef = useRef<string | null>(null);
   const recommendationMutation = useMutation({
     mutationFn: (url: string) => reportService.recommendKeywords(url),
     onSuccess: (result) => {
@@ -692,6 +743,155 @@ export function SchedulerView() {
       }
     },
   });
+
+  useEffect(() => {
+    if (isTodayLimitError) setTodayLimitErrorOpen(true);
+  }, [isTodayLimitError]);
+
+  useEffect(() => {
+    if (!activeWorkspaceId || draftHydratedWorkspaceRef.current === activeWorkspaceId) return;
+    draftHydratedWorkspaceRef.current = activeWorkspaceId;
+    try {
+      const raw = window.localStorage.getItem(schedulerDraftKey(activeWorkspaceId));
+      if (!raw) return;
+      const draft = JSON.parse(raw) as Partial<SchedulerFormDraft>;
+      if (draft.version !== SCHEDULER_DRAFT_VERSION) return;
+      setShowCreate(draft.showCreate === true);
+      setEditingId(typeof draft.editingId === "string" ? draft.editingId : null);
+      setName(typeof draft.name === "string" ? draft.name : "");
+      setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
+      setSearchType(draft.searchType === "hashtag" ? "hashtag" : "keyword");
+      setRelevanceMode(draft.relevanceMode === "broad" ? "broad" : "strict");
+      setSelectedOfficialMedia(
+        Array.isArray(draft.selectedOfficialMedia)
+          ? draft.selectedOfficialMedia.filter(
+              (value): value is string => typeof value === "string",
+            )
+          : [...ALL_OFFICIAL_MEDIA_IDS],
+      );
+      setQueryText(typeof draft.queryText === "string" ? draft.queryText : "prabowo");
+      setShowUrlRecommendation(draft.showUrlRecommendation === true);
+      setRecommendationSourceUrl(
+        typeof draft.recommendationSourceUrl === "string" ? draft.recommendationSourceUrl : "",
+      );
+      setAnalysisContext(
+        typeof draft.analysisContext === "string"
+          ? draft.analysisContext
+          : "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
+      );
+      setSelectedPlatforms(
+        Array.isArray(draft.selectedPlatforms)
+          ? draft.selectedPlatforms.filter((value): value is SourcePlatform =>
+              SEARCH_PLATFORM_OPTIONS.includes(value as SourcePlatform),
+            )
+          : [...SEARCH_PLATFORM_OPTIONS],
+      );
+      setMaxItems(Number.isFinite(draft.maxItems) ? Number(draft.maxItems) : 20);
+      const restoredLookback = [7, 14, 30].includes(Number(draft.lookbackDays))
+        ? (Number(draft.lookbackDays) as LookbackDays)
+        : 30;
+      setLookbackDays(restoredLookback);
+      const fallbackWindow = presetDateWindow(restoredLookback);
+      setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
+      setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
+      setIncludeTopComments(draft.includeTopComments !== false);
+      setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
+      setCommentSelectionStrategy(
+        draft.commentSelectionStrategy === "top_engagement" ||
+          draft.commentSelectionStrategy === "latest_activity"
+          ? draft.commentSelectionStrategy
+          : "representative",
+      );
+      setScheduleTimes(
+        Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
+          ? draft.scheduleTimes
+          : [
+              { hour: 8, minute: 0 },
+              { hour: 13, minute: 0 },
+              { hour: 20, minute: 0 },
+            ],
+      );
+      setIntervalMinutes(
+        Number.isFinite(draft.intervalMinutes) ? Number(draft.intervalMinutes) : 60,
+      );
+      const supportedFrequencyModes: FrequencyMode[] = [
+        "preset-business",
+        "preset-morning",
+        "preset-evening",
+        "every-1h",
+        "every-2h",
+        "every-4h",
+        "every-6h",
+        "every-12h",
+        "custom",
+      ];
+      if (supportedFrequencyModes.includes(draft.frequencyMode as FrequencyMode)) {
+        setFrequencyMode(draft.frequencyMode as FrequencyMode);
+      }
+    } catch {
+      window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
+    }
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    if (
+      !activeWorkspaceId ||
+      draftHydratedWorkspaceRef.current !== activeWorkspaceId ||
+      !showCreate
+    ) {
+      return;
+    }
+    const draft: SchedulerFormDraft = {
+      version: SCHEDULER_DRAFT_VERSION,
+      showCreate: true,
+      editingId,
+      name,
+      triggerType,
+      searchType,
+      relevanceMode,
+      selectedOfficialMedia,
+      queryText,
+      showUrlRecommendation,
+      recommendationSourceUrl,
+      analysisContext,
+      selectedPlatforms,
+      maxItems,
+      lookbackDays,
+      dateFrom,
+      dateTo,
+      includeTopComments,
+      commentLimits,
+      commentSelectionStrategy,
+      scheduleTimes,
+      intervalMinutes,
+      frequencyMode,
+    };
+    window.localStorage.setItem(schedulerDraftKey(activeWorkspaceId), JSON.stringify(draft));
+  }, [
+    activeWorkspaceId,
+    showCreate,
+    editingId,
+    name,
+    triggerType,
+    searchType,
+    relevanceMode,
+    selectedOfficialMedia,
+    queryText,
+    showUrlRecommendation,
+    recommendationSourceUrl,
+    analysisContext,
+    selectedPlatforms,
+    maxItems,
+    lookbackDays,
+    dateFrom,
+    dateTo,
+    includeTopComments,
+    commentLimits,
+    commentSelectionStrategy,
+    scheduleTimes,
+    intervalMinutes,
+    frequencyMode,
+  ]);
 
   const allItems = useMemo(() => query.data ?? [], [query.data]);
 
@@ -761,8 +961,8 @@ export function SchedulerView() {
     );
     setSelectedPlatforms(["instagram", "tiktok", "twitter", "news"]);
     setMaxItems(20);
-    setLookbackDays(7);
-    const nextWindow = presetDateWindow(7);
+    setLookbackDays(30);
+    const nextWindow = presetDateWindow(30);
     setDateFrom(nextWindow.from);
     setDateTo(nextWindow.to);
     setIncludeTopComments(true);
@@ -775,6 +975,17 @@ export function SchedulerView() {
     ]);
     setIntervalMinutes(60);
     setFrequencyMode("preset-business");
+  };
+
+  const clearSchedulerDraft = () => {
+    if (!activeWorkspaceId) return;
+    window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
+  };
+
+  const closeCreateForm = () => {
+    clearSchedulerDraft();
+    setShowCreate(false);
+    resetForm();
   };
 
   const editSchedule = (item: SchedulerItem) => {
@@ -798,8 +1009,11 @@ export function SchedulerView() {
       .find((value) => Number.isFinite(value) && value > 0);
     setMaxItems(
       Math.min(
-        30,
-        Math.max(5, Math.trunc(Number(configuration.targetPerPlatform ?? firstLimit ?? 5))),
+        SCHEDULER_POST_MAX,
+        Math.max(
+          SCHEDULER_POST_MIN,
+          Math.trunc(Number(configuration.targetPerPlatform ?? firstLimit ?? SCHEDULER_POST_MIN)),
+        ),
       ),
     );
     setLookbackDays(configuration.lookbackDays);
@@ -875,8 +1089,7 @@ export function SchedulerView() {
         { id: editingId, input },
         {
           onSuccess: () => {
-            setShowCreate(false);
-            resetForm();
+            closeCreateForm();
           },
         },
       );
@@ -885,8 +1098,7 @@ export function SchedulerView() {
     actions.create.mutate(input, {
       onSuccess: (created) => {
         if (runImmediately) actions.run.mutate(created.id);
-        setShowCreate(false);
-        resetForm();
+        closeCreateForm();
       },
     });
   };
@@ -911,8 +1123,7 @@ export function SchedulerView() {
     if (confirmation.kind === "create") submit(false);
     if (confirmation.kind === "create-run") submit(true);
     if (confirmation.kind === "cancel-create") {
-      setShowCreate(false);
-      resetForm();
+      closeCreateForm();
     }
     if (confirmation.kind === "run") actions.run.mutate(confirmation.item.id);
     if (confirmation.kind === "stop") actions.stop.mutate(confirmation.item.id);
@@ -1034,7 +1245,13 @@ export function SchedulerView() {
         {/* Primary CTA: + Buat Laporan Harian */}
         {can("scheduler.create") && (
           <Button
-            onClick={() => setShowCreate(!showCreate)}
+            onClick={() => {
+              if (showCreate) {
+                setConfirmation({ kind: "cancel-create" });
+              } else {
+                setShowCreate(true);
+              }
+            }}
             className="gap-2 font-mono text-xs font-bold shrink-0"
           >
             {showCreate ? (
@@ -1071,7 +1288,7 @@ export function SchedulerView() {
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setShowCreate(false)}
+              onClick={() => setConfirmation({ kind: "cancel-create" })}
               className="font-mono text-xs text-muted-foreground hover:text-foreground"
             >
               <X className="h-4 w-4 mr-1" />
@@ -1430,16 +1647,16 @@ export function SchedulerView() {
                   <Input
                     id="scheduler-limit"
                     type="number"
-                    min={5}
-                    max={30}
+                    min={SCHEDULER_POST_MIN}
+                    max={SCHEDULER_POST_MAX}
                     value={maxItems}
                     onChange={(e) =>
-                      setMaxItems(Math.min(Math.max(Number(e.target.value) || 5, 5), 30))
+                      setMaxItems(clampSchedulerPostLimit(Number(e.target.value) || SCHEDULER_POST_MIN))
                     }
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Top 5-30 postingan per platform setelah ranking dari maksimal 100 kandidat.
+                    Top 5-50 postingan per platform setelah filter, deduplikasi, dan ranking kandidat.
                   </p>
                 </div>
 
@@ -1724,7 +1941,8 @@ export function SchedulerView() {
         </div>
       )}
 
-      {actions.create.error || actions.run.error || actions.stop.error || actions.remove.error ? (
+      {(actions.create.error || actions.run.error || actions.stop.error || actions.remove.error) &&
+      !isTodayLimitError ? (
         <ErrorAlert
           title={
             actions.create.error
@@ -2054,6 +2272,22 @@ export function SchedulerView() {
           if (!open) setConfirmation(null);
         }}
       />
+      <AlertDialog
+        open={todayLimitErrorOpen && isTodayLimitError}
+        title="Tanggal selesai melewati batas hari ini"
+        description={SCHEDULER_TODAY_LIMIT_DESCRIPTION}
+        confirmLabel="OK"
+        hideCancel
+        tone="destructive"
+        onConfirm={() => {
+          actions.create.reset();
+          actions.run.reset();
+          setTodayLimitErrorOpen(false);
+        }}
+        onOpenChange={() => {
+          if (!todayLimitErrorOpen || !isTodayLimitError) return;
+        }}
+      />
     </div>
   );
 }
@@ -2365,6 +2599,7 @@ function SchedulerExecutionResults({
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
   const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
   const executionsQuery = useSchedulerExecutions(workspaceId, schedulerId);
+  const deleteExecution = useDeleteSchedulerExecution(workspaceId, schedulerId);
   const executions = executionsQuery.data ?? [];
   const effectiveExecutionId = executions.some((execution) => execution.id === selectedExecutionId)
     ? selectedExecutionId
@@ -2447,38 +2682,77 @@ function SchedulerExecutionResults({
             {executions.map((execution) => {
               const active = execution.id === effectiveExecutionId;
               const records = execution.jobs.reduce((total, job) => total + job.records, 0);
+              const canDelete = execution.status.toLowerCase() === "cancelled";
               return (
-                <button
+                <div
                   key={execution.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedExecutionId(execution.id);
-                    setSelectedJobPlatform("");
-                  }}
-                  className={`grid min-h-14 gap-2 rounded-lg border p-3 text-left sm:grid-cols-[1fr_auto] sm:items-center ${
+                  className={`flex min-h-14 items-center gap-2 rounded-lg border p-2 ${
                     active
                       ? "border-primary bg-primary/5 shadow-xs"
                       : "border-border bg-card hover:bg-muted/40"
                   }`}
                 >
-                  <span>
-                    <span className="block font-mono text-xs font-bold text-foreground">
-                      {new Date(execution.createdAt).toLocaleString("id-ID")}
-                    </span>
-                    <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
-                      {execution.jobs.length} jobs • {records} records
-                    </span>
-                  </span>
-                  <Badge
-                    variant={statusVariant(execution.status)}
-                    title={statusTitle(execution.status)}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedExecutionId(execution.id);
+                      setSelectedJobPlatform("");
+                    }}
+                    className="grid min-w-0 flex-1 gap-2 p-1 text-left sm:grid-cols-[1fr_auto] sm:items-center"
                   >
-                    {statusLabel(execution.status)}
-                  </Badge>
-                </button>
+                    <span>
+                      <span className="block font-mono text-xs font-bold text-foreground">
+                        {new Date(execution.createdAt).toLocaleString("id-ID")}
+                      </span>
+                      <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
+                        {execution.jobs.length} jobs · {records} records
+                      </span>
+                    </span>
+                    <Badge
+                      variant={statusVariant(execution.status)}
+                      title={statusTitle(execution.status)}
+                    >
+                      {statusLabel(execution.status)}
+                    </Badge>
+                  </button>
+                  {canDelete ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      disabled={deleteExecution.isPending}
+                      title="Hapus riwayat canceled (dataset tetap tersimpan)"
+                      aria-label="Hapus riwayat canceled"
+                      onClick={() => {
+                        const confirmed = window.confirm(
+                          "Hapus riwayat eksekusi canceled ini? Dataset dan hasil scraping tetap tersimpan.",
+                        );
+                        if (!confirmed) return;
+                        deleteExecution.mutate(execution.id, {
+                          onSuccess: () => {
+                            if (selectedExecutionId === execution.id) {
+                              setSelectedExecutionId("");
+                              setSelectedJobPlatform("");
+                            }
+                          },
+                        });
+                      }}
+                      className="shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  ) : null}
+                </div>
               );
             })}
           </div>
+
+          {deleteExecution.isError ? (
+            <ErrorAlert
+              title="Riwayat canceled tidak dapat dihapus"
+              message={deleteExecution.error.message}
+            />
+          ) : null}
 
           {detailQuery.isError ? (
             <ErrorAlert
@@ -2583,7 +2857,11 @@ function SchedulerExecutionResults({
                             <Eye className="h-3.5 w-3.5" />
                             Buka di Monitoring
                           </Button>
-                          <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
+                          {!isExtractiveFallbackSentiment(
+                            detailQuery.data.dailyReport.sentiment,
+                          ) ? (
+                            <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
+                          ) : null}
                           <Badge variant="outline">
                             {detailQuery.data.dailyReport.sourceCount} posting
                           </Badge>
@@ -2601,7 +2879,7 @@ function SchedulerExecutionResults({
                                 const report = detailQuery.data?.dailyReport;
                                 if (!report) return;
                                 await copyText(
-                                  buildExecutiveWhatsAppBrief({
+                                  resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
                                     title: report.title,
                                     context: report.context,
                                     generatedAt: report.updatedAt,

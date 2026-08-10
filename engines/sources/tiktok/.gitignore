@@ -40,6 +40,7 @@ tt_session.json
 debug_*.html
 debug_*.png
 test_*.py
+!backend/tests/test_comment_worker_lifecycle.py
 backend/response_normalizer.py
 
 # ── Claude Code internal ──────────────────────────────────

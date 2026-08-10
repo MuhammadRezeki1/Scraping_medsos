@@ -4,6 +4,7 @@ import {
   engineResultRecords,
   hasExplicitLookbackWindow,
   normalizeEngineResult,
+  rankGeneralSearchCandidates,
 } from "./engine-result-normalizer";
 
 describe("engine result normalizer", () => {
@@ -494,6 +495,45 @@ describe("engine result normalizer", () => {
     expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["official"]);
   });
 
+  it("matches news publisher aliases against configured official domains", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "kompas",
+              title: "Demo mahasiswa berlangsung tertib",
+              source: "Kompas.com",
+            },
+            {
+              article_id: "unknown",
+              title: "Demo mahasiswa berlangsung tertib",
+              source: "Portal Tidak Dikenal",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "demo mahasiswa",
+          relevance_mode: "broad",
+          preserve_unfiltered: true,
+          media_only: true,
+          official_media_domains: ["kompas.com"],
+          max_articles: 20,
+        },
+      },
+    ) as {
+      records: number;
+      result: { articles: Array<{ article_id: string }> };
+    };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["kompas"]);
+  });
+
   it("keeps actor mentions and uses context as an additional relevance score", () => {
     const normalized = normalizeEngineResult(
       {
@@ -659,7 +699,7 @@ describe("engine result normalizer", () => {
     ]);
   });
 
-  it("ranks broad TikTok results by the full entity and limits each creator to two posts", () => {
+  it("ranks broad TikTok results by the full entity and limits each creator to three posts", () => {
     const normalized = normalizeEngineResult(
       {
         platform: "tiktok",
@@ -717,8 +757,8 @@ describe("engine result normalizer", () => {
     };
 
     expect(normalized.result.posts.map((post) => post.video_id)).not.toContain("partial-viral");
-    expect(normalized.result.posts.filter((post) => post.username === "creator-a")).toHaveLength(2);
-    expect(normalized.result.posts[0]?.ranking_strategy).toBe("tiktok_general_search_v2");
+    expect(normalized.result.posts.filter((post) => post.username === "creator-a")).toHaveLength(3);
+    expect(normalized.result.posts[0]?.ranking_strategy).toBe("tiktok_general_search_v3");
   });
 
   it("keeps only original Indonesian tweets and prioritizes active discussion in broad mode", () => {
@@ -780,10 +820,10 @@ describe("engine result normalizer", () => {
       "discussion",
       "likes",
     ]);
-    expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v2");
+    expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v3");
   });
 
-  it("drops old zero-engagement noise but retains a newly published post", () => {
+  it("keeps relevant zero-engagement posts as discovery evidence and ranks freshness first", () => {
     const normalized = normalizeEngineResult(
       {
         result: {
@@ -811,12 +851,27 @@ describe("engine result normalizer", () => {
       },
       {
         actor: "keyword_search",
-        params: { keyword: "Mahfud MD", max_posts: 10 },
+        params: {
+          keyword: "Mahfud MD",
+          relevance_mode: "broad",
+          media_only: false,
+          max_posts: 10,
+        },
       },
-    ) as { records: number; result: { posts: Array<{ video_id: string }> } };
+    ) as {
+      records: number;
+      result: {
+        posts: Array<{ video_id: string; sample_quality: string; sample_confidence: string }>;
+      };
+    };
 
-    expect(normalized.records).toBe(1);
-    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["new-zero"]);
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["new-zero", "old-zero"]);
+    expect(normalized.result.posts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sample_quality: "DISCOVERY", sample_confidence: "LOW" }),
+      ]),
+    );
   });
 
   it("validates a general Instagram multi-word query as one dynamic entity", () => {
@@ -878,6 +933,269 @@ describe("engine result normalizer", () => {
       strategy: "dynamic_entity_matching",
       primaryPhrase: "luhut binsar panjaitan",
     });
+  });
+
+  it("keeps Instagram v4 relevance when a CamelCase hashtag passes the engine pipeline", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              post_id: "healthy-ordered",
+              caption: "Seskab Teddy menyampaikan agenda kabinet #MayorTeddy",
+              like_count: 18,
+              comment_count: 2,
+              view_count: 900,
+              relevance_score: 92,
+              ranking_strategy: "instagram_general_search_v4",
+            },
+            {
+              post_id: "exact-zero",
+              caption: "Mayor Teddy menghadiri rapat kabinet",
+              like_count: 0,
+              comment_count: 0,
+              view_count: 0,
+              relevance_score: 100,
+              ranking_strategy: "instagram_general_search_v4",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Mayor Teddy",
+          relevance_mode: "broad",
+          media_only: false,
+          max_posts: 10,
+        },
+      },
+    ) as {
+      records: number;
+      result: {
+        posts: Array<{
+          post_id: string;
+          relevance_score: number;
+          ranking_strategy: string;
+        }>;
+      };
+    };
+
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.post_id)).toEqual([
+      "healthy-ordered",
+      "exact-zero",
+    ]);
+    expect(normalized.result.posts[0]).toMatchObject({
+      ranking_strategy: "instagram_general_search_v4",
+    });
+    expect(normalized.result.posts[0]!.relevance_score).toBeGreaterThanOrEqual(92);
+  });
+
+  it("ranks Instagram known engagement above known zero and missing metrics", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          id: "missing",
+          platform: "instagram",
+          text: "Mayor Teddy menghadiri rapat kabinet",
+          authorUsername: "creator-missing",
+          postedAt: new Date(),
+          likeCount: 0n,
+          commentCount: 0n,
+          viewCount: 0n,
+          shareCount: 0n,
+          metadata: { caption: "Mayor Teddy menghadiri rapat kabinet" },
+        },
+        {
+          id: "zero",
+          platform: "instagram",
+          text: "Mayor Teddy memberikan keterangan rapat",
+          authorUsername: "creator-zero",
+          postedAt: new Date(),
+          likeCount: 0n,
+          commentCount: 0n,
+          viewCount: 0n,
+          shareCount: 0n,
+          metadata: {
+            caption: "Mayor Teddy memberikan keterangan rapat",
+            like_count: 0,
+            comment_count: 0,
+            view_count: 0,
+            share_count: 0,
+          },
+        },
+        {
+          id: "healthy",
+          platform: "instagram",
+          text: "Mayor Teddy membahas agenda kabinet terbaru",
+          authorUsername: "creator-healthy",
+          postedAt: new Date(),
+          likeCount: 12_000n,
+          commentCount: 500n,
+          viewCount: 250_000n,
+          shareCount: 300n,
+          metadata: {
+            caption: "Mayor Teddy membahas agenda kabinet terbaru",
+            like_count: 12_000,
+            comment_count: 500,
+            view_count: 250_000,
+            share_count: 300,
+          },
+        },
+      ],
+      "Mayor Teddy",
+      20,
+    );
+
+    expect(ranked.map((post) => post.id)).toEqual(["healthy", "zero", "missing"]);
+    expect(ranked[0]).toMatchObject({
+      quality_tier: "HIGH",
+      engagement_unknown: false,
+      ranking_strategy: "instagram_general_search_v4",
+    });
+    expect(ranked[1]).toMatchObject({ quality_tier: "LOW", engagement_unknown: false });
+    expect(ranked[2]).toMatchObject({ quality_tier: "UNKNOWN", engagement_unknown: true });
+  });
+
+  it("downgrades high-engagement Instagram captions that only append the target hashtag", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          id: "contextual",
+          platform: "instagram",
+          text: "Mayor Teddy menghadiri rapat kabinet dan memberi keterangan",
+          authorUsername: "reporter",
+          like_count: 120,
+          comment_count: 14,
+          view_count: 4_000,
+        },
+        {
+          id: "hashtag-only",
+          platform: "instagram",
+          text: "Gokil wasit Oman #MayorTeddy #viral",
+          authorUsername: "viral",
+          like_count: 90_000,
+          comment_count: 8_000,
+          view_count: 3_000_000,
+        },
+      ],
+      "Mayor Teddy",
+      20,
+    );
+
+    expect(ranked.map((item) => item.id)).toEqual(["contextual", "hashtag-only"]);
+    expect(ranked[1]).toMatchObject({
+      entity_match_type: "raw_identity_exact",
+      quality_tier: "MEDIUM",
+    });
+    expect(Number(ranked[1]?.quality_score)).toBeLessThan(Number(ranked[0]?.quality_score));
+  });
+
+  it("keeps validated Twitter aliases and rejects a viral bare-name match", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          tweet_id: "exact",
+          platform: "twitter",
+          text: "Mayor Teddy menghadiri rapat kabinet",
+          authorUsername: "setkab",
+          like_count: 20,
+        },
+        ...["a", "b", "c"].map((suffix, index) => ({
+          tweet_id: `alias-${suffix}`,
+          platform: "twitter",
+          text: `Seskab Teddy menyampaikan agenda kabinet ${index}`,
+          authorUsername: `media-${suffix}`,
+          like_count: 10 - index,
+        })),
+        {
+          tweet_id: "viral-noise",
+          platform: "twitter",
+          text: "Teddy tampil dalam konser malam ini",
+          authorUsername: "viral",
+          like_count: 500_000,
+        },
+      ],
+      "Mayor Teddy",
+      20,
+    );
+
+    expect(ranked.map((item) => item.tweet_id)).toEqual(["exact", "alias-a", "alias-b", "alias-c"]);
+    expect(ranked.find((item) => item.tweet_id === "alias-a")).toMatchObject({
+      entity_match_accepted: true,
+      ranking_strategy: "twitter_general_search_v3",
+    });
+  });
+
+  it("filters and ranks broad News by validated entity, official source, quality, and canonical URL", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "exact",
+              title: "Mayor Teddy menghadiri rapat kabinet di Jakarta",
+              summary: "Sekretaris Kabinet menghadiri rapat dan menyampaikan agenda pemerintah.",
+              source: "Kompas",
+              url: "https://kompas.com/nasional/exact?utm_source=rss",
+              published_at: new Date().toISOString(),
+            },
+            ...["a", "b", "c"].map((suffix) => ({
+              title: `Seskab Teddy menjelaskan agenda pemerintah ${suffix}`,
+              summary: "Penjelasan resmi mengenai agenda kabinet dan kebijakan pemerintah.",
+              source: suffix === "a" ? "Detik" : suffix === "b" ? "Tempo" : "CNN Indonesia",
+              url: `https://example.com/alias-${suffix}`,
+              published_at: new Date(Date.now() - 3_600_000).toISOString(),
+            })),
+            {
+              title: "Seskab Teddy menjelaskan agenda pemerintah a",
+              summary: "Salinan artikel yang sama.",
+              source: "Detik",
+              url: "https://example.com/alias-a?utm_medium=duplicate",
+              published_at: new Date().toISOString(),
+            },
+            {
+              article_id: "noise",
+              title: "Teddy bear menjadi tren hadiah",
+              source: "Kompas",
+              url: "https://kompas.com/lifestyle/teddy-bear",
+            },
+            {
+              article_id: "unofficial",
+              title: "Mayor Teddy menghadiri rapat kabinet",
+              source: "Portal Tidak Dikenal",
+              url: "https://unknown.example/mayor-teddy",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: '"mayor teddy" OR "seskab teddy"',
+          issue_query: "Mayor Teddy",
+          relevance_mode: "broad",
+          media_only: true,
+          max_articles: 20,
+        },
+      },
+    ) as {
+      records: number;
+      result: { articles: Array<{ article_id?: string; title: string; ranking_strategy: string }> };
+    };
+
+    expect(normalized.records).toBe(4);
+    expect(normalized.result.articles.map((article) => article.article_id)).not.toContain("noise");
+    expect(normalized.result.articles.map((article) => article.article_id)).not.toContain(
+      "unofficial",
+    );
+    expect(
+      normalized.result.articles.filter((article) => article.title.includes("agenda pemerintah a")),
+    ).toHaveLength(1);
+    expect(normalized.result.articles[0]?.ranking_strategy).toBe("news_general_search_v1");
   });
 
   it("marks an empty successful News collection as NO_MATCH instead of retryable failure", () => {

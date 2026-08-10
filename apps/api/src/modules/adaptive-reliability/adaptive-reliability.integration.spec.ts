@@ -8,9 +8,10 @@ import {
 } from "./adaptive-planner";
 import { classifyScrapingFailure } from "./failure-classifier";
 
-const tasks = (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map(
-  (platform) => ({ platform, actor: "keyword_search" }),
-);
+const tasks = (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => ({
+  platform,
+  actor: "keyword_search",
+}));
 
 describe("Adaptive Scraping & Reliability integration contracts", () => {
   it("classifies Platform Offline", () => {
@@ -45,12 +46,7 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
       { platform: "instagram", availability: 20 },
       { platform: "news", availability: 100 },
     ]);
-    expect(plan.map((item) => item.platform)).toEqual([
-      "instagram",
-      "tiktok",
-      "twitter",
-      "news",
-    ]);
+    expect(plan.map((item) => item.platform)).toEqual(["instagram", "tiktok", "twitter", "news"]);
     expect(plan.every((item) => item.target === 5)).toBe(true);
   });
 
@@ -81,23 +77,37 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
     expect((additions.news ?? 0) + (additions.twitter ?? 0)).toBeGreaterThan(0);
   });
 
-  it("Validation preserves real partial coverage when one platform is unavailable", () => {
-    const validation = validateMissionDataset(
-      { instagram: 0, tiktok: 8, twitter: 7, news: 5 },
-      5,
-    );
-    expect(validation.status).toBe("PARTIAL");
+  it("Validation audits an empty platform without treating a qualified shortfall as failure", () => {
+    const validation = validateMissionDataset({ instagram: 0, tiktok: 8, twitter: 7, news: 5 }, 5);
+    expect(validation.status).toBe("VALID");
     expect(validation.missingPlatforms).toContain("instagram");
+    expect(validation.reasons).toContain("PLATFORM_MINIMUM_NOT_MET:instagram");
   });
 
   it("Validation accepts redistributed coverage when every platform has data", () => {
-    const validation = validateMissionDataset(
-      { instagram: 3, tiktok: 6, twitter: 9, news: 6 },
-      5,
-    );
+    const validation = validateMissionDataset({ instagram: 3, tiktok: 6, twitter: 9, news: 6 }, 5);
     expect(validation.status).toBe("VALID");
     expect(validation.missingPlatforms).toEqual([]);
     expect(validation.total).toBeGreaterThanOrEqual(validation.requiredTotal);
+  });
+
+  it("Validation accepts a single post shortfall after filtering when every platform is covered", () => {
+    const validation = validateMissionDataset(
+      { instagram: 10, tiktok: 9, twitter: 10, news: 10 },
+      10,
+    );
+    expect(validation.status).toBe("VALID");
+    expect(validation.missingPlatforms).toEqual([]);
+    expect(validation.reasons).toContain("TOTAL_TARGET_NOT_MET:39/40");
+  });
+
+  it("Validation accepts a quality-filtered target shortfall when every platform is covered", () => {
+    const validation = validateMissionDataset(
+      { instagram: 10, tiktok: 5, twitter: 10, news: 10 },
+      10,
+    );
+    expect(validation.status).toBe("VALID");
+    expect(validation.reasons).toContain("TOTAL_TARGET_NOT_MET:35/40");
   });
 
   it("Validation rejects a completely empty mission", () => {

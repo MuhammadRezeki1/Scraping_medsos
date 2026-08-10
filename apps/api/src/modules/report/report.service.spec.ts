@@ -32,6 +32,133 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("rejects a degraded AI result during explicit reanalysis instead of saving a fallback version", async () => {
+    const strictAi = {
+      summarize: jest.fn(async () => ({
+        summary: "Fallback lokal",
+        issues: [],
+        findings: [],
+        sentiment: "netral",
+        recommendations: [],
+        model: "local-extractive-fallback",
+        generatedAt: new Date().toISOString(),
+        degraded: true,
+        providerWarning: "Kuota/token AI sedang habis.",
+      })),
+      generateIntelligence: jest.fn(),
+      summarizeWhatsapp: jest.fn(),
+    };
+    const strictService = new ReportService(
+      {} as never,
+      audit as never,
+      engines as never,
+      strictAi as never,
+    );
+
+    await expect(
+      strictService.analyzeDatabaseSources(
+        "Analisis kebijakan",
+        "Laporan kebijakan",
+        [{ platform: "news", url: "https://example.test/news", caption: "Sumber" }],
+        { requireLiveAi: true },
+      ),
+    ).rejects.toThrow(
+      "Analisis ulang dihentikan pada rangkuman dan isu utama: Kuota/token AI sedang habis.",
+    );
+    expect(strictAi.generateIntelligence).not.toHaveBeenCalled();
+    expect(strictAi.summarizeWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it("runs comment stance before summary, intelligence, and WhatsApp generation", async () => {
+    const pipelineAi = {
+      analyzeCommentStance: jest.fn(async () => ({
+        overview: "2 komentar telah diklasifikasikan",
+        proAnalysis: "Satu komentar mendukung",
+        kontraAnalysis: "Satu komentar menolak",
+        neutralAnalysis: "Tidak ada komentar netral",
+        keyDifferences: ["Dukungan dan penolakan berbeda"],
+        pro: [{ commentId: "c-1", text: "setuju", author: "a", reason: "dukungan" }],
+        kontra: [{ commentId: "c-2", text: "tolak", author: "b", reason: "penolakan" }],
+        netral: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarize: jest.fn(async () => ({
+        summary: "Ringkasan AI",
+        sourceOverview: [],
+        controversialCommentInsights: [],
+        issues: [],
+        findings: [],
+        sentiment: "campuran",
+        recommendations: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      generateIntelligence: jest.fn(async () => ({
+        executiveSummary: "Eksekutif",
+        recommendations: [],
+        priorityActions: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarizeWhatsapp: jest.fn(async () => ({
+        text: "Brief WA",
+        model: "analyst-test",
+        degraded: false,
+        providerWarning: null,
+      })),
+    };
+    const pipelineService = new ReportService(
+      {} as never,
+      audit as never,
+      engines as never,
+      pipelineAi as never,
+    );
+
+    const result = await pipelineService.analyzeDatabaseSources(
+      "Kebijakan fiskal",
+      "Laporan harian",
+      [
+        {
+          platform: "twitter",
+          caption: "Pembahasan kebijakan",
+          topComments: [
+            { id: "c-1", author: "a", text: "setuju", likes: 20 },
+            { id: "c-2", author: "b", text: "tolak", likes: 10 },
+          ],
+        },
+      ],
+      { requireLiveAi: true },
+    );
+
+    expect(pipelineAi.analyzeCommentStance).toHaveBeenCalledTimes(1);
+    expect(pipelineAi.summarize).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceText: expect.stringContaining("HASIL_PRO_KONTRA") }),
+    );
+    expect(pipelineAi.analyzeCommentStance.mock.invocationCallOrder[0]!).toBeLessThan(
+      pipelineAi.summarize.mock.invocationCallOrder[0]!,
+    );
+    expect(pipelineAi.summarize.mock.invocationCallOrder[0]!).toBeLessThan(
+      pipelineAi.generateIntelligence.mock.invocationCallOrder[0]!,
+    );
+    expect(pipelineAi.generateIntelligence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceText: expect.stringContaining('RANGKUMAN_SEBELUMNYA\n\n{"summary":"Ringkasan AI"'),
+      }),
+    );
+    expect(pipelineAi.generateIntelligence.mock.invocationCallOrder[0]!).toBeLessThan(
+      pipelineAi.summarizeWhatsapp.mock.invocationCallOrder[0]!,
+    );
+    expect(result.commentStance?.pro).toHaveLength(1);
+    expect(result.whatsapp.text).toBe("Brief WA");
+  });
+
   it("uses the Instagram reel comment actor for reel URLs", async () => {
     await service.enrichDatasetComments("workspace-1", "user-1", {
       investigationId: "investigation-1",
@@ -53,8 +180,8 @@ describe("ReportService scraping", () => {
         actor: "post_comments",
         params: {
           post_url: "https://www.instagram.com/reel/Example123/",
-          max_comments: 80,
-          adaptive: true,
+          max_comments: 100,
+          adaptive: false,
           batch_size: 20,
           confidence_threshold: 0.92,
         },
@@ -63,7 +190,7 @@ describe("ReportService scraping", () => {
         commentSelection: {
           strategy: "representative",
           keyword: "Prabowo Subianto",
-          maxCandidates: 80,
+          maxCandidates: 100,
         },
       }),
     );
@@ -89,16 +216,16 @@ describe("ReportService scraping", () => {
       expect.objectContaining({
         actor: "video_comments",
         params: expect.objectContaining({
-          max_comments: 60,
-          adaptive_maximum: 60,
-          adaptive: true,
+          max_comments: 100,
+          adaptive_maximum: 100,
+          adaptive: false,
         }),
       }),
       expect.objectContaining({
         commentSelection: {
           strategy: "representative",
           keyword: "Bahlil",
-          maxCandidates: 60,
+          maxCandidates: 100,
         },
       }),
     );
@@ -127,14 +254,14 @@ describe("ReportService scraping", () => {
           dataset_post_id: "dataset-tweet-1",
           tweet_id: "123456789",
           tweet_url: "https://x.com/omega/status/123456789",
-          adaptive: true,
+          adaptive: false,
         }),
       }),
       expect.objectContaining({
         commentSelection: {
           strategy: "representative",
           keyword: "Prabowo Subianto",
-          maxCandidates: 40,
+          maxCandidates: 100,
         },
       }),
     );
@@ -365,7 +492,7 @@ describe("ReportService scraping", () => {
       ["instagram", "Amran"],
       ["instagram", "pabrik gula"],
       ["twitter", '"Amran Sulaiman" "pabrik gula" -filter:retweets'],
-      ["news", "Amran Sulaiman pabrik gula kebun tebu"],
+      ["news", '"Amran Sulaiman" "pabrik gula" "kebun tebu"'],
     ]);
   });
 

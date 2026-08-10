@@ -446,7 +446,10 @@ export function AIAnalystStep({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="text-sm">Ringkasan</CardTitle>
                 <div className="flex gap-2">
-                  <Badge variant="info">{analysis.sentiment}</Badge>
+                  {!analysis.sentiment.toLocaleLowerCase("id-ID").includes("ekstraktif") &&
+                  analysis.sentiment.toLocaleLowerCase("id-ID") !== "campuran/netral" ? (
+                    <Badge variant="info">{analysis.sentiment}</Badge>
+                  ) : null}
                   <Badge variant="outline">{analysis.sourceCount} posting</Badge>
                 </div>
               </div>

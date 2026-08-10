@@ -22,7 +22,6 @@ export interface EngineQueueMessage {
 @Injectable()
 export class EngineJobProcessor {
   private readonly logger = new Logger(EngineJobProcessor.name);
-  private readonly engineTails = new Map<string, Promise<void>>();
 
   constructor(
     private readonly repository: EngineRepository,
@@ -34,50 +33,27 @@ export class EngineJobProcessor {
   ) {}
 
   async process(message: EngineQueueMessage): Promise<void> {
-    // Browser engines share one local runtime budget. Serializing globally keeps
-    // the priority queue ordered (Instagram -> TikTok -> X -> News) and lets the
-    // runtime stop the previous container before starting the next one.
-    const queueKey = "engine-runtime";
-    const previous = this.engineTails.get(queueKey) ?? Promise.resolve();
-    let release: () => void = () => {};
-    const ownTurn = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.catch(() => undefined).then(() => ownTurn);
-    this.engineTails.set(queueKey, tail);
-
-    await previous.catch(() => undefined);
-    try {
-      const current = await this.repository.getJob(message.registryJobId);
-      if (!current) return;
-      if (this.isTerminal(current.status)) {
-        if (current.status === JobStatus.COMPLETED && current.output) {
-          await this.dataset?.ingestCompleted({
-            workspaceId: message.workspaceId,
-            platform: message.platform,
-            jobInput: current.input,
-            output: current.output as Prisma.InputJsonValue,
-          });
-        }
-        return;
+    const current = await this.repository.getJob(message.registryJobId);
+    if (!current) return;
+    if (this.isTerminal(current.status)) {
+      if (current.status === JobStatus.COMPLETED && current.output) {
+        await this.dataset?.ingestCompleted({
+          workspaceId: message.workspaceId,
+          platform: message.platform,
+          jobInput: current.input,
+          output: current.output as Prisma.InputJsonValue,
+        });
       }
-      if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
-        await this.cancelOrphanedSchedulerJob(current.id);
-        return;
-      }
-      await this.cooldown();
-      if (this.runtime) {
-        await this.runtime.withEngine(message.platform, "queued-job", () =>
-          this.processJob(message),
-        );
-      } else {
-        await this.processJob(message);
-      }
-    } finally {
-      release();
-      if (this.engineTails.get(queueKey) === tail) {
-        this.engineTails.delete(queueKey);
-      }
+      return;
+    }
+    if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
+      await this.cancelOrphanedSchedulerJob(current.id);
+      return;
+    }
+    if (this.runtime) {
+      await this.runtime.withEngine(message.platform, "queued-job", () => this.processJob(message));
+    } else {
+      await this.processJob(message);
     }
   }
 
@@ -271,7 +247,7 @@ export class EngineJobProcessor {
         nextWarningAt = Date.now() + warningIntervalMs;
       }
       if (!pollImmediately) {
-        await this.delay(2_000);
+        await this.delay(this.pollInterval(message.platform));
       }
       pollImmediately = false;
       result = await this.orchestrator.status(message.platform, result.jobId);
@@ -335,23 +311,19 @@ export class EngineJobProcessor {
       .catch(() => undefined);
   }
 
-  private async cooldown(): Promise<void> {
-    if (process.env.NODE_ENV === "test") return;
-    const fixed = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MS);
-    const configuredMin = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MIN_MS ?? 30_000);
-    const configuredMax = Number(process.env.ENGINE_PLATFORM_COOLDOWN_MAX_MS ?? 40_000);
-    const minimum = Number.isFinite(configuredMin)
-      ? Math.max(0, Math.min(configuredMin, 60_000))
-      : 30_000;
-    const maximum = Number.isFinite(configuredMax)
-      ? Math.max(minimum, Math.min(configuredMax, 60_000))
-      : 40_000;
-    const milliseconds = Number.isFinite(fixed)
-      ? Math.max(0, Math.min(fixed, 60_000))
-      : minimum + Math.floor(Math.random() * (maximum - minimum + 1));
-    if (milliseconds > 0 && this.engineTails.has("engine-runtime")) {
-      await this.delay(milliseconds);
-    }
+  private pollInterval(platform: string): number {
+    const normalized = platform.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+    const defaults: Record<string, number> = {
+      INSTAGRAM: 2_500,
+      TIKTOK: 2_000,
+      TWITTER: 1_000,
+      NEWS: 1_000,
+    };
+    const configured = Number(process.env[`ENGINE_${normalized}_POLL_INTERVAL_MS`]);
+    const fallback = defaults[normalized] ?? 2_000;
+    return Number.isFinite(configured)
+      ? Math.max(500, Math.min(Math.trunc(configured), 30_000))
+      : fallback;
   }
 
   private retryDelay(attempt: number): number {

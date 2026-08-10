@@ -329,8 +329,7 @@ describe("EngineDatasetIngestionService", () => {
           media: {
             videos: [
               {
-                thumbnailUrl:
-                  "https://pbs.twimg.com/amplify_video_thumb/123/img/example.jpg",
+                thumbnailUrl: "https://pbs.twimg.com/amplify_video_thumb/123/img/example.jpg",
               },
             ],
           },
@@ -360,6 +359,58 @@ describe("EngineDatasetIngestionService", () => {
       thumbnailUrl: "https://pbs.twimg.com/media/example.jpg",
       mediaType: "image",
     });
+    expect(
+      mapPost(
+        "twitter",
+        {
+          text: "Tweet dengan bentuk media aktual",
+          media: [
+            {
+              type: "photo",
+              media_url_https: "https://pbs.twimg.com/media/actual-shape.jpg",
+            },
+          ],
+        },
+        "detikcom",
+        "Detik",
+      ).thumbnailUrl,
+    ).toBe("https://pbs.twimg.com/media/actual-shape.jpg");
+  });
+
+  it("maps Instagram image candidates and News image aliases", () => {
+    const service = new EngineDatasetIngestionService({} as PrismaService);
+    const mapPost = (
+      service as unknown as {
+        mapPost(
+          platform: string,
+          record: Record<string, unknown>,
+          fallbackUsername: string | null,
+          fallbackName: string | null,
+        ): { thumbnailUrl: string | null };
+      }
+    ).mapPost.bind(service);
+
+    expect(
+      mapPost(
+        "instagram",
+        {
+          caption: "Posting Instagram",
+          image_versions2: {
+            candidates: [{ url: "https://cdn.instagram.test/candidate.jpg" }],
+          },
+        },
+        "mediaresmi",
+        "Media Resmi",
+      ).thumbnailUrl,
+    ).toBe("https://cdn.instagram.test/candidate.jpg");
+    expect(
+      mapPost(
+        "news",
+        { title: "Berita", urlToImage: "https://news.test/lead.jpg" },
+        null,
+        "Media Resmi",
+      ).thumbnailUrl,
+    ).toBe("https://news.test/lead.jpg");
   });
 
   it("replaces an internal Instagram source label with the official media name", () => {
@@ -568,7 +619,7 @@ describe("EngineDatasetIngestionService", () => {
     });
   });
 
-  it("keeps the ten most-liked comments from 100 candidates for each post", async () => {
+  it("persists all 100 comments while marking only the ranked report subset", async () => {
     const upsert = jest.fn().mockResolvedValue({ id: "comment" });
     const deleteMany = jest.fn().mockResolvedValue({ count: 2 });
     const service = new EngineDatasetIngestionService({
@@ -587,31 +638,17 @@ describe("EngineDatasetIngestionService", () => {
       }
     ).ingestComments("post-1", records);
 
-    expect(upsert).toHaveBeenCalledTimes(10);
-    expect(upsert.mock.calls[0]?.[0]).toEqual(
+    expect(upsert).toHaveBeenCalledTimes(100);
+    expect(upsert.mock.calls[99]?.[0]).toEqual(
       expect.objectContaining({
         create: expect.objectContaining({ externalId: "comment-100", likeCount: 100n }),
       }),
     );
-    expect(deleteMany).toHaveBeenCalledWith({
-      where: {
-        datasetPostId: "post-1",
-        externalId: {
-          notIn: [
-            "comment-100",
-            "comment-99",
-            "comment-98",
-            "comment-97",
-            "comment-96",
-            "comment-95",
-            "comment-94",
-            "comment-93",
-            "comment-92",
-            "comment-91",
-          ],
-        },
-      },
-    });
+    const selectedRows = upsert.mock.calls.filter(
+      (call) => call[0].create.metadata.commentSelection.selected === true,
+    );
+    expect(selectedRows).toHaveLength(10);
+    expect(deleteMany).not.toHaveBeenCalled();
 
     upsert.mockClear();
     await (
@@ -627,7 +664,7 @@ describe("EngineDatasetIngestionService", () => {
       })),
     );
 
-    expect(upsert).toHaveBeenCalledTimes(10);
+    expect(upsert).toHaveBeenCalledTimes(100);
     expect(upsert.mock.calls.every((call) => call[0].create.datasetPostId === "post-2")).toBe(true);
   });
 
@@ -669,7 +706,9 @@ describe("EngineDatasetIngestionService", () => {
       { reply_tweet_id: "high", content: "Balasan populer", stats: { like_count: 250 } },
     ]);
 
-    expect(upsert.mock.calls[0]?.[0].create).toEqual(
+    expect(
+      upsert.mock.calls.find((call) => call[0].create.externalId === "high")?.[0].create,
+    ).toEqual(
       expect.objectContaining({ externalId: "high", likeCount: 250n }),
     );
   });
@@ -805,5 +844,18 @@ describe("EngineDatasetIngestionService", () => {
         update: expect.objectContaining({ archivedAt: null }),
       }),
     );
+  });
+
+  it("extracts a Twitter card photo as the post thumbnail", () => {
+    const service = new EngineDatasetIngestionService({} as PrismaService);
+    const findNestedMediaUrl = (
+      service as unknown as { findNestedMediaUrl(value: unknown): string | null }
+    ).findNestedMediaUrl.bind(service);
+
+    expect(
+      findNestedMediaUrl({
+        card: { photo: { url: "https://pbs.twimg.com/card_img/report.jpg" } },
+      }),
+    ).toBe("https://pbs.twimg.com/card_img/report.jpg");
   });
 });

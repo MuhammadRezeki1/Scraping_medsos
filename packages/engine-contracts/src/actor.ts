@@ -122,7 +122,7 @@ const instagram: EngineActor[] = [
     "Posting terbaru dari profil Instagram.",
     [
       text("username", "Username"),
-      number("max_posts", "Max posts", 60, 300),
+      number("max_posts", "Max posts", 60, 500),
       boolean("include_reels", "Include reels", true),
     ],
   ),
@@ -197,7 +197,7 @@ const instagram: EngineActor[] = [
     "Cari post berdasarkan hashtag.",
     [
       text("hashtag", "Hashtag", true, "politik"),
-      number("max_posts", "Max posts", 60, 300),
+      number("max_posts", "Max posts", 60, 500),
       select("sort", "Sort", ["recent", "top"], "recent"),
       select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
     ],
@@ -210,7 +210,7 @@ const instagram: EngineActor[] = [
     "Cari konten berdasarkan keyword.",
     [
       text("keyword", "Keyword", true, "Prabowo"),
-      number("max_posts", "Max posts", 60, 300),
+      number("max_posts", "Max posts", 60, 500),
       select("search_scope", "Filter hasil", ["strict", "broad"], "broad"),
     ],
   ),
@@ -436,7 +436,7 @@ const tiktok: EngineActor[] = [
     "Cari video TikTok berdasarkan keyword.",
     [
       text("keyword", "Keyword"),
-      number("max_posts", "Max posts", 60, 300),
+      number("max_posts", "Max posts", 60, 500),
       select("search_scope", "Filter hasil", ["strict", "broad"], "broad"),
     ],
   ),
@@ -448,7 +448,7 @@ const tiktok: EngineActor[] = [
     "Cari video TikTok berdasarkan hashtag.",
     [
       text("hashtag", "Hashtag"),
-      number("max_posts", "Max posts", 60, 300),
+      number("max_posts", "Max posts", 60, 500),
       select("search_scope", "Filter hasil", ["strict", "broad"], "strict"),
     ],
   ),

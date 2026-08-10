@@ -131,16 +131,64 @@ def rank_comments(comments: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     )
 
 
-def _top_stability(current: List[str], previous: List[str]) -> float:
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def top_stability(current: List[str], previous: List[str]) -> Dict[str, Any]:
+    """Return deterministic Top-K stability metrics between two batches."""
     if not previous or not current:
-        return 0.0
+        return {
+            "membership_overlap": 0.0,
+            "rank_movement": 1.0,
+            "new_entrant_ratio": 1.0,
+            "stability_score": 0.0,
+            "is_stable": False,
+        }
+
+    top_k = max(1, min(len(current), len(previous)))
+    current = current[:top_k]
+    previous = previous[:top_k]
     current_set = set(current)
     previous_set = set(previous)
-    overlap = len(current_set & previous_set) / max(1, len(current_set | previous_set))
-    positional = sum(
-        1 for index, key in enumerate(current) if index < len(previous) and previous[index] == key
-    ) / max(1, len(current))
-    return min(1.0, overlap * 0.7 + positional * 0.3)
+    shared = current_set & previous_set
+    overlap = len(shared) / top_k
+    new_entrant_ratio = len(current_set - previous_set) / top_k
+
+    previous_rank = {key: index for index, key in enumerate(previous)}
+    maximum_displacement = max(1, top_k - 1)
+    displacement = sum(
+        abs(index - previous_rank[key]) / maximum_displacement
+        for index, key in enumerate(current)
+        if key in previous_rank
+    ) / max(1, len(shared))
+
+    score = min(1.0, overlap * 0.65 + (1.0 - displacement) * 0.25 + (1.0 - new_entrant_ratio) * 0.10)
+    minimum_overlap = max(0.0, min(1.0, _env_float("TIKTOK_ADAPTIVE_MIN_OVERLAP", 0.80)))
+    maximum_movement = max(0.0, min(1.0, _env_float("TIKTOK_ADAPTIVE_MAX_RANK_MOVEMENT", 0.20)))
+    maximum_new_entrants = max(0.0, min(1.0, _env_float("TIKTOK_ADAPTIVE_MAX_NEW_ENTRANTS", 0.20)))
+
+    return {
+        "membership_overlap": round(overlap, 4),
+        "rank_movement": round(displacement, 4),
+        "new_entrant_ratio": round(new_entrant_ratio, 4),
+        "stability_score": round(score, 4),
+        "is_stable": (
+            overlap >= minimum_overlap
+            and displacement <= maximum_movement
+            and new_entrant_ratio <= maximum_new_entrants
+        ),
+    }
 
 
 def evaluate(
@@ -153,9 +201,11 @@ def evaluate(
 ) -> Dict[str, Any]:
     quality, rejected = filter_quality(comments)
     ranked = rank_comments(quality)
-    top = ranked[:10]
+    top_k = max(1, _env_int("TIKTOK_ADAPTIVE_TOP_K", 10))
+    top = ranked[:top_k]
     keys = [str(item.get("comment_key") or comment_key(item)) for item in top]
-    stability = _top_stability(keys, previous_top_keys or [])
+    stability_metrics = top_stability(keys, previous_top_keys or [])
+    stability = float(stability_metrics["stability_score"])
     expected = max(1, min(max_total, declared_total if declared_total > 0 else max_total))
     coverage = min(1.0, len(quality) / expected)
     likes = [_number(item.get("like_count", item.get("likes", 0))) for item in top]
@@ -209,6 +259,10 @@ def evaluate(
         "top_keys": keys,
         "confidence_score": round(confidence, 4),
         "top10_stability": round(stability, 4),
+        "membership_overlap": stability_metrics["membership_overlap"],
+        "rank_movement": stability_metrics["rank_movement"],
+        "new_entrant_ratio": stability_metrics["new_entrant_ratio"],
+        "is_stable": stability_metrics["is_stable"],
         "coverage": round(coverage, 4),
         "variance_score": round(variance_score, 4),
         "like_distribution": round(distribution, 4),

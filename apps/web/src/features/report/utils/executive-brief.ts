@@ -105,6 +105,34 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     .trim();
 }
 
+export function resolveExecutiveWhatsAppBrief(
+  generatedSummary: string | null | undefined,
+  fallback: ExecutiveBriefInput,
+): string {
+  const summary = generatedSummary?.trim();
+  if (!summary) {
+    return buildExecutiveWhatsAppBrief(fallback);
+  }
+
+  const reportLocation = safeReportUrl(fallback.reportUrl);
+  if (!reportLocation || summary.includes(reportLocation)) {
+    return summary;
+  }
+
+  return [
+    summary,
+    "",
+    "━━━━━━━━━━━━━━━━━━",
+    "📄 EXECUTIVE REPORT",
+    "━━━━━━━━━━━━━━━━━━",
+    "",
+    reportLocation,
+  ]
+    .filter((line, index, lines) => line !== "" || lines[index - 1] !== "")
+    .join("\n")
+    .trim();
+}
+
 function formatGeneratedAt(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Waktu laporan tidak tersedia";
@@ -156,8 +184,16 @@ function framingLine(input: ExecutiveBriefInput): string {
       return `Percakapan cenderung negatif (${negative}%) dan memerlukan pemantauan terhadap potensi eskalasi.`;
     return `Percakapan cenderung netral (${neutral}%) tanpa dominasi narasi yang signifikan.`;
   }
+  if (isExtractiveFallbackSentiment(input.sentiment)) {
+    return "Framing percakapan belum ditetapkan oleh analisis AI.";
+  }
   const sentiment = concise(input.sentiment ?? "Belum tersedia", 160);
   return sanitizeExecutiveLanguage(sentiment) || "Framing percakapan belum tersedia.";
+}
+
+function isExtractiveFallbackSentiment(value: string | undefined): boolean {
+  const normalized = value?.trim().toLocaleLowerCase("id-ID") ?? "";
+  return normalized.includes("ekstraktif") || normalized === "campuran/netral";
 }
 
 function executiveParagraphs(input: ExecutiveBriefInput): string[] {

@@ -251,7 +251,7 @@ export default function DatasetPostDetailPage() {
               open={deleteDialogOpen}
               tone="destructive"
               title="Hapus posting dari dataset?"
-              description={`Posting ${item.authorDisplayName || item.authorUsername || item.platform} ini akan dihapus dari tampilan Dataset Center, Search Issue, Trending Topics, dan dashboard. Snapshot serta komentar tetap tersimpan untuk audit internal.`}
+              description={`Posting ${item.authorDisplayName || item.authorUsername || item.platform} ini akan dihapus dari tampilan Dataset Center, Search Issue, Topik Isu, dan dashboard. Snapshot serta komentar tetap tersimpan untuk audit internal.`}
               confirmLabel="Ya, hapus"
               cancelLabel="Batal"
               loading={deletePost.isPending}

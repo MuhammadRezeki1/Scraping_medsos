@@ -5,6 +5,7 @@ import {
   engineResultMatchStatus,
   engineResultRecords,
   normalizeEngineResult,
+  rankGeneralSearchCandidates,
 } from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
 import {
@@ -246,7 +247,10 @@ export class SchedulerJobProcessor {
           reconciledSources = this.limitSourcesForSchedule(
             message,
             this.queries(message, jobs),
-            this.mergeReportSources(this.extractSources(validationBatch.items), storedSources),
+            this.mergeReportSources(
+              this.extractSources(validationBatch.items, message.configuration.relevanceMode),
+              storedSources,
+            ),
           );
         }
       }
@@ -288,8 +292,12 @@ export class SchedulerJobProcessor {
       if (validation.status === "INVALID") {
         throw new Error(`Dataset validation gagal: ${validation.reasons.join("; ")}`);
       }
-      if (validation.status === "PARTIAL") {
-        const detail = `Partial Success: ${validation.reasons.join("; ")}`;
+      const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
+      if (validation.status === "PARTIAL" || uncoveredFailures.length > 0) {
+        const failureReasons = uncoveredFailures.map(
+          (job) => `${job.platform}:${job.errorMessage ?? job.status}`,
+        );
+        const detail = `Partial Success: ${[...validation.reasons, ...failureReasons].join("; ")}`;
         await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
         if (await this.isExecutionCancelled(message)) return;
         await this.updateMissionProgress(message.workspaceId, message.executionId, {
@@ -318,7 +326,10 @@ export class SchedulerJobProcessor {
             executionId: message.executionId,
             event: "MISSION_PARTIAL_SUCCESS",
             status: "partial_success",
-            detail: { counts, reasons: validation.reasons },
+            detail: {
+              counts,
+              reasons: [...validation.reasons, ...failureReasons],
+            },
           })
           .catch(() => undefined);
         return;
@@ -433,7 +444,7 @@ export class SchedulerJobProcessor {
     // scheduler form become separate queries. Do not auto-expand variants.
     const tasks = this.withDynamicDateWindow(
       message,
-      this.withNewsCoverage(message, configuredTasks),
+      this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
     );
 
     if (tasks.length === 0) {
@@ -625,6 +636,34 @@ export class SchedulerJobProcessor {
     );
 
     return { jobs, commentReferences };
+  }
+
+  private withRelevanceMode(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): SchedulerActorTask[] {
+    const relevanceMode = message.configuration.relevanceMode === "broad" ? "broad" : "strict";
+    if (relevanceMode !== "broad") return tasks;
+
+    return tasks.map((task) => {
+      const params: Record<string, unknown> = {
+        ...task.params,
+        relevance_mode: relevanceMode,
+        media_only: task.platform === "news",
+      };
+
+      // Mode Umum for social platforms is public discovery. Stale official-media
+      // parameters must not silently turn it back into the strict pipeline.
+      if (task.platform !== "news") {
+        delete params.official_media_source_ids;
+        delete params.official_media_accounts;
+        delete params.official_media_domains;
+        delete params.official_accounts;
+        delete params.official_domains;
+      }
+
+      return { ...task, params };
+    });
   }
 
   private withNewsCoverage(
@@ -1313,7 +1352,7 @@ export class SchedulerJobProcessor {
     const batch = await this.reports.scrapingResults(message.workspaceId, {
       jobs: references,
     });
-    const freshSources = this.extractSources(batch.items);
+    const freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
     const sources = await this.withDatasetPostIds(
       message.workspaceId,
       this.limitSourcesForSchedule(
@@ -1325,7 +1364,7 @@ export class SchedulerJobProcessor {
     let generated;
     if (typeof databaseAnalyzer === "function") {
       generated = await this.withMissionHeartbeat(
-        databaseAnalyzer.call(this.reports, context, title, sources),
+        this.generateScheduledAnalysis(databaseAnalyzer, context, title, sources),
         message,
         {
           progress: 97,
@@ -1351,7 +1390,13 @@ export class SchedulerJobProcessor {
                 jobs: references,
               },
             ),
-            whatsapp: { text: "" },
+            whatsapp: {
+              text: "",
+              model: "not-generated",
+              degraded: false,
+              providerWarning: null,
+            },
+            commentStance: null,
           };
         })(),
         message,
@@ -1390,8 +1435,36 @@ export class SchedulerJobProcessor {
           generatedBy: "scheduler",
         },
         aiAnalysis: generated.analysis,
+        commentStanceAnalysis: generated.commentStance ?? null,
         intelligenceAnalysis: generated.intelligence,
         whatsappSummary: generated.whatsapp.text,
+        aiStatus: {
+          degraded:
+            generated.commentStance?.degraded ||
+            generated.analysis.degraded ||
+            generated.intelligence.degraded ||
+            generated.whatsapp.degraded,
+          models: [
+            ...new Set(
+              [
+                generated.commentStance?.model,
+                generated.analysis.model,
+                generated.intelligence.model,
+                generated.whatsapp.model,
+              ].filter(Boolean),
+            ),
+          ],
+          providerWarnings: [
+            ...new Set(
+              [
+                generated.commentStance?.providerWarning,
+                generated.analysis.providerWarning,
+                generated.intelligence.providerWarning,
+                generated.whatsapp.providerWarning,
+              ].filter((value): value is string => Boolean(value)),
+            ),
+          ],
+        },
         processingMetrics: {
           queuedAt: message.queuedAt,
           reportStartedAt: new Date(analysisStartedAt).toISOString(),
@@ -1402,6 +1475,46 @@ export class SchedulerJobProcessor {
         sources,
       },
     });
+  }
+
+  private async generateScheduledAnalysis(
+    databaseAnalyzer: ReportService["analyzeDatabaseSources"],
+    context: string,
+    title: string,
+    sources: Array<Record<string, unknown>>,
+  ): ReturnType<ReportService["analyzeDatabaseSources"]> {
+    const attempts = this.scheduledAnalysisAttempts();
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        return await databaseAnalyzer.call(this.reports, context, title, sources, {
+          requireLiveAi: true,
+        });
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `Analisis AI schedule gagal pada percobaan ${attempt}/${attempts}: ${message}`,
+        );
+        if (attempt < attempts) {
+          await this.delay(this.scheduledAnalysisRetryDelayMs(attempt));
+        }
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Analisis AI schedule gagal setelah retry");
+  }
+
+  private scheduledAnalysisAttempts(): number {
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 2);
+    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+  }
+
+  private scheduledAnalysisRetryDelayMs(attempt: number): number {
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_RETRY_DELAY_MS ?? 15_000);
+    const base = Number.isFinite(configured) ? Math.max(1_000, Math.trunc(configured)) : 15_000;
+    return Math.min(60_000, base * attempt);
   }
 
   private async enrichScheduledComments(
@@ -1430,6 +1543,8 @@ export class SchedulerJobProcessor {
     const emptyEnrichment: Awaited<ReturnType<ReportService["enrichComments"]>> = {
       requestedPosts: 0,
       queuedJobs: 0,
+      requestedByPlatform: { instagram: 0, tiktok: 0, twitter: 0 },
+      queuedByPlatform: {},
       jobs: [],
       errors: [],
       createdAt: new Date().toISOString(),
@@ -1440,19 +1555,27 @@ export class SchedulerJobProcessor {
       }
     ).enrichDatasetComments;
     let enrichment: Awaited<ReturnType<ReportService["enrichComments"]>> = emptyEnrichment;
+    let expectedCommentTargets = 0;
     if (typeof datasetEnricher === "function") {
       let freshSources: Array<Record<string, unknown>> = [];
       if (searchReferences.length > 0) {
         const batch = await this.reports
           .scrapingResults(message.workspaceId, { jobs: searchReferences })
           .catch(() => null);
-        if (batch) freshSources = this.extractSources(batch.items);
+        if (batch) {
+          freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
+        }
       }
       const combinedSources = this.limitSourcesForSchedule(
         message,
         this.queries(message, []),
         this.mergeReportSources(freshSources, storedSources),
       );
+      expectedCommentTargets = combinedSources.filter((source) =>
+        ["instagram", "tiktok", "twitter"].includes(
+          String(source.platform ?? "").toLocaleLowerCase(),
+        ),
+      ).length;
       if (combinedSources.length > 0) {
         enrichment = await datasetEnricher.call(
           this.reports,
@@ -1499,18 +1622,27 @@ export class SchedulerJobProcessor {
         reference.platform === "tiktok" ||
         reference.platform === "twitter",
     );
-    if (expectedSocialCoverage && requestedPosts === 0) return [];
-    if (queueErrors.length > 0 || queuedJobs < requestedPosts) {
+    if (expectedSocialCoverage && requestedPosts === 0) {
+      this.logger.warn(
+        `Tidak ada URL komentar yang dapat diantrikan untuk execution ${message.executionId}; laporan tetap dibuat dari posting yang tersedia`,
+      );
+      return [];
+    }
+    if (
+      queueErrors.length > 0 ||
+      queuedJobs < requestedPosts ||
+      (expectedCommentTargets > 0 && requestedPosts !== expectedCommentTargets)
+    ) {
       const details = queueErrors
         .map((error) => {
           const record = this.jsonRecord(error);
           return String(record?.message ?? "comment actor gagal dibuat");
         })
         .join("; ");
-      throw new Error(
-        `Enrichment komentar tidak lengkap (${queuedJobs}/${requestedPosts} job dibuat)${
+      this.logger.warn(
+        `Enrichment komentar parsial untuk execution ${message.executionId} (${queuedJobs}/${Math.max(requestedPosts, expectedCommentTargets)} job dibuat)${
           details ? `: ${details}` : ""
-        }`,
+        }; laporan tetap dibuat dari komentar yang berhasil tersedia`,
       );
     }
     const references: ScrapingJobReferenceDto[] = [];
@@ -1556,11 +1688,13 @@ export class SchedulerJobProcessor {
         );
         if (failedComments.length > 0) {
           this.logger.warn(
-            `Enrichment komentar dilewati untuk ${failedComments
-              .map(
-                (item) => `${item.platform}:${String(item.parentPostUrl ?? item.query ?? "post")}`,
-              )
-              .join(", ")}. Dataset utama tetap diproses.`,
+            `Enrichment komentar parsial untuk ${failedComments
+              .map((item) => {
+                const target = String(item.parentPostUrl ?? item.query ?? "post");
+                const detail = String(item.errorMessage ?? item.status ?? "gagal");
+                return `${item.platform}:${target} (${detail})`;
+              })
+              .join(", ")}. Laporan tetap dibuat dari komentar yang berhasil tersedia.`,
           );
         }
         const failedIds = new Set(
@@ -1752,14 +1886,25 @@ export class SchedulerJobProcessor {
   }
 
   private sourceMatchesScheduledQuery(source: Record<string, unknown>, query: string): boolean {
-    const normalizedQuery = query.trim().toLocaleLowerCase("id-ID");
+    const normalizedQuery = normalizeEntityText(query);
     if (!normalizedQuery) return false;
     const matchedQueries = Array.isArray(source.matchedQueries)
       ? source.matchedQueries.map(String)
       : [String(source.query ?? "")];
-    return matchedQueries.some(
-      (candidate) => candidate.trim().toLocaleLowerCase("id-ID") === normalizedQuery,
+    const attributedByQuery = matchedQueries.some(
+      (candidate) =>
+        normalizeEntityText(candidate.replace(/\s+-filter:[^\s]+/gi, "")) === normalizedQuery,
     );
+    if (attributedByQuery) return true;
+
+    const sourceText = this.sourceSearchText(source);
+    if (!sourceText.trim()) return false;
+    const profile = buildDynamicEntityProfile(query);
+    if (profile) {
+      return scoreDynamicEntityCandidate(sourceText, profile, this.sourceEngagementScore(source))
+        .accepted;
+    }
+    return ` ${normalizeEntityText(sourceText)} `.includes(` ${normalizedQuery} `);
   }
 
   private limitSourcesForSchedule(
@@ -1786,9 +1931,7 @@ export class SchedulerJobProcessor {
         )
           .map((value) => String(value ?? "").trim())
           .filter(Boolean);
-        const sourceText = [source.author, source.caption, source.title, source.query]
-          .map((value) => String(value ?? ""))
-          .join(" ");
+        const sourceText = this.sourceSearchText(source);
         const matchedQueries = configuredQueries.filter((query) => {
           const normalizedQuery = normalizeEntityText(query);
           const attributedByJob = candidates.some((candidate) => {
@@ -1799,7 +1942,9 @@ export class SchedulerJobProcessor {
           });
           if (attributedByJob) return true;
           const profile = buildDynamicEntityProfile(query);
-          if (!profile) return false;
+          if (!profile) {
+            return ` ${normalizeEntityText(sourceText)} `.includes(` ${normalizedQuery} `);
+          }
           return scoreDynamicEntityCandidate(
             sourceText,
             profile,
@@ -1854,6 +1999,43 @@ export class SchedulerJobProcessor {
     return [...selected.values()];
   }
 
+  private sourceSearchText(source: Record<string, unknown>): string {
+    const metadata = this.jsonRecord(source.metadata);
+    const raw = this.jsonRecord(source.raw);
+    const values = [
+      source.author,
+      source.authorDisplayName,
+      source.authorUsername,
+      source.caption,
+      source.normalizedCaption,
+      source.title,
+      source.text,
+      source.content,
+      source.summary,
+      source.description,
+      source.aiTopic,
+      source.query,
+      source.url,
+      metadata?.author,
+      metadata?.title,
+      metadata?.caption,
+      metadata?.text,
+      metadata?.content,
+      metadata?.summary,
+      metadata?.description,
+      metadata?.rawContent,
+      raw?.author,
+      raw?.title,
+      raw?.caption,
+      raw?.text,
+      raw?.content,
+      raw?.summary,
+      raw?.description,
+      raw?.rawContent,
+    ];
+    return values.map((value) => String(value ?? "")).join(" ");
+  }
+
   private sourceEngagementScore(source: Record<string, unknown>): number {
     const raw =
       Number(source.likesCount ?? source.likes ?? 0) +
@@ -1864,7 +2046,10 @@ export class SchedulerJobProcessor {
     return Math.min(100, Math.log10(raw + 1) * 20);
   }
 
-  private extractSources(items: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  private extractSources(
+    items: Array<Record<string, unknown>>,
+    relevanceMode: "strict" | "broad" = "strict",
+  ): Array<Record<string, unknown>> {
     const commentSources = new Map<
       string,
       {
@@ -1948,7 +2133,13 @@ export class SchedulerJobProcessor {
       const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
       const records = this.flattenRecords(result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
-        if (platform === "twitter" && !this.isOfficialOriginalTwitterRecord(record)) return [];
+        if (
+          platform === "twitter" &&
+          relevanceMode === "strict" &&
+          !this.isOfficialOriginalTwitterRecord(record)
+        ) {
+          return [];
+        }
         const url = this.stringField(record, [
           "url",
           "postUrl",
@@ -2128,50 +2319,178 @@ export class SchedulerJobProcessor {
         .filter(Boolean)
         .filter((value, index, values) => values.indexOf(value) === index)
         .slice(0, 18);
-      // Query independently so targetPerPlatform is enforced for every
-      // keyword, not once across a comma-separated schedule.
-      const candidates = await this.prisma.datasetPost.findMany({
-        where: {
+      // Fetch every platform independently and preserve full-phrase candidates
+      // before the wider alias/token discovery. Previously generic tokens such
+      // as "merah" and "putih" filled the global engagement-sorted limit, so
+      // exact low-engagement Kopdes News rows were discarded before validation.
+      type DatasetCandidate = Prisma.DatasetPostGetPayload<{
+        include: {
+          keyword: { select: { keyword: true } };
+          comments: true;
+        };
+      }>;
+      const candidatesById = new Map<string, DatasetCandidate>();
+      const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+      const exactTerms = [searchTerm, ...(entityProfile?.aliases ?? [])]
+        .map((value) => value.trim())
+        .filter((value) => value.split(/\s+/).length > 1)
+        .filter((value, index, values) => values.indexOf(value) === index)
+        .slice(0, 8);
+      for (const platform of platforms) {
+        const commonWhere = {
           workspaceId: message.workspaceId,
-          ...(message.configuration.relevanceMode === "strict" ? { official: true } : {}),
+          ...(message.configuration.relevanceMode === "strict" || platform === "news"
+            ? { official: true }
+            : {}),
           archivedAt: null,
           sourceUrl: { not: null },
-          platform: { in: ["instagram", "tiktok", "twitter", "news"] },
+          platform,
           postedAt: { gte: from, lte: to },
-          OR: discoveryTerms.flatMap((term) => [
-            { text: { contains: term, mode: "insensitive" as const } },
-            {
-              keyword: {
-                is: { keyword: { contains: term, mode: "insensitive" as const } },
+        };
+        const exactCandidates =
+          exactTerms.length > 0
+            ? await this.prisma.datasetPost.findMany({
+                where: {
+                  ...commonWhere,
+                  OR: exactTerms.flatMap((term) => [
+                    { text: { contains: term, mode: "insensitive" as const } },
+                    { normalizedCaption: { contains: term, mode: "insensitive" as const } },
+                    { aiTopic: { contains: term, mode: "insensitive" as const } },
+                    {
+                      keyword: {
+                        is: { keyword: { contains: term, mode: "insensitive" as const } },
+                      },
+                    },
+                  ]),
+                },
+                include: {
+                  keyword: { select: { keyword: true } },
+                  comments: {
+                    orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
+                    take: 35,
+                  },
+                },
+                orderBy: [
+                  { likeCount: "desc" },
+                  { commentCount: "desc" },
+                  { viewCount: "desc" },
+                  { postedAt: "desc" },
+                ],
+                take: Math.min(160, maximumPerPlatform * 8),
+              })
+            : [];
+        for (const candidate of exactCandidates) {
+          if (candidate.platform === platform) candidatesById.set(candidate.id, candidate);
+        }
+        if (
+          [...candidatesById.values()].filter((candidate) => candidate.platform === platform)
+            .length >= maximumPerPlatform
+        ) {
+          continue;
+        }
+        const expandedCandidates = await this.prisma.datasetPost.findMany({
+          where: {
+            ...commonWhere,
+            OR: discoveryTerms.flatMap((term) => [
+              { text: { contains: term, mode: "insensitive" as const } },
+              { normalizedCaption: { contains: term, mode: "insensitive" as const } },
+              { aiTopic: { contains: term, mode: "insensitive" as const } },
+              { authorDisplayName: { contains: term, mode: "insensitive" as const } },
+              { authorUsername: { contains: term, mode: "insensitive" as const } },
+              {
+                keyword: {
+                  is: { keyword: { contains: term, mode: "insensitive" as const } },
+                },
               },
-            },
-          ]),
-        },
-        include: {
-          keyword: { select: { keyword: true } },
-          comments: {
-            orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
-            take: 35,
+            ]),
           },
-        },
-        orderBy: [
-          { likeCount: "desc" },
-          { commentCount: "desc" },
-          { viewCount: "desc" },
-          { postedAt: "desc" },
-        ],
-        take: Math.min(320, maximumPerPlatform * 16),
-      });
+          include: {
+            keyword: { select: { keyword: true } },
+            comments: {
+              orderBy: [{ likeCount: "desc" }, { postedAt: "desc" }],
+              take: 35,
+            },
+          },
+          orderBy: [
+            { likeCount: "desc" },
+            { commentCount: "desc" },
+            { viewCount: "desc" },
+            { postedAt: "desc" },
+          ],
+          take: Math.min(320, maximumPerPlatform * 16),
+        });
+        for (const candidate of expandedCandidates) {
+          if (candidate.platform === platform && !candidatesById.has(candidate.id)) {
+            candidatesById.set(candidate.id, candidate);
+          }
+        }
+      }
+      const candidates = [...candidatesById.values()];
+      const rankingCandidates = candidates.map((post) => ({
+        ...post,
+        caption: post.text,
+        url: post.sourceUrl ?? "",
+        author: post.authorDisplayName ?? post.authorUsername ?? "",
+        username: post.authorUsername ?? "",
+      }));
+      const rankedCandidates =
+        message.configuration.relevanceMode === "broad"
+          ? ["instagram", "tiktok", "twitter", "news"].flatMap((platform) => {
+              const platformCandidates = rankingCandidates.filter(
+                (candidate) => candidate.platform === platform,
+              );
+              const sourceAcceptedCandidates =
+                platform === "news"
+                  ? platformCandidates.filter((candidate) => candidate.official !== false)
+                  : platformCandidates;
+              const ranked = rankGeneralSearchCandidates(
+                sourceAcceptedCandidates,
+                searchTerm,
+                maximumPerPlatform,
+              );
+              this.logger.debug(
+                JSON.stringify({
+                  event: "scheduler_general_search_pipeline",
+                  executionId: message.executionId,
+                  platform,
+                  keyword: searchTerm,
+                  candidateCount: platformCandidates.length,
+                  relevanceAccepted: ranked.length,
+                  qualityAccepted: ranked.length,
+                  sourceAccepted: platform === "news" ? sourceAcceptedCandidates.length : undefined,
+                  finalReturned: ranked.length,
+                }),
+              );
+              return ranked;
+            })
+          : rankingCandidates;
       const perPlatform = new Map<string, number>();
-      for (const post of candidates) {
+      for (const post of rankedCandidates) {
         if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) continue;
-        if (entityProfile) {
+        const metadata = this.jsonRecord(post.metadata);
+        const postSearchText = this.sourceSearchText({
+          author: post.authorDisplayName ?? post.authorUsername ?? "",
+          authorDisplayName: post.authorDisplayName ?? "",
+          authorUsername: post.authorUsername ?? "",
+          caption: post.text,
+          normalizedCaption: post.normalizedCaption ?? "",
+          text: post.text,
+          title: metadata?.title,
+          content: metadata?.content,
+          summary: metadata?.summary,
+          description: metadata?.description,
+          aiTopic: post.aiTopic ?? "",
+          query: post.keyword?.keyword ?? searchTerm,
+          url: post.sourceUrl ?? "",
+          metadata: post.metadata,
+        });
+        if (entityProfile && message.configuration.relevanceMode !== "broad") {
           const storedKeyword = normalizeEntityText(post.keyword?.keyword ?? "");
           const upstreamEntityMatch = discoveryTerms.some(
             (term) => normalizeEntityText(term) === storedKeyword,
           );
           const relevance = scoreDynamicEntityCandidate(
-            `${post.text} ${post.authorDisplayName ?? ""} ${post.authorUsername ?? ""}`,
+            postSearchText,
             entityProfile,
             Math.min(100, Math.log10(Number(post.likeCount) + 1) * 25),
             upstreamEntityMatch ? 85 : 0,
@@ -2194,7 +2513,12 @@ export class SchedulerJobProcessor {
           query: matchedQueries.join(", "),
           matchedQueries,
           author: post.authorDisplayName ?? post.authorUsername ?? "",
+          title: metadata?.title ?? "",
           caption: post.text,
+          normalizedCaption: post.normalizedCaption ?? "",
+          aiTopic: post.aiTopic ?? "",
+          summary: metadata?.summary ?? metadata?.description ?? "",
+          metadata: post.metadata,
           url: post.sourceUrl ?? "",
           imageUrl: post.thumbnailUrl ?? "",
           postedAt: post.postedAt?.toISOString() ?? "",
@@ -2372,6 +2696,32 @@ export class SchedulerJobProcessor {
     for (const key of ["posts", "items", "results", "data", "videos", "tweets", "articles"]) {
       const candidate = record[key];
       if (Array.isArray(candidate)) return this.flattenRecords(candidate);
+    }
+    // Some engine adapters wrap the actual collection in one or more object
+    // envelopes (for example result.item.posts). Traverse only records that do
+    // not already look like a source item so a nested author/user object can
+    // never replace a valid post.
+    const hasSourceIdentity = Boolean(
+      this.stringField(record, [
+        "url",
+        "postUrl",
+        "post_url",
+        "video_url",
+        "tweet_url",
+        "permalink",
+        "webVideoUrl",
+        "source_url",
+        "link",
+      ]),
+    );
+    if (!hasSourceIdentity) {
+      for (const key of ["result", "item", "payload", "response"]) {
+        const candidate = this.jsonRecord(record[key]);
+        if (candidate) {
+          const nested = this.flattenRecords(candidate);
+          if (nested.length > 0) return nested;
+        }
+      }
     }
     return [record];
   }

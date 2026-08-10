@@ -28,7 +28,7 @@ import { cn } from "../../../lib/utils";
 import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
-import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
+import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
 import type { SchedulerExecutionDetail } from "../types/scheduler.types";
 
 type DailySource = NonNullable<SchedulerExecutionDetail["dailyReport"]>["sources"][number];
@@ -164,7 +164,7 @@ export function DailyReportWorkspace({
                 className="gap-2"
                 onClick={async () => {
                   await copyText(
-                    buildExecutiveWhatsAppBrief({
+                    resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
                       title: report.title,
                       context: report.context,
                       generatedAt: report.updatedAt,

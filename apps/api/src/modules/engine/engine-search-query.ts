@@ -55,7 +55,7 @@ export function normalizePlatformSearchQuery(
   const trimmed = humanizeCompactSearchQuery(rawQuery);
   if (!trimmed) return "";
 
-  if (platform === "twitter") {
+  if (platform === "twitter" || platform === "news") {
     return searchType === "hashtag"
       ? `#${trimmed.replace(/^#+/, "").replace(/\s+/g, "")}`
       : trimmed;

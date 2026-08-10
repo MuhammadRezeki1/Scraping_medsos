@@ -16,7 +16,31 @@ type RefreshResponse = Pick<
 >;
 
 const baseURL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
+const defaultApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_API_TIMEOUT_MS", 30_000);
+const longApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_LONG_API_TIMEOUT_MS", 240_000);
+const longRunningApiPaths = [
+  "/ai-routing",
+  "/issue-monitoring",
+  "/reports",
+  "/analysis",
+  "/pro-kontra",
+  "/summary",
+  "/whatsapp",
+  "/executive",
+  "/reanalyze",
+];
 let refreshPromise: Promise<RefreshResponse> | null = null;
+
+function readTimeoutMs(name: string, fallbackMs: number): number {
+  const value = Number(process.env[name]);
+  if (!Number.isFinite(value)) return fallbackMs;
+  return Math.max(1_000, Math.trunc(value));
+}
+
+function shouldUseLongTimeout(config: InternalAxiosRequestConfig): boolean {
+  const url = config.url ?? "";
+  return longRunningApiPaths.some((path) => url.includes(path));
+}
 
 function refreshFailureInvalidatesSession(error: unknown): boolean {
   if (!axios.isAxiosError(error)) return false;
@@ -26,13 +50,16 @@ function refreshFailureInvalidatesSession(error: unknown): boolean {
 
 export const api = axios.create({
   baseURL,
-  timeout: 10000,
+  timeout: defaultApiTimeoutMs,
   headers: {
     "Content-Type": "application/json",
   },
 });
 
 api.interceptors.request.use((config) => {
+  if (shouldUseLongTimeout(config)) {
+    config.timeout = Math.max(Number(config.timeout ?? 0), longApiTimeoutMs);
+  }
   const token = useAuthStore.getState().session?.token;
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;

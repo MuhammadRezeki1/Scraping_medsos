@@ -150,7 +150,7 @@ export const NAV_ITEMS: NavItem[] = [
     group: "Search Issue",
     hidden: true,
   },
-  ...([["Trending Topics", "trending-topics"]] as Array<[string, string]>).map(([label, view]) => ({
+  ...([["Topik Isu", "trending-topics"]] as Array<[string, string]>).map(([label, view]) => ({
     label,
     href: `/ipoleksosbudhankam?view=${view}`,
     icon: BarChart3,

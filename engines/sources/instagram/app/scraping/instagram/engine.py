@@ -1,10 +1,13 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import os
 import re
 import sys
+import time
 from pathlib import Path
+from threading import Timer
 from typing import Any
 from urllib.parse import urlparse
 
@@ -12,11 +15,55 @@ from app.core.config import get_settings
 
 
 class InstagramScrapingEngine:
+    _COMMENT_ACTORS = {
+        "post_comments", "post_comments_only", "post_comments_with_replies",
+        "reels_comments", "reels_comments_with_replies",
+    }
+
+    def __init__(self) -> None:
+        # Sync Playwright objects are thread-affine. Keeping one dedicated thread
+        # lets all comment jobs reuse one authenticated browser safely.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="instagram-session")
+        self._comment_scraper: Any | None = None
+        self._session_created_at = 0.0
+        self._session_last_used_at = 0.0
+        self._session_jobs = 0
+        self._session_state = "stopped"
+        self._session_message = "Persistent session has not been started"
+        self._idle_timer: Timer | None = None
+        self._shutting_down = False
+
     async def run(self, actor: str, params: dict[str, Any]) -> dict[str, Any]:
         settings = get_settings()
         if not settings.instagram_local_scraper_enabled:
             return self._placeholder(actor, params)
-        return await asyncio.to_thread(self._run_sync, actor, params)
+        if self._shutting_down:
+            raise RuntimeError("Instagram scraping engine is shutting down")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, self._run_sync, actor, params)
+
+    async def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        if self._idle_timer:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._executor, self._close_comment_scraper, "application shutdown")
+        self._executor.shutdown(wait=True, cancel_futures=True)
+
+    def session_health(self) -> dict[str, Any]:
+        now = time.monotonic()
+        return {
+            "state": self._session_state,
+            "message": self._session_message,
+            "persistent": True,
+            "logged_in": self._session_state == "logged_in",
+            "jobs_since_refresh": self._session_jobs,
+            "age_seconds": round(now - self._session_created_at, 1) if self._session_created_at else 0,
+            "idle_seconds": round(now - self._session_last_used_at, 1) if self._session_last_used_at else 0,
+        }
 
     def _run_sync(self, actor: str, params: dict[str, Any]) -> dict[str, Any]:
         engine_dir = Path(get_settings().instagram_engine_dir).resolve()
@@ -29,6 +76,11 @@ class InstagramScrapingEngine:
         os.chdir(engine_dir)
         try:
             with self._fast_scraper_env():
+                if actor not in self._COMMENT_ACTORS:
+                    # Legacy actors may use the same Chrome profile. Release the
+                    # persistent comment browser first to prevent profile locks.
+                    self._close_comment_scraper(f"switch to actor {actor}")
+
                 if actor == "profile_summary":
                     from profile_scraper import InstagramProfileScraper
 
@@ -40,7 +92,7 @@ class InstagramScrapingEngine:
                     from profile_scraper import InstagramProfileScraper
 
                     username = self._normalize_username(params.get("username"))
-                    max_posts = self._bounded_int(params.get("max_posts"), default=24, minimum=1, maximum=100)
+                    max_posts = self._bounded_int(params.get("max_posts"), default=24, minimum=1, maximum=500)
                     include_comments = self._truthy(params.get("include_comments"), default=False)
                     max_comments = self._bounded_int(params.get("max_comments_per_post"), default=10, minimum=0, maximum=100)
                     max_replies = self._bounded_int(params.get("max_replies_per_comment"), default=5, minimum=0, maximum=50)
@@ -60,7 +112,7 @@ class InstagramScrapingEngine:
                     from search_scraper import InstagramSearchScraper
 
                     hashtag = str(params.get("hashtag") or "").strip().lstrip("#")
-                    max_posts = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=300)
+                    max_posts = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=500)
                     recent_pages = self._bounded_int(
                         params.get("recent_pages"),
                         default=2 if max_posts <= 100 else 5,
@@ -82,7 +134,13 @@ class InstagramScrapingEngine:
                     from search_scraper import InstagramSearchScraper
 
                     keyword = str(params.get("keyword") or "").strip()
-                    max_posts = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=300)
+                    max_posts = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=500)
+                    result_limit = self._bounded_int(
+                        params.get("issue_requested_results"),
+                        default=max_posts,
+                        minimum=1,
+                        maximum=max_posts,
+                    )
                     date_from, date_to = self._date_range(params)
                     media_only = self._truthy(params.get("media_only"), default=False)
                     official_media_accounts = params.get("official_media_accounts")
@@ -96,6 +154,7 @@ class InstagramScrapingEngine:
                             date_to=date_to,
                             media_only=media_only,
                             official_media_accounts=official_media_accounts,
+                            result_limit=result_limit,
                         )
 
                 if actor in {"post_stats", "reels_stats"}:
@@ -115,15 +174,7 @@ class InstagramScrapingEngine:
                             page_delay_max=1.4,
                         )
 
-                if actor in {
-                    "post_comments",
-                    "post_comments_only",
-                    "post_comments_with_replies",
-                    "reels_comments",
-                    "reels_comments_with_replies",
-                }:
-                    from scraper_post import InstagramScraperV16
-
+                if actor in self._COMMENT_ACTORS:
                     post_url = self._normalize_instagram_url(
                         params.get("post_url") or params.get("reel_url") or params.get("url")
                     )
@@ -140,22 +191,39 @@ class InstagramScrapingEngine:
                         minimum=0.5,
                         maximum=1.0,
                     )
-                    with InstagramScraperV16() as scraper:
+                    scraper = self._persistent_comment_scraper()
+                    try:
                         if adaptive:
-                            return scraper.scrape_adaptive_comments(
+                            result = scraper.scrape_adaptive_comments(
                                 post_url,
                                 batch_size=batch_size,
-                                max_total=min(max_comments, 80),
+                                max_total=max_comments,
                                 confidence_threshold=confidence_threshold,
                                 include_replies=include_replies,
                                 max_replies_per_comment=max_replies,
                             )
-                        return scraper.scrape_post_comments(
-                            post_url,
-                            max_comments,
-                            include_replies=include_replies,
-                            max_replies_per_comment=max_replies,
-                        )
+                        else:
+                            result = scraper.scrape_post_comments(
+                                post_url,
+                                max_comments,
+                                include_replies=include_replies,
+                                max_replies_per_comment=max_replies,
+                            )
+                        if isinstance(result, dict) and result.get("success") is False:
+                            raise RuntimeError(str(result.get("error") or "Instagram comment scraper failed"))
+                        self._session_last_used_at = time.monotonic()
+                        self._session_jobs += 1
+                        self._session_state = "logged_in"
+                        self._session_message = "Authenticated browser reused successfully"
+                        self._schedule_idle_close()
+                        return result
+                    except BaseException as exc:
+                        self._session_state = "unhealthy"
+                        self._session_message = f"Persistent session reset after error: {exc}"
+                        self._close_comment_scraper("comment scrape failure")
+                        if isinstance(exc, Exception):
+                            raise
+                        raise RuntimeError(str(exc)) from exc
 
                 if actor == "post_likes":
                     from scraper_post import InstagramScraperV16
@@ -173,6 +241,103 @@ class InstagramScrapingEngine:
             return self._placeholder(actor, params, reason="Actor adapter is not implemented yet")
         finally:
             os.chdir(old_cwd)
+
+    def _persistent_comment_scraper(self) -> Any:
+        if self._idle_timer:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        if self._comment_scraper is not None and self._session_must_refresh():
+            self._close_comment_scraper("session lifecycle refresh")
+        if self._comment_scraper is not None and not self._comment_session_healthy():
+            self._close_comment_scraper("health check failed")
+        if self._comment_scraper is None:
+            from scraper_post import InstagramScraperV16
+
+            self._session_state = "starting"
+            self._session_message = "Opening authenticated persistent browser"
+            scraper = InstagramScraperV16()
+            try:
+                scraper.initialize_browser()
+            except BaseException as exc:
+                scraper.close()
+                self._session_state = "unhealthy"
+                self._session_message = f"Instagram authentication health check failed: {exc}"
+                if isinstance(exc, Exception):
+                    raise
+                raise RuntimeError(str(exc)) from exc
+            self._comment_scraper = scraper
+            now = time.monotonic()
+            self._session_created_at = now
+            self._session_last_used_at = now
+            self._session_jobs = 0
+            self._session_state = "logged_in"
+            self._session_message = "Authenticated persistent browser is healthy"
+        return self._comment_scraper
+
+    def _comment_session_healthy(self) -> bool:
+        scraper = self._comment_scraper
+        if scraper is None or scraper.context is None or scraper.page is None:
+            return False
+        try:
+            if scraper.page.is_closed():
+                return False
+            url = str(scraper.page.url or "").lower()
+            if any(marker in url for marker in ("/accounts/login", "/challenge", "/checkpoint")):
+                return False
+            return bool(scraper.page.evaluate("() => Boolean(document && document.body)"))
+        except Exception:
+            return False
+
+    def _session_must_refresh(self) -> bool:
+        now = time.monotonic()
+        max_age = self._environment_int("INSTAGRAM_SESSION_MAX_AGE_SECONDS", 3600, 300, 21600)
+        max_jobs = self._environment_int("INSTAGRAM_SESSION_MAX_JOBS", 40, 1, 200)
+        return bool(self._session_created_at and now - self._session_created_at >= max_age) or self._session_jobs >= max_jobs
+
+    def _schedule_idle_close(self) -> None:
+        if self._idle_timer:
+            self._idle_timer.cancel()
+        idle_seconds = self._environment_int("INSTAGRAM_SESSION_IDLE_SECONDS", 600, 60, 3600)
+
+        def submit_close() -> None:
+            if self._shutting_down:
+                return
+            try:
+                self._executor.submit(self._expire_idle_session, idle_seconds)
+            except RuntimeError:
+                return
+
+        self._idle_timer = Timer(idle_seconds, submit_close)
+        self._idle_timer.daemon = True
+        self._idle_timer.start()
+
+    def _expire_idle_session(self, idle_seconds: int) -> None:
+        if self._session_last_used_at and time.monotonic() - self._session_last_used_at >= idle_seconds:
+            self._close_comment_scraper("idle timeout")
+
+    def _close_comment_scraper(self, reason: str) -> None:
+        if self._idle_timer:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        scraper = self._comment_scraper
+        self._comment_scraper = None
+        if scraper is not None:
+            try:
+                scraper.close()
+            except Exception:
+                pass
+        self._session_created_at = 0.0
+        self._session_last_used_at = 0.0
+        self._session_jobs = 0
+        self._session_state = "unhealthy" if reason == "comment scrape failure" else "stopped"
+        self._session_message = f"Persistent session closed: {reason}"
+
+    def _environment_int(self, name: str, default: int, minimum: int, maximum: int) -> int:
+        try:
+            value = int(os.getenv(name, str(default)))
+        except (TypeError, ValueError):
+            value = default
+        return max(minimum, min(value, maximum))
 
     @contextmanager
     def _fast_scraper_env(self):

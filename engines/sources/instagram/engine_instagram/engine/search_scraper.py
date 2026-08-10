@@ -1865,6 +1865,7 @@ class InstagramSearchScraper:
         date_to: Optional[str] = None,
         media_only: bool = True,
         official_media_accounts: Optional[List[str]] = None,
+        result_limit: Optional[int] = None,
     ) -> Dict:
         if media_only:
             return self._search_keyword_captions(
@@ -1883,6 +1884,7 @@ class InstagramSearchScraper:
             date_from=date_from,
             date_to=date_to,
             media_only=False,
+            result_limit=result_limit,
         )
 
     def _legacy_search_keyword_hashtags(
@@ -1895,6 +1897,7 @@ class InstagramSearchScraper:
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
         media_only: bool = True,
+        result_limit: Optional[int] = None,
     ) -> Dict:
         """Legacy implementation retained for old CLI data, not public keyword jobs."""
         result: Dict = {
@@ -1916,6 +1919,7 @@ class InstagramSearchScraper:
         print(Fore.CYAN + "=" * 70)
         try:
             self._ensure_ready()
+            final_limit = min(max_posts, max(1, int(result_limit or max_posts)))
             expanded_terms = keyword_expansion(kw)
             result.update({
                 "retrieval_architecture": "source_first" if media_only else "public_discovery",
@@ -2036,9 +2040,23 @@ class InstagramSearchScraper:
             fallback_tags = chosen if not media_only or len(agg) < trusted_target else []
             if not media_only and fallback_tags:
                 batch_size = max(1, int(os.getenv("INSTAGRAM_CANDIDATE_BATCH_SIZE", "20")))
-                max_candidates = min(
-                    100,
-                    max(batch_size, int(os.getenv("INSTAGRAM_MAX_CANDIDATES", "100"))),
+                configured_candidate_cap = max(
+                    final_limit,
+                    int(os.getenv("INSTAGRAM_MAX_CANDIDATES", "500")),
+                )
+                candidate_cap = min(500, configured_candidate_cap)
+                minimum_candidate_pool = min(
+                    candidate_cap,
+                    max(60, final_limit * 3),
+                )
+                preferred_candidate_pool = min(
+                    candidate_cap,
+                    max(100, final_limit * 5),
+                )
+                max_candidates = max(
+                    minimum_candidate_pool,
+                    preferred_candidate_pool,
+                    min(batch_size, candidate_cap),
                 )
                 batch_number = 0
                 while len(agg) < max_candidates:
@@ -2099,12 +2117,15 @@ class InstagramSearchScraper:
                         kw,
                         expanded_terms,
                         SOURCE_REGISTRY,
-                        limit=max_posts,
+                        limit=final_limit,
                         date_from=date_from,
                         date_to=date_to,
                     )
                     log_candidate_pipeline(kw, batch_number, adaptive_stats)
-                    if len(adaptive_ranked) >= max_posts:
+                    if (
+                        len(agg) >= minimum_candidate_pool
+                        and len(adaptive_ranked) >= final_limit
+                    ):
                         break
                     if len(agg) == before_batch or target_total >= max_candidates:
                         break
@@ -2236,7 +2257,11 @@ class InstagramSearchScraper:
                     "Tidak ada posting akun media prioritas yang cocok dengan keyword."
                 )
 
-            agg = rank_candidates(agg, limit=max_posts)
+            agg = rank_candidates(
+                agg,
+                limit=final_limit if not media_only else max_posts,
+                creator_limit=3 if not media_only else 2,
+            )
 
             result["posts"]         = agg
             result["total_fetched"] = len(agg)

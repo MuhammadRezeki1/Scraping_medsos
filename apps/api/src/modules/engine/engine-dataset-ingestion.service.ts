@@ -128,8 +128,7 @@ export class EngineDatasetIngestionService {
             masterTopicId,
             sourceUsername: this.text(params.username),
             sourceName: this.text(params.official_media_name),
-            allowPublicSocial:
-              params.media_only === false || params.relevance_mode === "broad",
+            allowPublicSocial: params.media_only === false || params.relevance_mode === "broad",
             record,
           });
         }
@@ -284,7 +283,9 @@ export class EngineDatasetIngestionService {
     const { externalId: mappedExternalId, ...postData } = mapped;
     const normalizedCaption = this.normalizeText(postData.text);
     const normalizedUrl = this.normalizeUrl(postData.sourceUrl);
-    const normalizedAuthor = this.normalizeText(postData.authorUsername ?? postData.authorDisplayName ?? "");
+    const normalizedAuthor = this.normalizeText(
+      postData.authorUsername ?? postData.authorDisplayName ?? "",
+    );
     const contentHash = createHash("sha256")
       .update(`${normalizedCaption}|${normalizedAuthor}`)
       .digest("hex");
@@ -434,15 +435,34 @@ export class EngineDatasetIngestionService {
       maxCandidates: selection.maxCandidates,
       selectedLimit: 10,
     });
-    const retainedExternalIds: string[] = [];
-    for (const selected of result.selected) {
-      const record = selected.raw;
+    const rankedByRecord = new Map(result.selected.map((selected) => [selected.raw, selected]));
+    const candidates = new Map<
+      string,
+      { record: JsonRecord; externalId: string; engagement: bigint }
+    >();
+    for (const record of records) {
       const text = this.pickText(record, ["text", "comment", "content", "body"]);
       if (!text) continue;
       const externalId =
         this.pickText(record, ["id", "comment_id", "commentId", "cid", "reply_tweet_id"]) ??
         createHash("sha256").update(`${datasetPostId}|${text}`).digest("hex").slice(0, 40);
-      retainedExternalIds.push(externalId);
+      const engagement =
+        this.commentMetric(record, ["like_count", "likes", "digg_count"]) +
+        this.commentMetric(record, ["reply_count", "replies"]);
+      const current = candidates.get(externalId);
+      if (!current || engagement > current.engagement) {
+        candidates.set(externalId, { record, externalId, engagement });
+      }
+    }
+
+    // Persist the complete valid scraper response. Ranking is report metadata,
+    // not a retention rule: the former implementation saved only ten selected
+    // rows and then deleted every other valid comment for the post.
+    for (const candidate of candidates.values()) {
+      const { record, externalId } = candidate;
+      const text = this.pickText(record, ["text", "comment", "content", "body"]);
+      if (!text) continue;
+      const selected = rankedByRecord.get(record);
       const author = this.record(record.author) ?? this.record(record.user) ?? {};
       await this.prisma.datasetComment.upsert({
         where: { datasetPostId_externalId: { datasetPostId, externalId } },
@@ -466,8 +486,9 @@ export class EngineDatasetIngestionService {
             ...record,
             commentSelection: {
               strategy: result.strategy,
-              score: selected.score,
-              categories: selected.categories,
+              selected: Boolean(selected),
+              score: selected?.score ?? 0,
+              categories: selected?.categories ?? [],
               candidateCount: result.candidateCount,
               validCandidateCount: result.validCandidateCount,
             },
@@ -481,20 +502,13 @@ export class EngineDatasetIngestionService {
             ...record,
             commentSelection: {
               strategy: result.strategy,
-              score: selected.score,
-              categories: selected.categories,
+              selected: Boolean(selected),
+              score: selected?.score ?? 0,
+              categories: selected?.categories ?? [],
               candidateCount: result.candidateCount,
               validCandidateCount: result.validCandidateCount,
             },
           }),
-        },
-      });
-    }
-    if (retainedExternalIds.length > 0) {
-      await this.prisma.datasetComment.deleteMany({
-        where: {
-          datasetPostId,
-          externalId: { notIn: retainedExternalIds },
         },
       });
     }
@@ -527,10 +541,7 @@ export class EngineDatasetIngestionService {
           ...(sourceUrl ? [{ sourceUrl }] : []),
           ...(normalizedUrl ? [{ normalizedUrl }] : []),
           ...(sourceIdentifier
-            ? [
-                { externalId: sourceIdentifier },
-                { sourceUrl: { contains: sourceIdentifier } },
-              ]
+            ? [{ externalId: sourceIdentifier }, { sourceUrl: { contains: sourceIdentifier } }]
             : []),
         ],
       },
@@ -658,6 +669,8 @@ export class EngineDatasetIngestionService {
           "display_url",
           "image_url",
           "imageUrl",
+          "image",
+          "urlToImage",
           "cover",
           "origin_cover",
           "originCover",
@@ -682,7 +695,9 @@ export class EngineDatasetIngestionService {
         "image_url",
         "imageUrl",
         "src",
-      ]);
+      ]) ??
+      this.findNestedMediaUrl(record) ??
+      this.findNestedMediaUrl(raw);
     const mediaType =
       this.pickText(record, ["media_type", "type", "content_type"]) ??
       (mediaVideos.length > 0 ? "video" : mediaPhotos.length > 0 ? "image" : null);
@@ -967,6 +982,68 @@ export class EngineDatasetIngestionService {
     return null;
   }
 
+  private findNestedMediaUrl(value: unknown, depth = 0): string | null {
+    if (depth > 6) return null;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = this.findNestedMediaUrl(item, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    const record = this.record(value);
+    if (!record) return null;
+    const directKeys = [
+      "thumbnail_url",
+      "thumbnailUrl",
+      "thumbnail_src",
+      "display_url",
+      "displayUrl",
+      "image_url",
+      "imageUrl",
+      "urlToImage",
+      "preview_image_url",
+      "previewImageUrl",
+      "media_url_https",
+      "mediaUrl",
+      "cover_url",
+      "coverUrl",
+      "origin_cover",
+      "originCover",
+      "dynamic_cover",
+      "dynamicCover",
+      "image",
+      ...(depth > 0 ? ["url", "src", "uri"] : []),
+    ];
+    const direct = this.pickMediaUrl([record], directKeys);
+    if (direct) return direct;
+    for (const key of [
+      "media",
+      "card",
+      "binding_values",
+      "unified_card",
+      "extended_entities",
+      "attachments",
+      "image_versions2",
+      "candidates",
+      "carousel_media",
+      "display_resources",
+      "photos",
+      "images",
+      "videos",
+      "video",
+      "photo",
+      "cover",
+      "preview_image",
+      "quotedTweet",
+      "retweetedTweet",
+    ]) {
+      const found = this.findNestedMediaUrl(record[key], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
   private mediaRecords(record: JsonRecord, keys: string[]): JsonRecord[] {
     for (const key of keys) {
       const value = record[key];
@@ -1059,7 +1136,10 @@ export class EngineDatasetIngestionService {
       candidates.find((candidate) => {
         const authorSimilarity = normalizedSimilarity(
           normalizedAuthor,
-          candidate.normalizedAuthor ?? candidate.authorUsername ?? candidate.authorDisplayName ?? "",
+          candidate.normalizedAuthor ??
+            candidate.authorUsername ??
+            candidate.authorDisplayName ??
+            "",
         );
         const captionSimilarity = normalizedSimilarity(
           normalizedCaption,
@@ -1090,7 +1170,11 @@ export class EngineDatasetIngestionService {
       }
       return url.toString().replace(/\/$/, "").toLocaleLowerCase();
     } catch {
-      return value.trim().replace(/[?#].*$/, "").replace(/\/$/, "").toLocaleLowerCase();
+      return value
+        .trim()
+        .replace(/[?#].*$/, "")
+        .replace(/\/$/, "")
+        .toLocaleLowerCase();
     }
   }
 

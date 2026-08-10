@@ -52,6 +52,11 @@ class TikTokCheckpointMixin:
         page_num = 0
         max_pages = 200
         captcha_fail = 0
+        rate_limit_events = 0
+        max_rate_limit_events = max(
+            1, int(os.getenv("TIKTOK_ADAPTIVE_MAX_RATE_LIMIT_EVENTS", "2"))
+        )
+        self._checkpoint_interrupted_reason = None
 
         self._block_images_enabled = True
         try:
@@ -78,14 +83,20 @@ class TikTokCheckpointMixin:
                         if self._detect_captcha():
                             captcha_fail += 1
                             if captcha_fail > 1 or not self._wait_for_captcha_solve():
+                                self._checkpoint_interrupted_reason = "captcha_unresolved"
                                 print(Fore.RED + "   ❌ CAPTCHA tidak teratasi — hentikan batch.")
                                 break
                             continue
                         break
 
                     if result.get("status_code") == 5:
+                        rate_limit_events += 1
                         print(Fore.YELLOW + "   ⏳ Rate limit (status 5), tunggu 30s...")
                         time.sleep(30)
+                        if rate_limit_events >= max_rate_limit_events:
+                            self._checkpoint_interrupted_reason = "rate_limit_guard"
+                            print(Fore.YELLOW + "   Rate-limit berulang; sampling tambahan dihentikan.")
+                            break
                         continue
 
                     comments_raw = result.get("comments", []) or []
@@ -125,6 +136,7 @@ class TikTokCheckpointMixin:
                     print(Fore.RED + f"   ❌ CDP batch error: {e}")
                     if self._detect_captcha():
                         self._wait_for_captcha_solve()
+                    self._checkpoint_interrupted_reason = "source_error"
                     break
         finally:
             self._block_images_enabled = False
@@ -317,8 +329,11 @@ class TikTokCheckpointMixin:
                 all_comments.append(dict(previous))
         fetched_this_run = 0
         stable_rounds = 0
+        stable_rounds_required = max(
+            1, int(os.getenv("TIKTOK_ADAPTIVE_STABLE_ROUNDS", "1"))
+        )
         adaptive_state: Dict = {}
-        stop_reason = "source_exhausted"
+        stop_reason = "SOURCE_EXHAUSTED"
 
         try:
             self.initialize_browser()
@@ -380,6 +395,8 @@ class TikTokCheckpointMixin:
 
                 if not raw:
                     print(Fore.YELLOW + "   ℹ️  Batch kosong / ke-challenge — hentikan loop.")
+                    if getattr(self, "_checkpoint_interrupted_reason", None):
+                        stop_reason = "SOURCE_INTERRUPTED"
                     break
 
                 # Some TikTok responses ignore the requested page size and return
@@ -405,26 +422,33 @@ class TikTokCheckpointMixin:
                         batch_count=batch_idx,
                     )
                     current_top_keys = list(adaptive_state.get("top_keys") or [])
-                    stable_rounds = stable_rounds + 1 if current_top_keys == previous_top_keys else 0
+                    stable_rounds = stable_rounds + 1 if adaptive_state.get("is_stable") else 0
                     previous_top_keys = current_top_keys
                     confidence = float(adaptive_state.get("confidence_score", 0) or 0)
                     print(
                         Fore.CYAN
                         + f"   Adaptive confidence={confidence:.3f} "
-                        f"coverage={adaptive_state.get('coverage', 0)} stable={stable_rounds}"
+                        f"coverage={adaptive_state.get('coverage', 0)} "
+                        f"overlap={adaptive_state.get('membership_overlap', 0)} "
+                        f"rank_movement={adaptive_state.get('rank_movement', 1)} "
+                        f"new_entrants={adaptive_state.get('new_entrant_ratio', 1)} "
+                        f"stable_rounds={stable_rounds}"
                     )
-                    if confidence >= confidence_threshold:
-                        stop_reason = "confidence_threshold"
+                    if stable_rounds >= stable_rounds_required or confidence >= confidence_threshold:
+                        stop_reason = "STABLE_EARLY_STOP"
                         break
-                    if stable_rounds >= 3:
-                        stop_reason = "top10_stable_three_batches"
-                        break
+
+                if getattr(self, "_checkpoint_interrupted_reason", None):
+                    stop_reason = "SOURCE_INTERRUPTED"
+                    break
 
                 if not has_more:
                     print(Fore.GREEN + "\n🏁 Semua komentar sudah habis.")
+                    stop_reason = "SOURCE_EXHAUSTED"
                     break
                 if new_cursor is None or new_cursor == cursor:
                     print(Fore.YELLOW + "   ℹ️  Cursor tidak maju — hentikan loop.")
+                    stop_reason = "SOURCE_EXHAUSTED"
                     break
                 cursor = new_cursor
 
@@ -433,10 +457,14 @@ class TikTokCheckpointMixin:
                     print(Fore.YELLOW + f"\n😴 Cooldown antar batch {cd:.0f}s (tanpa reload)...")
                     time.sleep(cd)
 
+            if fetched_this_run >= max_total and stop_reason == "SOURCE_EXHAUSTED":
+                stop_reason = "MAX_BUDGET_REACHED"
+
         except Exception as e:
             import traceback
             traceback.print_exc()
             run_error = str(e)
+            stop_reason = "SOURCE_INTERRUPTED"
 
         if adaptive and not adaptive_state:
             adaptive_state = evaluate(
@@ -485,6 +513,14 @@ class TikTokCheckpointMixin:
             "comments_count": len(all_comments),
             "batches":       batch_idx,
             "checkpoint":    {"batch_size": batch_size, "max_total": max_total, "batches": batch_idx},
+            "retrieval": {
+                "adaptive": bool(adaptive),
+                "maximum": max_total,
+                "fetched_this_run": fetched_this_run,
+                "stop_reason": stop_reason,
+                "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
+                "complete": stop_reason in {"SOURCE_EXHAUSTED", "MAX_BUDGET_REACHED"},
+            },
         }
 
         if adaptive:
@@ -492,6 +528,9 @@ class TikTokCheckpointMixin:
                 "confidence_score": adaptive_state.get("confidence_score", 0),
                 "coverage": adaptive_state.get("coverage", 0),
                 "top10_stability": adaptive_state.get("top10_stability", 0),
+                "membership_overlap": adaptive_state.get("membership_overlap", 0),
+                "rank_movement": adaptive_state.get("rank_movement", 1),
+                "new_entrant_ratio": adaptive_state.get("new_entrant_ratio", 1),
                 "variance_score": adaptive_state.get("variance_score", 0),
                 "like_distribution": adaptive_state.get("like_distribution", 0),
                 "retrieval_stage": batch_idx,
@@ -501,8 +540,10 @@ class TikTokCheckpointMixin:
                 "fetched_this_run": fetched_this_run,
                 "quality_count": adaptive_state.get("quality_count", 0),
                 "quality_rejected": adaptive_state.get("quality_rejected", {}),
-                "early_stop": stop_reason in {"confidence_threshold", "top10_stable_three_batches"},
+                "early_stop": stop_reason == "STABLE_EARLY_STOP",
                 "stop_reason": stop_reason,
+                "sampling_status": stop_reason,
+                "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
                 "incremental_refresh": bool(previous_snapshot),
                 "last_update": datetime.now().isoformat(),
             }

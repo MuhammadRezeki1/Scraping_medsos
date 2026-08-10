@@ -19,7 +19,9 @@ import re
 import json
 import time
 import uuid
+import atexit
 import logging
+import queue
 import signal
 import tempfile
 import threading
@@ -462,6 +464,134 @@ def _run_python(script: str, timeout: int, tag: str) -> dict:
             pass
 
 
+# The Playwright sync API is thread-bound.  A dedicated child process owns one
+# browser for all checkpoint comment jobs, while this bridge retains timeout
+# and process-tree recovery control.
+_comment_worker_lock = threading.Lock()
+_comment_worker_process: Optional[subprocess.Popen] = None
+_comment_worker_responses: Optional[queue.Queue] = None
+
+
+def _stop_comment_worker() -> None:
+    global _comment_worker_process, _comment_worker_responses
+    process = _comment_worker_process
+    _comment_worker_process = None
+    _comment_worker_responses = None
+    if process is None or process.poll() is not None:
+        return
+    try:
+        if process.stdin:
+            process.stdin.close()
+        process.wait(timeout=5)
+    except Exception:
+        _terminate_process_tree(process)
+
+
+def _read_comment_worker(process: subprocess.Popen, responses: queue.Queue) -> None:
+    if not process.stdout:
+        responses.put({"__worker_error__": "persistent comment worker has no stdout"})
+        return
+    for line in process.stdout:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            warn(f"[video-checkpoint] ignored non-JSON worker output: {line[:160]}")
+            continue
+        responses.put(value)
+    responses.put({"__worker_error__": f"persistent comment worker exited rc={process.poll()}"})
+
+
+def _ensure_comment_worker() -> tuple[subprocess.Popen, queue.Queue]:
+    global _comment_worker_process, _comment_worker_responses
+    if _comment_worker_process is not None and _comment_worker_process.poll() is None:
+        assert _comment_worker_responses is not None
+        return _comment_worker_process, _comment_worker_responses
+
+    _stop_comment_worker()
+    worker_path = os.path.join(_HERE, "tiktok_comment_worker.py")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    env["TIKTOK_ENGINE_DIR"] = ENGINE_DIR
+    env["TIKTOK_BROWSER_PROFILE_DIR"] = os.environ.get(
+        "TIKTOK_COMMENT_BROWSER_PROFILE_DIR",
+        os.path.join(ENGINE_DIR, "tiktok_comment_profile_persistent"),
+    )
+    responses: queue.Queue = queue.Queue()
+    process = subprocess.Popen(
+        [sys.executable, worker_path],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=None,
+        text=True,
+        cwd=ENGINE_DIR,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        start_new_session=True,
+        bufsize=1,
+    )
+    threading.Thread(
+        target=_read_comment_worker,
+        args=(process, responses),
+        daemon=True,
+        name="tiktok-comment-worker-output",
+    ).start()
+    _comment_worker_process = process
+    _comment_worker_responses = responses
+    dbg(f"[video-checkpoint] persistent worker started pid={process.pid}")
+    return process, responses
+
+
+def _run_persistent_comment_worker(payload: dict, timeout: int) -> dict:
+    with _comment_worker_lock:
+        process, responses = _ensure_comment_worker()
+        try:
+            if not process.stdin:
+                raise RuntimeError("persistent comment worker has no stdin")
+            process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            process.stdin.flush()
+
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(
+                        f"video-checkpoint timeout setelah {timeout}s; persistent worker dihentikan."
+                    )
+                try:
+                    response = responses.get(timeout=min(1.0, remaining))
+                except queue.Empty:
+                    if process.poll() is not None:
+                        raise RuntimeError(f"persistent comment worker exited rc={process.returncode}")
+                    continue
+                worker_error = response.get("__worker_error__") if isinstance(response, dict) else None
+                if worker_error:
+                    raise RuntimeError(str(worker_error))
+                return response
+        except Exception:
+            _stop_comment_worker()
+            raise
+
+
+atexit.register(_stop_comment_worker)
+
+
+@app.on_event("startup")
+def _startup_comment_worker() -> None:
+    with _comment_worker_lock:
+        _ensure_comment_worker()
+
+
+@app.on_event("shutdown")
+def _shutdown_comment_worker() -> None:
+    with _comment_worker_lock:
+        _stop_comment_worker()
+
+
 def _save_json(data: dict, filename: str, output_dir: str) -> str:
     os.makedirs(output_dir, exist_ok=True)
     fp = os.path.join(output_dir, filename)
@@ -624,42 +754,21 @@ def _scrape_video_checkpoint_engine(
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
     adaptive: bool, confidence_threshold: float,
 ) -> dict:
-    script = f"""
-import sys, json, os
-sys.path.insert(0, r'{ENGINE_DIR}')
-
-try:
-    from tiktok_scraper import {SCRAPER_CLASS}
-except ImportError as e:
-    print(json.dumps({{"error": f"Import error: {{e}}", "success": False}}, ensure_ascii=False))
-    sys.exit(1)
-
-try:
-    with {SCRAPER_CLASS}() as scraper:
-        result = scraper.scrape_all_checkpointed(
-            {json.dumps(url)},
-            batch_size={int(batch_size)},
-            max_total={int(max_total)},
-            analyze_sentiment={py_bool(analyze_sentiment)},
-            sort_type={int(sort_type)},
-            cooldown_min={int(cooldown_min)},
-            cooldown_max={int(cooldown_max)},
-            adaptive={py_bool(adaptive)},
-            confidence_threshold={float(confidence_threshold)},
-        )
-        print(json.dumps(result, ensure_ascii=False, default=str))
-except Exception as e:
-    import traceback
-    print(json.dumps({{
-        "error": str(e),
-        "traceback": traceback.format_exc()[-1000:],
-        "success": False,
-        "comments": [],
-        "comments_count": 0,
-    }}, ensure_ascii=False, default=str))
-"""
     timeout = _estimate_checkpoint_timeout(max_total, batch_size)
-    return _run_python(script, timeout, "video-checkpoint")
+    return _run_persistent_comment_worker(
+        {
+            "url": url,
+            "batch_size": int(batch_size),
+            "max_total": int(max_total),
+            "sort_type": int(sort_type),
+            "cooldown_min": int(cooldown_min),
+            "cooldown_max": int(cooldown_max),
+            "analyze_sentiment": bool(analyze_sentiment),
+            "adaptive": bool(adaptive),
+            "confidence_threshold": float(confidence_threshold),
+        },
+        timeout,
+    )
 
 
 def _scrape_profile_engine(username: str) -> dict:
@@ -801,6 +910,12 @@ def _job_scrape_video_checkpoint(
         cooldown_min, cooldown_max, bool(analyze_sentiment),
         bool(adaptive), confidence_threshold,
     )
+    retrieval = result.get("retrieval") or {}
+    if not bool(adaptive) and not retrieval.get("complete", False):
+        reason = retrieval.get("interrupted_reason") or retrieval.get("stop_reason") or "unknown"
+        raise RuntimeError(
+            f"Pengambilan komentar TikTok tidak lengkap ({reason}); hasil parsial tidak diterima"
+        )
     is_valid, reason = _is_valid_scrape_result(result)
     if not is_valid:
         raise RuntimeError(f"Engine error: {reason}")

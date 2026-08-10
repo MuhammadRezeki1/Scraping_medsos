@@ -177,7 +177,7 @@ export default function IpoleksosbudhankamPage() {
   return (
     <PermissionGuard module="ipoleksosbudhankam">
       <PageHeader
-        title="Trending Topics"
+        title="Topik Isu"
         description="Korpus media resmi yang sudah tersimpan, dipetakan menurut bidang pembahasan."
       />
 
@@ -391,7 +391,7 @@ export default function IpoleksosbudhankamPage() {
         ) : posts.data?.items.length ? (
           <div className="space-y-4">
             <PostCollectionIntelligence
-              title="Intelligence Graph Gabungan Trending Topic"
+              title="Intelligence Graph Gabungan Topik Isu"
               posts={posts.data.items.map(datasetPostIntelligenceData)}
             />
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -480,6 +480,7 @@ function PostCard({ post }: { post: DatasetPost }) {
         thumbnailUrl={post.thumbnailUrl}
         sourceUrl={post.sourceUrl}
         alt={`Thumbnail ${post.authorDisplayName || post.authorUsername || post.platform}`}
+        fallbackText={post.text}
       />
       <div className="space-y-3 p-4">
         <div className="flex items-center gap-2">

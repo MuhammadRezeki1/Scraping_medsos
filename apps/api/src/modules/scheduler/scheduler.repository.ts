@@ -838,6 +838,12 @@ export class SchedulerRepository {
     });
   }
 
+  deleteExecution(workspaceId: string, schedulerId: string, executionId: string) {
+    return this.prisma.schedulerExecution.deleteMany({
+      where: { id: executionId, workspaceId, schedulerId, status: JobStatus.CANCELLED },
+    });
+  }
+
   async dailyReportForExecution(workspaceId: string, executionId: string) {
     const reports = await this.dailyReportsForExecution(workspaceId, executionId);
     return reports[0] ?? null;

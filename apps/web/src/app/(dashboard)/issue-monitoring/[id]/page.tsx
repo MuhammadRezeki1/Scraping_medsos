@@ -83,7 +83,7 @@ export default function IssueDetailPage() {
   });
   const refresh = () => {
     setNotice("");
-    return void queryClient.invalidateQueries({
+    return queryClient.invalidateQueries({
       queryKey: ["dataset", workspaceId, "issue", params.id],
     });
   };
@@ -116,6 +116,19 @@ export default function IssueDetailPage() {
       );
     },
     onError: (cause) => setNotice(cause instanceof Error ? cause.message : "Analisis gagal"),
+  });
+  const reanalyzeAll = useMutation({
+    mutationFn: () => datasetService.reanalyzeIntelligence(params.id),
+    onMutate: () => setNotice(""),
+    onSuccess: async () => {
+      await refresh();
+      setActiveStep("final");
+      setNotice(
+        "Rangkuman AI, isu utama, laporan eksekutif, dan Copy WA selesai dianalisis ulang dalam satu versi.",
+      );
+    },
+    onError: (cause) =>
+      setNotice(cause instanceof Error ? cause.message : "Analisis ulang terpadu gagal"),
   });
   const whatsapp = useMutation({
     mutationFn: () => datasetService.whatsapp(params.id),
@@ -152,8 +165,10 @@ export default function IssueDetailPage() {
   }, [params.id, initialPostDateFrom, initialPostDateTo]);
   useEffect(() => {
     if (activeAnalysisSucceeded && /request failed|status code 500/i.test(notice)) {
-      setNotice("");
+      const resetTimer = window.setTimeout(() => setNotice(""), 0);
+      return () => window.clearTimeout(resetTimer);
     }
+    return undefined;
   }, [activeAnalysisSucceeded, notice]);
   const state = item?.datasetStep as {
     total?: number;
@@ -179,9 +194,18 @@ export default function IssueDetailPage() {
     (safePostPage - 1) * postPageSize,
     safePostPage * postPageSize,
   );
+  const selectableFilteredPostIds = filteredPosts
+    .filter(isCommentScrapablePost)
+    .map((post) => post.id);
   const selectableVisiblePostIds = visiblePosts
     .filter(isCommentScrapablePost)
     .map((post) => post.id);
+  const selectedFilteredPostCount = selectableFilteredPostIds.filter((id) =>
+    selectedPostIds.includes(id),
+  ).length;
+  const allFilteredSelected =
+    selectableFilteredPostIds.length > 0 &&
+    selectableFilteredPostIds.every((id) => selectedPostIds.includes(id));
   const allVisibleSelected =
     selectableVisiblePostIds.length > 0 &&
     selectableVisiblePostIds.every((id) => selectedPostIds.includes(id));
@@ -196,6 +220,34 @@ export default function IssueDetailPage() {
   const analysisTarget = isPeriodAnalysis
     ? Number(state?.total ?? item?.posts.length ?? 0)
     : Number(item?.datasetFilter.targetPosts ?? state?.targetPosts ?? 20);
+
+  if (issue.isError) {
+    return (
+      <PermissionGuard module="issue-monitoring">
+        <div className="flex min-h-[60vh] items-center justify-center">
+          <section className="w-full max-w-xl border-y border-border py-8 text-center">
+            <CircleAlert className="mx-auto h-8 w-8 text-primary" />
+            <h1 className="mt-4 text-lg font-bold">Search Issue belum dapat dimuat</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {issue.error instanceof Error
+                ? issue.error.message
+                : "Koneksi detail Search Issue terputus sementara."}
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <Button onClick={() => void issue.refetch()} disabled={issue.isFetching}>
+                <RefreshCw className={issue.isFetching ? "animate-spin" : ""} />
+                Muat ulang
+              </Button>
+              <Link href="/issue-monitoring" className={buttonVariants({ variant: "outline" })}>
+                <ArrowLeft />
+                Kembali
+              </Link>
+            </div>
+          </section>
+        </div>
+      </PermissionGuard>
+    );
+  }
 
   return (
     <PermissionGuard module="issue-monitoring">
@@ -224,12 +276,7 @@ export default function IssueDetailPage() {
               </p>
             </div>
           </div>
-          <Button
-            variant="outline"
-            size="icon"
-            title="Muat ulang"
-            onClick={refresh}
-          >
+          <Button variant="outline" size="icon" title="Muat ulang" onClick={refresh}>
             <RefreshCw className="h-4 w-4" />
           </Button>
         </header>
@@ -307,7 +354,7 @@ export default function IssueDetailPage() {
               {activeStep === "final" && (
                 <Button
                   variant="outline"
-                  disabled={!item?.finalStep || whatsapp.isPending}
+                  disabled={!item?.finalStep || whatsapp.isPending || reanalyzeAll.isPending}
                   onClick={() => whatsapp.mutate()}
                 >
                   {whatsapp.isPending ? (
@@ -376,26 +423,55 @@ export default function IssueDetailPage() {
             {activeStep === "comments" && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-background px-4 py-3 text-xs text-muted-foreground">
-                  <span>
-                    Pilih posting yang ingin diambil komentarnya. Engine boleh mengambil banyak
-                    komentar, tetapi sistem hanya menampilkan dan menganalisis 10 komentar dengan
-                    like terbanyak per posting.
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={selectableVisiblePostIds.length === 0}
-                    onClick={() => {
-                      setSelectedPostIds((current) =>
-                        allVisibleSelected
-                          ? current.filter((id) => !selectableVisiblePostIds.includes(id))
-                          : [...new Set([...current, ...selectableVisiblePostIds])],
-                      );
-                    }}
-                  >
-                    {allVisibleSelected ? "Batalkan halaman ini" : "Pilih halaman ini"}
-                  </Button>
+                  <div className="space-y-1">
+                    <p>
+                      Pilih posting yang ingin diambil komentarnya. Engine boleh mengambil banyak
+                      komentar, tetapi sistem hanya menampilkan dan menganalisis 10 komentar dengan
+                      like terbanyak per posting.
+                    </p>
+                    <p className="font-semibold text-foreground">
+                      {selectedFilteredPostCount} dari {selectableFilteredPostIds.length} postingan
+                      sosial pada tampilan ini dipilih.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-pressed={allFilteredSelected}
+                      disabled={selectableFilteredPostIds.length === 0}
+                      onClick={() => {
+                        setSelectedPostIds((current) =>
+                          allFilteredSelected
+                            ? current.filter((id) => !selectableFilteredPostIds.includes(id))
+                            : [...new Set([...current, ...selectableFilteredPostIds])],
+                        );
+                      }}
+                    >
+                      {allFilteredSelected
+                        ? `Batalkan semua (${selectableFilteredPostIds.length})`
+                        : `Pilih semua postingan sosial (${selectableFilteredPostIds.length})`}
+                    </Button>
+                    {selectableFilteredPostIds.length > selectableVisiblePostIds.length && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={allVisibleSelected}
+                        disabled={selectableVisiblePostIds.length === 0}
+                        onClick={() => {
+                          setSelectedPostIds((current) =>
+                            allVisibleSelected
+                              ? current.filter((id) => !selectableVisiblePostIds.includes(id))
+                              : [...new Set([...current, ...selectableVisiblePostIds])],
+                          );
+                        }}
+                      >
+                        {allVisibleSelected ? "Batalkan halaman ini" : "Pilih halaman ini"}
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-end">
                   {state?.commentsStatus !== "ready" || hasFailedCommentJobs ? (
@@ -512,16 +588,11 @@ export default function IssueDetailPage() {
             {activeStep === "summary" && item?.summaryStep && (
               <CompletedStage
                 label="Rangkuman AI selesai"
-                secondaryLabel="Analisis Ulang"
-                secondaryDisabled={run.isPending}
-                onSecondary={() =>
-                  run.mutate({
-                    step: "summary",
-                    analysisContext: String(
-                      item.datasetFilter.summaryContext ?? summaryContext,
-                    ).trim(),
-                  })
+                secondaryLabel={
+                  reanalyzeAll.isPending ? "Menganalisis seluruh AI..." : "Analisis Ulang hingga WA"
                 }
+                secondaryDisabled={run.isPending || reanalyzeAll.isPending}
+                onSecondary={() => reanalyzeAll.mutate()}
                 nextLabel="Lanjut Laporan"
                 onNext={() => setActiveStep("final")}
               />
@@ -529,9 +600,11 @@ export default function IssueDetailPage() {
             {activeStep === "final" && item?.finalStep && (
               <CompletedStage
                 label="Laporan eksekutif selesai"
-                secondaryLabel="Analisis Ulang"
-                secondaryDisabled={run.isPending}
-                onSecondary={() => run.mutate({ step: "final" })}
+                secondaryLabel={
+                  reanalyzeAll.isPending ? "Menganalisis seluruh AI..." : "Analisis Ulang hingga WA"
+                }
+                secondaryDisabled={run.isPending || reanalyzeAll.isPending}
+                onSecondary={() => reanalyzeAll.mutate()}
               />
             )}
 
@@ -551,9 +624,17 @@ export default function IssueDetailPage() {
               <AnalysisHistory
                 entries={analysisHistory(item.datasetFilter, "summary")}
                 title="Riwayat Rangkuman AI"
+                resultType="summary"
               />
             )}
             {activeStep === "final" && <ExecutiveResult value={item?.finalStep ?? null} />}
+            {activeStep === "final" && item && (
+              <AnalysisHistory
+                entries={analysisHistory(item.datasetFilter, "final")}
+                title="Riwayat Laporan Eksekutif"
+                resultType="final"
+              />
+            )}
 
             {(activeStep === "dataset" || activeStep === "comments") && (
               <>
@@ -883,7 +964,7 @@ function SourceProgress({
       status,
     ),
   }));
-  const isCollecting = platformStates.some((state) => state.loading);
+  const isCollecting = status === "collecting" || platformStates.some((state) => state.loading);
   const isReady = status === "ready";
   return (
     <div className="space-y-3 rounded-md border border-border bg-background p-4">
@@ -1020,7 +1101,13 @@ function platformSourceState(
     };
   }
   if (overallStatus === "collecting") {
-    return { count, label: "Menyiapkan engine", loading: true, completed: false, failed: false };
+    return {
+      count,
+      label: "Menunggu giliran platform",
+      loading: false,
+      completed: false,
+      failed: false,
+    };
   }
   if (overallStatus === "failed") {
     return {
@@ -1158,9 +1245,11 @@ function CompletedStage({
 function AnalysisHistory({
   entries,
   title,
+  resultType,
 }: {
   entries: Array<Record<string, unknown>>;
   title: string;
+  resultType: "summary" | "final";
 }) {
   if (entries.length === 0) return null;
   return (
@@ -1173,16 +1262,25 @@ function AnalysisHistory({
         {entries.map((entry, index) => {
           const result = objectValue(entry.result);
           return (
-            <details key={String(entry.id ?? index)} className="rounded-md border border-border p-3">
+            <details
+              key={String(entry.id ?? index)}
+              className="rounded-md border border-border p-3"
+            >
               <summary className="cursor-pointer text-xs font-semibold">
                 Versi {entries.length - index} · {formatHistoryDate(entry.createdAt)} · Model{" "}
                 {textValue(entry.model) || "tidak tersedia"}
               </summary>
               <div className="mt-3 space-y-3">
                 {textValue(entry.context) && (
-                  <p className="text-xs text-muted-foreground">Konteks: {textValue(entry.context)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    Konteks: {textValue(entry.context)}
+                  </p>
                 )}
-                <SummaryResult value={result} />
+                {resultType === "final" ? (
+                  <ExecutiveResult value={result} />
+                ) : (
+                  <SummaryResult value={result} />
+                )}
               </div>
             </details>
           );

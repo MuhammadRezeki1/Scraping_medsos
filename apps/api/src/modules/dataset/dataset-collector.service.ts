@@ -46,6 +46,12 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
         select: { id: true },
       });
       for (const workspace of workspaces) {
+        const advancedCommentSequences = await this.datasets.advancePendingIssueCommentSequences(
+          workspace.id,
+        );
+        if (advancedCommentSequences > 0) {
+          this.logger.log(`Advanced ${advancedCommentSequences} Search Issue comment sequence(s)`);
+        }
         const recovered = await this.datasets.recoverStaleKeywordStatuses(workspace.id);
         if (recovered > 0) {
           this.logger.warn(`Recovered ${recovered} stale dataset keyword status(es)`);

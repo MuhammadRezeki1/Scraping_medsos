@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from "@nestjs/common";
@@ -82,6 +83,22 @@ const ACTIVE_SCHEDULER_PLATFORMS = new Set<SourcePlatform>([
 
 @Injectable()
 export class SchedulerService {
+  private readonly logger = new Logger(SchedulerService.name);
+  private readonly reanalysisJobs = new Map<
+    string,
+    {
+      id: string;
+      workspaceId: string;
+      schedulerId: string;
+      executionId: string;
+      status: "PROCESSING" | "COMPLETED" | "FAILED";
+      startedAt: string;
+      finishedAt: string | null;
+      reportId: string | null;
+      errorMessage: string | null;
+    }
+  >();
+
   constructor(
     private readonly repository: SchedulerRepository,
     private readonly queueInfrastructure: QueueInfrastructureService,
@@ -543,6 +560,27 @@ export class SchedulerService {
     };
   }
 
+  async removeExecution(
+    workspaceId: string,
+    userId: string,
+    schedulerId: string,
+    executionId: string,
+  ) {
+    await this.detail(workspaceId, schedulerId);
+    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
+    if (!execution) throw new NotFoundException("Riwayat eksekusi tidak ditemukan");
+    if (execution.status !== JobStatus.CANCELLED) {
+      throw new BadRequestException(
+        "Hanya riwayat eksekusi berstatus canceled yang dapat dihapus.",
+      );
+    }
+
+    const result = await this.repository.deleteExecution(workspaceId, schedulerId, executionId);
+    if (result.count !== 1) throw new NotFoundException("Riwayat eksekusi tidak ditemukan");
+    await this.record(workspaceId, userId, "scheduler.execution.delete", executionId);
+    return { deleted: true, id: executionId };
+  }
+
   async reanalyzeExecution(
     workspaceId: string,
     userId: string,
@@ -558,7 +596,10 @@ export class SchedulerService {
       );
     }
     if (!this.reports) throw new ConflictException("Layanan Report AI belum tersedia");
-    const existingReports = await this.repository.dailyReportsForExecution(workspaceId, executionId);
+    const existingReports = await this.repository.dailyReportsForExecution(
+      workspaceId,
+      executionId,
+    );
     const latest = existingReports[0];
     if (!latest) throw new NotFoundException("Laporan analisis untuk eksekusi ini belum tersedia");
     const serialized = await this.hydrateDailyReportSources(
@@ -576,6 +617,7 @@ export class SchedulerService {
       serialized.context || `Analisa ulang pantauan harian ${scheduler.name}.`,
       serialized.title,
       sources,
+      { requireLiveAi: true },
     );
     const previousContent = this.jsonRecord(latest.content);
     const previousScraping = this.jsonRecord(previousContent?.scraping);
@@ -586,8 +628,36 @@ export class SchedulerService {
         ...previousContent,
         summary: generated.analysis.summary,
         aiAnalysis: generated.analysis,
+        commentStanceAnalysis: generated.commentStance,
         intelligenceAnalysis: generated.intelligence,
         whatsappSummary: generated.whatsapp.text,
+        aiStatus: {
+          degraded:
+            generated.commentStance?.degraded ||
+            generated.analysis.degraded ||
+            generated.intelligence.degraded ||
+            generated.whatsapp.degraded,
+          models: [
+            ...new Set(
+              [
+                generated.commentStance?.model,
+                generated.analysis.model,
+                generated.intelligence.model,
+                generated.whatsapp.model,
+              ].filter(Boolean),
+            ),
+          ],
+          providerWarnings: [
+            ...new Set(
+              [
+                generated.commentStance?.providerWarning,
+                generated.analysis.providerWarning,
+                generated.intelligence.providerWarning,
+                generated.whatsapp.providerWarning,
+              ].filter((value): value is string => Boolean(value)),
+            ),
+          ],
+        },
         scraping: {
           ...previousScraping,
           reanalyzedAt: new Date().toISOString(),
@@ -606,6 +676,98 @@ export class SchedulerService {
     return this.executionDetail(workspaceId, schedulerId, executionId);
   }
 
+  async startReanalysis(
+    workspaceId: string,
+    userId: string,
+    schedulerId: string,
+    executionId: string,
+  ) {
+    await this.detail(workspaceId, schedulerId);
+    const active = [...this.reanalysisJobs.values()].find(
+      (job) =>
+        job.workspaceId === workspaceId &&
+        job.schedulerId === schedulerId &&
+        job.executionId === executionId &&
+        job.status === "PROCESSING",
+    );
+    if (active) return this.serializeReanalysisJob(active);
+
+    const job = {
+      id: randomUUID(),
+      workspaceId,
+      schedulerId,
+      executionId,
+      status: "PROCESSING" as const,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      reportId: null,
+      errorMessage: null,
+    };
+    this.reanalysisJobs.set(job.id, job);
+    void this.reanalyzeExecution(workspaceId, userId, schedulerId, executionId)
+      .then((detail) => {
+        const current = this.reanalysisJobs.get(job.id);
+        if (!current) return;
+        current.status = "COMPLETED";
+        current.finishedAt = new Date().toISOString();
+        current.reportId = detail.dailyReport?.id ?? null;
+      })
+      .catch((error: unknown) => {
+        const current = this.reanalysisJobs.get(job.id);
+        if (!current) return;
+        const message = error instanceof Error ? error.message : "Analisis ulang AI gagal";
+        current.status = "FAILED";
+        current.finishedAt = new Date().toISOString();
+        current.errorMessage = message;
+        this.logger.error(
+          `Scheduler reanalysis ${job.id} failed for execution ${executionId}: ${message}`,
+        );
+      });
+    return this.serializeReanalysisJob(job);
+  }
+
+  async reanalysisStatus(
+    workspaceId: string,
+    schedulerId: string,
+    executionId: string,
+    jobId: string,
+  ) {
+    await this.detail(workspaceId, schedulerId);
+    const job = this.reanalysisJobs.get(jobId);
+    if (
+      !job ||
+      job.workspaceId !== workspaceId ||
+      job.schedulerId !== schedulerId ||
+      job.executionId !== executionId
+    ) {
+      throw new NotFoundException("Job analisis ulang tidak ditemukan atau API baru dimulai ulang");
+    }
+    return {
+      ...this.serializeReanalysisJob(job),
+      ...(job.status === "COMPLETED"
+        ? { detail: await this.executionDetail(workspaceId, schedulerId, executionId) }
+        : {}),
+    };
+  }
+
+  private serializeReanalysisJob(job: {
+    id: string;
+    status: "PROCESSING" | "COMPLETED" | "FAILED";
+    startedAt: string;
+    finishedAt: string | null;
+    reportId: string | null;
+    errorMessage: string | null;
+  }) {
+    return {
+      id: job.id,
+      status: job.status,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
+      reportId: job.reportId,
+      errorMessage: job.errorMessage,
+    };
+  }
+
   private serializeDailyReport(report: {
     id: string;
     title: string;
@@ -615,8 +777,11 @@ export class SchedulerService {
   }) {
     const content = this.jsonRecord(report.content);
     const analysis = this.jsonRecord(content?.aiAnalysis);
+    const commentStance =
+      this.jsonRecord(content?.commentStanceAnalysis) ?? this.jsonRecord(analysis?.commentStance);
     const intelligence = this.jsonRecord(content?.intelligenceAnalysis);
     const scraping = this.jsonRecord(content?.scraping);
+    const aiStatus = this.jsonRecord(content?.aiStatus);
     const processingMetrics = this.jsonRecord(content?.processingMetrics);
     const issues = this.stringArray(analysis?.issues);
     const findings = this.stringArray(analysis?.findings);
@@ -635,7 +800,7 @@ export class SchedulerService {
       mode: scraping?.mode === "hashtag" ? "hashtag" : "keyword",
       context: typeof scraping?.context === "string" ? scraping.context : "",
       queries: this.stringArray(scraping?.queries),
-      summary: typeof analysis?.summary === "string" ? analysis.summary : "",
+      summary: this.readableAnalysisText(analysis?.summary),
       sourceOverview: this.stringArray(analysis?.sourceOverview),
       controversialCommentInsights: this.stringArray(analysis?.controversialCommentInsights),
       issues: (issues.length > 0
@@ -652,24 +817,39 @@ export class SchedulerService {
           : priorityActions
       ).slice(0, 5),
       sentiment: typeof analysis?.sentiment === "string" ? analysis.sentiment : "Tidak ditentukan",
+      proContra: {
+        overview: this.readableAnalysisText(commentStance?.overview),
+        proAnalysis: this.readableAnalysisText(commentStance?.proAnalysis),
+        kontraAnalysis: this.readableAnalysisText(commentStance?.kontraAnalysis),
+        neutralAnalysis: this.readableAnalysisText(commentStance?.neutralAnalysis),
+        keyDifferences: this.stringArray(commentStance?.keyDifferences),
+        proCount: Array.isArray(commentStance?.pro) ? commentStance.pro.length : 0,
+        kontraCount: Array.isArray(commentStance?.kontra) ? commentStance.kontra.length : 0,
+        neutralCount: Array.isArray(commentStance?.netral) ? commentStance.netral.length : 0,
+      },
       sourceCount: typeof analysis?.sourceCount === "number" ? analysis.sourceCount : 0,
       failedJobs: typeof analysis?.failedJobs === "number" ? analysis.failedJobs : 0,
-      executiveSummary:
-        typeof intelligence?.executiveSummary === "string" ? intelligence.executiveSummary : "",
-      situationOverview:
-        typeof intelligence?.situationOverview === "string" ? intelligence.situationOverview : "",
-      impactAssessment:
-        typeof intelligence?.impactAssessment === "string" ? intelligence.impactAssessment : "",
-      outlook: typeof intelligence?.outlook === "string" ? intelligence.outlook : "",
+      executiveSummary: this.readableAnalysisText(intelligence?.executiveSummary),
+      situationOverview: this.readableAnalysisText(intelligence?.situationOverview),
+      impactAssessment: this.readableAnalysisText(intelligence?.impactAssessment),
+      outlook: this.readableAnalysisText(intelligence?.outlook),
       keyJudgments,
-      threatAssessment:
-        typeof intelligence?.threatAssessment === "string" ? intelligence.threatAssessment : "",
+      threatAssessment: this.readableAnalysisText(intelligence?.threatAssessment),
       indicators: this.stringArray(intelligence?.indicators),
       intelligenceGaps,
       priorityActions,
       confidence:
         typeof intelligence?.confidence === "string" ? intelligence.confidence : "tidak ditentukan",
       whatsappSummary: typeof content?.whatsappSummary === "string" ? content.whatsappSummary : "",
+      aiModel: this.stringArray(aiStatus?.models).join(", ") || null,
+      aiDegraded:
+        typeof aiStatus?.degraded === "boolean"
+          ? aiStatus.degraded
+          : analysis?.degraded === true || intelligence?.degraded === true,
+      aiProviderWarning:
+        this.stringArray(aiStatus?.providerWarnings).join(" ") ||
+        (typeof analysis?.providerWarning === "string" ? analysis.providerWarning : null) ||
+        (typeof intelligence?.providerWarning === "string" ? intelligence.providerWarning : null),
       processingMetrics: {
         queuedAt:
           typeof processingMetrics?.queuedAt === "string" ? processingMetrics.queuedAt : null,
@@ -768,6 +948,33 @@ export class SchedulerService {
       };
     });
     return { ...report, sources: hydrated };
+  }
+
+  private readableAnalysisText(value: unknown): string {
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => this.readableAnalysisText(item))
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) {
+          const text = parsed
+            .map((item) => this.readableAnalysisText(item))
+            .filter(Boolean)
+            .join("\n\n");
+          if (text) return text;
+        }
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
   }
 
   private canonicalSourceUrl(value: string): string {
@@ -1328,6 +1535,7 @@ export class SchedulerService {
           timezone,
         );
         const minimumTarget = 5;
+        const maximumTarget = 50;
         const params = { ...normalized.params };
         const officialNews = normalized.platform === "news";
         params.relevance_mode = relevanceMode;
@@ -1350,7 +1558,10 @@ export class SchedulerService {
         for (const key of ["max_posts", "max_articles", "limit"] as const) {
           const requested = Number(params[key]);
           if (Number.isFinite(requested) && requested > 0) {
-            params[key] = Math.max(minimumTarget, Math.trunc(requested));
+            params[key] = Math.min(
+              maximumTarget,
+              Math.max(minimumTarget, Math.trunc(requested)),
+            );
           }
         }
         return {
@@ -1433,13 +1644,16 @@ export class SchedulerService {
             : "representative",
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
         tasks: normalizedTasks,
-        targetPerPlatform: Math.max(
-          5,
-          ...normalizedTasks.map((task) => {
-            const params = task.params as Record<string, unknown>;
-            const target = Number(params.max_posts ?? params.max_articles ?? params.limit ?? 5);
-            return Number.isFinite(target) ? Math.trunc(target) : 5;
-          }),
+        targetPerPlatform: Math.min(
+          50,
+          Math.max(
+            5,
+            ...normalizedTasks.map((task) => {
+              const params = task.params as Record<string, unknown>;
+              const target = Number(params.max_posts ?? params.max_articles ?? params.limit ?? 5);
+              return Number.isFinite(target) ? Math.trunc(target) : 5;
+            }),
+          ),
         ),
         timezone,
       };

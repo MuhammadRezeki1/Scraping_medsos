@@ -27,6 +27,63 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("enforces broad discovery at runtime for social tasks while keeping News official", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withRelevanceMode(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "instagram" | "tiktok" | "twitter" | "news";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ platform: string; params: Record<string, unknown> }>;
+    };
+    const tasks = internals.withRelevanceMode(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "purbaya",
+            media_only: true,
+            official_media_accounts: ["detikcom"],
+          },
+        },
+        {
+          type: "engine_actor",
+          platform: "news",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "purbaya",
+            official_media_domains: ["detik.com"],
+          },
+        },
+      ],
+    );
+
+    expect(tasks[0]?.params).toMatchObject({ relevance_mode: "broad", media_only: false });
+    expect(tasks[0]?.params).not.toHaveProperty("official_media_accounts");
+    expect(tasks[1]?.params).toMatchObject({
+      relevance_mode: "broad",
+      media_only: true,
+      official_media_domains: ["detik.com"],
+    });
+  });
+
   it("caps Dataset Center sources to the configured posting target per platform", async () => {
     const makePost = (platform: "instagram" | "news", index: number) => ({
       id: `${platform}-${index}`,
@@ -84,6 +141,86 @@ describe("SchedulerJobProcessor", () => {
     expect(sources).toHaveLength(10);
     expect(sources.filter((source) => source.platform === "instagram")).toHaveLength(5);
     expect(sources.filter((source) => source.platform === "news")).toHaveLength(5);
+  });
+
+  it("keeps exact phrase News candidates ahead of noisy token expansion", async () => {
+    const exactNews = {
+      id: "news-kopdes-exact",
+      platform: "news",
+      text: "Kopdes Merah Putih menambah jaringan distribusi pangan desa",
+      normalizedCaption: "kopdes merah putih menambah jaringan distribusi pangan desa",
+      aiTopic: "Kopdes Merah Putih",
+      sourceUrl: "https://example.com/news/kopdes-merah-putih",
+      authorDisplayName: "Media Nasional",
+      authorUsername: "medianasional",
+      thumbnailUrl: null,
+      metadata: {},
+      postedAt: new Date(),
+      likeCount: BigInt(1),
+      viewCount: BigInt(1),
+      commentCount: BigInt(0),
+      shareCount: BigInt(0),
+      keyword: { keyword: "Kopdes Merah Putih" },
+      comments: [],
+    };
+    const noisyNews = Array.from({ length: 20 }, (_, index) => ({
+      ...exactNews,
+      id: `news-noise-${index}`,
+      text: `Perayaan merah putih umum ${index}`,
+      normalizedCaption: `perayaan merah putih umum ${index}`,
+      aiTopic: "Perayaan nasional",
+      sourceUrl: `https://example.com/news/noise-${index}`,
+      likeCount: BigInt(10_000 - index),
+      keyword: { keyword: "merah putih" },
+    }));
+    const prisma = {
+      datasetPost: {
+        findMany: jest.fn(
+          async (args: { where?: { platform?: string; OR?: Array<Record<string, unknown>> } }) => {
+            if (args.where?.platform !== "news") return [];
+            const expanded = (args.where.OR ?? []).some((clause) =>
+              Object.prototype.hasOwnProperty.call(clause, "authorDisplayName"),
+            );
+            return expanded ? noisyNews : [exactNews];
+          },
+        ),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+
+    const sources = await internals.datasetSourcesForSchedule(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Kopdes Merah Putih",
+          queries: ["Kopdes Merah Putih"],
+          relevanceMode: "broad",
+          targetPerPlatform: 5,
+          tasks: [],
+        },
+      },
+      ["Kopdes Merah Putih"],
+    );
+
+    expect(sources).toContainEqual(
+      expect.objectContaining({
+        datasetPostId: "news-kopdes-exact",
+        platform: "news",
+      }),
+    );
+    expect(sources.filter((source) => source.platform === "news").length).toBeLessThanOrEqual(5);
   });
 
   it("keeps the configured target for every keyword on every platform", async () => {
@@ -611,7 +748,7 @@ describe("SchedulerJobProcessor", () => {
     expect(limits).toEqual({ instagram: 400, tiktok: 400, twitter: 400 });
   });
 
-  it("does not mark a scheduled run valid when a required comment job cannot be queued", async () => {
+  it("continues a scheduled report when a comment job cannot be queued", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -653,10 +790,10 @@ describe("SchedulerJobProcessor", () => {
           kind: "search",
         },
       ]),
-    ).rejects.toThrow("Enrichment komentar tidak lengkap");
+    ).resolves.toEqual([]);
   });
 
-  it("continues a scheduled report when only one optional comment job fails", async () => {
+  it("keeps successful comment jobs when another comment job fails", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -955,6 +1092,7 @@ describe("SchedulerJobProcessor", () => {
           url: "https://example.test/berita",
         }),
       ]),
+      { requireLiveAi: true },
     );
     expect(reports.create).toHaveBeenCalledWith(
       "workspace-1",
@@ -1346,6 +1484,81 @@ describe("SchedulerJobProcessor", () => {
         likesCount: 16_000,
         commentsCount: 708,
       }),
+    ]);
+  });
+
+  it("extracts Instagram posts wrapped by result.item.posts", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const sources = (
+      processor as unknown as {
+        extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+      }
+    ).extractSources([
+      {
+        platform: "instagram",
+        query: "Gibran Rakabuming",
+        kind: "search",
+        result: {
+          result: {
+            item: {
+              posts: [
+                {
+                  url: "https://www.instagram.com/p/gibran-1/",
+                  username: "warganet",
+                  caption: "Gibran Rakabuming menghadiri kegiatan publik.",
+                  like_count: 42,
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]);
+
+    expect(sources).toEqual([
+      expect.objectContaining({
+        platform: "instagram",
+        url: "https://www.instagram.com/p/gibran-1/",
+        likesCount: 42,
+      }),
+    ]);
+  });
+
+  it("keeps non-media Twitter accounts in broad mode but not strict mode", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const items = [
+      {
+        platform: "twitter",
+        query: "Gibran Rakabuming",
+        kind: "search",
+        result: {
+          result: {
+            tweets: [
+              {
+                url: "https://x.com/warganet/status/1",
+                username: "warganet",
+                text: "Pembahasan Gibran Rakabuming dari akun publik.",
+              },
+              {
+                url: "https://x.com/kompascom/status/2",
+                username: "kompascom",
+                text: "Berita Gibran Rakabuming.",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const extractor = processor as unknown as {
+      extractSources(
+        values: Array<Record<string, unknown>>,
+        relevanceMode?: "strict" | "broad",
+      ): Array<Record<string, unknown>>;
+    };
+
+    expect(extractor.extractSources(items, "broad")).toHaveLength(2);
+    expect(extractor.extractSources(items, "strict")).toEqual([
+      expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),
     ]);
   });
 });

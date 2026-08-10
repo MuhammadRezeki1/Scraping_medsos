@@ -1,8 +1,17 @@
 "use client";
 
-import { ArrowLeft, Copy, Download, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  Download,
+  LoaderCircle,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertDialog } from "../../../components/ui/alert-dialog";
 import { Badge } from "../../../components/ui/badge";
 import { Button, buttonVariants } from "../../../components/ui/button";
@@ -10,10 +19,16 @@ import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { cn } from "../../../lib/utils";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
-import { buildExecutiveWhatsAppBrief, copyText } from "../../report/utils/executive-brief";
+import { copyText, resolveExecutiveWhatsAppBrief } from "../../report/utils/executive-brief";
 import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
 import { useSchedulerExecutionDetail, useSchedulerReanalysis } from "../hooks/useSchedulers";
+import { schedulerService } from "../services/scheduler.service";
 import { DailyReportWorkspace } from "./DailyReportWorkspace";
+
+function isExtractiveFallbackSentiment(value: string): boolean {
+  const normalized = value.trim().toLocaleLowerCase("id-ID");
+  return normalized.includes("ekstraktif") || normalized === "campuran/netral";
+}
 
 export function SchedulerAnalysisPageView({
   schedulerId,
@@ -27,6 +42,33 @@ export function SchedulerAnalysisPageView({
   const reanalysis = useSchedulerReanalysis(workspaceId, schedulerId, executionId);
   const [notice, setNotice] = useState<"copy" | "pdf" | "reanalyze" | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [resumedReanalysis, setResumedReanalysis] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const jobId = schedulerService.storedReanalysisJob(schedulerId, executionId);
+    if (!jobId) return;
+    let active = true;
+    setResumedReanalysis(true);
+    schedulerService
+      .resumeReanalysis(schedulerId, executionId, jobId)
+      .then(async (result) => {
+        if (!active) return;
+        setSelectedReportId(result.dailyReport?.id ?? null);
+        const refreshed = await detail.refetch();
+        setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
+        setNotice("reanalyze");
+      })
+      .catch(() => {
+        schedulerService.clearReanalysis(schedulerId, executionId, jobId);
+      })
+      .finally(() => {
+        if (active) setResumedReanalysis(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail.refetch, executionId, schedulerId, workspaceId]);
 
   if (!workspaceId || detail.isLoading) return <LoadingState />;
   if (detail.isError) {
@@ -41,8 +83,8 @@ export function SchedulerAnalysisPageView({
   if (!detail.data) return null;
 
   const history = detail.data.analysisHistory ?? [];
-  const report =
-    history.find((entry) => entry.id === selectedReportId) ?? detail.data.dailyReport;
+  const report = history.find((entry) => entry.id === selectedReportId) ?? detail.data.dailyReport;
+  const isAnalyzing = reanalysis.isPending || resumedReanalysis;
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
@@ -71,36 +113,47 @@ export function SchedulerAnalysisPageView({
 
       {report ? (
         <>
-          <section className="space-y-5 rounded-md border border-border bg-card p-5">
+          <section className="min-w-0 space-y-5 overflow-hidden rounded-md border border-border bg-card p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold">{report.title}</h2>
+              <div className="min-w-0 flex-1">
+                <h2 className="break-words text-lg font-bold [overflow-wrap:anywhere]">
+                  {report.title}
+                </h2>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {formatDate(report.updatedAt)} | {report.sources.length} postingan terhimpun
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Badge variant="info">{report.sentiment}</Badge>
+              <div className="flex min-w-0 flex-wrap gap-2">
+                {!isExtractiveFallbackSentiment(report.sentiment) ? (
+                  <Badge
+                    className="max-w-full whitespace-normal break-words text-left [overflow-wrap:anywhere]"
+                    variant="info"
+                  >
+                    {report.sentiment}
+                  </Badge>
+                ) : null}
                 <Button
                   size="sm"
                   variant="outline"
                   className="gap-2"
-                  disabled={reanalysis.isPending}
+                  disabled={isAnalyzing}
                   onClick={() =>
                     reanalysis.mutate(undefined, {
-                      onSuccess: () => {
-                        setSelectedReportId(null);
+                      onSuccess: async (result) => {
+                        setSelectedReportId(result.dailyReport?.id ?? null);
+                        const refreshed = await detail.refetch();
+                        setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
                         setNotice("reanalyze");
                       },
                     })
                   }
                 >
-                  {reanalysis.isPending ? (
+                  {isAnalyzing ? (
                     <LoaderCircle className="h-4 w-4 animate-spin" />
                   ) : (
                     <RefreshCw className="h-4 w-4" />
                   )}
-                  {reanalysis.isPending ? "Menganalisis..." : "Analisis Ulang"}
+                  {isAnalyzing ? "Menganalisis..." : "Analisis Ulang"}
                 </Button>
                 <Button
                   size="sm"
@@ -118,9 +171,10 @@ export function SchedulerAnalysisPageView({
                   size="sm"
                   variant="outline"
                   className="gap-2"
+                  disabled={isAnalyzing}
                   onClick={async () => {
                     await copyText(
-                      buildExecutiveWhatsAppBrief({
+                      resolveExecutiveWhatsAppBrief(report.whatsappSummary, {
                         title: report.title,
                         context: report.context,
                         generatedAt: report.updatedAt,
@@ -152,7 +206,45 @@ export function SchedulerAnalysisPageView({
               </div>
             </div>
 
+            {report.aiDegraded ? (
+              <div className="flex min-w-0 items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+                  <p className="font-semibold">
+                    AI belum terhubung penuh; fallback lokal digunakan.
+                  </p>
+                  <p className="mt-0.5 text-xs text-amber-100/80">
+                    {report.aiProviderWarning || "Combo aktif tidak memberikan respons yang valid."}
+                  </p>
+                </div>
+              </div>
+            ) : report.aiModel ? (
+              <div className="flex items-center gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <CheckCircle2 className="h-4 w-4" />
+                AI terhubung · {report.aiModel}
+              </div>
+            ) : null}
+
             <AnalysisText title="Konteks Analisis" value={report.context} />
+            {report.proContra.overview ? (
+              <div className="space-y-3">
+                <AnalysisText title="Analisis Pro dan Kontra" value={report.proContra.overview} />
+                <div className="grid min-w-0 gap-4 xl:grid-cols-3">
+                  <AnalysisText
+                    title={`Pro (${report.proContra.proCount})`}
+                    value={report.proContra.proAnalysis}
+                  />
+                  <AnalysisText
+                    title={`Kontra (${report.proContra.kontraCount})`}
+                    value={report.proContra.kontraAnalysis}
+                  />
+                  <AnalysisText
+                    title={`Netral (${report.proContra.neutralCount})`}
+                    value={report.proContra.neutralAnalysis}
+                  />
+                </div>
+              </div>
+            ) : null}
             <AnalysisText title="Gambaran Umum" value={report.summary} prominent />
             <div className="grid min-w-0 gap-4 xl:grid-cols-3">
               <AnalysisList title="Isu Utama" items={report.issues} />
@@ -163,7 +255,16 @@ export function SchedulerAnalysisPageView({
 
           <section className="space-y-4 rounded-md border border-border bg-card p-5">
             <h2 className="text-lg font-bold">Laporan Eksekutif</h2>
-            <AnalysisText title="Ringkasan Eksekutif" value={report.executiveSummary} prominent />
+            <AnalysisText
+              title="Ringkasan Eksekutif"
+              value={report.executiveSummary}
+              prominent
+              sourceLinksAtBottom
+              fallbackSources={report.sources.map((source, index) => ({
+                label: `SOURCE ${index + 1}`,
+                url: source.url,
+              }))}
+            />
             <div className="grid gap-4 lg:grid-cols-2">
               <AnalysisText title="Gambaran Situasi" value={report.situationOverview} />
               <AnalysisText title="Penilaian Dampak" value={report.impactAssessment} />
@@ -228,7 +329,7 @@ export function SchedulerAnalysisPageView({
             ? "Brief eksekutif singkat siap ditempel ke WhatsApp."
             : notice === "reanalyze"
               ? "Versi terbaru tersimpan dan versi sebelumnya tetap tersedia di riwayat."
-            : "Laporan analisis dan sumber sudah disimpan sebagai PDF."
+              : "Laporan analisis dan sumber sudah disimpan sebagai PDF."
         }
         confirmLabel="Tutup"
         hideCancel
@@ -251,21 +352,86 @@ function AnalysisText({
   title,
   value,
   prominent = false,
+  sourceLinksAtBottom = false,
+  fallbackSources = [],
 }: {
   title: string;
   value: string;
   prominent?: boolean;
+  sourceLinksAtBottom?: boolean;
+  fallbackSources?: Array<{ label: string; url: string }>;
 }) {
+  const separated = sourceLinksAtBottom ? separateSourceLinks(value) : null;
+  const supportingSources =
+    separated && separated.sources.length > 0
+      ? separated.sources
+      : deduplicateSources(fallbackSources);
   return (
     <div
       className={`min-w-0 overflow-hidden rounded-md border border-border ${prominent ? "bg-primary/5" : "bg-background"} p-4`}
     >
       <h3 className="text-xs font-bold uppercase text-primary">{title}</h3>
       <p className="mt-2 whitespace-pre-line break-words text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
-        {value || "Belum ada analisis."}
+        {separated?.text || value || "Belum ada analisis."}
       </p>
+      {sourceLinksAtBottom && supportingSources.length > 0 ? (
+        <details className="group mt-4 border-t border-border pt-3">
+          <summary className="cursor-pointer list-none text-[11px] font-bold uppercase tracking-wider text-muted-foreground transition-colors hover:text-primary">
+            Tautan sumber pendukung ({supportingSources.length})
+          </summary>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {supportingSources.map((source) => (
+              <a
+                key={`${source.label}-${source.url}`}
+                href={source.url}
+                target="_blank"
+                rel="noreferrer"
+                className="min-w-0 rounded-md border border-border bg-card px-3 py-2 text-xs text-primary transition-colors hover:border-primary/60 hover:bg-primary/5"
+              >
+                <span className="font-semibold">{source.label}</span>
+                <span className="ml-2 break-all text-muted-foreground">{source.url}</span>
+              </a>
+            ))}
+          </div>
+        </details>
+      ) : null}
     </div>
   );
+}
+
+function separateSourceLinks(value: string) {
+  const sources: Array<{ label: string; url: string }> = [];
+  const seen = new Set<string>();
+  const text = value
+    .replace(/https?:\/\/[^\s<>"']+/gi, (rawUrl, offset: number, fullText: string) => {
+      const trailing = rawUrl.match(/[),.;]+$/)?.[0] ?? "";
+      const url = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+      const prefix = fullText.slice(0, offset);
+      const sourceNumber = prefix.match(/\bSOURCE\s+(\d+)\s*$/i)?.[1];
+      const label = sourceNumber ? `SOURCE ${sourceNumber}` : `SOURCE ${sources.length + 1}`;
+      const key = `${label}|${url}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        sources.push({ label, url });
+      }
+      return trailing;
+    })
+    .replace(/[ \t]+([,;.])/g, "$1")
+    .replace(/([,;])\s*([,;])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+
+  return { text, sources };
+}
+
+function deduplicateSources(sources: Array<{ label: string; url: string }>) {
+  const seen = new Set<string>();
+  return sources.filter((source) => {
+    const url = source.url.trim();
+    if (!url || seen.has(url)) return false;
+    seen.add(url);
+    return true;
+  });
 }
 
 function AnalysisList({ title, items }: { title: string; items: string[] }) {

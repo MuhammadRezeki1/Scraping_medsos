@@ -8,6 +8,40 @@ import {
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("clamps scheduled post targets to the supported 5-50 range", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const configuration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          targetPerPlatform: number;
+          tasks: Array<{ params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration({
+      type: "engine_actor_group",
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 1 },
+        },
+        {
+          type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 500 },
+        },
+      ],
+    });
+
+    expect(configuration.tasks[0]?.params.max_posts).toBe(5);
+    expect(configuration.tasks[1]?.params.max_posts).toBe(50);
+    expect(configuration.targetPerPlatform).toBe(50);
+  });
+
   it("keeps broad social discovery while News remains official-media only", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
@@ -25,6 +59,18 @@ describe("SchedulerService", () => {
       tasks: [
         {
           type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "gibran",
+            max_posts: 10,
+            media_only: true,
+            official_media_accounts: ["detikcom"],
+          },
+        },
+        {
+          type: "engine_actor",
           platform: "tiktok",
           actor: "keyword_search",
           mode: "async",
@@ -35,6 +81,18 @@ describe("SchedulerService", () => {
             official_media_source_ids: ["detik"],
             official_media_accounts: ["detikcom"],
             official_media_domains: ["detik.com"],
+          },
+        },
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: {
+            keyword: "gibran",
+            max_posts: 10,
+            media_only: true,
+            official_media_accounts: ["detikcom"],
           },
         },
         {
@@ -53,15 +111,17 @@ describe("SchedulerService", () => {
 
     expect(configuration.relevanceMode).toBe("broad");
     expect(configuration.officialSources).toBeUndefined();
-    expect(configuration.tasks).toHaveLength(2);
-    expect(configuration.tasks[0]?.params).toMatchObject({
-      relevance_mode: "broad",
-      media_only: false,
-    });
-    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_source_ids");
-    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_accounts");
-    expect(configuration.tasks[0]?.params).not.toHaveProperty("official_media_domains");
-    expect(configuration.tasks[1]?.params).toMatchObject({
+    expect(configuration.tasks).toHaveLength(4);
+    for (const task of configuration.tasks.slice(0, 3)) {
+      expect(task.params).toMatchObject({
+        relevance_mode: "broad",
+        media_only: false,
+      });
+      expect(task.params).not.toHaveProperty("official_media_source_ids");
+      expect(task.params).not.toHaveProperty("official_media_accounts");
+      expect(task.params).not.toHaveProperty("official_media_domains");
+    }
+    expect(configuration.tasks[3]?.params).toMatchObject({
       keyword: "gibran",
       relevance_mode: "broad",
       media_only: true,
@@ -684,5 +744,106 @@ describe("SchedulerService", () => {
 
     expect(detail.jobs[0]?.records).toBe(20);
     expect((detail.jobs[0]?.result as { posts: unknown[] }).posts).toHaveLength(20);
+  });
+
+  it("deletes only a canceled execution history without deleting its dataset", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({
+        id: "scheduler-1",
+        workspaceId: "workspace-1",
+        configuration: {},
+      })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-canceled",
+        status: JobStatus.CANCELLED,
+      })),
+      deleteExecution: jest.fn(async () => ({ count: 1 })),
+    };
+    const audit = { record: jest.fn(async () => undefined) };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      audit as never,
+      {} as never,
+    );
+
+    await expect(
+      service.removeExecution("workspace-1", "user-1", "scheduler-1", "execution-canceled"),
+    ).resolves.toEqual({ deleted: true, id: "execution-canceled" });
+    expect(repository.deleteExecution).toHaveBeenCalledWith(
+      "workspace-1",
+      "scheduler-1",
+      "execution-canceled",
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "scheduler.execution.delete",
+        resourceId: "execution-canceled",
+      }),
+    );
+  });
+
+  it("refuses to delete completed execution history", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({
+        id: "scheduler-1",
+        workspaceId: "workspace-1",
+        configuration: {},
+      })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-completed",
+        status: JobStatus.COMPLETED,
+      })),
+      deleteExecution: jest.fn(async () => ({ count: 1 })),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    await expect(
+      service.removeExecution("workspace-1", "user-1", "scheduler-1", "execution-completed"),
+    ).rejects.toThrow("Hanya riwayat eksekusi berstatus canceled yang dapat dihapus.");
+    expect(repository.deleteExecution).not.toHaveBeenCalled();
+  });
+
+  it("runs reanalysis in the background and returns the newly generated report when polled", async () => {
+    const service = new SchedulerService(
+      {} as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+    const nextDetail = {
+      id: "execution-1",
+      dailyReport: { id: "report-new" },
+    };
+    jest.spyOn(service, "detail").mockResolvedValue({ id: "scheduler-1" } as never);
+    jest.spyOn(service, "reanalyzeExecution").mockResolvedValue(nextDetail as never);
+    jest.spyOn(service, "executionDetail").mockResolvedValue(nextDetail as never);
+
+    const ticket = await service.startReanalysis(
+      "workspace-1",
+      "user-1",
+      "scheduler-1",
+      "execution-1",
+    );
+    expect(ticket).toMatchObject({ status: "PROCESSING", reportId: null });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const completed = await service.reanalysisStatus(
+      "workspace-1",
+      "scheduler-1",
+      "execution-1",
+      ticket.id,
+    );
+
+    expect(completed).toMatchObject({
+      status: "COMPLETED",
+      reportId: "report-new",
+      detail: nextDetail,
+    });
   });
 });

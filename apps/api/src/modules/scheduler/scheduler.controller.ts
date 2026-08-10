@@ -128,6 +128,17 @@ export class SchedulerController {
     return this.service.executionDetail(workspaceId, id, executionId);
   }
 
+  @Delete(":id/executions/:executionId")
+  @RequirePermissions("scheduler.delete", "scheduler.manage")
+  removeExecution(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+    @Param("executionId") executionId: string,
+  ) {
+    return this.service.removeExecution(workspaceId, user.id, id, executionId);
+  }
+
   @Post(":id/executions/:executionId/reanalyze")
   @RequirePermissions("scheduler.run")
   reanalyzeExecution(
@@ -137,6 +148,28 @@ export class SchedulerController {
     @Param("executionId") executionId: string,
   ) {
     return this.service.reanalyzeExecution(workspaceId, user.id, id, executionId);
+  }
+
+  @Post(":id/executions/:executionId/reanalysis-jobs")
+  @RequirePermissions("scheduler.run")
+  startReanalysis(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+    @Param("executionId") executionId: string,
+  ) {
+    return this.service.startReanalysis(workspaceId, user.id, id, executionId);
+  }
+
+  @Get(":id/executions/:executionId/reanalysis-jobs/:jobId")
+  @RequirePermissions("scheduler.read", "scheduler.run")
+  reanalysisStatus(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Param("executionId") executionId: string,
+    @Param("jobId") jobId: string,
+  ) {
+    return this.service.reanalysisStatus(workspaceId, id, executionId, jobId);
   }
 
   @Get(":id/queue")

@@ -578,10 +578,10 @@ def execute_hashtag_search(req: SearchHashtagRequest) -> dict:
   hashtag = (req.hashtag or "").strip().lstrip("#")
   if not hashtag:
     raise RuntimeError("Hashtag kosong")
-  max_posts = max(1, min(req.max_posts, 300))
+  max_posts = max(1, min(req.max_posts, 500))
   recent_pages = max(1, min(req.recent_pages, 12))
   needs_pool = (req.days and req.days > 0) or (req.min_likes and req.min_likes > 0)
-  fetch_n = min(300, max_posts * 4) if needs_pool else max_posts
+  fetch_n = min(500, max_posts * 4) if needs_pool else max_posts
   t0 = time.time()
   result = _run_search_hashtag(hashtag, fetch_n, req.include_top, req.include_recent, recent_pages)
   elapsed = round(time.time() - t0, 2)
@@ -600,9 +600,9 @@ def execute_keyword_search(req: SearchKeywordRequest) -> dict:
   keyword = (req.keyword or "").strip()
   if not keyword:
     raise RuntimeError("Keyword kosong")
-  max_posts = max(1, min(req.max_posts, 300))
+  max_posts = max(1, min(req.max_posts, 500))
   needs_pool = (req.days and req.days > 0) or (req.min_likes and req.min_likes > 0)
-  fetch_n = min(300, max_posts * 4) if needs_pool else max_posts
+  fetch_n = min(500, max_posts * 4) if needs_pool else max_posts
   t0 = time.time()
   result = _run_search_keyword(
     keyword,
@@ -817,7 +817,7 @@ def search_hashtag(req: SearchHashtagRequest):
 @router.get("/search/hashtag")
 def search_hashtag_params(
   hashtag: str = Query(..., min_length=1),
-  max_posts: int = Query(60, ge=1, le=300),
+  max_posts: int = Query(60, ge=1, le=500),
   include_top: bool = Query(True),
   include_recent: bool = Query(True),
   recent_pages: int = Query(5, ge=0),
@@ -878,7 +878,7 @@ def search_keyword(req: SearchKeywordRequest):
 @router.get("/search/keyword")
 def search_keyword_params(
   keyword: str = Query(..., min_length=1),
-  max_posts: int = Query(60, ge=1, le=300),
+  max_posts: int = Query(60, ge=1, le=500),
   days: int = Query(0, ge=0),
   sort: str = Query("trending"),
   min_likes: int = Query(0, ge=0),
