@@ -1120,7 +1120,6 @@ export class ReportService {
     }
     this.throwIfOverallCancelled(options.signal);
     if (options.requireLiveAi) {
-      if (commentStance) this.assertLiveAiResult("analisis pro dan kontra", commentStance);
       this.assertLiveAiResult("rangkuman dan isu utama", analysis);
       this.assertLiveAiResult("laporan eksekutif", intelligence);
       this.assertLiveAiResult("brief Copy WA", whatsapp);

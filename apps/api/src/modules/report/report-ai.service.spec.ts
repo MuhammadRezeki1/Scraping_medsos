@@ -1108,7 +1108,7 @@ describe("ReportAiService", () => {
     expect(result.kontra).toEqual([expect.objectContaining({ commentId: "comment-2" })]);
   });
 
-  it("splits a rejected comment batch and retries every comment through AI", async () => {
+  it("does not recursively split a structurally invalid stance response", async () => {
     const aiRouting = {
       candidates: jest.fn(async () => [
         {
@@ -1166,9 +1166,9 @@ describe("ReportAiService", () => {
       comments,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(result.degraded).toBe(false);
-    expect(result.model).toBe("analyst");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.degraded).toBe(true);
+    expect(result.model).toBe("local-keyword-fallback");
     expect(
       new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
         .size,

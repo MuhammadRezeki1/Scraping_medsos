@@ -607,6 +607,12 @@ export class ReportAiService {
             models: [model],
           };
         } catch (error) {
+          if (
+            error instanceof BadGatewayException &&
+            /Format klasifikasi AI tidak lengkap/i.test(error.message)
+          ) {
+            throw error;
+          }
           if (batch.length <= 5 || splitDepth >= 3) throw error;
           const midpoint = Math.ceil(batch.length / 2);
           const left = await classifyBatch(batch.slice(0, midpoint), splitDepth + 1);
@@ -2463,6 +2469,9 @@ export class ReportAiService {
                 ? entry.trim()
                 : entry !== null && typeof entry === "object" && !Array.isArray(entry)
                   ? (this.text((entry as Record<string, unknown>).commentId) ??
+                    this.text((entry as Record<string, unknown>).comment_id) ??
+                    this.text((entry as Record<string, unknown>).komentarId) ??
+                    this.text((entry as Record<string, unknown>).komentar_id) ??
                     this.text((entry as Record<string, unknown>).id) ??
                     "")
                   : "";
@@ -2557,6 +2566,9 @@ export class ReportAiService {
       normalized.support ??
       normalized.supporting ??
       normalized.positive ??
+      normalized.mendukung ??
+      normalized.dukungan ??
+      normalized.setuju ??
       normalized.procomments ??
       normalized.positivecomments;
     const kontra =
@@ -2565,6 +2577,9 @@ export class ReportAiService {
       normalized.anti ??
       normalized.opposing ??
       normalized.negative ??
+      normalized.menolak ??
+      normalized.penolakan ??
+      normalized.kritik ??
       normalized.kontracomments ??
       normalized.negativecomments;
     const netral =
@@ -2583,23 +2598,52 @@ export class ReportAiService {
     const flat =
       normalized.classifications ??
       normalized.classification ??
+      normalized.klasifikasi ??
       normalized.results ??
-      normalized.items;
+      normalized.hasil ??
+      normalized.items ??
+      normalized.data;
     if (Array.isArray(flat)) {
       const grouped = { pro: [] as unknown[], kontra: [] as unknown[], netral: [] as unknown[] };
       for (const item of flat) {
         if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
         const entry = item as Record<string, unknown>;
-        const label = String(entry.stance ?? entry.category ?? entry.label ?? entry.sentiment ?? "")
+        const label = String(
+          entry.stance ??
+            entry.category ??
+            entry.kategori ??
+            entry.label ??
+            entry.sentiment ??
+            entry.sikap ??
+            "",
+        )
           .trim()
           .toLowerCase();
-        if (/^(?:pro|support|supporting|positive)$/.test(label)) grouped.pro.push(entry);
-        else if (/^(?:kontra|contra|anti|opposing|negative)$/.test(label))
+        if (/^(?:pro|support|supporting|positive|mendukung|dukungan|setuju|positif)$/.test(label))
+          grouped.pro.push(entry);
+        else if (
+          /^(?:kontra|contra|anti|opposing|negative|menolak|penolakan|kritik|negatif)$/.test(label)
+        )
           grouped.kontra.push(entry);
-        else if (/^(?:netral|neutral)$/.test(label)) grouped.netral.push(entry);
+        else if (/^(?:netral|neutral|tidakjelas)$/.test(label)) grouped.netral.push(entry);
       }
       if (grouped.pro.length + grouped.kontra.length + grouped.netral.length > 0) return grouped;
     }
+
+    const mapped = { pro: [] as unknown[], kontra: [] as unknown[], netral: [] as unknown[] };
+    for (const [commentId, rawLabel] of Object.entries(record)) {
+      if (typeof rawLabel !== "string") continue;
+      const label = rawLabel.trim().toLowerCase();
+      const entry = { commentId };
+      if (/^(?:pro|support|supporting|positive|mendukung|dukungan|setuju|positif)$/.test(label))
+        mapped.pro.push(entry);
+      else if (
+        /^(?:kontra|contra|anti|opposing|negative|menolak|penolakan|kritik|negatif)$/.test(label)
+      )
+        mapped.kontra.push(entry);
+      else if (/^(?:netral|neutral|tidakjelas)$/.test(label)) mapped.netral.push(entry);
+    }
+    if (mapped.pro.length + mapped.kontra.length + mapped.netral.length > 0) return mapped;
 
     for (const child of Object.values(record)) {
       const nested = this.commentStanceGroups(child, depth + 1);
