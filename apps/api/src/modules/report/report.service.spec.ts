@@ -243,6 +243,37 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("caps stance classification while retaining every available platform", () => {
+    const manyComments = (platform: string) =>
+      Array.from({ length: 30 }, (_, index) => ({
+        id: `${platform}-${index}`,
+        author: `${platform}-author-${index}`,
+        text: `${platform} komentar ${index}`,
+        likes: 100 - index,
+      }));
+    const scheduledStanceComments = (
+      service as unknown as {
+        scheduledStanceComments: (
+          sources: Array<Record<string, unknown>>,
+        ) => Array<Record<string, unknown>>;
+      }
+    ).scheduledStanceComments.bind(service);
+
+    const selected = scheduledStanceComments(
+      ["instagram", "tiktok", "twitter", "news"].flatMap((platform) =>
+        [1, 2].map((source) => ({
+          platform,
+          topComments: manyComments(`${platform}-${source}`),
+        })),
+      ),
+    );
+
+    expect(selected).toHaveLength(40);
+    expect(new Set(selected.map((comment) => comment.platform))).toEqual(
+      new Set(["instagram", "tiktok", "twitter", "news"]),
+    );
+  });
+
   it("uses the Instagram reel comment actor for reel URLs", async () => {
     await service.enrichDatasetComments("workspace-1", "user-1", {
       investigationId: "investigation-1",

@@ -33,7 +33,7 @@ export class ReportAnalysisPlannerService {
     const smallTextLimit = this.integer("AI_ANALYSIS_SMALL_TEXT_LIMIT", 24_000, 1_000, 1_000_000);
     const largeRecordLimit = this.integer("AI_ANALYSIS_LARGE_RECORD_LIMIT", 300, 10, 10_000);
     const largeTextLimit = this.integer("AI_ANALYSIS_LARGE_TEXT_LIMIT", 160_000, 10_000, 5_000_000);
-    const configuredChunkSize = this.integer("AI_ANALYSIS_CHUNK_SIZE", 50, 5, 500);
+    const configuredChunkSize = this.integer("AI_ANALYSIS_CHUNK_SIZE", 100, 5, 500);
     const maxChunks = this.integer("AI_ANALYSIS_MAX_CHUNKS", 20, 1, 100);
     const stageWeight = Math.max(1, stageCount / 4);
     const weightedRecords = Math.ceil(recordCount * stageWeight);

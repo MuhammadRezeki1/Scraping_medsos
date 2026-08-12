@@ -910,6 +910,7 @@ export class ReportService {
           sourceCount: chunk.recordCount,
           sourceText: this.truncateAtWord(sourceText, 28_000),
           maxTokens: 1_400,
+          repairIncomplete: false,
         };
         let analysis: ReportAiAnalysis;
         try {
@@ -1232,7 +1233,7 @@ export class ReportService {
   }
 
   private scheduledStanceComments(sources: Array<Record<string, unknown>>) {
-    return sources
+    const ranked = sources
       .flatMap((source, sourceIndex) => {
         const comments = Array.isArray(source.topComments)
           ? source.topComments
@@ -1253,6 +1254,10 @@ export class ReportService {
             text: comment.text.trim(),
             authorUsername: comment.author || "anonim",
             likeCount: comment.likes,
+            platform:
+              String(source.platform ?? "unknown")
+                .trim()
+                .toLowerCase() || "unknown",
           }))
           .filter((comment) => comment.text.length > 0);
       })
@@ -1262,6 +1267,27 @@ export class ReportService {
           Number(right.replies ?? 0) - Number(left.replies ?? 0) ||
           String(left.id).localeCompare(String(right.id)),
       );
+    const limit = this.integerEnvironment("AI_COMMENT_STANCE_MAX_COMMENTS", 40, 10, 200);
+    if (ranked.length <= limit) return ranked;
+    const byPlatform = new Map<string, typeof ranked>();
+    for (const comment of ranked) {
+      const platformComments = byPlatform.get(comment.platform) ?? [];
+      platformComments.push(comment);
+      byPlatform.set(comment.platform, platformComments);
+    }
+    const balanced: typeof ranked = [];
+    while (balanced.length < limit) {
+      let added = false;
+      for (const platformComments of byPlatform.values()) {
+        const comment = platformComments.shift();
+        if (!comment) continue;
+        balanced.push(comment);
+        added = true;
+        if (balanced.length >= limit) break;
+      }
+      if (!added) break;
+    }
+    return balanced;
   }
 
   private reportSourceCoverage(sources: Array<Record<string, unknown>>): string {

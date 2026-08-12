@@ -643,6 +643,54 @@ describe("ReportAiService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not open the provider circuit for caller cancellation", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    process.env.AI_REQUEST_MAX_ATTEMPTS = "1";
+    process.env.AI_CIRCUIT_BREAKER_THRESHOLD = "1";
+    const validPayload = JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              summary: "Provider tetap tersedia",
+              sourceOverview: [],
+              controversialCommentInsights: [],
+              issues: [],
+              findings: [],
+              sentiment: "netral",
+              recommendations: [],
+            }),
+          },
+        },
+      ],
+    });
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockRejectedValueOnce(new Error("aborted"))
+      .mockResolvedValueOnce(
+        new Response(validPayload, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    const service = new ReportAiService();
+    const controller = new AbortController();
+    controller.abort();
+    const input = {
+      context: "Analisis kebijakan",
+      sourceText: "caption=contoh",
+      sourceCount: 1,
+    };
+
+    const cancelled = await service.summarize({ ...input, signal: controller.signal });
+    const retried = await service.summarize(input);
+
+    expect(cancelled.degraded).toBe(true);
+    expect(retried.degraded).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("returns a structured local fallback without retrying provider code 441", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";

@@ -193,6 +193,7 @@ export class ReportAiService {
     sourceCount: number;
     maxTokens?: number;
     signal?: AbortSignal;
+    repairIncomplete?: boolean;
   }): Promise<ReportAiAnalysis> {
     const providers = await this.providers();
     if (providers.length === 0) {
@@ -243,10 +244,12 @@ export class ReportAiService {
 
       let parsed = this.parseAnalysis(content);
       if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
-        try {
-          parsed = await this.repairAnalysis(providers, model, input, parsed);
-        } catch (error) {
-          this.logger.warn(`AI repair rangkuman gagal: ${this.errorMessage(error)}`);
+        if (input.repairIncomplete !== false) {
+          try {
+            parsed = await this.repairAnalysis(providers, model, input, parsed);
+          } catch (error) {
+            this.logger.warn(`AI repair rangkuman gagal: ${this.errorMessage(error)}`);
+          }
         }
         if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
           parsed = this.completeAnalysisFromAiDraft(parsed, input);
@@ -2627,8 +2630,9 @@ export class ReportAiService {
           lastError = error;
           const classification = this.classifyError(error);
           invalidOutputSeen ||= classification === "invalid_output";
-          if (classification === "transient") this.recordCircuitFailure(provider.id);
-          else this.releaseHalfOpenProbe(provider.id);
+          if (classification === "transient" && !externalSignal?.aborted) {
+            this.recordCircuitFailure(provider.id);
+          } else this.releaseHalfOpenProbe(provider.id);
         }
       }
       if (!invalidOutputSeen || validationRound >= invalidOutputRetries) break;
