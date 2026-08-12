@@ -1709,6 +1709,63 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
+  it("falls back to database-only analysis when live AI exceeds the scheduler deadline", async () => {
+    const configuredAttempts = process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS;
+    const configuredTimeout = process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS;
+    process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS = "2";
+    process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS = "5000";
+    jest.useFakeTimers();
+    try {
+      const reports = {};
+      const processor = new SchedulerJobProcessor({} as never, {} as never, reports as never);
+      const fallback = {
+        analysis: { summary: "Fallback database" },
+        intelligence: { executiveSummary: "Fallback database" },
+        whatsapp: { message: "Fallback database" },
+        commentStance: null,
+      };
+      const databaseAnalyzer = jest.fn(
+        async (
+          _context: string,
+          _title: string,
+          _sources: Array<Record<string, unknown>>,
+          options: { requireLiveAi?: boolean; skipLiveAi?: boolean },
+        ) => {
+          if (options.requireLiveAi) return new Promise<never>(() => undefined);
+          return fallback;
+        },
+      );
+
+      const resultPromise = (
+        processor as unknown as {
+          generateScheduledAnalysis(
+            analyzer: typeof databaseAnalyzer,
+            context: string,
+            title: string,
+            sources: Array<Record<string, unknown>>,
+          ): Promise<typeof fallback>;
+        }
+      ).generateScheduledAnalysis(databaseAnalyzer, "context", "title", [{ platform: "news" }]);
+
+      await jest.advanceTimersByTimeAsync(5_000);
+      await expect(resultPromise).resolves.toBe(fallback);
+      expect(databaseAnalyzer).toHaveBeenCalledTimes(2);
+      expect(databaseAnalyzer).toHaveBeenNthCalledWith(
+        2,
+        "context",
+        "title",
+        [{ platform: "news" }],
+        { requireLiveAi: false, skipLiveAi: true },
+      );
+    } finally {
+      jest.useRealTimers();
+      if (configuredAttempts === undefined) delete process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS;
+      else process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS = configuredAttempts;
+      if (configuredTimeout === undefined) delete process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS;
+      else process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS = configuredTimeout;
+    }
+  });
+
   it("keeps every keyword result when report sources share the same platform", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const items = ["prabowo", "Gibran Rakabuming"].map((query) => ({

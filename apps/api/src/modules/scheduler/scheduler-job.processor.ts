@@ -1523,18 +1523,26 @@ export class SchedulerJobProcessor {
     sources: Array<Record<string, unknown>>,
   ): ReturnType<ReportService["analyzeDatabaseSources"]> {
     const attempts = this.scheduledAnalysisAttempts();
+    const timeoutMs = this.scheduledAnalysisTimeoutMs();
+    let attempted = 0;
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      attempted = attempt;
       try {
-        return await databaseAnalyzer.call(this.reports, context, title, sources, {
-          requireLiveAi: true,
-        });
+        return await this.withTimeout(
+          databaseAnalyzer.call(this.reports, context, title, sources, {
+            requireLiveAi: true,
+          }),
+          timeoutMs,
+          `Analisis AI schedule melewati batas waktu ${timeoutMs}ms`,
+        );
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(
           `Analisis AI schedule gagal pada percobaan ${attempt}/${attempts}: ${message}`,
         );
+        if (this.isScheduledAnalysisTimeout(error)) break;
         if (attempt < attempts) {
           await this.delay(this.scheduledAnalysisRetryDelayMs(attempt));
         }
@@ -1543,7 +1551,7 @@ export class SchedulerJobProcessor {
     const finalMessage =
       lastError instanceof Error ? lastError.message : "Analisis AI schedule gagal setelah retry";
     this.logger.warn(
-      `Provider AI belum stabil setelah ${attempts} percobaan (${finalMessage}); laporan schedule tetap dibentuk dengan fallback terstruktur dari data valid yang tersedia`,
+      `Provider AI belum stabil setelah ${attempted} percobaan (${finalMessage}); laporan schedule tetap dibentuk dengan fallback terstruktur dari data valid yang tersedia`,
     );
     return databaseAnalyzer.call(this.reports, context, title, sources, {
       requireLiveAi: false,
@@ -1554,6 +1562,33 @@ export class SchedulerJobProcessor {
   private scheduledAnalysisAttempts(): number {
     const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 2);
     return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+  }
+
+  private scheduledAnalysisTimeoutMs(): number {
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS ?? 180_000);
+    return Number.isFinite(configured)
+      ? Math.min(900_000, Math.max(5_000, Math.trunc(configured)))
+      : 180_000;
+  }
+
+  private isScheduledAnalysisTimeout(error: unknown): boolean {
+    return error instanceof Error && error.name === "ScheduledAnalysisTimeoutError";
+  }
+
+  private async withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(message);
+        error.name = "ScheduledAnalysisTimeoutError";
+        reject(error);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private scheduledAnalysisRetryDelayMs(attempt: number): number {
