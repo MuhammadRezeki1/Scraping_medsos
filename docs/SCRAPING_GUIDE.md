@@ -522,7 +522,7 @@ ke kontrak canonical SIOS tanpa menyalin logika scraper.
 Jalankan backend dan adapter:
 
 ```powershell
-docker compose --env-file .env -f engines/runtime/docker-compose.yml up -d --build tiktok-backend tiktok
+docker compose --env-file .env -f compose.yml up -d --build tiktok-backend tiktok
 ```
 
 Simpan Cookie-Editor JSON TikTok dari `/engine-sessions`, lalu periksa:

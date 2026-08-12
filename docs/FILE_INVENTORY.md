@@ -624,8 +624,6 @@ Inventaris ini mencatat 1026 file repository-owned. Dependency, build output, ca
 | File | Fungsi |
 | --- | --- |
 | `engines/README.md` | Dokumentasi: SIOS Collection Engines. |
-| `engines/runtime/.env.example` | Template variabel environment untuk engines/runtime. |
-| `engines/runtime/docker-compose.yml` | Definisi service, network, healthcheck, dan volume Docker untuk engines/runtime. |
 | `engines/sources/facebook/.dockerignore` | Berkas repository untuk .dockerignore. |
 | `engines/sources/facebook/.env.example` | Template variabel environment untuk engines/sources/facebook. |
 | `engines/sources/facebook/.env.example.docker` | Template variabel environment untuk engines/sources/facebook. |
