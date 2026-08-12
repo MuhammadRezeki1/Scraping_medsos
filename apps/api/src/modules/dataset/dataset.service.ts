@@ -1351,8 +1351,16 @@ export class DatasetService {
             include: { masterTopic: { select: { name: true } } },
           })
         : [];
+    const pinnedById = new Map(pinned.map((item) => [item.id, item]));
+    const orderedPinned = pinnedIds.flatMap((id) => {
+      const item = pinnedById.get(id);
+      return item ? [item] : [];
+    });
     const requested = [
-      ...pinned.map((item) => item.keyword),
+      // Prisma/SQL does not preserve the order of an `id IN (...)` query. Rebuild
+      // the persisted order explicitly so older keywords always stay ahead of
+      // newly discovered Schedule Report and Search Issue keywords.
+      ...orderedPinned.map((item) => item.keyword),
       ...schedulers.flatMap((scheduler) => {
         const configuration = this.record(scheduler.configuration);
         const queries = Array.isArray(configuration.queries)

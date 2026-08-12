@@ -27,9 +27,7 @@ loadDotEnv();
 const requireFromApi = createRequire(new URL("../apps/api/package.json", import.meta.url));
 const { PrismaClient } = requireFromApi("@prisma/client");
 const prisma = new PrismaClient();
-const outputPath = resolve(
-  process.argv[2] ?? "apps/api/prisma/dataset-snapshot.seed.json",
-);
+const outputPath = resolve(process.argv[2] ?? "apps/api/prisma/dataset-snapshot.seed.json");
 
 function jsonValue(_key, value) {
   if (typeof value === "bigint") return value.toString();
@@ -38,7 +36,7 @@ function jsonValue(_key, value) {
 }
 
 async function exportWorkspace(workspace) {
-  const [masterTopics, keywords, posts] = await Promise.all([
+  const [masterTopics, keywords, posts, priorityKeywordSetting] = await Promise.all([
     prisma.masterTopic.findMany({
       where: { workspaceId: workspace.id },
       orderBy: [{ category: "asc" }, { name: "asc" }],
@@ -55,13 +53,29 @@ async function exportWorkspace(workspace) {
         comments: { orderBy: [{ likeCount: "desc" }, { createdAt: "desc" }], take: 100 },
       },
     }),
+    prisma.systemSetting.findUnique({
+      where: {
+        workspaceId_key: {
+          workspaceId: workspace.id,
+          key: "dataset-priority-keywords",
+        },
+      },
+      select: { value: true },
+    }),
   ]);
+
+  const exportedKeywordIds = new Set(keywords.map((keyword) => keyword.id));
+  const configuredPriorityIds = priorityKeywordSetting?.value?.ids;
+  const priorityKeywordIds = Array.isArray(configuredPriorityIds)
+    ? configuredPriorityIds.filter((id) => typeof id === "string" && exportedKeywordIds.has(id))
+    : [];
 
   return {
     workspaceId: workspace.id,
     workspaceName: workspace.name,
     masterTopics,
     keywords,
+    priorityKeywordIds,
     posts,
   };
 }

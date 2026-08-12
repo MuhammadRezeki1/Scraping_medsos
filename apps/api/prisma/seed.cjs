@@ -371,7 +371,15 @@ const groupedDatasetTopics = {
     "BPJS",
     "Kemiskinan",
   ],
-  Budaya: ["Budaya", "Radikalisme", "Intoleransi", "Hoaks", "Disinformasi", "Literasi", "Generasi Z"],
+  Budaya: [
+    "Budaya",
+    "Radikalisme",
+    "Intoleransi",
+    "Hoaks",
+    "Disinformasi",
+    "Literasi",
+    "Generasi Z",
+  ],
   Hankam: [
     "Hankam",
     "TNI",
@@ -428,7 +436,13 @@ const dailyPriorityKeywords = [
 const priorityTopicNames = new Set(dailyPriorityKeywords.map(([, topic]) => topic.toLowerCase()));
 
 const specialKeywordExpansions = {
-  prabowo: ["Prabowo", "Presiden Prabowo", "Prabowo Subianto", "pemerintahan Prabowo", "kebijakan Prabowo"],
+  prabowo: [
+    "Prabowo",
+    "Presiden Prabowo",
+    "Prabowo Subianto",
+    "pemerintahan Prabowo",
+    "kebijakan Prabowo",
+  ],
   tukin: [
     "tukin",
     "tunjangan kinerja",
@@ -445,20 +459,64 @@ const specialKeywordExpansions = {
   asn: ["ASN", "aparatur sipil negara", "pegawai ASN", "kebijakan ASN", "kesejahteraan ASN"],
   tni: ["TNI", "Tentara Nasional Indonesia", "Panglima TNI", "prajurit TNI", "kebijakan TNI"],
   polri: ["Polri", "Kepolisian RI", "Kapolri", "anggota Polri", "kebijakan Polri"],
-  kemhan: ["Kemhan", "Kementerian Pertahanan", "Menteri Pertahanan", "kebijakan pertahanan", "anggaran pertahanan"],
+  kemhan: [
+    "Kemhan",
+    "Kementerian Pertahanan",
+    "Menteri Pertahanan",
+    "kebijakan pertahanan",
+    "anggaran pertahanan",
+  ],
   korupsi: ["Korupsi", "kasus korupsi", "tersangka korupsi", "tipikor", "pemberantasan korupsi"],
-  kpk: ["KPK", "Komisi Pemberantasan Korupsi", "penyidikan KPK", "operasi tangkap tangan", "OTT KPK"],
+  kpk: [
+    "KPK",
+    "Komisi Pemberantasan Korupsi",
+    "penyidikan KPK",
+    "operasi tangkap tangan",
+    "OTT KPK",
+  ],
   pangan: ["Pangan", "ketahanan pangan", "harga pangan", "stok pangan", "produksi pangan"],
   beras: ["Beras", "harga beras", "stok beras", "impor beras", "produksi beras"],
   gula: ["Gula", "harga gula", "impor gula", "produksi gula", "swasembada gula"],
   tebu: ["Tebu", "petani tebu", "produksi tebu", "pabrik gula", "swasembada gula"],
-  inflasi: ["Inflasi", "inflasi Indonesia", "pengendalian inflasi", "harga kebutuhan pokok", "daya beli"],
+  inflasi: [
+    "Inflasi",
+    "inflasi Indonesia",
+    "pengendalian inflasi",
+    "harga kebutuhan pokok",
+    "daya beli",
+  ],
   phk: ["PHK", "pemutusan hubungan kerja", "korban PHK", "gelombang PHK", "tenaga kerja"],
-  investasi: ["Investasi", "investasi Indonesia", "realisasi investasi", "investor asing", "iklim investasi"],
-  hilirisasi: ["Hilirisasi", "hilirisasi industri", "hilirisasi mineral", "hilirisasi nikel", "nilai tambah industri"],
+  investasi: [
+    "Investasi",
+    "investasi Indonesia",
+    "realisasi investasi",
+    "investor asing",
+    "iklim investasi",
+  ],
+  hilirisasi: [
+    "Hilirisasi",
+    "hilirisasi industri",
+    "hilirisasi mineral",
+    "hilirisasi nikel",
+    "nilai tambah industri",
+  ],
   papua: ["Papua", "Papua Tengah", "Papua Pegunungan", "keamanan Papua", "pembangunan Papua"],
-  mbg: ["MBG", "Makan Bergizi Gratis", "Program MBG", "program gizi sekolah", "dapur MBG", "Badan Gizi Nasional", "BGN", "SPPG"],
-  "efisiensi anggaran": ["Efisiensi Anggaran", "penghematan anggaran", "pemangkasan anggaran", "efisiensi APBN"],
+  mbg: [
+    "MBG",
+    "Makan Bergizi Gratis",
+    "Program MBG",
+    "program gizi sekolah",
+    "dapur MBG",
+    "Badan Gizi Nasional",
+    "BGN",
+    "SPPG",
+  ],
+  "efisiensi anggaran": [
+    "Efisiensi Anggaran",
+    "penghematan anggaran",
+    "pemangkasan anggaran",
+    "efisiensi APBN",
+  ],
 };
 
 const officialMediaSources = [
@@ -509,7 +567,8 @@ function asDate(value, fallback = new Date()) {
 
 function asBigInt(value) {
   if (typeof value === "bigint") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return BigInt(Math.max(0, Math.trunc(value)));
+  if (typeof value === "number" && Number.isFinite(value))
+    return BigInt(Math.max(0, Math.trunc(value)));
   if (typeof value === "string" && /^\d+$/.test(value)) return BigInt(value);
   return 0n;
 }
@@ -929,7 +988,8 @@ async function seedBaselineDataset(workspaceId, taxonomy) {
           authorUsername: handle,
           authorDisplayName: displayName,
           authorAvatarUrl: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=111827&color=facc15`,
-          authorProfileUrl: platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
+          authorProfileUrl:
+            platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
           verified: true,
           official: true,
           mediaType: platform === "news" ? "article" : "post",
@@ -954,7 +1014,8 @@ async function seedBaselineDataset(workspaceId, taxonomy) {
           authorUsername: handle,
           authorDisplayName: displayName,
           authorAvatarUrl: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=111827&color=facc15`,
-          authorProfileUrl: platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
+          authorProfileUrl:
+            platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
           verified: true,
           official: true,
           postedAt,
@@ -1097,6 +1158,26 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
     keywordIdMap.set(item.id, keyword.id);
   }
 
+  const priorityKeywordIds = (sourceWorkspace.priorityKeywordIds ?? [])
+    .map((sourceKeywordId) => keywordIdMap.get(sourceKeywordId))
+    .filter((keywordId) => typeof keywordId === "string");
+  if (priorityKeywordIds.length > 0) {
+    await prisma.systemSetting.upsert({
+      where: {
+        workspaceId_key: {
+          workspaceId,
+          key: "dataset-priority-keywords",
+        },
+      },
+      update: { value: { ids: priorityKeywordIds } },
+      create: {
+        workspaceId,
+        key: "dataset-priority-keywords",
+        value: { ids: priorityKeywordIds },
+      },
+    });
+  }
+
   let importedPosts = 0;
   for (const item of sourceWorkspace.posts ?? []) {
     const post = await prisma.datasetPost.upsert({
@@ -1111,8 +1192,8 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         workspaceId,
         platform: item.platform,
         externalId: item.externalId,
-        masterTopicId: item.masterTopicId ? topicIdMap.get(item.masterTopicId) ?? null : null,
-        keywordId: item.keywordId ? keywordIdMap.get(item.keywordId) ?? null : null,
+        masterTopicId: item.masterTopicId ? (topicIdMap.get(item.masterTopicId) ?? null) : null,
+        keywordId: item.keywordId ? (keywordIdMap.get(item.keywordId) ?? null) : null,
         sourceUrl: item.sourceUrl ?? null,
         thumbnailUrl: item.thumbnailUrl ?? null,
         text: item.text,
@@ -1140,8 +1221,8 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         archivedAt: item.archivedAt ? asDate(item.archivedAt) : null,
       },
       update: {
-        masterTopicId: item.masterTopicId ? topicIdMap.get(item.masterTopicId) ?? null : null,
-        keywordId: item.keywordId ? keywordIdMap.get(item.keywordId) ?? null : null,
+        masterTopicId: item.masterTopicId ? (topicIdMap.get(item.masterTopicId) ?? null) : null,
+        keywordId: item.keywordId ? (keywordIdMap.get(item.keywordId) ?? null) : null,
         sourceUrl: item.sourceUrl ?? null,
         thumbnailUrl: item.thumbnailUrl ?? null,
         text: item.text,

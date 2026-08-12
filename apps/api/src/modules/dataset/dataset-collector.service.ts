@@ -57,15 +57,26 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
           this.logger.warn(`Recovered ${recovered} stale dataset keyword status(es)`);
         }
         if ((await this.datasets.collectorState(workspace.id)).paused) continue;
-        const activeScheduledMissions = await this.prisma.schedulerExecution.count({
+        const activeScheduledMissions = await this.prisma.schedulerExecution.findMany({
           where: {
             workspaceId: workspace.id,
             status: {
               in: [JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING],
             },
           },
+          select: { progressState: true },
         });
-        if (activeScheduledMissions > 0) continue;
+        // Schedule Report remains above the automatic collector while it can still
+        // dispatch engine work. Once it reaches report generation all source and
+        // comment jobs are terminal, so keeping every engine idle no longer serves
+        // the priority rule and unnecessarily stalls the keyword queue.
+        if (
+          activeScheduledMissions.some((mission) =>
+            scheduledMissionNeedsEngine(mission.progressState),
+          )
+        ) {
+          continue;
+        }
         await this.datasets.seedWorkspace(workspace.id);
         const collectorScope = await this.datasets.collectorScope(workspace.id);
         if (collectorScope === "all") {
@@ -118,4 +129,12 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
       this.running = false;
     }
   }
+}
+
+export function scheduledMissionNeedsEngine(progressState: unknown): boolean {
+  if (!progressState || typeof progressState !== "object" || Array.isArray(progressState)) {
+    return true;
+  }
+  const currentPlatform = (progressState as Record<string, unknown>).currentPlatform;
+  return currentPlatform !== "report" && currentPlatform !== "completed";
 }

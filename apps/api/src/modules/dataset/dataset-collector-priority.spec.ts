@@ -99,10 +99,18 @@ describe("DatasetService collector priority scope", () => {
   });
 
   it("keeps the existing priority order before appending a new source keyword", async () => {
-    const oldKeyword = {
-      id: "keyword-old",
-      keyword: "Keyword Lama",
-      normalizedKeyword: "keyword lama",
+    const firstOldKeyword = {
+      id: "keyword-old-1",
+      keyword: "Keyword Lama Pertama",
+      normalizedKeyword: "keyword lama pertama",
+      active: true,
+      priority: 5,
+      masterTopic: { name: "Politik" },
+    };
+    const secondOldKeyword = {
+      id: "keyword-old-2",
+      keyword: "Keyword Lama Kedua",
+      normalizedKeyword: "keyword lama kedua",
       active: true,
       priority: 5,
       masterTopic: { name: "Politik" },
@@ -117,8 +125,9 @@ describe("DatasetService collector priority scope", () => {
     };
     const findMany = jest
       .fn()
-      .mockResolvedValueOnce([oldKeyword])
-      .mockResolvedValueOnce([oldKeyword, newKeyword])
+      // A SQL `IN` query may return the pinned rows in any order.
+      .mockResolvedValueOnce([secondOldKeyword, firstOldKeyword])
+      .mockResolvedValueOnce([firstOldKeyword, secondOldKeyword, newKeyword])
       .mockResolvedValueOnce([]);
     const upsert = jest.fn().mockResolvedValue({});
     const prisma = {
@@ -126,7 +135,9 @@ describe("DatasetService collector priority scope", () => {
         findUnique: jest
           .fn()
           .mockResolvedValueOnce({ value: { paused: false } })
-          .mockResolvedValueOnce({ value: { ids: [oldKeyword.id] } }),
+          .mockResolvedValueOnce({
+            value: { ids: [firstOldKeyword.id, secondOldKeyword.id] },
+          }),
         upsert,
       },
       datasetKeyword: { findMany },
@@ -145,11 +156,18 @@ describe("DatasetService collector priority scope", () => {
     await service.runNextKeyword("workspace-1", "user-1");
 
     expect(findMany.mock.calls[1]?.[0]?.where.normalizedKeyword.in).toEqual([
-      oldKeyword.normalizedKeyword,
+      firstOldKeyword.normalizedKeyword,
+      secondOldKeyword.normalizedKeyword,
       newKeyword.normalizedKeyword,
     ]);
     expect(upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ update: { value: { ids: [oldKeyword.id, newKeyword.id] } } }),
+      expect.objectContaining({
+        update: {
+          value: {
+            ids: [firstOldKeyword.id, secondOldKeyword.id, newKeyword.id],
+          },
+        },
+      }),
     );
   });
 
