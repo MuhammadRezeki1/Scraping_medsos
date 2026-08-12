@@ -911,6 +911,7 @@ export class ReportService {
           sourceText: this.truncateAtWord(sourceText, 28_000),
           maxTokens: 1_400,
           repairIncomplete: false,
+          acceptIncompleteIntermediate: true,
         };
         let analysis: ReportAiAnalysis;
         try {
@@ -1057,6 +1058,12 @@ export class ReportService {
       whatsapp = this.ai.summarizeWhatsappLocally(whatsappInput);
     }
     this.throwIfOverallCancelled(options.signal);
+    if (options.requireLiveAi) {
+      if (commentStance) this.assertLiveAiResult("analisis pro dan kontra", commentStance);
+      this.assertLiveAiResult("rangkuman dan isu utama", analysis);
+      this.assertLiveAiResult("laporan eksekutif", intelligence);
+      this.assertLiveAiResult("brief Copy WA", whatsapp);
+    }
     await this.reportAnalysisProgress(options, {
       stage: "report_generation",
       status: whatsapp.degraded || intelligence.degraded ? "degraded" : "completed",

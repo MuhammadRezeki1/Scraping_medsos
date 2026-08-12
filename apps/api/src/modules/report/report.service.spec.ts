@@ -243,6 +243,75 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("rejects a degraded intermediate chunk during strict hierarchical reanalysis", async () => {
+    const hierarchicalAi = {
+      analyzeCommentStance: jest.fn(async () => ({
+        pro: [],
+        kontra: [],
+        netral: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarize: jest.fn(async (input: { sourceText: string }) => ({
+        summary: input.sourceText.includes("INTERMEDIATE") ? "Sintesis" : "Fallback chunk",
+        sourceOverview: [],
+        controversialCommentInsights: [],
+        issues: [],
+        findings: [],
+        sentiment: "campuran",
+        recommendations: [],
+        model: input.sourceText.includes("INTERMEDIATE")
+          ? "analyst-test"
+          : "local-extractive-fallback",
+        generatedAt: new Date().toISOString(),
+        degraded: !input.sourceText.includes("INTERMEDIATE"),
+        providerWarning: input.sourceText.includes("INTERMEDIATE")
+          ? null
+          : "Respons chunk tidak lengkap.",
+      })),
+      generateIntelligence: jest.fn(async () => ({
+        executiveSummary: "Eksekutif",
+        recommendations: [],
+        priorityActions: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarizeWhatsapp: jest.fn(async () => ({
+        text: "Brief WA",
+        model: "analyst-test",
+        degraded: false,
+        providerWarning: null,
+      })),
+    };
+    const hierarchicalService = new ReportService(
+      {} as never,
+      audit as never,
+      engines as never,
+      hierarchicalAi as never,
+    );
+    const comments = Array.from({ length: 20 }, (_, index) => ({
+      id: `comment-${index}`,
+      text: `Komentar ${index}`,
+      likes: index,
+    }));
+
+    await expect(
+      hierarchicalService.analyzeDatabaseSources(
+        "Analisis lintas platform",
+        "Laporan lintas platform",
+        [
+          { platform: "instagram", caption: "Instagram", topComments: comments },
+          { platform: "twitter", caption: "Twitter", topComments: comments },
+        ],
+        { requireLiveAi: true },
+      ),
+    ).rejects.toThrow("Analisis ulang dihentikan pada rangkuman dan isu utama");
+  });
+
   it("caps stance classification while retaining every available platform", () => {
     const manyComments = (platform: string) =>
       Array.from({ length: 30 }, (_, index) => ({

@@ -255,6 +255,51 @@ describe("ReportAiService", () => {
     expect(JSON.stringify(result)).not.toContain("entri analisis terstruktur tersedia");
   });
 
+  it("accepts a substantive provider draft for an intermediate platform chunk without a repair round trip", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary:
+                    "Penilaian AI menunjukkan kritik transparansi pada percakapan TikTok berdasarkan SOURCE 1.",
+                  sourceOverview: ["TikTok dibahas berdasarkan SOURCE 1."],
+                  issues: ["Transparansi kebijakan menjadi isu dalam SOURCE 1."],
+                  findings: ["SOURCE 1 memuat kritik terhadap pelaksanaan kebijakan."],
+                  sentiment: "kritis",
+                  recommendations: ["Validasi kritik dengan sumber primer kebijakan."],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().summarize({
+      context: "Analisis platform TikTok",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=tiktok | posts=1 | articles=0 | commentGroups=1 | comments=4]",
+        "SOURCE 1 [TIKTOK]",
+        "URL: https://tiktok.test/video/1",
+        "Content: Warga membahas transparansi pelaksanaan kebijakan.",
+      ].join("\n"),
+      sourceCount: 5,
+      repairIncomplete: false,
+      acceptIncompleteIntermediate: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("test-model");
+    expect(result.summary).toContain("transparansi");
+  });
+
   it("repairs incomplete executive intelligence before returning a live result", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";

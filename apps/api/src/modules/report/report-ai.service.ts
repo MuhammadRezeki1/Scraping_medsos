@@ -194,6 +194,7 @@ export class ReportAiService {
     maxTokens?: number;
     signal?: AbortSignal;
     repairIncomplete?: boolean;
+    acceptIncompleteIntermediate?: boolean;
   }): Promise<ReportAiAnalysis> {
     const providers = await this.providers();
     if (providers.length === 0) {
@@ -243,6 +244,8 @@ export class ReportAiService {
       }
 
       let parsed = this.parseAnalysis(content);
+      const hasUsableIntermediateDraft =
+        input.acceptIncompleteIntermediate === true && this.usableIntermediateAnalysisDraft(parsed);
       if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
         if (input.repairIncomplete !== false) {
           try {
@@ -254,7 +257,7 @@ export class ReportAiService {
         if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
           parsed = this.completeAnalysisFromAiDraft(parsed, input);
         }
-        if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
+        if (this.shouldRepairAnalysis(parsed, input.sourceText) && !hasUsableIntermediateDraft) {
           throw new BadGatewayException(
             "AI provider belum mengisi seluruh bagian analisis utama secara lengkap",
           );
@@ -1390,6 +1393,15 @@ export class ReportAiService {
       this.usableAnalysisList(value.issues, { rejectThin: true }).length < 3 ||
       this.usableAnalysisList(value.findings).length < 3 ||
       this.usableAnalysisList(value.recommendations).length < 2
+    );
+  }
+
+  private usableIntermediateAnalysisDraft(value: ReportAiAnalysisBody): boolean {
+    return (
+      this.hasGeneratedScalar(value.summary, "") &&
+      this.usableAnalysisList(value.issues, { rejectThin: true }).length > 0 &&
+      this.usableAnalysisList(value.findings).length > 0 &&
+      this.usableAnalysisList(value.recommendations).length > 0
     );
   }
 
