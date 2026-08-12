@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
 COPY packages ./packages
 COPY apps/web ./apps/web
 RUN pnpm install --frozen-lockfile --filter web...
+RUN pnpm --filter @sios/engine-contracts build
 RUN pnpm --filter web build
 
 FROM node:24-bookworm-slim AS runner

@@ -257,6 +257,31 @@ di [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md).
 
 ## Deploy ke VPS Tanpa Ngrok
 
+### Menjalankan seluruh stack dari root Compose
+
+[`compose.yml`](compose.yml) menjalankan Core API, Web, Redis, RabbitMQ,
+Orchestrator, serta empat engine aktif: Instagram, TikTok, X/Twitter, dan News.
+Compose ini tidak membuat container PostgreSQL. Isi satu `DATABASE_URL` di `.env`
+yang dapat dijangkau dari container; Core API serta tabel internal engine memakai
+database yang sama. Tabel engine diberi prefix `instagram_` dan `twitter_`.
+
+```bash
+cp .env.example .env
+# isi DATABASE_URL dan seluruh secret/key pada .env
+docker compose -f compose.yml config
+docker compose -f compose.yml up -d --build
+```
+
+Untuk database yang berjalan pada host Docker gunakan `host.docker.internal`,
+bukan `localhost`. Untuk Dokploy/managed PostgreSQL gunakan hostname internal
+database tersebut. Pada deployment pertama atau saat ada migration baru, set
+`RUN_MIGRATIONS=true`; setelah sukses kembalikan ke `false`.
+
+```bash
+docker compose -f compose.yml ps
+docker compose -f compose.yml logs -f api engine-orchestrator instagram tiktok twitter news
+```
+
 Ngrok hanya dipakai untuk expose localhost secara sementara. Kalau sistem dijalankan di VPS, ngrok tidak dibutuhkan lagi karena aplikasi sudah berada di server yang punya IP publik atau domain sendiri.
 
 Alur deploy yang disarankan:
