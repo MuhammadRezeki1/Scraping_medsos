@@ -912,19 +912,14 @@ export class ReportService {
         completed: 0,
         total: plan.chunks.length + 3,
       });
-      try {
-        commentStance = await this.timedReportAiStage(
-          "comment_stance",
-          (signal) => this.ai.analyzeCommentStance({ context, comments: stanceComments, signal }),
-          options.signal,
-        );
-      } catch (error) {
-        this.rethrowIfOverallCancelled(options.signal, error);
-        commentStance = this.ai.analyzeCommentStanceLocally({
-          context,
-          comments: stanceComments,
-        });
-      }
+      // For hierarchical reports this is deterministic preprocessing, not a
+      // generation stage. It prevents several provider round trips from using
+      // the deadline needed by platform chunks, synthesis, executive analysis,
+      // and the final WhatsApp brief.
+      commentStance = this.ai.analyzeCommentStanceLocally({
+        context,
+        comments: stanceComments,
+      });
       this.throwIfOverallCancelled(options.signal);
       await this.reportAnalysisProgress(options, {
         stage: "comment_stance",
