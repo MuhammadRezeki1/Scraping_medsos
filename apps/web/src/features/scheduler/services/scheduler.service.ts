@@ -162,7 +162,7 @@ async function waitForReanalysisJob(
   executionId: string,
   jobId: string,
 ): Promise<SchedulerExecutionDetail> {
-  const deadline = Date.now() + 16 * 60_000;
+  const deadline = Date.now() + 24 * 60_000;
   while (Date.now() < deadline) {
     const status = await api.get<SchedulerReanalysisJob, SchedulerReanalysisJob>(
       `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalysis-jobs/${encodeURIComponent(jobId)}`,
@@ -183,7 +183,7 @@ async function waitForReanalysisJob(
     await wait(2_000);
   }
   throw new Error(
-    "Analisis ulang AI belum selesai setelah 16 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi laporan terbaru.",
+    "Analisis ulang AI belum selesai setelah 24 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi laporan terbaru.",
   );
 }
 

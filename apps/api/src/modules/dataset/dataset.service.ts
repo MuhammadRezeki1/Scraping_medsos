@@ -2449,7 +2449,7 @@ export class DatasetService {
                 { postedAt: "desc" },
                 { externalId: "asc" },
               ],
-              take: 400,
+              take: 200,
             },
             masterTopic: { select: { name: true, category: true } },
           },
@@ -2463,7 +2463,7 @@ export class DatasetService {
           : [];
         const comments = selectComments(candidates, {
           strategy: "top_engagement",
-          maxCandidates: 400,
+          maxCandidates: 200,
           selectedLimit: FINAL_TOP_COMMENT_LIMIT,
         }).selected.map((comment) => ({
           ...comment.raw,

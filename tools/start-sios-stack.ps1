@@ -60,6 +60,7 @@ function Import-SiosEnvironment {
     AI_ANALYSIS_CHUNK_SIZE = "100"
     AI_ANALYSIS_MAX_CHUNKS = "20"
     AI_ANALYSIS_CHUNK_CONCURRENCY = "2"
+    AI_ANALYSIS_MAX_COMMENTS = "200"
     AI_COMMENT_STANCE_MAX_COMMENTS = "40"
     AI_INVALID_OUTPUT_RETRIES = "1"
     AI_CIRCUIT_BREAKER_THRESHOLD = "3"
@@ -67,7 +68,9 @@ function Import-SiosEnvironment {
     AI_RETRY_DELAY_MS = "1000"
     AI_RETRY_JITTER_MS = "250"
     SCHEDULER_AI_ANALYSIS_ATTEMPTS = "1"
-    SCHEDULER_AI_ANALYSIS_TIMEOUT_MS = "900000"
+    SCHEDULER_AI_ANALYSIS_TIMEOUT_MS = "1020000"
+    AI_ANALYSIS_TIMEOUT_STEP_MS = "120000"
+    AI_ANALYSIS_MAX_TIMEOUT_MS = "1380000"
   }
   foreach ($entry in $analysisDefaults.GetEnumerator()) {
     if (-not $loadedKeys.Contains($entry.Key)) {

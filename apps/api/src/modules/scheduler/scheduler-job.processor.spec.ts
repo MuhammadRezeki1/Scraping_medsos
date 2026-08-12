@@ -952,7 +952,7 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
-  it("keeps the configured per-post retrieval budget for each social platform", () => {
+  it("caps the configured per-post retrieval budget at 200 for each social platform", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const threeQueryMessage: SchedulerQueueMessage = {
       ...message,
@@ -983,7 +983,7 @@ describe("SchedulerJobProcessor", () => {
       }
     ).scheduledCommentLimits(threeQueryMessage);
 
-    expect(limits).toEqual({ instagram: 400, tiktok: 400, twitter: 400 });
+    expect(limits).toEqual({ instagram: 200, tiktok: 200, twitter: 200 });
   });
 
   it("continues a scheduled report when a comment job cannot be queued", async () => {

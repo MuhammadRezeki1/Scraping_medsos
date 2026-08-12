@@ -922,7 +922,7 @@ export class SchedulerRepository {
             { postedAt: "desc" },
             { externalId: "asc" },
           ],
-          take: 400,
+          take: 200,
         },
       },
       orderBy: { updatedAt: "desc" },

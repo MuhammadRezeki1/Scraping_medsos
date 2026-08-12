@@ -343,6 +343,51 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("caps the full AI analysis corpus at 200 comments while retaining every post", () => {
+    const bounded = (
+      service as unknown as {
+        analysisSourcesWithinCommentBudget: (
+          sources: Array<Record<string, unknown>>,
+        ) => Array<Record<string, unknown>>;
+      }
+    ).analysisSourcesWithinCommentBudget(
+      Array.from({ length: 50 }, (_, sourceIndex) => ({
+        id: `post-${sourceIndex}`,
+        platform: ["instagram", "tiktok", "twitter", "news"][sourceIndex % 4],
+        topComments: Array.from({ length: 10 }, (_, commentIndex) => ({
+          id: `comment-${sourceIndex}-${commentIndex}`,
+          text: `Komentar ${sourceIndex}-${commentIndex}`,
+        })),
+      })),
+    );
+
+    expect(bounded).toHaveLength(50);
+    expect(
+      bounded.reduce(
+        (total, source) =>
+          total + (Array.isArray(source.topComments) ? source.topComments.length : 0),
+        0,
+      ),
+    ).toBe(200);
+    expect(bounded.every((source) => Array.isArray(source.topComments))).toBe(true);
+    expect(bounded.every((source) => (source.topComments as unknown[]).length === 4)).toBe(true);
+  });
+
+  it("scales the AI deadline from 17 to 23 minutes for 20 through 50 posts per platform", () => {
+    const sources = (postsPerPlatform: number) =>
+      ["instagram", "tiktok", "twitter", "news"].flatMap((platform) =>
+        Array.from({ length: postsPerPlatform }, (_, index) => ({
+          id: `${platform}-${index}`,
+          platform,
+        })),
+      );
+
+    expect(service.analysisTimeoutMs(sources(20))).toBe(17 * 60_000);
+    expect(service.analysisTimeoutMs(sources(30))).toBe(19 * 60_000);
+    expect(service.analysisTimeoutMs(sources(40))).toBe(21 * 60_000);
+    expect(service.analysisTimeoutMs(sources(50))).toBe(23 * 60_000);
+  });
+
   it("uses the Instagram reel comment actor for reel URLs", async () => {
     await service.enrichDatasetComments("workspace-1", "user-1", {
       investigationId: "investigation-1",

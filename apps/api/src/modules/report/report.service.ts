@@ -40,6 +40,7 @@ import {
 } from "./report-analysis-planner.service";
 
 type SocialCommentPlatform = "instagram" | "tiktok" | "twitter";
+const COMMENT_CANDIDATE_LIMIT = 200;
 
 interface CommentEnrichmentContext {
   schedulerExecutionId?: string;
@@ -381,7 +382,7 @@ export class ReportService {
         if (
           !Number.isInteger(requestedComments) ||
           requestedComments < 1 ||
-          requestedComments > 400
+          requestedComments > COMMENT_CANDIDATE_LIMIT
         ) {
           return [];
         }
@@ -394,12 +395,12 @@ export class ReportService {
         const scheduledCommentBudget = Number(context?.commentBudgetsPerPost?.[platform]);
         const maxPosts =
           Number.isInteger(scheduledPostLimit) && scheduledPostLimit > 0
-            ? Math.min(400, scheduledPostLimit)
-            : 400;
+            ? Math.min(COMMENT_CANDIDATE_LIMIT, scheduledPostLimit)
+            : COMMENT_CANDIDATE_LIMIT;
         const commentBudget =
           Number.isInteger(scheduledCommentBudget) &&
           scheduledCommentBudget >= 1 &&
-          scheduledCommentBudget <= 400
+          scheduledCommentBudget <= COMMENT_CANDIDATE_LIMIT
             ? scheduledCommentBudget
             : requestedComments;
         return targets
@@ -441,7 +442,10 @@ export class ReportService {
   ) {
     // Keep one bounded job per stored social post. The previous cap of 40 was
     // lower than valid schedule datasets and silently skipped comment coverage.
-    const maximum = Math.min(400, Math.max(1, Math.trunc(input.maxPostsPerPlatform ?? 400)));
+    const maximum = Math.min(
+      COMMENT_CANDIDATE_LIMIT,
+      Math.max(1, Math.trunc(input.maxPostsPerPlatform ?? COMMENT_CANDIDATE_LIMIT)),
+    );
     const seen = new Set<string>();
     const targets = input.sources
       .flatMap((source) => {
@@ -484,7 +488,7 @@ export class ReportService {
               Number(source.viewsCount ?? 0) +
               Number(source.sharesCount ?? 0),
             maxComments: Number.isFinite(configuredBudget)
-              ? Math.min(400, Math.max(1, Math.trunc(configuredBudget)))
+              ? Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(configuredBudget)))
               : defaultBudget,
           },
         ];
@@ -537,7 +541,10 @@ export class ReportService {
             commentSelection: {
               strategy: context?.commentSelectionStrategy ?? "representative",
               keyword: target.query,
-              maxCandidates: Math.min(400, Math.max(1, Math.trunc(target.maxComments))),
+              maxCandidates: Math.min(
+                COMMENT_CANDIDATE_LIMIT,
+                Math.max(1, Math.trunc(target.maxComments)),
+              ),
             },
             ...(context?.schedulerExecutionId
               ? {
@@ -648,6 +655,60 @@ export class ReportService {
     sources: Array<Record<string, unknown>>,
     options: AnalyzeDatabaseOptions = {},
   ) {
+    const boundedSources = this.analysisSourcesWithinCommentBudget(sources);
+    const timeoutMs = this.analysisTimeoutMs(boundedSources);
+    const deadlineController = new AbortController();
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, deadlineController.signal])
+      : deadlineController.signal;
+    const timer = setTimeout(() => deadlineController.abort(), timeoutMs);
+    try {
+      return await this.runDatabaseSourceAnalysis(context, title, boundedSources, {
+        ...options,
+        signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  analysisTimeoutMs(sources: Array<Record<string, unknown>>): number {
+    const countsByPlatform = sources.reduce<Record<string, number>>((counts, source) => {
+      const platform = String(source.platform ?? "unknown")
+        .trim()
+        .toLowerCase();
+      counts[platform] = (counts[platform] ?? 0) + 1;
+      return counts;
+    }, {});
+    const postsPerPlatform = Math.max(0, ...Object.values(countsByPlatform));
+    const baseTimeout = this.integerEnvironment(
+      "SCHEDULER_AI_ANALYSIS_TIMEOUT_MS",
+      1_020_000,
+      1_020_000,
+      3_600_000,
+    );
+    const stepTimeout = this.integerEnvironment(
+      "AI_ANALYSIS_TIMEOUT_STEP_MS",
+      120_000,
+      30_000,
+      600_000,
+    );
+    const maximumTimeout = this.integerEnvironment(
+      "AI_ANALYSIS_MAX_TIMEOUT_MS",
+      1_380_000,
+      baseTimeout,
+      3_600_000,
+    );
+    const additionalSteps = Math.ceil(Math.max(0, postsPerPlatform - 20) / 10);
+    return Math.min(maximumTimeout, baseTimeout + additionalSteps * stepTimeout);
+  }
+
+  private async runDatabaseSourceAnalysis(
+    context: string,
+    title: string,
+    sources: Array<Record<string, unknown>>,
+    options: AnalyzeDatabaseOptions,
+  ) {
     if (sources.length === 0) {
       throw new ConflictException("Database belum memiliki sumber untuk dianalisis");
     }
@@ -667,7 +728,7 @@ export class ReportService {
         chunkSize: plan.chunkSize,
         requestTimeoutMs: this.aiRequestTimeoutMs(),
         stageTimeoutMs: this.aiStageTimeoutMs(),
-        overallDeadlineMs: this.aiOverallDeadlineMs(),
+        overallDeadlineMs: this.analysisTimeoutMs(sources),
         maxRetries: this.aiMaxAttempts(),
       }),
     );
@@ -1131,6 +1192,32 @@ export class ReportService {
       .join("\n\n");
   }
 
+  private analysisSourcesWithinCommentBudget(
+    sources: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const maximum = this.integerEnvironment("AI_ANALYSIS_MAX_COMMENTS", 200, 0, 200);
+    const queues = sources.map((source) =>
+      Array.isArray(source.topComments) ? [...source.topComments] : [],
+    );
+    const selected = sources.map(() => [] as unknown[]);
+    let selectedCount = 0;
+    while (selectedCount < maximum) {
+      let added = false;
+      for (let index = 0; index < queues.length && selectedCount < maximum; index += 1) {
+        const comment = queues[index]!.shift();
+        if (comment === undefined) continue;
+        selected[index]!.push(comment);
+        selectedCount += 1;
+        added = true;
+      }
+      if (!added) break;
+    }
+    return sources.map((source, index) => ({
+      ...source,
+      ...(Array.isArray(source.topComments) ? { topComments: selected[index] } : {}),
+    }));
+  }
+
   private compactIntermediateAnalysis(analysis: ReportAiAnalysis) {
     const compactList = (values: string[], limit = 3) =>
       values.slice(0, limit).map((value) => this.truncateAtWord(value, 360));
@@ -1192,10 +1279,6 @@ export class ReportService {
     return this.integerEnvironment("AI_ANALYSIS_STAGE_TIMEOUT_MS", 360_000, 30_000, 900_000);
   }
 
-  private aiOverallDeadlineMs(): number {
-    return this.integerEnvironment("SCHEDULER_AI_ANALYSIS_TIMEOUT_MS", 900_000, 30_000, 900_000);
-  }
-
   private aiMaxAttempts(): number {
     return this.integerEnvironment("AI_REQUEST_MAX_ATTEMPTS", 3, 1, 5);
   }
@@ -1249,7 +1332,7 @@ export class ReportService {
           : [];
         const selected = selectComments(comments, {
           strategy: "top_engagement",
-          maxCandidates: 400,
+          maxCandidates: COMMENT_CANDIDATE_LIMIT,
           selectedLimit: 10,
         }).selected;
         return selected
@@ -1704,7 +1787,7 @@ export class ReportService {
     maxComments: number,
   ): Record<string, unknown> {
     if (platform === "instagram") {
-      const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
+      const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
       return {
         post_url: url,
         max_comments: budget,
@@ -1714,7 +1797,7 @@ export class ReportService {
       };
     }
     if (platform === "tiktok") {
-      const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
+      const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
       return {
         post_url: url,
         max_comments: budget,
@@ -1726,7 +1809,7 @@ export class ReportService {
     }
     const tweetId = url.match(/\/status\/(\d+)/)?.[1];
     if (!tweetId) throw new BadRequestException(`Invalid Twitter post URL: ${url}`);
-    const budget = Math.min(400, Math.max(1, Math.trunc(maxComments)));
+    const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
     return {
       tweet_id: tweetId,
       tweet_url: url,
@@ -2284,7 +2367,7 @@ export class ReportService {
     }
     return selectComments(comments, {
       strategy: "top_engagement",
-      maxCandidates: 400,
+      maxCandidates: COMMENT_CANDIDATE_LIMIT,
       selectedLimit: 10,
     }).selected.map((comment) => ({
       author: comment.author,

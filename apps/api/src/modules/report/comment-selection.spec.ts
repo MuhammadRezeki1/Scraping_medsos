@@ -63,7 +63,7 @@ describe("comment selection strategy", () => {
     expect(result.selected).toHaveLength(1);
   });
 
-  it("caps candidates internally at 400 and never returns the full pool to AI", () => {
+  it("caps candidates internally at 200 and never returns the full pool to AI", () => {
     const records = Array.from({ length: 450 }, (_, index) => ({
       id: `comment-${index}`,
       author: `user-${index}`,
@@ -72,8 +72,8 @@ describe("comment selection strategy", () => {
     }));
     const result = selectComments(records, { maxCandidates: 999, selectedLimit: 10 });
 
-    expect(result.candidateCount).toBe(400);
-    expect(result.validCandidateCount).toBe(400);
+    expect(result.candidateCount).toBe(200);
+    expect(result.validCandidateCount).toBe(200);
     expect(result.selected).toHaveLength(10);
   });
 

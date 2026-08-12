@@ -54,7 +54,7 @@ const DEFAULT_COMMENT_CANDIDATE_LIMITS: Record<SocialPlatform, number> = {
   twitter: 100,
 };
 
-const COMMENT_CANDIDATE_LIMIT = 400;
+const COMMENT_CANDIDATE_LIMIT = 200;
 
 function parseQueries(value: string) {
   return [

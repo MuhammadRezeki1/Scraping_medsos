@@ -81,7 +81,7 @@ export function selectComments(
   } = {},
 ): CommentSelectionResult {
   const strategy = normalizeStrategy(options.strategy);
-  const maximum = Math.max(1, Math.min(400, Math.trunc(options.maxCandidates ?? 100)));
+  const maximum = Math.max(1, Math.min(200, Math.trunc(options.maxCandidates ?? 100)));
   const selectedLimit = Math.max(1, Math.min(50, Math.trunc(options.selectedLimit ?? 10)));
   const keywordTokens = tokens(options.keyword ?? "");
   const deduplicated = new Map<

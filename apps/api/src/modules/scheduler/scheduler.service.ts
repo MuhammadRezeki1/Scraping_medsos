@@ -1833,7 +1833,7 @@ export class SchedulerService {
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const limit = Number(record[platform]);
-        return Number.isInteger(limit) && limit >= 1 && limit <= 400 ? [[platform, limit]] : [];
+        return Number.isInteger(limit) && limit >= 1 && limit <= 200 ? [[platform, limit]] : [];
       }),
     );
   }

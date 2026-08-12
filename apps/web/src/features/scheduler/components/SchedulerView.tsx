@@ -146,9 +146,9 @@ const DEFAULT_COMMENT_BUDGETS: CommentBudgets = {
   twitter: 100,
 };
 const COMMENT_BUDGET_CAPS: CommentBudgets = {
-  instagram: 400,
-  tiktok: 400,
-  twitter: 400,
+  instagram: 200,
+  tiktok: 200,
+  twitter: 200,
 };
 const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
   instagram: "Instagram",

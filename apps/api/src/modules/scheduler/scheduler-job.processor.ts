@@ -21,6 +21,8 @@ import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-rel
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
 import { SchedulerRepository } from "./scheduler.repository";
 
+const COMMENT_CANDIDATE_LIMIT = 200;
+
 interface SchedulerManagedJob {
   jobId: string;
   registryJobId: string;
@@ -1550,7 +1552,7 @@ export class SchedulerJobProcessor {
     executionId: string,
   ): ReturnType<ReportService["analyzeDatabaseSources"]> {
     const attempts = this.scheduledAnalysisAttempts();
-    const timeoutMs = this.scheduledAnalysisTimeoutMs();
+    const timeoutMs = this.scheduledAnalysisTimeoutMs(sources);
     let attempted = 0;
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -1609,11 +1611,20 @@ export class SchedulerJobProcessor {
     return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 1;
   }
 
-  private scheduledAnalysisTimeoutMs(): number {
-    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS ?? 900_000);
+  private scheduledAnalysisTimeoutMs(sources: Array<Record<string, unknown>>): number {
+    // ReportService owns the dynamic deadline. Keep this outer watchdog 30 seconds
+    // longer so it never cancels a valid final response while it is being persisted.
+    const timeoutResolver = (this.reports as Partial<ReportService>).analysisTimeoutMs;
+    if (typeof timeoutResolver === "function") {
+      return Math.min(3_630_000, timeoutResolver.call(this.reports, sources) + 30_000);
+    }
+
+    // Retain compatibility with lightweight workers/tests that inject only the
+    // analyzer method, while production always delegates to ReportService.
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS ?? 1_020_000);
     return Number.isFinite(configured)
-      ? Math.min(900_000, Math.max(5_000, Math.trunc(configured)))
-      : 900_000;
+      ? Math.min(3_600_000, Math.max(1_000, Math.trunc(configured)))
+      : 1_020_000;
   }
 
   private isScheduledAnalysisTimeout(error: unknown): boolean {
@@ -1885,7 +1896,7 @@ export class SchedulerJobProcessor {
       const completedComments = references.length - pendingReferences.length;
       const completedPlatformComments = platformReferences.length - platformPending.length;
       const candidateLimit = Math.min(
-        400,
+        COMMENT_CANDIDATE_LIMIT,
         Math.max(
           1,
           Math.trunc(
@@ -2031,7 +2042,9 @@ export class SchedulerJobProcessor {
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const configuredComments = Number(configured[platform] ?? 0);
         if (!enabledPlatforms.has(platform)) return [];
-        return [[platform, Math.min(400, Math.max(1, configuredComments || 100))]];
+        return [
+          [platform, Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, configuredComments || 100))],
+        ];
       }),
     );
   }
@@ -2644,7 +2657,7 @@ export class SchedulerJobProcessor {
                       { postedAt: "desc" },
                       { externalId: "asc" },
                     ],
-                    take: 400,
+                    take: COMMENT_CANDIDATE_LIMIT,
                   },
                 },
                 orderBy: [
@@ -2690,7 +2703,7 @@ export class SchedulerJobProcessor {
                 { postedAt: "desc" },
                 { externalId: "asc" },
               ],
-              take: 400,
+              take: COMMENT_CANDIDATE_LIMIT,
             },
           },
           orderBy: [
@@ -2900,7 +2913,7 @@ export class SchedulerJobProcessor {
             { postedAt: "desc" },
             { externalId: "asc" },
           ],
-          take: 400,
+          take: COMMENT_CANDIDATE_LIMIT,
         },
       },
       orderBy: { updatedAt: "desc" },
@@ -2971,7 +2984,7 @@ export class SchedulerJobProcessor {
       })),
       {
         strategy: "top_engagement",
-        maxCandidates: 400,
+        maxCandidates: COMMENT_CANDIDATE_LIMIT,
         selectedLimit: FINAL_TOP_COMMENT_LIMIT,
       },
     );
