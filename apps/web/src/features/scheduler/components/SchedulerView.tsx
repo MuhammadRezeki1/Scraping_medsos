@@ -128,6 +128,13 @@ type TriggerType = CreateSchedulerInput["triggerType"];
 function clampSchedulerPostLimit(value: number): number {
   return Math.max(SCHEDULER_POST_MIN, Math.min(Math.trunc(value), SCHEDULER_POST_MAX));
 }
+
+function missionTaskLabel(task: string): string {
+  return task
+    .replace(/\s*·\s*Batch\s+\d+\s*·\s*\d+\/\d+\s+kandidat(?:\s*\(\d+\s+selesai\))?/iu, "")
+    .trim();
+}
+
 type LookbackDays = 7 | 14 | 30;
 type SocialPlatform = "instagram" | "tiktok" | "twitter";
 type CommentSelectionStrategy =
@@ -1951,7 +1958,7 @@ export function SchedulerView() {
                       </td>
                       <td className="p-2 font-mono">{mission.priority}</td>
                       <td className="p-2">
-                        {mission.currentPlatform ?? "-"} · {mission.currentTask}
+                        {mission.currentPlatform ?? "-"} · {missionTaskLabel(mission.currentTask)}
                       </td>
                       <td className="p-2">{mission.worker ?? "Waiting"}</td>
                       <td className="p-2">{mission.progress}%</td>
@@ -2049,7 +2056,7 @@ export function SchedulerView() {
                             </Badge>
                           </div>
                           <div className="flex items-center justify-between font-mono">
-                            <span>{item.activeMission.currentTask}</span>
+                            <span>{missionTaskLabel(item.activeMission.currentTask)}</span>
                             <strong>{item.activeMission.progress}%</strong>
                           </div>
                           <Progress value={item.activeMission.progress} />
@@ -2949,7 +2956,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h4 className="font-mono text-sm font-bold">Live Collection Status</h4>
-          <p className="text-xs text-muted-foreground">{mission.currentTask}</p>
+          <p className="text-xs text-muted-foreground">{missionTaskLabel(mission.currentTask)}</p>
         </div>
         <Badge variant={statusVariant(mission.status)} title={statusTitle(mission.status)}>
           {statusLabel(mission.status)}
