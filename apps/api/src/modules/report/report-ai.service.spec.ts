@@ -966,6 +966,43 @@ describe("ReportAiService", () => {
     expect(result.netral).toHaveLength(0);
   });
 
+  it("normalizes provider stance aliases and omitted empty categories without retrying", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  SUPPORTING: [{ id: "comment-1" }],
+                  OPPOSING: ["comment-2"],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().analyzeCommentStance({
+      context: "Opini publik terhadap kebijakan",
+      comments: [
+        { id: "comment-1", text: "Saya mendukung", authorUsername: "alpha" },
+        { id: "comment-2", text: "Saya menolak", authorUsername: "beta" },
+        { id: "comment-3", text: "Kapan dimulai?", authorUsername: "gamma" },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.degraded).toBe(false);
+    expect(result.pro).toEqual([expect.objectContaining({ commentId: "comment-1" })]);
+    expect(result.kontra).toEqual([expect.objectContaining({ commentId: "comment-2" })]);
+    expect(result.netral).toEqual([expect.objectContaining({ commentId: "comment-3" })]);
+  });
+
   it("tries the next route when a comment classification schema is invalid", async () => {
     const aiRouting = {
       candidates: jest.fn(async () => [

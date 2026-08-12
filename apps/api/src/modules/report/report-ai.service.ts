@@ -2462,7 +2462,9 @@ export class ReportAiService {
               typeof entry === "string"
                 ? entry.trim()
                 : entry !== null && typeof entry === "object" && !Array.isArray(entry)
-                  ? (this.text((entry as Record<string, unknown>).commentId) ?? "")
+                  ? (this.text((entry as Record<string, unknown>).commentId) ??
+                    this.text((entry as Record<string, unknown>).id) ??
+                    "")
                   : "";
             const source = commentById.get(commentId);
             if (!source || used.has(commentId)) return null;
@@ -2515,11 +2517,30 @@ export class ReportAiService {
   private canonicalCommentStanceJson(content: string): string | null {
     try {
       const decoded = JSON.parse(this.extractJsonObject(content)) as Record<string, unknown>;
-      const pro = decoded.pro ?? decoded.support ?? decoded.positive;
-      const kontra = decoded.kontra ?? decoded.contra ?? decoded.anti ?? decoded.negative;
-      const netral = decoded.netral ?? decoded.neutral;
-      if (![pro, kontra, netral].every(Array.isArray)) return null;
-      return JSON.stringify({ pro, kontra, netral });
+      const normalized = Object.fromEntries(
+        Object.entries(decoded).map(([key, value]) => [key.trim().toLowerCase(), value]),
+      );
+      const pro =
+        normalized.pro ?? normalized.support ?? normalized.supporting ?? normalized.positive;
+      const kontra =
+        normalized.kontra ??
+        normalized.contra ??
+        normalized.anti ??
+        normalized.opposing ??
+        normalized.negative;
+      const netral = normalized.netral ?? normalized.neutral;
+      // Some compatible providers omit an empty category or vary the key casing.
+      // One recognized array is enough: parseCommentStance validates known IDs,
+      // removes duplicates, and assigns every omitted comment to neutral.
+      if (![pro, kontra, netral].some(Array.isArray)) return null;
+      if ([pro, kontra, netral].some((group) => group !== undefined && !Array.isArray(group))) {
+        return null;
+      }
+      return JSON.stringify({
+        pro: Array.isArray(pro) ? pro : [],
+        kontra: Array.isArray(kontra) ? kontra : [],
+        netral: Array.isArray(netral) ? netral : [],
+      });
     } catch {
       return null;
     }
