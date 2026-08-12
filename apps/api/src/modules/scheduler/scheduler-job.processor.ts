@@ -1488,14 +1488,12 @@ export class SchedulerJobProcessor {
         whatsappSummary: generated.whatsapp.text,
         aiStatus: {
           degraded:
-            generated.commentStance?.degraded ||
             generated.analysis.degraded ||
             generated.intelligence.degraded ||
             generated.whatsapp.degraded,
           models: [
             ...new Set(
               [
-                generated.commentStance?.model,
                 generated.analysis.model,
                 generated.intelligence.model,
                 generated.whatsapp.model,
@@ -1505,7 +1503,6 @@ export class SchedulerJobProcessor {
           providerWarnings: [
             ...new Set(
               [
-                generated.commentStance?.providerWarning,
                 generated.analysis.providerWarning,
                 generated.intelligence.providerWarning,
                 generated.whatsapp.providerWarning,
