@@ -5,12 +5,14 @@ describe("ReportAiService", () => {
   const originalModel = process.env.AI_MODEL;
   const originalRetryDelay = process.env.AI_RETRY_DELAY_MS;
   const originalReportTimeout = process.env.AI_REPORT_TIMEOUT_MS;
+  const originalCommentStanceBatchSize = process.env.AI_COMMENT_STANCE_BATCH_SIZE;
 
   afterEach(() => {
     process.env.AI_API_KEY = originalKey;
     process.env.AI_MODEL = originalModel;
     process.env.AI_RETRY_DELAY_MS = originalRetryDelay;
     process.env.AI_REPORT_TIMEOUT_MS = originalReportTimeout;
+    process.env.AI_COMMENT_STANCE_BATCH_SIZE = originalCommentStanceBatchSize;
     jest.restoreAllMocks();
   });
 
@@ -935,9 +937,10 @@ describe("ReportAiService", () => {
     ).toBe(6);
   });
 
-  it("classifies large comment sets with compact ID-only output without losing comments", async () => {
+  it("classifies 210 comments in three compact serial requests without losing comments", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";
+    process.env.AI_COMMENT_STANCE_BATCH_SIZE = "100";
     const fetchMock = jest.spyOn(global, "fetch").mockImplementation(async (_url, init) => {
       const request = JSON.parse(String(init?.body)) as {
         messages: Array<{ role: string; content: string }>;
@@ -969,7 +972,7 @@ describe("ReportAiService", () => {
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     });
-    const comments = Array.from({ length: 45 }, (_, index) => ({
+    const comments = Array.from({ length: 210 }, (_, index) => ({
       id: `comment-${index + 1}`,
       text: `Komentar publik ${index + 1}`,
       authorUsername: `warga-${index + 1}`,
@@ -980,14 +983,14 @@ describe("ReportAiService", () => {
       comments,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(result.degraded).toBe(false);
-    expect(result.pro).toHaveLength(2);
-    expect(result.netral).toHaveLength(43);
+    expect(result.pro).toHaveLength(3);
+    expect(result.netral).toHaveLength(207);
     expect(
       new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
         .size,
-    ).toBe(45);
+    ).toBe(210);
   });
 
   it("keeps Search Issue fallback terms grounded in the requested topic", async () => {

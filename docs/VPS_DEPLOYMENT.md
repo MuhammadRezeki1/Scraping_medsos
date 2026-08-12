@@ -30,13 +30,14 @@ pnpm config:check
 
 ```bash
 docker compose --env-file .env -f infrastructure/docker-compose.yml build
-docker compose --env-file .env -f infrastructure/docker-compose.yml up -d postgres redis rabbitmq engine-orchestrator
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
-docker compose --env-file .env -f infrastructure/docker-compose.yml up -d api web
+RUN_MIGRATIONS=true docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
 ```
 
-`db:seed` wajib berhasil dengan exit code `0` sebelum API/Web dianggap siap.
+Compose menunggu healthcheck PostgreSQL. Ketika `RUN_MIGRATIONS=true`, service API
+menjalankan `db:deploy` lalu `db:seed` dan tidak memulai server bila salah satunya
+gagal. Setelah deployment berhasil, set `RUN_MIGRATIONS=false` pada environment
+Dokploy/VPS agar restart rutin melewati migration dan seed. `db:seed` wajib berhasil
+dengan exit code `0` sebelum API/Web dianggap siap.
 Perintah tersebut membaca `apps/api/prisma/dataset-snapshot.seed.json` dan
 mengimpor Dataset Center bersama role, workspace, user awal, registry engine,
 serta konfigurasi sistem. Script memakai upsert untuk data utama dan aman
@@ -67,9 +68,7 @@ git fetch origin
 git pull --ff-only origin main
 git submodule update --init --recursive
 docker compose --env-file .env -f infrastructure/docker-compose.yml build
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
-docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
+RUN_MIGRATIONS=true docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
 ```
 
 Jangan menjalankan `prisma migrate reset`, `docker compose down -v`, atau menghapus volume pada server produksi.

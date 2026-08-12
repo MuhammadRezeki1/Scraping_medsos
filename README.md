@@ -274,16 +274,14 @@ cd Open-Source-Media-Extraction-Graph-Analytics-O.M.E.G.A-
 5. Ganti secret dan URL untuk lingkungan produksi.
 6. Set `WEB_ORIGIN` ke domain publik VPS.
 7. Set `SIOS_API_URL` ke URL internal API service yang dipakai oleh Next.js.
-8. Jalankan Docker Compose core dari `infrastructure/docker-compose.yml`.
-9. Setelah container database hidup, jalankan migrasi dan dataset seed. Langkah
-   seed ini wajib pada instalasi baru karena mengimpor
+8. Set `RUN_MIGRATIONS=true` untuk deployment pertama atau saat migration/seed
+   perlu diterapkan, lalu jalankan Docker Compose core dari
+   `infrastructure/docker-compose.yml`. Service API menunggu healthcheck
+   PostgreSQL, menjalankan migration dan seed, lalu baru memulai aplikasi.
+9. Setelah deployment berhasil, kembalikan `RUN_MIGRATIONS=false` agar restart
+   rutin hanya menjalankan aplikasi. Seed wajib pada instalasi baru karena mengimpor
    `apps/api/prisma/dataset-snapshot.seed.json`, selain membuat role, workspace,
-   akun awal, registry engine, dan konfigurasi sistem:
-
-```bash
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:deploy
-docker compose --env-file .env -f infrastructure/docker-compose.yml run --rm api pnpm --filter api db:seed
-```
+   akun awal, registry engine, dan konfigurasi sistem.
 
 Jangan melewati perintah `db:seed`. Script menggunakan upsert untuk data utama,
 sehingga dapat dijalankan kembali setelah migrasi atau ketika snapshot seed
@@ -300,6 +298,7 @@ ENGINE_ORCHESTRATOR_URL=http://engine-orchestrator:3200
 JWT_SECRET=isi-random-string-panjang
 ENGINE_ORCHESTRATOR_INTERNAL_KEY=isi-random-string-panjang
 AI_MODEL=ComboChatBot
+RUN_MIGRATIONS=true
 ```
 
 Contoh start stack:
@@ -320,7 +319,7 @@ Kalau ingin akses yang lebih rapi dan aman, letakkan reverse proxy seperti Caddy
 Jadi untuk deployment berikutnya, alurnya:
 
 ```text
-clone repo -> periksa env -> build service -> db:deploy -> db:seed -> jalankan API/Web -> buka domain
+clone repo -> periksa env -> RUN_MIGRATIONS=true -> jalankan Compose -> API migration/seed -> buka domain
 ```
 
 ## Keamanan

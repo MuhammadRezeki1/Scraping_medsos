@@ -622,17 +622,23 @@ export class ReportService {
     if (sources.length === 0) {
       throw new ConflictException("Database belum memiliki sumber untuk dianalisis");
     }
+    const pipelineStartedAt = Date.now();
     const coverageText = this.reportSourceCoverage(sources);
     const stanceComments = this.scheduledStanceComments(sources);
+    this.logger.log(
+      `Report AI pipeline started: ${sources.length} sources, ${stanceComments.length} comments, mode=${options.skipLiveAi ? "local" : "live"}`,
+    );
     const commentCoverageGuidance =
       stanceComments.length <= 1
         ? `Cakupan komentar sangat terbatas (${stanceComments.length} komentar tersedia). Laporan tetap harus lengkap dan rapi, tetapi setiap pembacaan respons publik wajib disebut indikatif, tidak representatif, dan tidak boleh digeneralisasi.`
         : `Gunakan ${stanceComments.length} komentar yang tersedia secara proporsional dan jangan menganggap komentar yang tidak tersedia sebagai sentimen tertentu.`;
     const commentStance =
       stanceComments.length > 0
-        ? options.skipLiveAi
-          ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
-          : await this.ai.analyzeCommentStance({ context, comments: stanceComments })
+        ? await this.timedReportAiStage("comment_stance", async () =>
+            options.skipLiveAi
+              ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
+              : this.ai.analyzeCommentStance({ context, comments: stanceComments }),
+          )
         : null;
     if (options.requireLiveAi && commentStance) {
       this.assertLiveAiResult("analisis pro dan kontra", commentStance);
@@ -697,9 +703,11 @@ export class ReportService {
       sourceText: compactSourceText,
       maxTokens: 1_800,
     };
-    const analysis = options.skipLiveAi
-      ? this.ai.summarizeLocally(analysisInput)
-      : await this.ai.summarize(analysisInput);
+    const analysis = await this.timedReportAiStage("summary", async () =>
+      options.skipLiveAi
+        ? this.ai.summarizeLocally(analysisInput)
+        : this.ai.summarize(analysisInput),
+    );
     if (options.requireLiveAi) this.assertLiveAiResult("rangkuman dan isu utama", analysis);
     const intelligenceSourceText = this.compactIntelligenceSourceText(
       coverageText,
@@ -712,9 +720,11 @@ export class ReportService {
       sourceText: intelligenceSourceText,
       maxTokens: 1_800,
     };
-    const intelligence = options.skipLiveAi
-      ? this.ai.generateIntelligenceLocally(intelligenceInput)
-      : await this.ai.generateIntelligence(intelligenceInput);
+    const intelligence = await this.timedReportAiStage("intelligence", async () =>
+      options.skipLiveAi
+        ? this.ai.generateIntelligenceLocally(intelligenceInput)
+        : this.ai.generateIntelligence(intelligenceInput),
+    );
     if (options.requireLiveAi) this.assertLiveAiResult("laporan eksekutif", intelligence);
     const whatsappInput = {
       title,
@@ -725,10 +735,13 @@ export class ReportService {
         sourceCount: sources.length,
       },
     };
-    const whatsapp = options.skipLiveAi
-      ? this.ai.summarizeWhatsappLocally(whatsappInput)
-      : await this.ai.summarizeWhatsapp(whatsappInput);
+    const whatsapp = await this.timedReportAiStage("whatsapp", async () =>
+      options.skipLiveAi
+        ? this.ai.summarizeWhatsappLocally(whatsappInput)
+        : this.ai.summarizeWhatsapp(whatsappInput),
+    );
     if (options.requireLiveAi) this.assertLiveAiResult("brief Copy WA", whatsapp);
+    this.logger.log(`Report AI pipeline completed in ${Date.now() - pipelineStartedAt}ms`);
     return {
       analysis: {
         ...analysis,
@@ -741,6 +754,18 @@ export class ReportService {
       whatsapp,
       commentStance,
     };
+  }
+
+  private async timedReportAiStage<T>(stage: string, work: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now();
+    try {
+      const result = await work();
+      this.logger.log(`Report AI stage ${stage} completed in ${Date.now() - startedAt}ms`);
+      return result;
+    } catch (error) {
+      this.logger.warn(`Report AI stage ${stage} failed after ${Date.now() - startedAt}ms`);
+      throw error;
+    }
   }
 
   private scheduledStanceComments(sources: Array<Record<string, unknown>>) {

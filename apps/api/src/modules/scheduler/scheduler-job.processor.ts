@@ -1560,15 +1560,15 @@ export class SchedulerJobProcessor {
   }
 
   private scheduledAnalysisAttempts(): number {
-    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 2);
-    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 1);
+    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 1;
   }
 
   private scheduledAnalysisTimeoutMs(): number {
-    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS ?? 180_000);
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_TIMEOUT_MS ?? 900_000);
     return Number.isFinite(configured)
       ? Math.min(900_000, Math.max(5_000, Math.trunc(configured)))
-      : 180_000;
+      : 900_000;
   }
 
   private isScheduledAnalysisTimeout(error: unknown): boolean {
@@ -1866,7 +1866,7 @@ export class SchedulerJobProcessor {
       .map((term) => normalizeEntityText(term))
       .filter(Boolean);
     const { from, to } = this.scheduledSourceDateBounds(message);
-    return this.limitSourcesForSchedule(message, queries, sources).filter((source) => {
+    const eligible = this.limitSourcesForSchedule(message, queries, sources).filter((source) => {
       const platform = String(source.platform ?? "").toLocaleLowerCase();
       if (!enabledPlatforms.has(platform)) return false;
       if (!queries.some((query) => this.sourceMatchesScheduledQuery(source, query))) return false;
@@ -1879,6 +1879,28 @@ export class SchedulerJobProcessor {
         postedAt.getTime() <= to.getTime()
       );
     });
+    return this.limitScheduledTikTokCommentSources(eligible);
+  }
+
+  private limitScheduledTikTokCommentSources(
+    sources: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const configured = Number(process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT ?? 5);
+    const limit = Number.isFinite(configured)
+      ? Math.min(40, Math.max(1, Math.trunc(configured)))
+      : 5;
+    const selectedUrls = new Set(
+      sources
+        .filter((source) => String(source.platform ?? "").toLocaleLowerCase() === "tiktok")
+        .sort((left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left))
+        .slice(0, limit)
+        .map((source) => this.normalizedSourceUrl(String(source.url ?? ""))),
+    );
+    return sources.filter(
+      (source) =>
+        String(source.platform ?? "").toLocaleLowerCase() !== "tiktok" ||
+        selectedUrls.has(this.normalizedSourceUrl(String(source.url ?? ""))),
+    );
   }
 
   private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {

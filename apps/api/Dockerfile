@@ -22,7 +22,5 @@ COPY --from=builder /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.ya
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/api ./apps/api
 COPY --from=builder /app/packages ./packages
-RUN chmod +x /app/apps/api/docker-entrypoint.sh
 EXPOSE 3100
-ENTRYPOINT ["/app/apps/api/docker-entrypoint.sh"]
 CMD ["pnpm", "--filter", "api", "start"]

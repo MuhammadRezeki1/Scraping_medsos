@@ -65,11 +65,46 @@ services:
     environment:
       PORT: 3100
       API_HOST: 0.0.0.0
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-false}
       DATABASE_URL: postgresql://${POSTGRES_USER:-sios}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sios}
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
       ENGINE_ORCHESTRATOR_URL: http://engine-orchestrator:3200
+      AI_REPORT_TIMEOUT_MS: ${AI_REPORT_TIMEOUT_MS:-180000}
+      AI_COMMENT_STANCE_BATCH_SIZE: ${AI_COMMENT_STANCE_BATCH_SIZE:-100}
+      SCHEDULER_AI_ANALYSIS_TIMEOUT_MS: ${SCHEDULER_AI_ANALYSIS_TIMEOUT_MS:-900000}
+      SCHEDULER_TIKTOK_COMMENT_POST_LIMIT: ${SCHEDULER_TIKTOK_COMMENT_POST_LIMIT:-5}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        run_migrations="$$(printf '%s' "$${RUN_MIGRATIONS:-false}" | tr '[:upper:]' '[:lower:]')"
+        printf '%s\n' "[api-startup] RUN_MIGRATIONS=$${run_migrations}"
+        case "$${run_migrations}" in
+          false)
+            printf '%s\n' "[api-startup] Database migration and seed skipped."
+            ;;
+          true)
+            printf '%s\n' "[api-startup] Running database migrations."
+            if ! pnpm --filter api db:deploy; then
+              printf '%s\n' "[api-startup] Database migration failed; application startup aborted." >&2
+              exit 1
+            fi
+            printf '%s\n' "[api-startup] Running idempotent database seed."
+            if ! pnpm --filter api db:seed; then
+              printf '%s\n' "[api-startup] Database seed failed; application startup aborted." >&2
+              exit 1
+            fi
+            printf '%s\n' "[api-startup] Database migration and seed completed successfully."
+            ;;
+          *)
+            printf '%s\n' "[api-startup] RUN_MIGRATIONS must be either true or false; application startup aborted." >&2
+            exit 1
+            ;;
+        esac
+        printf '%s\n' "[api-startup] Starting Core API."
+        exec pnpm --filter api start
     ports:
       - "127.0.0.1:3100:3100"
     depends_on:

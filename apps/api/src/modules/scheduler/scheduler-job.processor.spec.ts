@@ -611,6 +611,44 @@ describe("SchedulerJobProcessor", () => {
     ]);
   });
 
+  it("limits scheduled TikTok comment enrichment to the highest-engagement posts", () => {
+    const configuredLimit = process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT;
+    process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT = "3";
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const selected = (
+        processor as unknown as {
+          limitScheduledTikTokCommentSources(
+            sources: Array<Record<string, unknown>>,
+          ): Array<Record<string, unknown>>;
+        }
+      ).limitScheduledTikTokCommentSources([
+        ...Array.from({ length: 7 }, (_, index) => ({
+          platform: "tiktok",
+          url: `https://www.tiktok.com/@omega/video/${index + 1}`,
+          likesCount: index + 1,
+        })),
+        {
+          platform: "instagram",
+          url: "https://www.instagram.com/p/always-kept/",
+          likesCount: 1,
+        },
+      ]);
+
+      expect(
+        selected.filter((source) => source.platform === "tiktok").map((source) => source.url),
+      ).toEqual([
+        "https://www.tiktok.com/@omega/video/5",
+        "https://www.tiktok.com/@omega/video/6",
+        "https://www.tiktok.com/@omega/video/7",
+      ]);
+      expect(selected.some((source) => source.platform === "instagram")).toBe(true);
+    } finally {
+      if (configuredLimit === undefined) delete process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT;
+      else process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT = configuredLimit;
+    }
+  });
+
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),

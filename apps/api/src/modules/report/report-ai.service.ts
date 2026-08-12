@@ -509,11 +509,13 @@ export class ReportAiService {
       };
     }
     try {
-      // Keep each response small enough to avoid a valid provider response being
-      // cut in the middle of its JSON payload. A truncated JSON response used to
-      // surface as HTTP 500 on issues with many comments.
-      const batches = Array.from({ length: Math.ceil(input.comments.length / 25) }, (_, index) =>
-        input.comments.slice(index * 25, (index + 1) * 25),
+      // The provider only returns comment IDs, so a larger request remains compact
+      // while eliminating most serial round trips. Failed or malformed responses
+      // are still split recursively to retain the existing safety behavior.
+      const batchSize = this.commentStanceBatchSize();
+      const batches = Array.from(
+        { length: Math.ceil(input.comments.length / batchSize) },
+        (_, index) => input.comments.slice(index * batchSize, (index + 1) * batchSize),
       ).filter((batch) => batch.length > 0);
       const assigned = {
         ...fallback,
@@ -778,6 +780,11 @@ export class ReportAiService {
     const configured = Number(process.env.AI_REPORT_TIMEOUT_MS ?? 240_000);
     if (!Number.isFinite(configured)) return 240_000;
     return Math.min(480_000, Math.max(10_000, Math.trunc(configured)));
+  }
+
+  private commentStanceBatchSize(): number {
+    const configured = Number(process.env.AI_COMMENT_STANCE_BATCH_SIZE ?? 100);
+    return Number.isFinite(configured) ? Math.min(100, Math.max(10, Math.trunc(configured))) : 100;
   }
 
   private completionMaxTokens(requested: number | undefined, fallback: number): number {
