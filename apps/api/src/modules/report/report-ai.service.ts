@@ -2517,18 +2517,10 @@ export class ReportAiService {
   private canonicalCommentStanceJson(content: string): string | null {
     try {
       const decoded = JSON.parse(this.extractJsonObject(content)) as Record<string, unknown>;
-      const normalized = Object.fromEntries(
-        Object.entries(decoded).map(([key, value]) => [key.trim().toLowerCase(), value]),
-      );
-      const pro =
-        normalized.pro ?? normalized.support ?? normalized.supporting ?? normalized.positive;
-      const kontra =
-        normalized.kontra ??
-        normalized.contra ??
-        normalized.anti ??
-        normalized.opposing ??
-        normalized.negative;
-      const netral = normalized.netral ?? normalized.neutral;
+      const groups = this.commentStanceGroups(decoded);
+      const pro = groups?.pro;
+      const kontra = groups?.kontra;
+      const netral = groups?.netral;
       // Some compatible providers omit an empty category or vary the key casing.
       // One recognized array is enough: parseCommentStance validates known IDs,
       // removes duplicates, and assigns every omitted comment to neutral.
@@ -2544,6 +2536,76 @@ export class ReportAiService {
     } catch {
       return null;
     }
+  }
+
+  private commentStanceGroups(
+    value: unknown,
+    depth = 0,
+  ): { pro?: unknown[]; kontra?: unknown[]; netral?: unknown[] } | null {
+    if (depth > 3 || value === null || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const normalized = Object.fromEntries(
+      Object.entries(record).map(([key, entry]) => [
+        key.replace(/[^a-z]/gi, "").toLowerCase(),
+        entry,
+      ]),
+    );
+    const pro =
+      normalized.pro ??
+      normalized.support ??
+      normalized.supporting ??
+      normalized.positive ??
+      normalized.procomments ??
+      normalized.positivecomments;
+    const kontra =
+      normalized.kontra ??
+      normalized.contra ??
+      normalized.anti ??
+      normalized.opposing ??
+      normalized.negative ??
+      normalized.kontracomments ??
+      normalized.negativecomments;
+    const netral =
+      normalized.netral ??
+      normalized.neutral ??
+      normalized.netralcomments ??
+      normalized.neutralcomments;
+    if ([pro, kontra, netral].some(Array.isArray)) {
+      return {
+        ...(Array.isArray(pro) ? { pro } : {}),
+        ...(Array.isArray(kontra) ? { kontra } : {}),
+        ...(Array.isArray(netral) ? { netral } : {}),
+      };
+    }
+
+    const flat =
+      normalized.classifications ??
+      normalized.classification ??
+      normalized.results ??
+      normalized.items;
+    if (Array.isArray(flat)) {
+      const grouped = { pro: [] as unknown[], kontra: [] as unknown[], netral: [] as unknown[] };
+      for (const item of flat) {
+        if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+        const entry = item as Record<string, unknown>;
+        const label = String(entry.stance ?? entry.category ?? entry.label ?? entry.sentiment ?? "")
+          .trim()
+          .toLowerCase();
+        if (/^(?:pro|support|supporting|positive)$/.test(label)) grouped.pro.push(entry);
+        else if (/^(?:kontra|contra|anti|opposing|negative)$/.test(label))
+          grouped.kontra.push(entry);
+        else if (/^(?:netral|neutral)$/.test(label)) grouped.netral.push(entry);
+      }
+      if (grouped.pro.length + grouped.kontra.length + grouped.netral.length > 0) return grouped;
+    }
+
+    for (const child of Object.values(record)) {
+      const nested = this.commentStanceGroups(child, depth + 1);
+      if (nested) return nested;
+    }
+    return null;
   }
 
   private compactCommentStanceInput(comments: Array<Record<string, unknown>>) {
