@@ -534,6 +534,68 @@ describe("engine result normalizer", () => {
     expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["kompas"]);
   });
 
+  it("keeps dated official News that repeatedly uses an issue acronym", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "detik",
+              title: "Kepala BGN menjelaskan evaluasi program MBG",
+              source: "detikHealth",
+              publish_date: "2026-08-12T05:00:02",
+              url: "https://news.google.com/articles/detik",
+            },
+            {
+              article_id: "tempo",
+              title: "Pengawasan keamanan pangan MBG diperketat",
+              source: "Tempo.co",
+              publish_date: "2026-08-12T04:00:02",
+              url: "https://news.google.com/articles/tempo",
+            },
+            {
+              article_id: "antara",
+              title: "BGN memperbarui tata kelola MBG",
+              source: "ANTARA News",
+              publish_date: "2026-08-12T03:00:02",
+              url: "https://news.google.com/articles/antara",
+            },
+            {
+              article_id: "noise",
+              title: "Agenda olahraga nasional hari ini",
+              source: "Kompas.com",
+              publish_date: "2026-08-12T02:00:02",
+              url: "https://news.google.com/articles/noise",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Makanan Bergizi Gratis",
+          date_from: "2026-08-06",
+          date_to: "2026-08-12",
+          relevance_mode: "broad",
+          media_only: true,
+          official_media_domains: ["detik.com", "tempo.co", "antaranews.com", "kompas.com"],
+          max_articles: 20,
+        },
+      },
+    ) as {
+      records: number;
+      result: { articles: Array<{ article_id: string }> };
+    };
+
+    expect(normalized.records).toBe(3);
+    expect(normalized.result.articles.map((article) => article.article_id)).toEqual([
+      "detik",
+      "tempo",
+      "antara",
+    ]);
+  });
+
   it("keeps actor mentions and uses context as an additional relevance score", () => {
     const normalized = normalizeEngineResult(
       {

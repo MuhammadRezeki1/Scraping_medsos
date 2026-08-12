@@ -4,11 +4,13 @@ describe("ReportAiService", () => {
   const originalKey = process.env.AI_API_KEY;
   const originalModel = process.env.AI_MODEL;
   const originalRetryDelay = process.env.AI_RETRY_DELAY_MS;
+  const originalReportTimeout = process.env.AI_REPORT_TIMEOUT_MS;
 
   afterEach(() => {
     process.env.AI_API_KEY = originalKey;
     process.env.AI_MODEL = originalModel;
     process.env.AI_RETRY_DELAY_MS = originalRetryDelay;
+    process.env.AI_REPORT_TIMEOUT_MS = originalReportTimeout;
     jest.restoreAllMocks();
   });
 
@@ -803,6 +805,136 @@ describe("ReportAiService", () => {
     expect(result.netral).toHaveLength(0);
   });
 
+  it("tries the next route when a comment classification schema is invalid", async () => {
+    const aiRouting = {
+      candidates: jest.fn(async () => [
+        {
+          id: "primary",
+          name: "Primary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "analyst",
+          apiKey: "test-key",
+        },
+        {
+          id: "secondary",
+          name: "Secondary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "ChatabotMini",
+          apiKey: "test-key",
+        },
+      ]),
+      recordProviderFailure: jest.fn(async () => undefined),
+      recordProviderSuccess: jest.fn(async () => undefined),
+    };
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"classification":[]}' } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    pro: ["comment-1"],
+                    kontra: ["comment-2"],
+                    netral: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService(aiRouting as never).analyzeCommentStance({
+      context: "Opini publik terhadap kebijakan",
+      comments: [
+        { id: "comment-1", text: "Saya mendukung", authorUsername: "alpha" },
+        { id: "comment-2", text: "Saya menolak", authorUsername: "beta" },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("ChatabotMini");
+    expect(result.pro).toEqual([expect.objectContaining({ commentId: "comment-1" })]);
+    expect(result.kontra).toEqual([expect.objectContaining({ commentId: "comment-2" })]);
+  });
+
+  it("splits a rejected comment batch and retries every comment through AI", async () => {
+    const aiRouting = {
+      candidates: jest.fn(async () => [
+        {
+          id: "primary",
+          name: "Primary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "analyst",
+          apiKey: "test-key",
+        },
+        {
+          id: "secondary",
+          name: "Secondary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "ChatabotMini",
+          apiKey: "test-key",
+        },
+      ]),
+      recordProviderFailure: jest.fn(async () => undefined),
+      recordProviderSuccess: jest.fn(async () => undefined),
+    };
+    const response = (content: Record<string, unknown>) =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(response({ classification: [] }))
+      .mockResolvedValueOnce(response({ classification: [] }))
+      .mockResolvedValueOnce(
+        response({
+          pro: ["comment-1"],
+          kontra: ["comment-2"],
+          netral: ["comment-3"],
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          pro: ["comment-4"],
+          kontra: ["comment-5"],
+          netral: ["comment-6"],
+        }),
+      );
+    const comments = Array.from({ length: 6 }, (_, index) => ({
+      id: `comment-${index + 1}`,
+      text: `Komentar ${index + 1}`,
+      authorUsername: `warga-${index + 1}`,
+    }));
+
+    const result = await new ReportAiService(aiRouting as never).analyzeCommentStance({
+      context: "Opini publik terhadap kebijakan",
+      comments,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("analyst");
+    expect(
+      new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
+        .size,
+    ).toBe(6);
+  });
+
   it("classifies large comment sets with compact ID-only output without losing comments", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";
@@ -856,5 +988,141 @@ describe("ReportAiService", () => {
       new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
         .size,
     ).toBe(45);
+  });
+
+  it("keeps Search Issue fallback terms grounded in the requested topic", async () => {
+    delete process.env.AI_API_KEY;
+
+    const result = await new ReportAiService().recommendSearchTerms({
+      url: "sios://issue/MBG",
+      title: "Makanan Bergizi Gratis",
+      description: "Search Issue Indonesia: Makanan Bergizi Gratis",
+      content: "Pantau program pemerintah Makanan Bergizi Gratis dan singkatan MBG.",
+    });
+    const positiveTerms = JSON.stringify({
+      queries: result.queries,
+      requiredTermGroups: result.requiredTermGroups,
+      platformQueries: result.platformQueries,
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(positiveTerms).toContain("Makanan Bergizi Gratis");
+    expect(positiveTerms).not.toMatch(/pabrik gula|kebun tebu|produksi gula/i);
+  });
+
+  it("rejects AI search terms that are not grounded in the source", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: "Makanan Bergizi Gratis",
+                  summary: "Pemantauan MBG",
+                  queries: ["pabrik gula wajib memiliki kebun tebu"],
+                  hashtags: ["pabrikgula"],
+                  requiredTermGroups: [
+                    ["pabrik gula"],
+                    ["kebun tebu"],
+                    ["wajib memiliki kebun tebu"],
+                  ],
+                  excludedTerms: [],
+                  platformQueries: {
+                    instagram: ["pabrik gula"],
+                    tiktok: ["kebun tebu"],
+                    twitter: ["pabrik gula kebun tebu -filter:retweets"],
+                    news: ["pabrik gula kebun tebu"],
+                  },
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().recommendSearchTerms({
+      url: "sios://issue/MBG",
+      title: "Makanan Bergizi Gratis",
+      description: "Search Issue Indonesia: Makanan Bergizi Gratis",
+      content: "Pantau program pemerintah Makanan Bergizi Gratis dan singkatan MBG.",
+    });
+    const positiveTerms = JSON.stringify({
+      queries: result.queries,
+      requiredTermGroups: result.requiredTermGroups,
+      platformQueries: result.platformQueries,
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(positiveTerms).toContain("Makanan Bergizi Gratis");
+    expect(positiveTerms).not.toMatch(/pabrik gula|kebun tebu|produksi gula/i);
+  });
+
+  it("gives every configured route the full timeout budget", async () => {
+    process.env.AI_REPORT_TIMEOUT_MS = "120000";
+    const aiRouting = {
+      candidates: jest.fn(async () => [
+        {
+          id: "primary",
+          name: "Primary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "ChatabotMini",
+          apiKey: "test-key",
+        },
+        {
+          id: "secondary",
+          name: "Secondary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "analyst",
+          apiKey: "test-key",
+        },
+      ]),
+      recordProviderFailure: jest.fn(async () => undefined),
+      recordProviderSuccess: jest.fn(async () => undefined),
+    };
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => new AbortController().signal);
+    jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response("unauthorized", { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: "Analisis berhasil melalui rute cadangan.",
+                    sourceOverview: ["Sumber tersedia."],
+                    controversialCommentInsights: [],
+                    issues: ["Isu utama teridentifikasi."],
+                    findings: ["Temuan utama teridentifikasi."],
+                    sentiment: "campuran",
+                    recommendations: ["Lanjutkan pemantauan."],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService(aiRouting as never).summarize({
+      context: "Analisis kebijakan",
+      sourceText: "caption=contoh",
+      sourceCount: 1,
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("analyst");
+    expect(timeoutSpy).toHaveBeenCalledTimes(2);
+    expect(timeoutSpy.mock.calls[0]?.[0]).toBeGreaterThan(119_000);
+    expect(timeoutSpy.mock.calls[1]?.[0]).toBeGreaterThan(119_000);
   });
 });

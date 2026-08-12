@@ -8,7 +8,7 @@ import {
 } from "./dynamic-entity-matcher";
 import { resolveEvidenceQuery } from "./evidence-query-resolution";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 12;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 13;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -35,6 +35,9 @@ const PRIORITY_MEDIA_ACCOUNTS = new Set([
 const PRIORITY_MEDIA_SOURCE_ALIASES = new Map<string, string>([
   ["detik", "detikcom"],
   ["detikcom", "detikcom"],
+  ["detikfinance", "detikcom"],
+  ["detikhealth", "detikcom"],
+  ["detiknews", "detikcom"],
   ["kompas", "kompascom"],
   ["kompascom", "kompascom"],
   ["cnnindonesia", "cnnindonesia"],

@@ -64,7 +64,7 @@ import {
 } from "./dataset-issue-relevance";
 import { latestUniqueDatasetPosts } from "./dataset-post-deduplication";
 import { rankGeneralSearchCandidates } from "../engine/engine-result-normalizer";
-import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
+import { evidenceQueryAcronym, resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 
 const PLATFORMS = DATASET_KEYWORD_PLATFORMS;
 const COLLECTOR_SETTING_KEY = "dataset-collector";
@@ -1707,7 +1707,6 @@ export class DatasetService {
       title: keyword,
       description: `Search Issue Indonesia: ${keyword}`,
       content: `Kembangkan keyword dan singkatan "${keyword}" ke istilah kebijakan, program, lembaga, dan frasa publik yang semakna. Jangan menambahkan isu yang tidak beririsan.`,
-      timeoutMs: 3_000,
     });
     const topic = await this.selectMasterTopic(workspaceId, keyword, recommendation.queries);
     const expandedTerms = this.issueTerms(keyword, topic.name, recommendation);
@@ -3497,6 +3496,13 @@ export class DatasetService {
       .filter((term) => term.length >= 3)
       .slice(0, 20);
     if (searchableTerms.length === 0) return [];
+    const newsAcronyms = [
+      ...new Set(
+        searchableTerms
+          .map((term) => evidenceQueryAcronym(term))
+          .filter((term): term is string => Boolean(term)),
+      ),
+    ];
     const postedAt = this.postedAtFilter(query);
     const officialMedia = this.selectedOfficialMedia(query.officialSources);
     const selectedMediaFilter: Prisma.DatasetPostWhereInput | null =
@@ -3558,6 +3564,10 @@ export class DatasetService {
               ...(datasetKeywordId ? [{ keywordId: datasetKeywordId }] : []),
               ...searchableTerms.map((term) => ({
                 text: { contains: term, mode: "insensitive" as const },
+              })),
+              ...newsAcronyms.map((acronym) => ({
+                platform: "news",
+                text: { contains: acronym, mode: "insensitive" as const },
               })),
             ],
           },

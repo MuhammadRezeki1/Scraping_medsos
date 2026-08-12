@@ -4,6 +4,13 @@ import { JobStatus } from "@prisma/client";
 describe("DatasetService Search Issue lifecycle", () => {
   function internals(service: DatasetService) {
     return service as unknown as {
+      findIssuePosts(
+        workspaceId: string,
+        terms: string[],
+        query: { range: "7d"; relevanceMode: "broad" },
+        requiredTermGroups: string[][],
+        targetPosts: number,
+      ): Promise<Array<{ id: string; platform: string }>>;
       issuePlatformDeficitTotal(
         posts: Array<{ platform: string }>,
         targetPosts: number,
@@ -37,6 +44,53 @@ describe("DatasetService Search Issue lifecycle", () => {
       ): T[];
     };
   }
+
+  it("loads News acronym candidates before evidence ranking", async () => {
+    const findMany = jest.fn().mockResolvedValue(
+      ["detikhealth", "kompas", "tempo"].map((authorDisplayName, index) => ({
+        id: `news-${index}`,
+        externalId: `article-${index}`,
+        platform: "news",
+        text: `MBG tetap berjalan menurut ${authorDisplayName}`,
+        authorDisplayName,
+        official: true,
+        postedAt: new Date("2026-08-12T03:00:00.000Z"),
+        metadata: { source: authorDisplayName },
+      })),
+    );
+    const service = new DatasetService(
+      { datasetPost: { findMany } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const posts = await internals(service).findIssuePosts(
+      "workspace-1",
+      ["Makanan Bergizi Gratis"],
+      { range: "7d", relevanceMode: "broad" },
+      [],
+      20,
+    );
+
+    expect(posts).toHaveLength(3);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            expect.objectContaining({
+              OR: expect.arrayContaining([
+                {
+                  platform: "news",
+                  text: { contains: "mbg", mode: "insensitive" },
+                },
+              ]),
+            }),
+          ]),
+        }),
+      }),
+    );
+  });
 
   it("keeps platform balancing deficits separate from the terminal target", () => {
     const service = Object.create(DatasetService.prototype) as DatasetService;
@@ -110,9 +164,9 @@ describe("DatasetService Search Issue lifecycle", () => {
       { id: "new-instagram", createdAt: new Date("2026-08-10T02:00:01.000Z") },
     ];
 
-    expect(
-      internals(service).issueSourceCycleJobs(jobs, "2026-08-10T02:00:00.000Z"),
-    ).toEqual([jobs[1]]);
+    expect(internals(service).issueSourceCycleJobs(jobs, "2026-08-10T02:00:00.000Z")).toEqual([
+      jobs[1],
+    ]);
   });
 
   it("waits for source dispatch and cancels active jobs before deleting the analysis", async () => {

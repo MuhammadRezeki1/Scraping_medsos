@@ -1,6 +1,16 @@
-import { normalizeEvidenceQuery, resolveEvidenceQuery } from "./evidence-query-resolution";
+import {
+  evidenceQueryAcronym,
+  normalizeEvidenceQuery,
+  resolveEvidenceQuery,
+} from "./evidence-query-resolution";
 
 describe("evidence-first query resolution", () => {
+  it("derives only bounded multi-word query acronyms", () => {
+    expect(evidenceQueryAcronym("Makanan Bergizi Gratis")).toBe("mbg");
+    expect(evidenceQueryAcronym("Purbaya")).toBeNull();
+    expect(evidenceQueryAcronym("Menteri Keuangan")).toBeNull();
+  });
+
   const supportedPosts = (entity: string) =>
     ["media_a", "media_b", "warga_c"].map((authorUsername, index) => ({
       id: `post-${index}`,
@@ -107,6 +117,36 @@ describe("evidence-first query resolution", () => {
     expect(result.accepted[0]?.query_resolution).toEqual(
       expect.objectContaining({ engagement_used_for_relevance: false }),
     );
+  });
+
+  it("accepts an evidence-backed acronym for a multi-word issue", () => {
+    const result = resolveEvidenceQuery("Makanan Bergizi Gratis", [
+      { id: "1", source: "Kompas.com", title: "Evaluasi program MBG terus berjalan" },
+      { id: "2", source: "Tempo.co", title: "Pengawasan dapur MBG diperketat" },
+      { id: "3", source: "ANTARA News", title: "BGN memperbarui tata kelola MBG" },
+      { id: "noise", source: "Media Lain", title: "Agenda olahraga nasional" },
+    ]);
+
+    expect(result.activeVariants).toContain("mbg");
+    expect(result.accepted.map((item) => item.id)).toEqual(["1", "2", "3"]);
+    expect(result.candidates).toContainEqual(
+      expect.objectContaining({
+        value: "mbg",
+        supportCount: 3,
+        distinctAuthors: 3,
+        discoveredFrom: ["query_acronym"],
+      }),
+    );
+  });
+
+  it("does not promote an acronym from a single coincidental mention", () => {
+    const result = resolveEvidenceQuery("Makanan Bergizi Gratis", [
+      { id: "1", source: "Media A", title: "Perusahaan MBG menggelar rapat" },
+      { id: "2", source: "Media B", title: "Agenda olahraga nasional" },
+    ]);
+
+    expect(result.activeVariants).not.toContain("mbg");
+    expect(result.accepted).toHaveLength(0);
   });
 
   it("deduplicates by stable identity and does not fill the requested pool", () => {

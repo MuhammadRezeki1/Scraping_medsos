@@ -148,7 +148,16 @@ export function resolveEvidenceQuery<T extends JsonRecord>(
   const normalizedQuery = normalizeEvidenceQuery(rawQuery);
   const bounded = items.slice(0, EVIDENCE_QUERY_LIMITS.maxInitialCandidates);
   const evidence = bounded.map(readItemEvidence);
-  const candidates = discoverCandidates(normalizedQuery, evidence);
+  const discoveredCandidates = discoverCandidates(normalizedQuery, evidence);
+  const acronym = supportedQueryAcronym(normalizedQuery, evidence);
+  const candidates = [
+    ...(acronym ? [acronym] : []),
+    ...discoveredCandidates.filter((candidate) => candidate.value !== acronym?.value),
+  ]
+    .sort(
+      (left, right) => right.confidence - left.confidence || right.supportCount - left.supportCount,
+    )
+    .slice(0, EVIDENCE_QUERY_LIMITS.maxEntityCandidates);
   const activeCandidates = candidates.filter(
     (candidate) => candidate.confidence >= EVIDENCE_QUERY_LIMITS.secondaryConfidence,
   );
@@ -215,6 +224,47 @@ export function resolveEvidenceQuery<T extends JsonRecord>(
       expansionRounds: candidates.length > 0 ? 1 : 0,
     },
   };
+}
+
+function supportedQueryAcronym(
+  normalizedQuery: string,
+  items: ItemEvidence[],
+): EvidenceEntityCandidate | null {
+  const value = evidenceQueryAcronym(normalizedQuery);
+  if (!value) return null;
+
+  const supportingItems = new Set<number>();
+  const authors = new Set<string>();
+  items.forEach((item, index) => {
+    const searchable = [item.text, ...item.names, ...item.usernames].join(" ");
+    if (!containsPhrase(searchable, value)) return;
+    supportingItems.add(index);
+    if (item.authorKey) authors.add(item.authorKey);
+  });
+  // An acronym is only promoted when independent evidence repeats it. This
+  // prevents a single coincidental short token from broadening the query.
+  if (supportingItems.size < 3 || authors.size < 3) return null;
+
+  return scoreCandidate(
+    {
+      value,
+      sources: new Set(["query_acronym"]),
+      supportingItems,
+      authors,
+      name: 0,
+      username: 0,
+      hashtag: 0,
+      semantic: 0,
+    },
+    normalizedQuery,
+  );
+}
+
+export function evidenceQueryAcronym(value: unknown): string | null {
+  const queryTokens = tokens(normalizeEvidenceQuery(value));
+  if (queryTokens.length < 3 || queryTokens.length > 8) return null;
+  const acronym = queryTokens.map((token) => token[0]).join("");
+  return acronym.length >= 3 && acronym.length <= 8 ? acronym : null;
 }
 
 function discoverCandidates(
