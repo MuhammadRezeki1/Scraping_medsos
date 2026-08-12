@@ -267,11 +267,11 @@ describe("ReportAiService", () => {
                 content: JSON.stringify({
                   summary:
                     "Penilaian AI menunjukkan kritik transparansi pada percakapan TikTok berdasarkan SOURCE 1.",
-                  sourceOverview: ["TikTok dibahas berdasarkan SOURCE 1."],
-                  issues: ["Transparansi kebijakan menjadi isu dalam SOURCE 1."],
-                  findings: ["SOURCE 1 memuat kritik terhadap pelaksanaan kebijakan."],
+                  sourceOverview: [],
+                  issues: [],
+                  findings: [],
                   sentiment: "kritis",
-                  recommendations: ["Validasi kritik dengan sumber primer kebijakan."],
+                  recommendations: [],
                 }),
               },
             },

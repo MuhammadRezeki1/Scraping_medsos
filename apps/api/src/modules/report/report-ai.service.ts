@@ -1397,12 +1397,7 @@ export class ReportAiService {
   }
 
   private usableIntermediateAnalysisDraft(value: ReportAiAnalysisBody): boolean {
-    return (
-      this.hasGeneratedScalar(value.summary, "") &&
-      this.usableAnalysisList(value.issues, { rejectThin: true }).length > 0 &&
-      this.usableAnalysisList(value.findings).length > 0 &&
-      this.usableAnalysisList(value.recommendations).length > 0
-    );
+    return this.hasGeneratedScalar(value.summary, "") && value.summary.trim().length >= 40;
   }
 
   private shouldRepairIntelligence(
