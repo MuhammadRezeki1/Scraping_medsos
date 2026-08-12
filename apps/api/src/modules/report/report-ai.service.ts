@@ -14,6 +14,14 @@ interface ChatCompletionResponse {
   }>;
 }
 
+type AiErrorClassification = "transient" | "non_transient" | "invalid_output";
+
+interface AiCircuitState {
+  failures: number;
+  openUntil: number;
+  halfOpen: boolean;
+}
+
 export interface ReportAiAnalysis {
   summary: string;
   sourceOverview: string[];
@@ -102,6 +110,7 @@ export interface WhatsappBrief {
 export class ReportAiService {
   private readonly logger = new Logger(ReportAiService.name);
   private readonly resolvedModels = new Map<string, string>();
+  private readonly circuits = new Map<string, AiCircuitState>();
 
   constructor(private readonly aiRouting?: AiRoutingService) {}
 
@@ -183,6 +192,7 @@ export class ReportAiService {
     sourceText: string;
     sourceCount: number;
     maxTokens?: number;
+    signal?: AbortSignal;
   }): Promise<ReportAiAnalysis> {
     const providers = await this.providers();
     if (providers.length === 0) {
@@ -221,8 +231,10 @@ export class ReportAiService {
             },
           ],
         }),
-        2,
+        this.requestMaxAttempts(),
         this.reportTimeoutMs(),
+        undefined,
+        input.signal,
       );
       const content = payload.choices?.[0]?.message?.content?.trim();
       if (!content) {
@@ -295,6 +307,7 @@ export class ReportAiService {
     sourceText: string;
     sourceCount: number;
     maxTokens?: number;
+    signal?: AbortSignal;
   }): Promise<ReportIntelligenceAnalysis> {
     const providers = await this.providers();
     if (providers.length === 0) {
@@ -331,8 +344,10 @@ export class ReportAiService {
             },
           ],
         }),
-        1,
+        this.requestMaxAttempts(),
         this.reportTimeoutMs(),
+        undefined,
+        input.signal,
       );
       const content = payload.choices?.[0]?.message?.content?.trim();
       if (!content) {
@@ -468,7 +483,7 @@ export class ReportAiService {
             },
           ],
         }),
-        1,
+        this.requestMaxAttempts(),
         timeoutMs,
       );
       const content = payload.choices?.[0]?.message?.content?.trim();
@@ -496,6 +511,7 @@ export class ReportAiService {
   async analyzeCommentStance(input: {
     context: string;
     comments: Array<Record<string, unknown>>;
+    signal?: AbortSignal;
   }): Promise<CommentStanceAnalysis> {
     const fallback = this.localCommentStance(input);
     const providers = await this.providers();
@@ -558,7 +574,7 @@ export class ReportAiService {
                 },
               ],
             }),
-            1,
+            this.requestMaxAttempts(),
             this.reportTimeoutMs(),
             (candidatePayload) => {
               const candidateContent = candidatePayload.choices?.[0]?.message?.content?.trim();
@@ -569,6 +585,8 @@ export class ReportAiService {
                 throw new BadGatewayException("Format klasifikasi AI tidak lengkap");
               }
             },
+            input.signal,
+            0,
           );
           const content = payload.choices?.[0]?.message?.content?.trim();
           const canonical = content ? this.canonicalCommentStanceJson(content) : null;
@@ -595,8 +613,23 @@ export class ReportAiService {
           };
         }
       };
+      const batchWarnings: string[] = [];
       for (const batch of batches) {
-        const batchAssigned = await classifyBatch(batch);
+        let batchAssigned;
+        try {
+          batchAssigned = await classifyBatch(batch);
+        } catch (error) {
+          const warning = this.errorMessage(error);
+          batchWarnings.push(warning);
+          this.logProviderFailure("batch analisis pro dan kontra", error);
+          const local = this.localCommentStance({ context: input.context, comments: batch });
+          batchAssigned = {
+            pro: local.pro,
+            kontra: local.kontra,
+            netral: local.netral,
+            models: ["local-keyword-fallback"],
+          };
+        }
         assigned.pro.push(...batchAssigned.pro);
         assigned.kontra.push(...batchAssigned.kontra);
         assigned.netral.push(...batchAssigned.netral);
@@ -607,8 +640,8 @@ export class ReportAiService {
         ...parsed,
         model: [...models].join(", ") || "AI provider",
         generatedAt: new Date().toISOString(),
-        degraded: false,
-        providerWarning: null,
+        degraded: batchWarnings.length > 0,
+        providerWarning: batchWarnings.length > 0 ? [...new Set(batchWarnings)].join(" | ") : null,
       };
     } catch (error) {
       this.logProviderFailure("analisis pro dan kontra", error);
@@ -625,6 +658,7 @@ export class ReportAiService {
   async summarizeWhatsapp(input: {
     title: string;
     report: Record<string, unknown>;
+    signal?: AbortSignal;
   }): Promise<WhatsappBrief> {
     const fallback = this.localWhatsappBrief(input);
     const providers = await this.providers();
@@ -656,8 +690,20 @@ export class ReportAiService {
             },
           ],
         }),
-        1,
+        this.requestMaxAttempts(),
         this.reportTimeoutMs(),
+        (candidatePayload) => {
+          const candidate = candidatePayload.choices?.[0]?.message?.content?.trim();
+          if (!candidate) {
+            throw new BadGatewayException("AI provider mengembalikan brief WhatsApp kosong");
+          }
+          const cleaned = this.cleanWhatsappBrief(candidate);
+          if (cleaned.includes("OMEGA | EXECUTIVE INTELLIGENCE ALERT")) return;
+          if (!cleaned.startsWith("ðŸ›¡ï¸ OMEGA | EXECUTIVE INTELLIGENCE ALERT")) {
+            throw new BadGatewayException("Format OMEGA Executive Alert dari AI tidak valid");
+          }
+        },
+        input.signal,
       );
       const raw = payload.choices?.[0]?.message?.content?.trim();
       if (!raw) throw new BadGatewayException("AI provider mengembalikan brief WhatsApp kosong");
@@ -685,6 +731,7 @@ export class ReportAiService {
     maxAttempts = 3,
     timeoutMs = 90_000,
     providerId?: string,
+    externalSignal?: AbortSignal,
   ): Promise<ChatCompletionResponse> {
     let lastMessage = "unknown error";
     const deadline = Date.now() + timeoutMs;
@@ -700,7 +747,12 @@ export class ReportAiService {
         }
         throw new BadGatewayException(lastMessage);
       }
+      const attemptStartedAt = Date.now();
       try {
+        const requestTimeoutMs = Math.min(this.requestTimeoutMs(), Math.max(1, remainingMs));
+        const requestSignal = externalSignal
+          ? AbortSignal.any([AbortSignal.timeout(requestTimeoutMs), externalSignal])
+          : AbortSignal.timeout(requestTimeoutMs);
         const response = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
@@ -708,20 +760,50 @@ export class ReportAiService {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ stream: false, ...body }),
-          // timeoutMs is a budget for the whole retry cycle, not for every
-          // attempt. This prevents one provider from occupying the report
-          // pipeline for timeoutMs multiplied by maxAttempts.
-          signal: AbortSignal.timeout(Math.max(1, remainingMs)),
+          signal: requestSignal,
         });
         if (response.ok) {
+          let payload: ChatCompletionResponse;
+          try {
+            payload = this.parseCompletionResponse(await response.text());
+          } catch (error) {
+            this.logRequestAttempt(
+              providerId,
+              attempt,
+              requestTimeoutMs,
+              Date.now() - attemptStartedAt,
+              "FAILED",
+              "invalid_output",
+              response.status,
+            );
+            throw new BadGatewayException(
+              error instanceof Error ? error.message : "AI provider mengembalikan output invalid",
+            );
+          }
+          this.logRequestAttempt(
+            providerId,
+            attempt,
+            requestTimeoutMs,
+            Date.now() - attemptStartedAt,
+            "SUCCESS",
+          );
           if (providerId && this.aiRouting) {
             await this.aiRouting.recordProviderSuccess(providerId).catch(() => undefined);
           }
-          return this.parseCompletionResponse(await response.text());
+          return payload;
         }
 
         const message = await response.text();
         lastMessage = `AI provider gagal (${response.status}): ${message.slice(0, 300)}`;
+        this.logRequestAttempt(
+          providerId,
+          attempt,
+          requestTimeoutMs,
+          Date.now() - attemptStartedAt,
+          "FAILED",
+          this.retryableStatus(response.status) ? "transient" : "non_transient",
+          response.status,
+        );
         if (
           this.nonRetryableProviderMessage(message) ||
           !this.retryableStatus(response.status) ||
@@ -737,6 +819,19 @@ export class ReportAiService {
       } catch (error) {
         if (error instanceof BadGatewayException) throw error;
         lastMessage = error instanceof Error ? error.message : "unknown provider error";
+        this.logRequestAttempt(
+          providerId,
+          attempt,
+          Math.min(this.requestTimeoutMs(), Math.max(1, remainingMs)),
+          Date.now() - attemptStartedAt,
+          "FAILED",
+          "transient",
+        );
+        if (externalSignal?.aborted) {
+          throw new BadGatewayException(
+            "AI analysis dibatalkan karena deadline keseluruhan tercapai",
+          );
+        }
         if (
           error instanceof Error &&
           (error.name === "TimeoutError" ||
@@ -780,6 +875,17 @@ export class ReportAiService {
     const configured = Number(process.env.AI_REPORT_TIMEOUT_MS ?? 240_000);
     if (!Number.isFinite(configured)) return 240_000;
     return Math.min(480_000, Math.max(10_000, Math.trunc(configured)));
+  }
+
+  private requestTimeoutMs(): number {
+    const configured = Number(process.env.AI_REQUEST_TIMEOUT_MS ?? 120_000);
+    return Number.isFinite(configured)
+      ? Math.min(480_000, Math.max(10_000, Math.trunc(configured)))
+      : 120_000;
+  }
+
+  private requestMaxAttempts(): number {
+    return this.integerEnv("AI_REQUEST_MAX_ATTEMPTS", 3, 1, 5);
   }
 
   private commentStanceBatchSize(): number {
@@ -883,6 +989,68 @@ export class ReportAiService {
     return status === 408 || status === 429 || status >= 500;
   }
 
+  private classifyError(error: unknown): AiErrorClassification {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (
+      /invalid.*(?:json|schema|format)|json.*(?:invalid|tidak valid)|output invalid|format .* tidak|respons .* kosong|stream kosong|belum mengisi/i.test(
+        message,
+      )
+    ) {
+      return "invalid_output";
+    }
+    if (
+      /\b(?:400|401|403)\b|unauthori[sz]ed|invalid.*(?:key|token)|malformed|unsupported/i.test(
+        message,
+      )
+    ) {
+      return "non_transient";
+    }
+    return "transient";
+  }
+
+  private circuitAvailable(providerId: string): boolean {
+    const state = this.circuits.get(providerId);
+    if (!state) return true;
+    if (state.openUntil > Date.now()) return false;
+    if (state.openUntil > 0) {
+      // Cooldown elapsed: reserve exactly one half-open probe.
+      state.openUntil = 0;
+      state.halfOpen = true;
+      return true;
+    }
+    if (state.halfOpen) return false;
+    return true;
+  }
+
+  private recordCircuitSuccess(providerId: string): void {
+    this.circuits.delete(providerId);
+  }
+
+  private releaseHalfOpenProbe(providerId: string): void {
+    if (this.circuits.get(providerId)?.halfOpen) this.circuits.delete(providerId);
+  }
+
+  private recordCircuitFailure(providerId: string): void {
+    const threshold = this.integerEnv("AI_CIRCUIT_BREAKER_THRESHOLD", 3, 1, 20);
+    const cooldownMs = this.integerEnv("AI_CIRCUIT_BREAKER_COOLDOWN_MS", 60_000, 1_000, 900_000);
+    const state = this.circuits.get(providerId) ?? {
+      failures: 0,
+      openUntil: 0,
+      halfOpen: false,
+    };
+    state.failures += 1;
+    state.halfOpen = false;
+    if (state.failures >= threshold) state.openUntil = Date.now() + cooldownMs;
+    this.circuits.set(providerId, state);
+  }
+
+  private integerEnv(name: string, fallback: number, minimum: number, maximum: number): number {
+    const parsed = Number(process.env[name] ?? fallback);
+    return Number.isFinite(parsed)
+      ? Math.min(maximum, Math.max(minimum, Math.trunc(parsed)))
+      : fallback;
+  }
+
   private nonRetryableProviderMessage(message: string): boolean {
     return /(?:code\\?"?\s*:\s*\\?"?441|high-frequency non-compliant|usage agreement)/i.test(
       message,
@@ -892,7 +1060,13 @@ export class ReportAiService {
   private retryDelay(attempt: number): number {
     const configured = Number(process.env.AI_RETRY_DELAY_MS ?? 1_000);
     const base = Number.isFinite(configured) ? Math.max(0, configured) : 1_000;
-    return Math.min(base * 2 ** (attempt - 1), 5_000);
+    if (base === 0) return 0;
+    const exponential = Math.min(base * 2 ** (attempt - 1), 10_000);
+    const configuredJitter = Number(process.env.AI_RETRY_JITTER_MS ?? 250);
+    const jitter = Number.isFinite(configuredJitter)
+      ? Math.floor(Math.random() * Math.max(0, configuredJitter))
+      : 0;
+    return exponential + jitter;
   }
 
   private delay(milliseconds: number): Promise<void> {
@@ -923,10 +1097,33 @@ export class ReportAiService {
     this.logger.error(`AI ${stage} gagal: ${this.errorMessage(error)}`);
   }
 
+  private logRequestAttempt(
+    providerId: string | undefined,
+    attempt: number,
+    timeoutMs: number,
+    durationMs: number,
+    status: "SUCCESS" | "FAILED",
+    classification?: AiErrorClassification,
+    providerStatus?: number,
+  ): void {
+    this.logger.log(
+      JSON.stringify({
+        event: "AI_PROVIDER_REQUEST",
+        providerId: providerId ?? "environment",
+        attempt,
+        timeoutMs,
+        durationMs,
+        status,
+        ...(classification ? { classification } : {}),
+        ...(providerStatus ? { providerStatus } : {}),
+      }),
+    );
+  }
+
   private async repairAnalysis(
     providers: AiProviderCandidate[],
     model: string,
-    input: { context: string; sourceText: string; sourceCount: number },
+    input: { context: string; sourceText: string; sourceCount: number; signal?: AbortSignal },
     draft: ReportAiAnalysisBody,
   ): Promise<ReportAiAnalysisBody> {
     const { payload } = await this.routedCompletion(
@@ -957,6 +1154,8 @@ export class ReportAiService {
       }),
       1,
       this.reportTimeoutMs(),
+      undefined,
+      input.signal,
     );
     const content = payload.choices?.[0]?.message?.content?.trim();
     if (!content) throw new BadGatewayException("AI provider mengembalikan perbaikan kosong");
@@ -966,7 +1165,7 @@ export class ReportAiService {
   private async repairIntelligence(
     providers: AiProviderCandidate[],
     model: string,
-    input: { context: string; sourceText: string; sourceCount: number },
+    input: { context: string; sourceText: string; sourceCount: number; signal?: AbortSignal },
     draft: ReportIntelligenceAnalysisBody,
   ): Promise<ReportIntelligenceAnalysisBody> {
     const { payload } = await this.routedCompletion(
@@ -996,6 +1195,8 @@ export class ReportAiService {
       }),
       1,
       this.reportTimeoutMs(),
+      undefined,
+      input.signal,
     );
     const content = payload.choices?.[0]?.message?.content?.trim();
     if (!content)
@@ -2379,49 +2580,69 @@ export class ReportAiService {
     maxAttempts: number,
     timeoutMs: number,
     validate?: (payload: ChatCompletionResponse, model: string) => void | Promise<void>,
+    externalSignal?: AbortSignal,
+    invalidOutputRetries = this.integerEnv("AI_INVALID_OUTPUT_RETRIES", 1, 0, 2),
   ): Promise<{ payload: ChatCompletionResponse; model: string }> {
     let lastError: unknown = new ServiceUnavailableException("Tidak ada combo AI aktif");
-    for (const provider of providers) {
-      try {
-        // 9Router combos commonly need more than a minute before emitting a
-        // response. Splitting one timeout across routes made every configured
-        // combo time out even though each one was healthy when tested alone.
-        // Treat timeoutMs as a per-route budget so a fallback route remains a
-        // real fallback instead of inheriting an already exhausted deadline.
-        const providerDeadline = Date.now() + timeoutMs;
-        const modelBudgetMs = providerDeadline - Date.now();
-        if (modelBudgetMs <= 0) {
-          throw new BadGatewayException(`AI melewati batas waktu rute ${timeoutMs} ms`);
+    for (let validationRound = 0; validationRound <= invalidOutputRetries; validationRound += 1) {
+      let invalidOutputSeen = false;
+      for (const provider of providers) {
+        if (!this.circuitAvailable(provider.id)) {
+          lastError = new ServiceUnavailableException(`Circuit AI ${provider.name} sedang terbuka`);
+          continue;
         }
-        const model =
-          provider.model ||
-          (await this.model(
+        try {
+          // Each route receives its own stage budget; individual attempts use
+          // AI_REQUEST_TIMEOUT_MS and are aborted when the overall signal fires.
+          const providerDeadline = Date.now() + timeoutMs;
+          const modelBudgetMs = providerDeadline - Date.now();
+          if (modelBudgetMs <= 0) {
+            throw new BadGatewayException(`AI melewati batas waktu rute ${timeoutMs} ms`);
+          }
+          const model =
+            provider.model ||
+            (await this.model(
+              provider.baseUrl,
+              provider.apiKey,
+              Math.max(1, Math.min(30_000, modelBudgetMs)),
+              externalSignal,
+            ));
+          const completionBudgetMs = providerDeadline - Date.now();
+          if (completionBudgetMs <= 0) {
+            throw new BadGatewayException(`AI melewati batas waktu rute ${timeoutMs} ms`);
+          }
+          const payload = await this.completion(
             provider.baseUrl,
             provider.apiKey,
-            Math.max(1, Math.min(30_000, modelBudgetMs)),
-          ));
-        const completionBudgetMs = providerDeadline - Date.now();
-        if (completionBudgetMs <= 0) {
-          throw new BadGatewayException(`AI melewati batas waktu rute ${timeoutMs} ms`);
+            body(model),
+            maxAttempts,
+            completionBudgetMs,
+            provider.id,
+            externalSignal,
+          );
+          await validate?.(payload, model);
+          this.recordCircuitSuccess(provider.id);
+          return { payload, model };
+        } catch (error) {
+          lastError = error;
+          const classification = this.classifyError(error);
+          invalidOutputSeen ||= classification === "invalid_output";
+          if (classification === "transient") this.recordCircuitFailure(provider.id);
+          else this.releaseHalfOpenProbe(provider.id);
         }
-        const payload = await this.completion(
-          provider.baseUrl,
-          provider.apiKey,
-          body(model),
-          maxAttempts,
-          completionBudgetMs,
-          provider.id,
-        );
-        await validate?.(payload, model);
-        return { payload, model };
-      } catch (error) {
-        lastError = error;
       }
+      if (!invalidOutputSeen || validationRound >= invalidOutputRetries) break;
+      await this.delay(this.retryDelay(validationRound + 1));
     }
     throw lastError;
   }
 
-  private async model(baseUrl: string, apiKey: string, timeoutMs = 30_000): Promise<string> {
+  private async model(
+    baseUrl: string,
+    apiKey: string,
+    timeoutMs = 30_000,
+    externalSignal?: AbortSignal,
+  ): Promise<string> {
     const configured = process.env.AI_MODEL?.trim();
     if (configured) return configured;
     const cacheKey = baseUrl.replace(/\/+$/, "");
@@ -2430,7 +2651,9 @@ export class ReportAiService {
 
     const response = await fetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: externalSignal
+        ? AbortSignal.any([AbortSignal.timeout(timeoutMs), externalSignal])
+        : AbortSignal.timeout(timeoutMs),
     }).catch((error: unknown) => {
       throw new BadGatewayException(
         `Daftar model AI tidak dapat dimuat: ${

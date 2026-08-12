@@ -1419,7 +1419,12 @@ describe("SchedulerJobProcessor", () => {
           url: "https://example.test/berita",
         }),
       ]),
-      { requireLiveAi: true },
+      expect.objectContaining({
+        requireLiveAi: true,
+        analysisJobId: "execution-1",
+        signal: expect.any(AbortSignal),
+        onProgress: expect.any(Function),
+      }),
     );
     expect(reports.create).toHaveBeenCalledWith(
       "workspace-1",

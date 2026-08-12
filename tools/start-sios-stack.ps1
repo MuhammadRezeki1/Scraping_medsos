@@ -17,6 +17,64 @@ function Write-StartupLog {
   Add-Content -LiteralPath $startupLog -Value "[$(Get-Date -Format o)] $Message"
 }
 
+function Import-SiosEnvironment {
+  param([string]$Path)
+
+  if (-not (Test-Path -LiteralPath $Path)) {
+    throw "SIOS environment file was not found: $Path"
+  }
+  $loadedKeys = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase
+  )
+  foreach ($line in Get-Content -LiteralPath $Path) {
+    $trimmed = $line.Trim()
+    if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+    $separator = $trimmed.IndexOf("=")
+    if ($separator -lt 1) { continue }
+    $key = $trimmed.Substring(0, $separator).Trim()
+    if ($key -notmatch '^[A-Z][A-Z0-9_]*$') { continue }
+    $value = $trimmed.Substring($separator + 1).Trim()
+    if (
+      $value.Length -ge 2 -and
+      (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+       ($value.StartsWith("'") -and $value.EndsWith("'")))
+    ) {
+      $value = $value.Substring(1, $value.Length - 2)
+    }
+    Set-Item -LiteralPath "Env:$key" -Value $value
+    [void]$loadedKeys.Add($key)
+  }
+
+  # The startup script can be launched from a shell that still carries an old 30-second
+  # scheduler value. When .env does not define these non-sensitive settings, make the
+  # current application defaults authoritative instead of inheriting stale process state.
+  $analysisDefaults = @{
+    AI_REPORT_TIMEOUT_MS = "240000"
+    AI_REQUEST_TIMEOUT_MS = "120000"
+    AI_REQUEST_MAX_ATTEMPTS = "3"
+    AI_ANALYSIS_STAGE_TIMEOUT_MS = "360000"
+    AI_ANALYSIS_SMALL_RECORD_LIMIT = "30"
+    AI_ANALYSIS_SMALL_TEXT_LIMIT = "24000"
+    AI_ANALYSIS_LARGE_RECORD_LIMIT = "300"
+    AI_ANALYSIS_LARGE_TEXT_LIMIT = "160000"
+    AI_ANALYSIS_CHUNK_SIZE = "50"
+    AI_ANALYSIS_MAX_CHUNKS = "20"
+    AI_ANALYSIS_CHUNK_CONCURRENCY = "2"
+    AI_INVALID_OUTPUT_RETRIES = "1"
+    AI_CIRCUIT_BREAKER_THRESHOLD = "3"
+    AI_CIRCUIT_BREAKER_COOLDOWN_MS = "60000"
+    AI_RETRY_DELAY_MS = "1000"
+    AI_RETRY_JITTER_MS = "250"
+    SCHEDULER_AI_ANALYSIS_ATTEMPTS = "1"
+    SCHEDULER_AI_ANALYSIS_TIMEOUT_MS = "900000"
+  }
+  foreach ($entry in $analysisDefaults.GetEnumerator()) {
+    if (-not $loadedKeys.Contains($entry.Key)) {
+      Set-Item -LiteralPath "Env:$($entry.Key)" -Value $entry.Value
+    }
+  }
+}
+
 function Test-ListeningPort {
   param([int]$Port)
   return [bool](
@@ -108,6 +166,7 @@ if (-not (Test-Path -LiteralPath $nodeExecutable)) {
 }
 
 Set-Location -LiteralPath $siosRoot
+Import-SiosEnvironment -Path (Join-Path $siosRoot ".env")
 Write-StartupLog "SIOS startup requested"
 
 & $dockerExecutable info *> $null

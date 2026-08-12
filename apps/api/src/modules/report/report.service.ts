@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { JobStatus, ReportExportFormat, ReportStatus, type Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 import type { AuthenticatedUser } from "../../common/types/request-context";
 import { AuditService } from "../audit/audit.service";
 import { engineResultRecords, normalizeEngineResult } from "../engine/engine-result-normalizer";
@@ -24,9 +25,19 @@ import type {
   SummarizeReportScrapingDto,
   UpdateReportDto,
 } from "./dto/report.dto";
-import { ReportAiService } from "./report-ai.service";
+import {
+  ReportAiService,
+  type CommentStanceAnalysis,
+  type ReportAiAnalysis,
+  type ReportIntelligenceAnalysis,
+  type WhatsappBrief,
+} from "./report-ai.service";
 import { ReportRepository } from "./report.repository";
 import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "./comment-selection";
+import {
+  ReportAnalysisPlannerService,
+  type ReportAnalysisPlan,
+} from "./report-analysis-planner.service";
 
 type SocialCommentPlatform = "instagram" | "tiktok" | "twitter";
 
@@ -39,6 +50,23 @@ interface CommentEnrichmentContext {
     "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
 }
 
+interface ReportAnalysisProgress {
+  stage: string;
+  status: "running" | "retry" | "completed" | "degraded";
+  platform?: string;
+  batchId?: string;
+  completed?: number;
+  total?: number;
+}
+
+interface AnalyzeDatabaseOptions {
+  requireLiveAi?: boolean;
+  skipLiveAi?: boolean;
+  analysisJobId?: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: ReportAnalysisProgress) => void | Promise<void>;
+}
+
 @Injectable()
 export class ReportService {
   private readonly logger = new Logger(ReportService.name);
@@ -48,6 +76,7 @@ export class ReportService {
     private readonly audit: AuditService,
     private readonly engines: EngineService,
     private readonly ai: ReportAiService,
+    private readonly planner: ReportAnalysisPlannerService = new ReportAnalysisPlannerService(),
   ) {}
 
   async overview(workspaceId: string, user: AuthenticatedUser) {
@@ -617,12 +646,42 @@ export class ReportService {
     context: string,
     title: string,
     sources: Array<Record<string, unknown>>,
-    options: { requireLiveAi?: boolean; skipLiveAi?: boolean } = {},
+    options: AnalyzeDatabaseOptions = {},
   ) {
     if (sources.length === 0) {
       throw new ConflictException("Database belum memiliki sumber untuk dianalisis");
     }
     const pipelineStartedAt = Date.now();
+    const analysisJobId = options.analysisJobId ?? randomUUID();
+    const plan = this.planner.plan(sources);
+    this.logger.log(
+      JSON.stringify({
+        event: "AI_ANALYSIS_PLAN",
+        analysisJobId,
+        strategy: plan.strategy,
+        records: plan.recordCount,
+        textSize: plan.textSize,
+        platforms: plan.platformCount,
+        stages: plan.stageCount,
+        chunks: plan.chunks.length,
+        chunkSize: plan.chunkSize,
+        requestTimeoutMs: this.aiRequestTimeoutMs(),
+        stageTimeoutMs: this.aiStageTimeoutMs(),
+        overallDeadlineMs: this.aiOverallDeadlineMs(),
+        maxRetries: this.aiMaxAttempts(),
+      }),
+    );
+    if (plan.strategy !== "small" && !options.skipLiveAi) {
+      return this.analyzeChunkedDatabaseSources(
+        context,
+        title,
+        sources,
+        plan,
+        analysisJobId,
+        options,
+        pipelineStartedAt,
+      );
+    }
     const coverageText = this.reportSourceCoverage(sources);
     const stanceComments = this.scheduledStanceComments(sources);
     this.logger.log(
@@ -634,10 +693,13 @@ export class ReportService {
         : `Gunakan ${stanceComments.length} komentar yang tersedia secara proporsional dan jangan menganggap komentar yang tidak tersedia sebagai sentimen tertentu.`;
     const commentStance =
       stanceComments.length > 0
-        ? await this.timedReportAiStage("comment_stance", async () =>
-            options.skipLiveAi
-              ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
-              : this.ai.analyzeCommentStance({ context, comments: stanceComments }),
+        ? await this.timedReportAiStage(
+            "comment_stance",
+            async (signal) =>
+              options.skipLiveAi
+                ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
+                : this.ai.analyzeCommentStance({ context, comments: stanceComments, signal }),
+            options.signal,
           )
         : null;
     if (options.requireLiveAi && commentStance) {
@@ -703,10 +765,13 @@ export class ReportService {
       sourceText: compactSourceText,
       maxTokens: 1_800,
     };
-    const analysis = await this.timedReportAiStage("summary", async () =>
-      options.skipLiveAi
-        ? this.ai.summarizeLocally(analysisInput)
-        : this.ai.summarize(analysisInput),
+    const analysis = await this.timedReportAiStage(
+      "summary",
+      async (signal) =>
+        options.skipLiveAi
+          ? this.ai.summarizeLocally(analysisInput)
+          : this.ai.summarize({ ...analysisInput, signal }),
+      options.signal,
     );
     if (options.requireLiveAi) this.assertLiveAiResult("rangkuman dan isu utama", analysis);
     const intelligenceSourceText = this.compactIntelligenceSourceText(
@@ -720,10 +785,13 @@ export class ReportService {
       sourceText: intelligenceSourceText,
       maxTokens: 1_800,
     };
-    const intelligence = await this.timedReportAiStage("intelligence", async () =>
-      options.skipLiveAi
-        ? this.ai.generateIntelligenceLocally(intelligenceInput)
-        : this.ai.generateIntelligence(intelligenceInput),
+    const intelligence = await this.timedReportAiStage(
+      "intelligence",
+      async (signal) =>
+        options.skipLiveAi
+          ? this.ai.generateIntelligenceLocally(intelligenceInput)
+          : this.ai.generateIntelligence({ ...intelligenceInput, signal }),
+      options.signal,
     );
     if (options.requireLiveAi) this.assertLiveAiResult("laporan eksekutif", intelligence);
     const whatsappInput = {
@@ -735,10 +803,13 @@ export class ReportService {
         sourceCount: sources.length,
       },
     };
-    const whatsapp = await this.timedReportAiStage("whatsapp", async () =>
-      options.skipLiveAi
-        ? this.ai.summarizeWhatsappLocally(whatsappInput)
-        : this.ai.summarizeWhatsapp(whatsappInput),
+    const whatsapp = await this.timedReportAiStage(
+      "whatsapp",
+      async (signal) =>
+        options.skipLiveAi
+          ? this.ai.summarizeWhatsappLocally(whatsappInput)
+          : this.ai.summarizeWhatsapp({ ...whatsappInput, signal }),
+      options.signal,
     );
     if (options.requireLiveAi) this.assertLiveAiResult("brief Copy WA", whatsapp);
     this.logger.log(`Report AI pipeline completed in ${Date.now() - pipelineStartedAt}ms`);
@@ -756,15 +827,407 @@ export class ReportService {
     };
   }
 
-  private async timedReportAiStage<T>(stage: string, work: () => Promise<T>): Promise<T> {
-    const startedAt = Date.now();
+  private async analyzeChunkedDatabaseSources(
+    context: string,
+    title: string,
+    sources: Array<Record<string, unknown>>,
+    plan: ReportAnalysisPlan,
+    analysisJobId: string,
+    options: AnalyzeDatabaseOptions,
+    pipelineStartedAt: number,
+  ) {
+    await this.reportAnalysisProgress(options, {
+      stage: "preparing_analysis",
+      status: "completed",
+      completed: 0,
+      total: plan.chunks.length + 3,
+    });
+    const stanceComments = this.scheduledStanceComments(sources);
+    let commentStance: CommentStanceAnalysis | null = null;
+    if (stanceComments.length > 0) {
+      await this.reportAnalysisProgress(options, {
+        stage: "comment_stance",
+        status: "running",
+        completed: 0,
+        total: plan.chunks.length + 3,
+      });
+      try {
+        commentStance = await this.timedReportAiStage(
+          "comment_stance",
+          (signal) => this.ai.analyzeCommentStance({ context, comments: stanceComments, signal }),
+          options.signal,
+        );
+      } catch (error) {
+        this.rethrowIfOverallCancelled(options.signal, error);
+        commentStance = this.ai.analyzeCommentStanceLocally({
+          context,
+          comments: stanceComments,
+        });
+      }
+      this.throwIfOverallCancelled(options.signal);
+      await this.reportAnalysisProgress(options, {
+        stage: "comment_stance",
+        status: commentStance.degraded ? "degraded" : "completed",
+        completed: 1,
+        total: plan.chunks.length + 3,
+      });
+    }
+
+    const stanceText = commentStance
+      ? [
+          "HASIL_PRO_KONTRA",
+          JSON.stringify({
+            overview: commentStance.overview,
+            proAnalysis: commentStance.proAnalysis,
+            kontraAnalysis: commentStance.kontraAnalysis,
+            neutralAnalysis: commentStance.neutralAnalysis,
+            keyDifferences: commentStance.keyDifferences,
+            counts: {
+              pro: commentStance.pro.length,
+              kontra: commentStance.kontra.length,
+              netral: commentStance.netral.length,
+            },
+          }),
+        ].join("\n")
+      : "HASIL_PRO_KONTRA\nKomentar tidak tersedia untuk klasifikasi pro dan kontra.";
+    let completedChunks = 0;
+    const chunkResults = await this.mapWithConcurrency(
+      plan.chunks,
+      this.analysisConcurrency(),
+      async (chunk) => {
+        await this.reportAnalysisProgress(options, {
+          stage: "platform_analysis",
+          platform: chunk.platform,
+          batchId: chunk.id,
+          status: "running",
+          completed: 1 + completedChunks,
+          total: plan.chunks.length + 3,
+        });
+        const startedAt = Date.now();
+        const sourceText = this.analysisSourceText(chunk.sources, stanceText);
+        const aiInput = {
+          context: `${context}\nAnalisis hanya platform ${chunk.platform}. Pertahankan seluruh referensi bukti dan jangan membuat klaim dari platform lain.`,
+          sourceCount: chunk.recordCount,
+          sourceText: this.truncateAtWord(sourceText, 28_000),
+          maxTokens: 1_400,
+        };
+        let analysis: ReportAiAnalysis;
+        try {
+          analysis = await this.timedReportAiStage(
+            `platform_${chunk.platform}_${chunk.id}`,
+            (signal) => this.ai.summarize({ ...aiInput, signal }),
+            options.signal,
+          );
+        } catch (error) {
+          this.rethrowIfOverallCancelled(options.signal, error);
+          analysis = this.ai.summarizeLocally(aiInput);
+        }
+        this.throwIfOverallCancelled(options.signal);
+        completedChunks += 1;
+        this.logger.log(
+          JSON.stringify({
+            event: "AI_ANALYSIS_STAGE",
+            analysisJobId,
+            stage: "platform_analysis",
+            batchId: chunk.id,
+            platform: chunk.platform,
+            records: chunk.recordCount,
+            textSize: chunk.textSize,
+            durationMs: Date.now() - startedAt,
+            status: analysis.degraded ? "DEGRADED" : "SUCCESS",
+          }),
+        );
+        await this.reportAnalysisProgress(options, {
+          stage: "platform_analysis",
+          platform: chunk.platform,
+          batchId: chunk.id,
+          status: analysis.degraded ? "degraded" : "completed",
+          completed: 1 + completedChunks,
+          total: plan.chunks.length + 3,
+        });
+        return { chunk, analysis };
+      },
+    );
+
+    const degradedWarnings = chunkResults
+      .map(({ analysis }) => analysis.providerWarning)
+      .filter((warning): warning is string => Boolean(warning));
+    const intermediateText = chunkResults
+      .map(({ chunk, analysis }, index) =>
+        [
+          `INTERMEDIATE ${index + 1}`,
+          `platform=${chunk.platform}`,
+          `batchId=${chunk.id}`,
+          `status=${analysis.degraded ? "degraded" : "success"}`,
+          JSON.stringify(this.compactIntermediateAnalysis(analysis)),
+        ].join("\n"),
+      )
+      .join("\n\n");
+    await this.reportAnalysisProgress(options, {
+      stage: "cross_platform_synthesis",
+      status: "running",
+      completed: 1 + plan.chunks.length,
+      total: plan.chunks.length + 3,
+    });
+    const synthesisInput = {
+      context: `${context}\nSintesis lintas platform hanya dari intermediate analysis yang tersedia. Jangan menganggap batch degraded sebagai hasil AI yang sukses dan jangan mengarang bukti yang tidak tercantum.`,
+      sourceCount: plan.recordCount,
+      sourceText: intermediateText,
+      maxTokens: 1_800,
+    };
+    let synthesized: ReportAiAnalysis;
     try {
-      const result = await work();
+      synthesized = await this.timedReportAiStage(
+        "cross_platform_synthesis",
+        (signal) => this.ai.summarize({ ...synthesisInput, signal }),
+        options.signal,
+      );
+    } catch (error) {
+      this.rethrowIfOverallCancelled(options.signal, error);
+      synthesized = this.ai.summarizeLocally(synthesisInput);
+    }
+    this.throwIfOverallCancelled(options.signal);
+    const analysis: ReportAiAnalysis = {
+      ...synthesized,
+      degraded: synthesized.degraded || degradedWarnings.length > 0,
+      providerWarning:
+        synthesized.providerWarning ??
+        (degradedWarnings.length > 0 ? [...new Set(degradedWarnings)].join(" | ") : null),
+    };
+    await this.reportAnalysisProgress(options, {
+      stage: "cross_platform_synthesis",
+      status: analysis.degraded ? "degraded" : "completed",
+      completed: 2 + plan.chunks.length,
+      total: plan.chunks.length + 3,
+    });
+
+    await this.reportAnalysisProgress(options, {
+      stage: "executive_analysis",
+      status: "running",
+      completed: 2 + plan.chunks.length,
+      total: plan.chunks.length + 3,
+    });
+    const intelligenceSourceText = this.compactIntelligenceSourceText(
+      this.reportSourceCoverage(sources),
+      analysis,
+      stanceText,
+    );
+    const intelligenceInput = {
+      context,
+      sourceCount: sources.length,
+      sourceText: intelligenceSourceText,
+      maxTokens: 1_800,
+    };
+    let generatedIntelligence: ReportIntelligenceAnalysis;
+    try {
+      generatedIntelligence = await this.timedReportAiStage(
+        "executive_analysis",
+        (signal) => this.ai.generateIntelligence({ ...intelligenceInput, signal }),
+        options.signal,
+      );
+    } catch (error) {
+      this.rethrowIfOverallCancelled(options.signal, error);
+      generatedIntelligence = this.ai.generateIntelligenceLocally(intelligenceInput);
+    }
+    this.throwIfOverallCancelled(options.signal);
+    const intelligence = {
+      ...generatedIntelligence,
+      degraded: generatedIntelligence.degraded || analysis.degraded,
+      providerWarning: generatedIntelligence.providerWarning ?? analysis.providerWarning,
+    };
+    const whatsappInput = {
+      title,
+      report: {
+        ...analysis,
+        ...intelligence,
+        ...(commentStance ? { commentStance } : {}),
+        sourceCount: sources.length,
+      },
+    };
+    let whatsapp: WhatsappBrief;
+    try {
+      whatsapp = await this.timedReportAiStage(
+        "report_generation",
+        (signal) => this.ai.summarizeWhatsapp({ ...whatsappInput, signal }),
+        options.signal,
+      );
+    } catch (error) {
+      this.rethrowIfOverallCancelled(options.signal, error);
+      whatsapp = this.ai.summarizeWhatsappLocally(whatsappInput);
+    }
+    this.throwIfOverallCancelled(options.signal);
+    await this.reportAnalysisProgress(options, {
+      stage: "report_generation",
+      status: whatsapp.degraded || intelligence.degraded ? "degraded" : "completed",
+      completed: plan.chunks.length + 3,
+      total: plan.chunks.length + 3,
+    });
+    this.logger.log(
+      JSON.stringify({
+        event: "AI_ANALYSIS_COMPLETED",
+        analysisJobId,
+        strategy: plan.strategy,
+        durationMs: Date.now() - pipelineStartedAt,
+        status:
+          analysis.degraded || intelligence.degraded || whatsapp.degraded ? "DEGRADED" : "SUCCESS",
+      }),
+    );
+    return {
+      analysis: {
+        ...analysis,
+        ...(commentStance ? { commentStance } : {}),
+        sourceCount: sources.length,
+        failedJobs: 0,
+        pendingJobs: 0,
+      },
+      intelligence: { ...intelligence, sourceCount: sources.length, failedJobs: 0, pendingJobs: 0 },
+      whatsapp,
+      commentStance,
+    };
+  }
+
+  private analysisSourceText(sources: Array<Record<string, unknown>>, stanceText: string): string {
+    return [
+      this.reportSourceCoverage(sources),
+      stanceText,
+      sources
+        .map((source, index) => {
+          const rankedComments = Array.isArray(source.topComments)
+            ? source.topComments
+                .map((comment) => this.jsonRecord(comment))
+                .filter((comment): comment is Record<string, unknown> => comment !== null)
+            : [];
+          const selectedComments = this.compactReportComments(rankedComments);
+          return [
+            `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
+            `Source ID: ${String(source.datasetPostId ?? source.externalId ?? source.id ?? "")}`,
+            `Author: ${String(source.author ?? "")}`,
+            `Timestamp: ${String(source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
+            `URL: ${String(source.url ?? "")}`,
+            `Engagement: ${JSON.stringify(source.engagement ?? {})}`,
+            `Content: ${String(source.caption ?? "")
+              .replace(/\s+/g, " ")
+              .trim()}`,
+            `SELECTED_COMMENTS (${selectedComments.length})`,
+            ...selectedComments.map(
+              (comment) =>
+                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}]: ${comment.text}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join("\n");
+        })
+        .join("\n\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  private compactIntermediateAnalysis(analysis: ReportAiAnalysis) {
+    const compactList = (values: string[], limit = 3) =>
+      values.slice(0, limit).map((value) => this.truncateAtWord(value, 360));
+    return {
+      summary: this.truncateAtWord(analysis.summary, 900),
+      sourceOverview: compactList(analysis.sourceOverview),
+      issues: compactList(analysis.issues),
+      findings: compactList(analysis.findings),
+      sentiment: this.truncateAtWord(analysis.sentiment, 600),
+      recommendations: compactList(analysis.recommendations),
+    };
+  }
+
+  private throwIfOverallCancelled(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw new ServiceUnavailableException("Report AI analysis dibatalkan oleh overall deadline");
+    }
+  }
+
+  private rethrowIfOverallCancelled(signal: AbortSignal | undefined, error: unknown): void {
+    if (signal?.aborted) throw error;
+  }
+
+  private async mapWithConcurrency<T, R>(
+    values: T[],
+    concurrency: number,
+    mapper: (value: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(values.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, values.length) }, async () => {
+      while (cursor < values.length) {
+        const index = cursor;
+        cursor += 1;
+        results[index] = await mapper(values[index]!);
+      }
+    });
+    await Promise.all(workers);
+    return results;
+  }
+
+  private async reportAnalysisProgress(
+    options: AnalyzeDatabaseOptions,
+    progress: ReportAnalysisProgress,
+  ): Promise<void> {
+    await options.onProgress?.(progress);
+  }
+
+  private analysisConcurrency(): number {
+    const configured = Number(process.env.AI_ANALYSIS_CHUNK_CONCURRENCY ?? 2);
+    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+  }
+
+  private aiRequestTimeoutMs(): number {
+    return this.integerEnvironment("AI_REQUEST_TIMEOUT_MS", 120_000, 10_000, 480_000);
+  }
+
+  private aiStageTimeoutMs(): number {
+    return this.integerEnvironment("AI_ANALYSIS_STAGE_TIMEOUT_MS", 360_000, 30_000, 900_000);
+  }
+
+  private aiOverallDeadlineMs(): number {
+    return this.integerEnvironment("SCHEDULER_AI_ANALYSIS_TIMEOUT_MS", 900_000, 30_000, 900_000);
+  }
+
+  private aiMaxAttempts(): number {
+    return this.integerEnvironment("AI_REQUEST_MAX_ATTEMPTS", 3, 1, 5);
+  }
+
+  private integerEnvironment(name: string, fallback: number, minimum: number, maximum: number) {
+    const configured = Number(process.env[name] ?? fallback);
+    return Number.isFinite(configured)
+      ? Math.min(maximum, Math.max(minimum, Math.trunc(configured)))
+      : fallback;
+  }
+
+  private async timedReportAiStage<T>(
+    stage: string,
+    work: (signal: AbortSignal) => Promise<T>,
+    parentSignal?: AbortSignal,
+  ): Promise<T> {
+    const startedAt = Date.now();
+    const stageController = new AbortController();
+    const signal = parentSignal
+      ? AbortSignal.any([parentSignal, stageController.signal])
+      : stageController.signal;
+    const timeoutMs = this.aiStageTimeoutMs();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        stageController.abort();
+        reject(new ServiceUnavailableException(`Report AI stage ${stage} timeout ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    try {
+      if (signal.aborted)
+        throw new ServiceUnavailableException(`Report AI stage ${stage} dibatalkan`);
+      const result = await Promise.race([work(signal), timeout]);
       this.logger.log(`Report AI stage ${stage} completed in ${Date.now() - startedAt}ms`);
       return result;
     } catch (error) {
       this.logger.warn(`Report AI stage ${stage} failed after ${Date.now() - startedAt}ms`);
       throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

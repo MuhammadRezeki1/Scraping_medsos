@@ -6,6 +6,8 @@ describe("ReportAiService", () => {
   const originalRetryDelay = process.env.AI_RETRY_DELAY_MS;
   const originalReportTimeout = process.env.AI_REPORT_TIMEOUT_MS;
   const originalCommentStanceBatchSize = process.env.AI_COMMENT_STANCE_BATCH_SIZE;
+  const originalRequestMaxAttempts = process.env.AI_REQUEST_MAX_ATTEMPTS;
+  const originalCircuitThreshold = process.env.AI_CIRCUIT_BREAKER_THRESHOLD;
 
   afterEach(() => {
     process.env.AI_API_KEY = originalKey;
@@ -13,6 +15,8 @@ describe("ReportAiService", () => {
     process.env.AI_RETRY_DELAY_MS = originalRetryDelay;
     process.env.AI_REPORT_TIMEOUT_MS = originalReportTimeout;
     process.env.AI_COMMENT_STANCE_BATCH_SIZE = originalCommentStanceBatchSize;
+    process.env.AI_REQUEST_MAX_ATTEMPTS = originalRequestMaxAttempts;
+    process.env.AI_CIRCUIT_BREAKER_THRESHOLD = originalCircuitThreshold;
     jest.restoreAllMocks();
   });
 
@@ -575,6 +579,68 @@ describe("ReportAiService", () => {
 
     expect(result.summary).toBe("Berhasil setelah retry");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries HTTP 429 only for the failed provider request", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    process.env.AI_RETRY_DELAY_MS = "0";
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: "Berhasil setelah rate limit",
+                    sourceOverview: [],
+                    controversialCommentInsights: [],
+                    issues: [],
+                    findings: [],
+                    sentiment: "netral",
+                    recommendations: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService().summarize({
+      context: "Analisis kebijakan",
+      sourceText: "caption=contoh",
+      sourceCount: 1,
+    });
+
+    expect(result.summary).toBe("Berhasil setelah rate limit");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the provider circuit after repeated transient failures", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    process.env.AI_REQUEST_MAX_ATTEMPTS = "1";
+    process.env.AI_CIRCUIT_BREAKER_THRESHOLD = "1";
+    const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("socket closed"));
+    const service = new ReportAiService();
+    const input = {
+      context: "Analisis kebijakan",
+      sourceText: "caption=contoh",
+      sourceCount: 1,
+    };
+
+    const first = await service.summarize(input);
+    const second = await service.summarize(input);
+
+    expect(first.degraded).toBe(true);
+    expect(second.degraded).toBe(true);
+    expect(second.providerWarning).toContain("Circuit AI");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("returns a structured local fallback without retrying provider code 441", async () => {

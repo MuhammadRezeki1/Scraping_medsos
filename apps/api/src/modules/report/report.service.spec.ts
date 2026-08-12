@@ -159,6 +159,90 @@ describe("ReportService scraping", () => {
     expect(result.whatsapp.text).toBe("Brief WA");
   });
 
+  it("uses platform-aware hierarchical synthesis for a medium dataset", async () => {
+    const hierarchicalAi = {
+      analyzeCommentStance: jest.fn(async () => ({
+        overview: "Komentar diklasifikasikan",
+        proAnalysis: "Pro",
+        kontraAnalysis: "Kontra",
+        neutralAnalysis: "Netral",
+        keyDifferences: [],
+        pro: [],
+        kontra: [],
+        netral: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarize: jest.fn(async (input: { sourceText: string }) => ({
+        summary: input.sourceText.includes("INTERMEDIATE") ? "Sintesis global" : "Analisis chunk",
+        sourceOverview: [],
+        controversialCommentInsights: [],
+        issues: [],
+        findings: [],
+        sentiment: "campuran",
+        recommendations: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      generateIntelligence: jest.fn(async () => ({
+        executiveSummary: "Eksekutif",
+        recommendations: [],
+        priorityActions: [],
+        model: "analyst-test",
+        generatedAt: new Date().toISOString(),
+        degraded: false,
+        providerWarning: null,
+      })),
+      summarizeWhatsapp: jest.fn(async () => ({
+        text: "Brief WA",
+        model: "analyst-test",
+        degraded: false,
+        providerWarning: null,
+      })),
+    };
+    const hierarchicalService = new ReportService(
+      {} as never,
+      audit as never,
+      engines as never,
+      hierarchicalAi as never,
+    );
+    const comments = (prefix: string) =>
+      Array.from({ length: 20 }, (_, index) => ({
+        id: `${prefix}-${index}`,
+        author: `author-${index}`,
+        text: `Komentar ${index}`,
+        likes: index,
+      }));
+    const progress = jest.fn(async () => undefined);
+
+    const result = await hierarchicalService.analyzeDatabaseSources(
+      "Analisis lintas platform",
+      "Laporan lintas platform",
+      [
+        { platform: "instagram", caption: "Instagram", topComments: comments("ig") },
+        { platform: "twitter", caption: "Twitter", topComments: comments("x") },
+      ],
+      { requireLiveAi: true, analysisJobId: "analysis-1", onProgress: progress },
+    );
+
+    const summarizeInputs = hierarchicalAi.summarize.mock.calls.map((call) => call[0].sourceText);
+    expect(summarizeInputs).toHaveLength(3);
+    expect(summarizeInputs[0]).toContain("[INSTAGRAM]");
+    expect(summarizeInputs[0]).not.toContain("[TWITTER]");
+    expect(summarizeInputs[1]).toContain("[TWITTER]");
+    expect(summarizeInputs[1]).not.toContain("[INSTAGRAM]");
+    expect(summarizeInputs[2]).toContain("INTERMEDIATE 1");
+    expect(summarizeInputs[2]).toContain("INTERMEDIATE 2");
+    expect(result.analysis.summary).toBe("Sintesis global");
+    expect(progress).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: "cross_platform_synthesis", status: "completed" }),
+    );
+  });
+
   it("uses the Instagram reel comment actor for reel URLs", async () => {
     await service.enrichDatasetComments("workspace-1", "user-1", {
       investigationId: "investigation-1",

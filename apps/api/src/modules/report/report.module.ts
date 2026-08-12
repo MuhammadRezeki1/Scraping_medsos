@@ -9,12 +9,14 @@ import { ReportRepository } from "./report.repository";
 import { ReportService } from "./report.service";
 import { ReportKeywordRecommendationService } from "./report-keyword-recommendation.service";
 import { SettingsModule } from "../settings/settings.module";
+import { ReportAnalysisPlannerService } from "./report-analysis-planner.service";
 
 @Module({
   imports: [EngineModule, SettingsModule],
   controllers: [ReportController],
   providers: [
     ReportAiService,
+    ReportAnalysisPlannerService,
     ReportAiJobProcessor,
     ReportAiJobService,
     ReportAiQueueService,

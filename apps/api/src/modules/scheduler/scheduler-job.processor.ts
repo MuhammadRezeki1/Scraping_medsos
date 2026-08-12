@@ -1403,7 +1403,14 @@ export class SchedulerJobProcessor {
     let generated;
     if (typeof databaseAnalyzer === "function") {
       generated = await this.withMissionHeartbeat(
-        this.generateScheduledAnalysis(databaseAnalyzer, analysisContext, title, sources),
+        this.generateScheduledAnalysis(
+          databaseAnalyzer,
+          analysisContext,
+          title,
+          sources,
+          message.workspaceId,
+          message.executionId,
+        ),
         message,
         {
           progress: 97,
@@ -1458,7 +1465,7 @@ export class SchedulerJobProcessor {
       updatedAt: new Date().toISOString(),
     });
 
-    await this.reports.create(message.workspaceId, message.userId, {
+    const savedReport = await this.reports.create(message.workspaceId, message.userId, {
       investigationId: message.investigationId,
       title,
       content: {
@@ -1514,6 +1521,24 @@ export class SchedulerJobProcessor {
         sources,
       },
     });
+    this.logger.log(
+      JSON.stringify({
+        event: "AI_ANALYSIS_REPORT_SAVED",
+        analysisJobId: message.executionId,
+        reportId:
+          typeof (savedReport as { id?: unknown } | undefined)?.id === "string"
+            ? (savedReport as { id: string }).id
+            : null,
+        executionId: message.executionId,
+        durationMs: analysisDurationMs,
+        status:
+          generated.analysis.degraded ||
+          generated.intelligence.degraded ||
+          generated.whatsapp.degraded
+            ? "DEGRADED"
+            : "SUCCESS",
+      }),
+    );
   }
 
   private async generateScheduledAnalysis(
@@ -1521,6 +1546,8 @@ export class SchedulerJobProcessor {
     context: string,
     title: string,
     sources: Array<Record<string, unknown>>,
+    workspaceId: string,
+    executionId: string,
   ): ReturnType<ReportService["analyzeDatabaseSources"]> {
     const attempts = this.scheduledAnalysisAttempts();
     const timeoutMs = this.scheduledAnalysisTimeoutMs();
@@ -1528,13 +1555,31 @@ export class SchedulerJobProcessor {
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       attempted = attempt;
+      const controller = new AbortController();
       try {
         return await this.withTimeout(
           databaseAnalyzer.call(this.reports, context, title, sources, {
             requireLiveAi: true,
+            analysisJobId: executionId,
+            signal: controller.signal,
+            onProgress: async (progress) => {
+              const stage = String(progress.stage ?? "analysis");
+              const status = String(progress.status ?? "running");
+              const platform = typeof progress.platform === "string" ? progress.platform : "report";
+              await this.updateMissionProgressFromAiStage(
+                workspaceId,
+                executionId,
+                stage,
+                status,
+                platform,
+                progress.completed,
+                progress.total,
+              );
+            },
           }),
           timeoutMs,
           `Analisis AI schedule melewati batas waktu ${timeoutMs}ms`,
+          () => controller.abort(),
         );
       } catch (error) {
         lastError = error;
@@ -1575,10 +1620,16 @@ export class SchedulerJobProcessor {
     return error instanceof Error && error.name === "ScheduledAnalysisTimeoutError";
   }
 
-  private async withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  private async withTimeout<T>(
+    work: Promise<T>,
+    timeoutMs: number,
+    message: string,
+    onTimeout?: () => void,
+  ): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        onTimeout?.();
         const error = new Error(message);
         error.name = "ScheduledAnalysisTimeoutError";
         reject(error);
@@ -1589,6 +1640,38 @@ export class SchedulerJobProcessor {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  private async updateMissionProgressFromAiStage(
+    workspaceId: string,
+    executionId: string,
+    stage: string,
+    status: string,
+    platform: string,
+    completed: unknown,
+    total: unknown,
+  ): Promise<void> {
+    const labels: Record<string, string> = {
+      preparing_analysis: "Menyiapkan analisis AI",
+      comment_stance: "Mengklasifikasikan komentar pro, kontra, dan netral",
+      platform_analysis: `Menganalisis platform ${platform}`,
+      cross_platform_synthesis: "Menyusun sintesis lintas platform",
+      executive_analysis: "Menyusun analisis eksekutif",
+      report_generation: "Membentuk laporan dan Copy WA",
+    };
+    const completedCount = typeof completed === "number" ? completed : 0;
+    const totalCount = typeof total === "number" && total > 0 ? total : 1;
+    const progress = Math.min(99, 97 + Math.floor((completedCount / totalCount) * 2));
+    await this.updateMissionProgress(workspaceId, executionId, {
+      progress,
+      currentPlatform: platform,
+      currentTask: `${labels[stage] ?? "Memproses analisis AI"}${
+        status === "degraded" ? " (fallback parsial)" : status === "retry" ? " (retry)" : ""
+      }`,
+      worker: "Report AI",
+      synchronizedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   private scheduledAnalysisRetryDelayMs(attempt: number): number {
