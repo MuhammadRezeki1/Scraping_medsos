@@ -4,7 +4,12 @@ from typing import Any
 from twscrape import API, gather
 
 from app.core.config import settings
-from app.services.adaptive_comments import evaluate, load_snapshot, save_snapshot
+from app.services.adaptive_comments import (
+    evaluate,
+    load_snapshot,
+    save_snapshot,
+    should_stop_adaptive,
+)
 
 
 def object_to_dict(obj: Any) -> dict[str, Any]:
@@ -138,6 +143,13 @@ class TwitterService:
                         "retrieval_stage": batch_count,
                     },
                 )
+                if should_stop_adaptive(
+                    state,
+                    confidence_threshold=confidence_threshold,
+                    batch_count=batch_count,
+                ):
+                    stop_reason = "confidence_reached"
+                    break
                 if len(replies) >= maximum:
                     stop_reason = "candidate_limit_reached"
                     break
@@ -178,7 +190,7 @@ class TwitterService:
                 "duplicate_count": int(
                     (state.get("quality_rejected") or {}).get("duplicate", 0)
                 ),
-                "early_stop": stop_reason == "source_exhausted",
+                "early_stop": stop_reason in {"source_exhausted", "confidence_reached"},
                 "stop_reason": stop_reason,
                 "incremental_refresh": bool(snapshot),
             }

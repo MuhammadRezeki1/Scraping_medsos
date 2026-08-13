@@ -234,6 +234,22 @@ def evaluate(
     }
 
 
+def should_stop_adaptive(
+    state: Dict[str, Any],
+    *,
+    confidence_threshold: float,
+    batch_count: int,
+) -> bool:
+    """Stop only after a real second-batch stability comparison is trustworthy."""
+    threshold = max(0.5, min(1.0, float(confidence_threshold)))
+    return (
+        batch_count >= 2
+        and int(state.get("quality_count", 0) or 0) >= FINAL_TOP_COMMENT_LIMIT
+        and bool(state.get("is_stable", False))
+        and float(state.get("confidence_score", 0) or 0) >= threshold
+    )
+
+
 def snapshot_path(directory: str, platform: str, post_url: str) -> str:
     digest = hashlib.sha256(post_url.strip().lower().encode("utf-8")).hexdigest()
     return os.path.join(directory, f"{platform}-{digest}.json")

@@ -21,8 +21,12 @@ describe("DatasetService Search Issue lifecycle", () => {
         posts: Array<{ platform: string }>,
         targetPosts: number,
         requestedPlatform: string | undefined,
-        refreshPendingPlatforms: Array<"instagram" | "tiktok" | "twitter" | "news">,
       ): Partial<Record<"instagram" | "tiktok" | "twitter" | "news", number>>;
+      issueMissingPlatforms(
+        posts: Array<{ platform: string }>,
+        targetPosts: number,
+        requestedPlatform?: string,
+      ): Array<"instagram" | "tiktok" | "twitter" | "news">;
       pendingIssueRefreshPlatforms(
         jobs: Array<{
           status: JobStatus;
@@ -108,7 +112,7 @@ describe("DatasetService Search Issue lifecycle", () => {
     expect(internals(service).issueTargetDeficit(posts, 40)).toBe(0);
   });
 
-  it("requests a fresh crawl for every platform even when relevant cache fills the quota", () => {
+  it("does not crawl platforms whose reliable Dataset Center quota is already filled", () => {
     const service = Object.create(DatasetService.prototype) as DatasetService;
     const posts = [
       ...Array.from({ length: 10 }, () => ({ platform: "instagram" })),
@@ -117,14 +121,26 @@ describe("DatasetService Search Issue lifecycle", () => {
       ...Array.from({ length: 10 }, () => ({ platform: "news" })),
     ];
 
-    expect(
-      internals(service).issueSourceLimits(posts, 40, undefined, [
-        "instagram",
-        "tiktok",
-        "twitter",
-        "news",
-      ]),
-    ).toEqual({ instagram: 10, tiktok: 10, twitter: 10, news: 10 });
+    expect(internals(service).issueSourceLimits(posts, 40, undefined)).toEqual({
+      instagram: 0,
+      tiktok: 0,
+      twitter: 0,
+      news: 0,
+    });
+    expect(internals(service).issueMissingPlatforms(posts, 40)).toEqual([]);
+  });
+
+  it("scrapes only platforms below their balanced Dataset Center quota", () => {
+    const service = Object.create(DatasetService.prototype) as DatasetService;
+    const posts = [{ platform: "instagram" }, { platform: "tiktok" }, { platform: "news" }];
+
+    expect(internals(service).issueMissingPlatforms(posts, 4)).toEqual(["twitter"]);
+    expect(internals(service).issueSourceLimits(posts, 4, undefined)).toEqual({
+      instagram: 0,
+      tiktok: 0,
+      twitter: 1,
+      news: 0,
+    });
   });
 
   it("does not count a completed job from before the current refresh cycle", () => {

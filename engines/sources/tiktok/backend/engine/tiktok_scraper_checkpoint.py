@@ -26,7 +26,13 @@ from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 
 from colorama import Fore
-from adaptive_comments import comment_key, evaluate, load_snapshot, save_snapshot
+from adaptive_comments import (
+    comment_key,
+    evaluate,
+    load_snapshot,
+    save_snapshot,
+    should_stop_adaptive,
+)
 
 
 DEFAULT_SORT_TYPE = int(os.getenv("TIKTOK_CHECKPOINT_SORT_TYPE", "0"))
@@ -439,6 +445,13 @@ class TikTokCheckpointMixin:
                             "retrieval_stage": batch_idx,
                         },
                     )
+                    if should_stop_adaptive(
+                        adaptive_state,
+                        confidence_threshold=confidence_threshold,
+                        batch_count=batch_idx,
+                    ):
+                        stop_reason = "CONFIDENCE_REACHED"
+                        break
                     if len(all_comments) >= max_total:
                         stop_reason = "MAX_BUDGET_REACHED"
                         break
@@ -525,7 +538,8 @@ class TikTokCheckpointMixin:
                 "fetched_this_run": fetched_this_run,
                 "stop_reason": stop_reason,
                 "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
-                "complete": stop_reason in {"SOURCE_EXHAUSTED", "MAX_BUDGET_REACHED"},
+                "complete": stop_reason
+                in {"SOURCE_EXHAUSTED", "MAX_BUDGET_REACHED", "CONFIDENCE_REACHED"},
             },
         }
 
@@ -550,7 +564,7 @@ class TikTokCheckpointMixin:
                 "duplicate_count": int(
                     (adaptive_state.get("quality_rejected") or {}).get("duplicate", 0)
                 ),
-                "early_stop": stop_reason == "SOURCE_EXHAUSTED",
+                "early_stop": stop_reason in {"SOURCE_EXHAUSTED", "CONFIDENCE_REACHED"},
                 "stop_reason": stop_reason,
                 "sampling_status": stop_reason,
                 "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),

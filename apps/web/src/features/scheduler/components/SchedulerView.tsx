@@ -131,7 +131,10 @@ function clampSchedulerPostLimit(value: number): number {
 
 function missionTaskLabel(task: string): string {
   return task
-    .replace(/\s*·\s*Batch\s+\d+\s*·\s*\d+\/\d+\s+kandidat(?:\s*\(\d+\s+selesai\))?/iu, "")
+    .replace(
+      /\s*(?:\u00c2?\u00b7\s*)?Batch\s+\d+\s*\u00c2?\u00b7\s*\d+\/\d+\s+kandidat(?:\s*\(\d+\s+selesai\))?/iu,
+      "",
+    )
     .trim();
 }
 

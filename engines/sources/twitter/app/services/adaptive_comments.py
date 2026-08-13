@@ -144,6 +144,26 @@ def evaluate(
     }
 
 
+def should_stop_adaptive(
+    state: dict[str, Any],
+    *,
+    confidence_threshold: float,
+    batch_count: int,
+) -> bool:
+    """Stop incremental reply retrieval once the Top-10 is demonstrably stable."""
+    threshold = max(0.5, min(1.0, float(confidence_threshold)))
+    minimum_stability = max(
+        0.0,
+        min(1.0, float(os.getenv("TWITTER_ADAPTIVE_MIN_STABILITY", "0.85"))),
+    )
+    return (
+        batch_count >= 2
+        and int(state.get("quality_count", 0) or 0) >= FINAL_TOP_COMMENT_LIMIT
+        and float(state.get("top10_stability", 0) or 0) >= minimum_stability
+        and float(state.get("confidence_score", 0) or 0) >= threshold
+    )
+
+
 def snapshot_path(database_path: str, tweet_id: str) -> str:
     directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), "adaptive-comments")
     return os.path.join(directory, f"twitter-{hashlib.sha256(tweet_id.encode()).hexdigest()}.json")

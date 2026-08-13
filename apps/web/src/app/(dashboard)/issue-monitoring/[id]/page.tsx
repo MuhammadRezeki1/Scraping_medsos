@@ -1058,6 +1058,17 @@ function platformSourceState(
   count: number,
   overallStatus?: string,
 ) {
+  // Dataset-first: a matching, deduplicated record remains usable when an optional
+  // freshness crawl later fails, so cached data must not be painted as a failure.
+  if (count > 0) {
+    return {
+      count,
+      label: "Tersedia dari database",
+      loading: false,
+      completed: true,
+      failed: false,
+    };
+  }
   const statuses = jobs.map((job) => job.status.toLowerCase());
   if (statuses.includes("running")) {
     return {
@@ -1090,15 +1101,6 @@ function platformSourceState(
   }
   if (jobs.length > 0 && hasFailed) {
     return { count, label: "Scraping gagal", loading: false, completed: false, failed: true };
-  }
-  if (count > 0) {
-    return {
-      count,
-      label: "Tersedia dari database",
-      loading: false,
-      completed: true,
-      failed: false,
-    };
   }
   if (overallStatus === "collecting") {
     return {

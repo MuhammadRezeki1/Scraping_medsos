@@ -1805,9 +1805,9 @@ export class DatasetService {
       targetPosts,
       savedKeyword.id,
     );
-    // Cache yang masih sesuai filter langsung ditampilkan, tetapi setiap Search Issue baru
-    // tetap harus memvalidasi ulang sumbernya dengan satu crawl baru per platform.
-    const sourceRefreshPlatforms = this.issuePlatforms(input.platform);
+    // Dataset Center adalah sumber pertama. Scraper hanya mengisi platform yang belum
+    // mencapai kuota setelah seluruh filter, relevance ranking, dan deduplikasi diterapkan.
+    const sourceRefreshPlatforms = this.issueMissingPlatforms(posts, targetPosts, input.platform);
     const sourceRefreshStartedAt = new Date().toISOString();
     const needsInitialSources = sourceRefreshPlatforms.length > 0;
     const analysis = await this.prisma.datasetAnalysis.create({
@@ -1843,8 +1843,7 @@ export class DatasetService {
           sourceLastTotal: posts.length,
           sourceStalledAttempts: 0,
           sourceEvaluatedAttempts: 0,
-          sourceLastDeficit:
-            this.issueTargetDeficit(posts, targetPosts) + sourceRefreshPlatforms.length,
+          sourceLastDeficit: this.issuePlatformDeficitTotal(posts, targetPosts, input.platform),
           sourceRefreshPlatforms,
           sourceRefreshStartedAt,
           targetPosts,
@@ -1933,12 +1932,10 @@ export class DatasetService {
   }): Promise<void> {
     try {
       await this.preemptAutomaticCollectorJobs(input.workspaceId, input.userId);
-      const refreshPlatforms = this.issuePlatforms(input.requestedPlatform);
       const limits = this.issueSourceLimits(
         input.posts,
         input.targetPosts,
         input.requestedPlatform,
-        refreshPlatforms,
       );
       const dispatchPlatform = nextIssueSourcePlatform(PLATFORMS, limits);
       const jobs = await this.dispatchIssueSources(
@@ -1995,10 +1992,16 @@ export class DatasetService {
               sourceLastTotal: input.posts.length,
               sourceStalledAttempts: 0,
               sourceEvaluatedAttempts: 0,
-              sourceLastDeficit:
-                this.issueTargetDeficit(input.posts, input.targetPosts) +
-                this.issuePlatforms(input.requestedPlatform).length,
-              sourceRefreshPlatforms: this.issuePlatforms(input.requestedPlatform),
+              sourceLastDeficit: this.issuePlatformDeficitTotal(
+                input.posts,
+                input.targetPosts,
+                input.requestedPlatform,
+              ),
+              sourceRefreshPlatforms: this.issueMissingPlatforms(
+                input.posts,
+                input.targetPosts,
+                input.requestedPlatform,
+              ),
               sourceRefreshStartedAt: new Date().toISOString(),
               targetPosts: input.targetPosts,
               commentsStatus: "idle",
@@ -2132,14 +2135,15 @@ export class DatasetService {
       targetPosts,
       typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : undefined,
     );
-    const currentDeficit = this.issueTargetDeficit(posts, targetPosts);
+    const platformDeficits = this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
+    const currentDeficit = this.issuePlatformDeficitTotal(posts, targetPosts, requestedPlatform);
     const refreshPendingPlatforms = this.pendingIssueRefreshPlatforms(
       sourceJobs,
       step.sourceRefreshPlatforms,
       requestedPlatform,
       step.sourceRefreshStartedAt,
-    );
-    const currentSourceWork = currentDeficit + refreshPendingPlatforms.length;
+    ).filter((platform) => (platformDeficits[platform] ?? 0) > 0);
+    const currentSourceWork = currentDeficit;
     const needsMore = currentSourceWork > 0;
     const sourceActive = sourceJobs.some((job) =>
       ([JobStatus.CREATED, JobStatus.QUEUED, JobStatus.RUNNING] as JobStatus[]).includes(
@@ -2186,12 +2190,7 @@ export class DatasetService {
     ) {
       try {
         await this.preemptAutomaticCollectorJobs(workspaceId, analysis.createdBy);
-        const limits = this.issueSourceLimits(
-          posts,
-          targetPosts,
-          requestedPlatform,
-          refreshPendingPlatforms,
-        );
+        const limits = this.issueSourceLimits(posts, targetPosts, requestedPlatform);
         const platformAttempts = Object.fromEntries(
           PLATFORMS.map((platform) => [
             platform,
@@ -2256,6 +2255,7 @@ export class DatasetService {
       sourceStalledAttempts,
       sourceEvaluatedAttempts,
       sourceLastDeficit,
+      sourceRefreshPlatforms: needsMore ? refreshPendingPlatforms : [],
       targetPosts,
       generatedAt: step.generatedAt ?? new Date().toISOString(),
     };
@@ -3940,14 +3940,19 @@ export class DatasetService {
     posts: T[],
     targetPosts: number,
     requestedPlatform?: string,
-    refreshPendingPlatforms: DatasetPlatform[] = [],
   ): Partial<Record<DatasetPlatform, number>> {
-    const limits = this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
-    const quotas = this.issuePlatformQuotas(targetPosts, requestedPlatform);
-    for (const platform of refreshPendingPlatforms) {
-      limits[platform] = Math.max(limits[platform] ?? 0, quotas[platform] ?? 0);
-    }
-    return limits;
+    return this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
+  }
+
+  private issueMissingPlatforms<T extends { platform: string }>(
+    posts: T[],
+    targetPosts: number,
+    requestedPlatform?: string,
+  ): DatasetPlatform[] {
+    const deficits = this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
+    return this.issuePlatforms(requestedPlatform).filter(
+      (platform) => (deficits[platform] ?? 0) > 0,
+    );
   }
 
   private issuePlatformDeficitTotal<T extends { platform: string }>(
