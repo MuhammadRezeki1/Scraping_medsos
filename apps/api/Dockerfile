@@ -8,6 +8,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
 COPY packages ./packages
 COPY apps/api ./apps/api
 RUN pnpm install --frozen-lockfile --filter api...
+RUN pnpm --filter @sios/engine-contracts build
 RUN pnpm --filter api db:generate
 RUN pnpm --filter api build
 
