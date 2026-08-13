@@ -406,6 +406,8 @@ services:
       SIOS_API_URL: ${SIOS_API_URL}
       # ── Migrations & Seed ──
       RUN_MIGRATIONS: ${RUN_MIGRATIONS:-false}
+      SIOS_SEED_DATASET: ${SIOS_SEED_DATASET:-false}
+      SIOS_SEED_DATASET_SNAPSHOT: ${SIOS_SEED_DATASET_SNAPSHOT:-false}
       SIOS_SEED_OWNER_PASSWORD: ${SIOS_SEED_OWNER_PASSWORD}
       SIOS_SEED_DEMO_USERS: ${SIOS_SEED_DEMO_USERS:-false}
       SIOS_SEED_ADMIN_PASSWORD: ${SIOS_SEED_ADMIN_PASSWORD:-}
@@ -520,8 +522,8 @@ services:
         ]
       interval: 15s
       timeout: 10s
-      retries: 12
-      start_period: 120s
+      retries: 20
+      start_period: 300s
     networks:
       - sios-internal
       - dokploy-network
@@ -540,10 +542,10 @@ services:
     env_file:
       - .env
     environment:
-      # ── API connection (internal Docker network) ──
+      # ── API connection (internal Docker network, server-side rewrite) ──
       SIOS_API_URL: http://api:3100
-      # ── Public env untuk browser (ISI SETELAH ASSIGN DOMAIN DI DOKPLOY) ──
-      NEXT_PUBLIC_API_URL: ${SIOS_API_URL}
+      # ── Public env untuk browser (relative path → Next.js rewrite) ──
+      NEXT_PUBLIC_API_URL: /api/v1
       NEXT_PUBLIC_API_TIMEOUT_MS: ${NEXT_PUBLIC_API_TIMEOUT_MS:-30000}
       NEXT_PUBLIC_LONG_API_TIMEOUT_MS: ${NEXT_PUBLIC_LONG_API_TIMEOUT_MS:-240000}
     depends_on:

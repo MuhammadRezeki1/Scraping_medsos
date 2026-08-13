@@ -1303,9 +1303,12 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
 }
 
 async function seedDataset() {
+  const importSnapshot = process.env.SIOS_SEED_DATASET_SNAPSHOT === "true";
   for (const workspace of workspaces) {
     const taxonomy = await seedDatasetTaxonomy(workspace.id);
-    const snapshot = await importDatasetSnapshot(workspace.id, taxonomy);
+    const snapshot = importSnapshot
+      ? await importDatasetSnapshot(workspace.id, taxonomy)
+      : { imported: false, posts: 0 };
     if (!snapshot.imported) {
       await seedBaselineDataset(workspace.id, taxonomy);
     }
@@ -1317,7 +1320,9 @@ async function main() {
   await seedWorkspacesAndUsers();
   await seedRegistries();
   await seedSystemConfiguration();
-  await seedDataset();
+  if (process.env.SIOS_SEED_DATASET === "true") {
+    await seedDataset();
+  }
 }
 
 main()
