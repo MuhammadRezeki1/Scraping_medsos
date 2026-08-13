@@ -47,6 +47,19 @@ services:
         psql "$${database_url}" -v ON_ERROR_STOP=1 -f /schemas/instagram-actors.sql
         printf '%s\n' '[engine-db-init] Applying idempotent Twitter schema.'
         psql "$${database_url}" -v ON_ERROR_STOP=1 -f /schemas/twitter.sql
+        printf '%s\n' '[engine-db-init] Ensuring Prisma migrations table exists (baseline).'
+        psql "$${database_url}" -v ON_ERROR_STOP=1 -c "
+          CREATE TABLE IF NOT EXISTS \"_prisma_migrations\" (
+            \"id\"                    VARCHAR(36)  PRIMARY KEY NOT NULL,
+            \"checksum\"              VARCHAR(64)  NOT NULL,
+            \"finished_at\"           TIMESTAMPTZ,
+            \"migration_name\"        VARCHAR(255) NOT NULL,
+            \"logs\"                  TEXT,
+            \"rolled_back_at\"        TIMESTAMPTZ,
+            \"started_at\"            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+            \"applied_steps_count\"   INTEGER      NOT NULL DEFAULT 0
+          );
+        "
         printf '%s\n' '[engine-db-init] Engine schemas are ready.'
     networks:
       - sios-internal
