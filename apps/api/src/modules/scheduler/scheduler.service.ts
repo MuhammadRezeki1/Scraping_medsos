@@ -250,27 +250,9 @@ export class SchedulerService {
       throw error;
     }
     await this.record(workspaceId, userId, "scheduler.create", scheduler.id);
-    if (configuration.type === "engine_actor_group") {
-      const queries = configuration.queries ?? [configuration.query ?? name];
-      const availabilityCheck = (
-        this.repository as SchedulerRepository & {
-          hasDatasetForMission?: SchedulerRepository["hasDatasetForMission"];
-        }
-      ).hasDatasetForMission;
-      const available =
-        typeof availabilityCheck === "function"
-          ? await availabilityCheck.call(
-              this.repository,
-              workspaceId,
-              queries,
-              configuration.dateFrom,
-              configuration.dateTo,
-            )
-          : true;
-      if (!available) {
-        await this.run(workspaceId, userId, scheduler.id, true, "dataset_empty");
-      }
-    }
+    // Creating a cron schedule only registers its next run. Dataset collection
+    // remains the responsibility of the priority keyword collector; a report
+    // mission starts solely when the cron is due or the user explicitly runs it.
     return scheduler;
   }
 

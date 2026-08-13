@@ -308,6 +308,54 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("does not start a scheduled report immediately when its dataset is still empty", async () => {
+    const repository = {
+      findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),
+      findByName: jest.fn(async () => null),
+      create: jest.fn(async (data: Record<string, unknown>) => ({ id: "scheduler-1", ...data })),
+      hasDatasetForMission: jest.fn(async () => false),
+    };
+    const queueInfrastructure = {
+      withLock: jest.fn(),
+      publish: jest.fn(),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      queueInfrastructure as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+    const run = jest.spyOn(service, "run");
+
+    await service.create("workspace-1", "user-1", {
+      name: "MBG",
+      triggerType: SchedulerTriggerType.CRON,
+      cronExpression: "55 17 * * *",
+      configuration: {
+        type: "engine_actor_group",
+        query: "MBG",
+        queries: ["MBG"],
+        lookbackDays: 7,
+        scheduleTimes: [{ hour: 17, minute: 55 }],
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "news",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "MBG", max_articles: 5 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    });
+
+    expect(repository.hasDatasetForMission).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(queueInfrastructure.publish).not.toHaveBeenCalled();
+  });
+
   it("returns an actionable conflict when a concurrent schedule uses the same name", async () => {
     const repository = {
       findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),

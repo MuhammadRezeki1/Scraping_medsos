@@ -222,4 +222,59 @@ describe("AiRoutingService", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+
+  it("falls back to the environment provider when a VPS secret can no longer decrypt a route", async () => {
+    const originalApiKey = process.env.AI_API_KEY;
+    const originalModel = process.env.AI_MODEL;
+    process.env.AI_API_KEY = "environment-provider-key";
+    process.env.AI_MODEL = "environment-combo";
+    let storedValue: unknown = [
+      {
+        id: "stale-route",
+        name: "9Router lama",
+        baseUrl: "https://9router.netkrida.cloud/v1",
+        combo: "analyst",
+        enabled: true,
+        priority: 100,
+        encryptedApiKey: "not-valid-ciphertext",
+        iv: "not-valid-iv",
+        authTag: "not-valid-tag",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => ({ value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    const service = new AiRoutingService(prisma as never);
+
+    await expect(service.candidates()).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "environment:environment-combo",
+          model: "environment-combo",
+          apiKey: "environment-provider-key",
+        }),
+      ]),
+    );
+    await expect(service.list()).resolves.toEqual([
+      expect.objectContaining({
+        id: "stale-route",
+        enabled: false,
+        lastTestStatus: "failed",
+        lastTestMessage: expect.stringContaining("tidak dapat didekripsi"),
+      }),
+    ]);
+
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = originalApiKey;
+    if (originalModel === undefined) delete process.env.AI_MODEL;
+    else process.env.AI_MODEL = originalModel;
+  });
 });

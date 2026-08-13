@@ -249,6 +249,8 @@ export class AiRoutingService {
 
   async candidates(): Promise<AiProviderCandidate[]> {
     const routes = await this.stored();
+    let routeStateChanged = false;
+    let decryptionFailure = false;
     const configured = routes
       .filter(
         (item) =>
@@ -263,31 +265,59 @@ export class AiRoutingService {
           ),
       )
       .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))
-      .map((item) => ({
-        id: item.id,
-        name: item.name,
-        baseUrl: item.baseUrl,
-        model: item.combo,
-        apiKey: this.decrypt(item),
-      }));
+      .flatMap((item): AiProviderCandidate[] => {
+        try {
+          return [
+            {
+              id: item.id,
+              name: item.name,
+              baseUrl: item.baseUrl,
+              model: item.combo,
+              apiKey: this.decrypt(item),
+            },
+          ];
+        } catch {
+          // A changed VPS encryption secret must not turn every AI-backed API
+          // request into HTTP 500. Disable only the unreadable route and allow
+          // the explicitly configured environment provider to keep reports live.
+          const now = new Date().toISOString();
+          item.enabled = false;
+          item.lastTestAt = now;
+          item.lastTestStatus = "failed";
+          item.lastTestMessage =
+            "API key tersimpan tidak dapat didekripsi. Samakan AI_ROUTER_ENCRYPTION_KEY atau simpan ulang API key.";
+          item.updatedAt = now;
+          routeStateChanged = true;
+          decryptionFailure = true;
+          return [];
+        }
+      });
+    if (routeStateChanged) await this.save(routes).catch(() => undefined);
     // Once Super Admin has configured routing, that list is authoritative.
     // Do not silently reuse an environment key after every saved route is
     // disabled, unavailable, rate-limited, or out of quota.
-    if (routes.length > 0) return configured;
+    if (configured.length > 0 || (routes.length > 0 && !decryptionFailure)) return configured;
     const apiKey = process.env.AI_API_KEY?.trim();
-    if (!apiKey) return [];
-    return [
-      {
-        id: "environment",
-        name: "Environment fallback",
-        baseUrl: (process.env.AI_API_BASE_URL ?? "https://9router.netkrida.cloud/v1").replace(
-          /\/+$/,
-          "",
-        ),
-        model: process.env.AI_MODEL?.trim() ?? "",
-        apiKey,
-      },
-    ];
+    return apiKey ? this.environmentCandidates(apiKey) : [];
+  }
+
+  private environmentCandidates(apiKey: string): AiProviderCandidate[] {
+    const baseUrl = (process.env.AI_API_BASE_URL ?? "https://9router.netkrida.cloud/v1").replace(
+      /\/+$/,
+      "",
+    );
+    const models = [
+      process.env.AI_PREFERRED_MODEL?.trim() || "ChatabotMini",
+      process.env.AI_MODEL?.trim(),
+      ...(process.env.AI_MODEL_FALLBACKS ?? "ComboChatBot").split(",").map((model) => model.trim()),
+    ].filter((model): model is string => Boolean(model));
+    return [...new Set(models)].map((model, index) => ({
+      id: `environment:${model}`,
+      name: index === 0 ? "Environment preferred" : "Environment fallback",
+      baseUrl,
+      model,
+      apiKey,
+    }));
   }
 
   private async stored(): Promise<StoredAiRoute[]> {

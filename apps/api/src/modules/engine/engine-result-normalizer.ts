@@ -2347,8 +2347,9 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
       : cutoff === null
         ? payload.result
         : filterByLookback(payload.result, cutoff);
-  const relevanceFiltered =
-    dynamicEntityProfile !== null
+  const relevanceFiltered = preserveUnfiltered
+    ? dateFiltered
+    : dynamicEntityProfile !== null
       ? dateFiltered
       : requiredTermGroups.length > 0 || excludedTerms.length > 0
         ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)

@@ -495,6 +495,38 @@ describe("engine result normalizer", () => {
     expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["official"]);
   });
 
+  it("preserves relevant official News for a quoted OR corpus query", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "mbg-detik",
+              title: "Evaluasi program MBG dilanjutkan pemerintah",
+              source: "detikHealth",
+              publish_date: "2026-08-12T05:00:02",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: '"MBG" OR "Makanan Bergizi Gratis"',
+          issue_query: "MBG",
+          preserve_unfiltered: true,
+          media_only: true,
+          official_media_domains: ["detik.com"],
+          max_articles: 20,
+        },
+      },
+    ) as { records: number; result: { articles: Array<{ article_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.articles[0]?.article_id).toBe("mbg-detik");
+  });
+
   it("matches news publisher aliases against configured official domains", () => {
     const normalized = normalizeEngineResult(
       {

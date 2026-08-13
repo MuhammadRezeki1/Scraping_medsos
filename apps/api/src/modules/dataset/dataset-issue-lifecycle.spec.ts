@@ -42,6 +42,9 @@ describe("DatasetService Search Issue lifecycle", () => {
         jobs: T[],
         refreshStartedAt?: string,
       ): T[];
+      uniqueIssuesByKeyword<T extends { id: string; title: string; datasetFilter: unknown }>(
+        items: T[],
+      ): T[];
     };
   }
 
@@ -167,6 +170,33 @@ describe("DatasetService Search Issue lifecycle", () => {
     expect(internals(service).issueSourceCycleJobs(jobs, "2026-08-10T02:00:00.000Z")).toEqual([
       jobs[1],
     ]);
+  });
+
+  it("shows only the newest persisted analysis for a repeated Search Issue keyword", () => {
+    const service = Object.create(DatasetService.prototype) as DatasetService;
+    const items = [
+      {
+        id: "mbg-new",
+        title: "Issue: MBG",
+        datasetFilter: { kind: "issue", issueKeyword: "MBG" },
+      },
+      {
+        id: "mbg-old",
+        title: "Issue: mbg",
+        datasetFilter: { kind: "issue", issueKeyword: " mbg " },
+      },
+      {
+        id: "tni",
+        title: "Issue: TNI",
+        datasetFilter: { kind: "issue", issueKeyword: "TNI" },
+      },
+    ];
+
+    expect(
+      internals(service)
+        .uniqueIssuesByKeyword(items)
+        .map((item) => item.id),
+    ).toEqual(["mbg-new", "tni"]);
   });
 
   it("waits for source dispatch and cancels active jobs before deleting the analysis", async () => {

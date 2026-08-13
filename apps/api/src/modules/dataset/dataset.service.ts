@@ -143,6 +143,10 @@ export class DatasetService {
   private readonly logger = new Logger(DatasetService.name);
   private readonly seedPromises = new Map<string, Promise<void>>();
   private readonly issueSourceDispatches = new Map<string, Promise<void>>();
+  private readonly issueCreationPromises = new Map<
+    string,
+    Promise<Awaited<ReturnType<DatasetService["issue"]>>>
+  >();
   private readonly deletingIssueIds = new Set<string>();
   private readonly issueCommentSequenceLocks = new Set<string>();
   private readonly issueReanalysisJobs = new Map<string, IssueReanalysisJob>();
@@ -1691,22 +1695,39 @@ export class DatasetService {
       workspaceId,
       datasetFilter: { path: ["kind"], equals: "issue" },
     };
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.datasetAnalysis.findMany({
-        where,
-        include: { masterTopic: { select: { name: true, category: true } } },
-        orderBy: { updatedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      this.prisma.datasetAnalysis.count({ where }),
-    ]);
+    const allItems = await this.prisma.datasetAnalysis.findMany({
+      where,
+      include: { masterTopic: { select: { name: true, category: true } } },
+      orderBy: { updatedAt: "desc" },
+    });
+    // Older deployments could create the same issue twice when the browser or
+    // reverse proxy retried a long AI-assisted POST. Keep the newest canonical
+    // analysis visible while preserving older rows for audit/history.
+    const uniqueItems = this.uniqueIssuesByKeyword(allItems);
+    const total = uniqueItems.length;
+    const items = uniqueItems.slice((page - 1) * limit, page * limit);
     return { items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
   }
 
   async createIssue(workspaceId: string, userId: string, input: CreateDatasetIssueDto) {
     const keyword = input.keyword.replace(/\s+/g, " ").trim();
     if (keyword.length < 2) throw new BadRequestException("Keyword issue terlalu pendek");
+    const creationKey = `${workspaceId}:${this.normalizeText(keyword)}`;
+    const pending = this.issueCreationPromises.get(creationKey);
+    if (pending) return pending;
+    const creation = this.createIssueOnce(workspaceId, userId, { ...input, keyword });
+    this.issueCreationPromises.set(creationKey, creation);
+    try {
+      return await creation;
+    } finally {
+      this.issueCreationPromises.delete(creationKey);
+    }
+  }
+
+  private async createIssueOnce(workspaceId: string, userId: string, input: CreateDatasetIssueDto) {
+    const keyword = input.keyword;
+    const existing = await this.findExistingIssue(workspaceId, keyword);
+    if (existing) return this.issue(workspaceId, existing.id, false);
     const targetPosts = input.targetPosts ?? 20;
     const sortBy = this.sortMetrics(input.sortBy);
     await this.seedWorkspace(workspaceId);
@@ -1715,6 +1736,7 @@ export class DatasetService {
       title: keyword,
       description: `Search Issue Indonesia: ${keyword}`,
       content: `Kembangkan keyword dan singkatan "${keyword}" ke istilah kebijakan, program, lembaga, dan frasa publik yang semakna. Jangan menambahkan isu yang tidak beririsan.`,
+      timeoutMs: this.issueAiRecommendationTimeoutMs(),
     });
     const topic = await this.selectMasterTopic(workspaceId, keyword, recommendation.queries);
     const expandedTerms = this.issueTerms(keyword, topic.name, recommendation);
@@ -1850,6 +1872,49 @@ export class DatasetService {
       );
     }
     return this.issue(workspaceId, analysis.id, false);
+  }
+
+  private async findExistingIssue(workspaceId: string, keyword: string) {
+    const normalized = this.normalizeText(keyword);
+    const candidates = await this.prisma.datasetAnalysis.findMany({
+      where: {
+        workspaceId,
+        datasetFilter: { path: ["kind"], equals: "issue" },
+      },
+      select: { id: true, datasetFilter: true },
+      orderBy: { updatedAt: "desc" },
+    });
+    return candidates.find((candidate) => {
+      const filter = this.record(candidate.datasetFilter);
+      return (
+        typeof filter.issueKeyword === "string" &&
+        this.normalizeText(filter.issueKeyword) === normalized
+      );
+    });
+  }
+
+  private uniqueIssuesByKeyword<T extends { id: string; title: string; datasetFilter: unknown }>(
+    items: T[],
+  ): T[] {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      const filter = this.record(item.datasetFilter);
+      const keyword =
+        typeof filter.issueKeyword === "string"
+          ? filter.issueKeyword
+          : item.title.replace(/^Issue:\s*/i, "");
+      const key = this.normalizeText(keyword) || item.id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  private issueAiRecommendationTimeoutMs(): number {
+    const configured = Number(process.env.SEARCH_ISSUE_AI_TIMEOUT_MS ?? 30_000);
+    return Number.isFinite(configured)
+      ? Math.min(45_000, Math.max(5_000, Math.trunc(configured)))
+      : 30_000;
   }
 
   private async dispatchInitialIssueSources(input: {
