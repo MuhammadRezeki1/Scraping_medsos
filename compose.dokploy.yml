@@ -305,6 +305,8 @@ services:
       context: .
       dockerfile: services/engine-orchestrator/Dockerfile
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       # ── Server ──
       ENGINE_ORCHESTRATOR_HOST: 0.0.0.0
@@ -368,6 +370,8 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       # ── Server ──
       PORT: 3100
@@ -504,6 +508,8 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
+    env_file:
+      - .env
     environment:
       # ── API connection (internal Docker network) ──
       SIOS_API_URL: http://api:3100
