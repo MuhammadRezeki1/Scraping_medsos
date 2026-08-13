@@ -162,3 +162,12 @@ node_modules
 .vscode/
 output/pdf/
 deploy/cloudflare/
+
+# =========================================================
+# Environment (local only)
+# =========================================================
+.env
+.env.local
+.env.*.local
+**/.env.local
+**/.env.*.local

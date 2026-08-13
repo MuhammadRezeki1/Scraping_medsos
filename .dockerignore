@@ -22,6 +22,8 @@ venv
 **/venv
 .env
 .env.*
+**/.env
+**/.env.*
 !**/.env.example
 coverage
 **/coverage
