@@ -63,10 +63,10 @@ export function requiresExclusiveEngineCapacity(reason: string): boolean {
 @Injectable()
 export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EngineRuntimeService.name);
-  private readonly projectRoot = this.resolveProjectRoot();
   private readonly enabled =
     process.env.ENGINE_RUNTIME_AUTOMATION?.toLowerCase() !== "false" &&
     process.env.NODE_ENV !== "test";
+  private readonly projectRoot = this.enabled ? this.resolveProjectRoot() : "";
   private readonly prewarmEnabled = process.env.ENGINE_RUNTIME_PREWARM?.toLowerCase() === "true";
   private readonly autoStopEnabled =
     process.env.ENGINE_RUNTIME_AUTO_STOP?.toLowerCase() !== "false";
