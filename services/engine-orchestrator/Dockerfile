@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json ./
 COPY packages ./packages
 COPY services/engine-orchestrator ./services/engine-orchestrator
 RUN pnpm install --frozen-lockfile --filter @sios/engine-orchestrator...
+RUN pnpm --filter @sios/engine-contracts build
 RUN pnpm --filter @sios/engine-orchestrator build
 
 FROM node:24-bookworm-slim AS runner
