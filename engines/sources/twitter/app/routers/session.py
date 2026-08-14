@@ -49,28 +49,50 @@ def _normalize(payload: Any) -> list[dict[str, Any]]:
     return clean
 
 
+def _account_value(account: Any, key: str, default: Any = None) -> Any:
+    if isinstance(account, dict):
+        return account.get(key, default)
+    return getattr(account, key, default)
+
+
+async def account_pool_summary() -> dict[str, Any]:
+    from twscrape import API
+
+    accounts = await API(settings.TWITTER_DB_PATH).pool.accounts_info()
+    return {
+        "total": len(accounts),
+        "active": sum(1 for account in accounts if bool(_account_value(account, "active", False))),
+        "logged_in": sum(
+            1 for account in accounts if bool(_account_value(account, "logged_in", False))
+        ),
+    }
+
+
 async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     cookies = cookies or []
     names = sorted({str(item.get("name", "")) for item in cookies if item.get("name")})
     missing = sorted(REQUIRED_COOKIES.difference(names))
     cookie_valid = bool(cookies) and not missing
     pool_active = 0
+    pool_logged_in = 0
     pool_total = 0
     pool_error: str | None = None
     try:
-        from twscrape import API
-
-        accounts = await API(settings.TWITTER_DB_PATH).pool.accounts_info()
-        pool_total = len(accounts)
-        pool_active = sum(
-            1
-            for account in accounts
-            if bool(getattr(account, "active", False))
-            and bool(getattr(account, "logged_in", False))
-        )
+        pool = await account_pool_summary()
+        pool_total = int(pool["total"])
+        pool_active = int(pool["active"])
+        pool_logged_in = int(pool["logged_in"])
+        # A session file may survive an image restart while an older deployment put
+        # the twscrape database outside the persistent volume. Repair it on read.
+        if cookie_valid and pool_active == 0:
+            await _sync_twscrape(cookies)
+            pool = await account_pool_summary()
+            pool_total = int(pool["total"])
+            pool_active = int(pool["active"])
+            pool_logged_in = int(pool["logged_in"])
     except Exception as exc:  # status must remain available during pool recovery
         pool_error = type(exc).__name__
-    valid = cookie_valid or pool_active > 0
+    valid = pool_active > 0
     return {
         "success": True,
         "data": {
@@ -78,11 +100,13 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             "session_active": valid,
             "configured": valid,
             "session_source": "account-pool" if pool_active > 0 else "cookie-file",
+            "cookie_file_valid": cookie_valid,
             "total_cookies": len(cookies),
             "cookie_names": names,
             "required_missing": missing,
             "account_pool_total": pool_total,
             "account_pool_active": pool_active,
+            "account_pool_logged_in": pool_logged_in,
             "account_pool_error": pool_error,
         },
     }
@@ -101,14 +125,20 @@ def _read() -> list[dict[str, Any]]:
 
 async def _sync_twscrape(cookies: list[dict[str, Any]]) -> None:
     from twscrape import API
+    from twscrape.utils import parse_cookies
 
-    cookie_header = "; ".join(
-        f"{item['name']}={item['value']}" for item in cookies
-        if item.get("name") and item.get("value")
-    )
+    serialized = json.dumps(cookies, ensure_ascii=False)
+    parsed = parse_cookies(serialized)
+    missing = REQUIRED_COOKIES.difference(parsed)
+    if missing:
+        raise ValueError(f"Missing required Twitter cookies: {', '.join(sorted(missing))}")
+    Path(settings.TWITTER_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     api = API(settings.TWITTER_DB_PATH)
     await api.pool.delete_accounts(SESSION_ACCOUNT)
-    await api.pool.add_account_cookies(SESSION_ACCOUNT, cookie_header)
+    await api.pool.add_account_cookies(SESSION_ACCOUNT, serialized)
+    account = await api.pool.get_account(SESSION_ACCOUNT)
+    if account is None or not bool(account.active):
+        raise RuntimeError("Twitter cookie account was stored but is not active")
 
 
 @router.get("/session")
@@ -124,10 +154,18 @@ async def save_session(
 ):
     _authorize(x_api_key)
     cookies = _normalize(payload)
+    try:
+        await _sync_twscrape(cookies)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Twitter account pool could not save the session ({type(exc).__name__})",
+        ) from exc
     path = _session_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
-    await _sync_twscrape(cookies)
     return await _status(cookies)
 
 
