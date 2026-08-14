@@ -1,28 +1,34 @@
 "use client";
 
-import { ImageOff, MessageCircle, Music2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { ImageOff, Instagram, MessageCircle, Music2, Newspaper } from "lucide-react";
+import { useCallback, useState } from "react";
 
-export function PostThumbnail({
-  platform,
-  thumbnailUrl,
-  sourceUrl,
-  alt,
-  fallbackText,
-}: {
+interface PostThumbnailProps {
   platform: string;
   thumbnailUrl?: string | null;
   sourceUrl?: string | null;
   alt: string;
   fallbackText?: string | null;
-}) {
+}
+
+export function PostThumbnail(props: PostThumbnailProps) {
+  return (
+    <PostThumbnailState
+      key={`${props.platform}:${props.sourceUrl ?? ""}:${props.thumbnailUrl ?? ""}`}
+      {...props}
+    />
+  );
+}
+
+function PostThumbnailState({
+  platform,
+  thumbnailUrl,
+  sourceUrl,
+  alt,
+  fallbackText,
+}: PostThumbnailProps) {
   const [imageUrl, setImageUrl] = useState(thumbnailUrl ?? null);
   const [oembedTried, setOembedTried] = useState(false);
-
-  useEffect(() => {
-    setImageUrl(thumbnailUrl ?? null);
-    setOembedTried(false);
-  }, [sourceUrl, thumbnailUrl]);
 
   const recoverTikTokThumbnail = useCallback(async () => {
     if (platform !== "tiktok" || !sourceUrl || oembedTried) {
@@ -45,12 +51,6 @@ export function PostThumbnail({
       setImageUrl(null);
     }
   }, [oembedTried, platform, sourceUrl]);
-
-  useEffect(() => {
-    if (!thumbnailUrl && platform === "tiktok" && sourceUrl && !oembedTried) {
-      void recoverTikTokThumbnail();
-    }
-  }, [oembedTried, platform, recoverTikTokThumbnail, sourceUrl, thumbnailUrl]);
 
   return (
     <div className="relative aspect-video overflow-hidden border-b border-border bg-muted">
@@ -75,10 +75,32 @@ export function PostThumbnail({
                 {fallbackText?.trim() || alt}
               </p>
             </div>
-          ) : platform === "tiktok" ? (
-            <Music2 className="h-10 w-10" />
           ) : (
-            <ImageOff className="h-9 w-9" />
+            <div className="flex h-full w-full flex-col justify-between p-5">
+              <div className="flex items-center gap-2 text-foreground">
+                {platform === "tiktok" ? (
+                  <Music2 className="h-5 w-5" aria-hidden="true" />
+                ) : platform === "instagram" ? (
+                  <Instagram className="h-5 w-5" aria-hidden="true" />
+                ) : platform === "news" ? (
+                  <Newspaper className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <ImageOff className="h-5 w-5" aria-hidden="true" />
+                )}
+                <span className="text-xs font-semibold uppercase">
+                  {platform === "tiktok"
+                    ? "TikTok"
+                    : platform === "instagram"
+                      ? "Instagram"
+                      : platform === "news"
+                        ? "News"
+                        : platform}
+                </span>
+              </div>
+              <p className="line-clamp-3 text-sm leading-5 text-foreground/80">
+                {fallbackText?.trim() || alt}
+              </p>
+            </div>
           )}
         </div>
       )}

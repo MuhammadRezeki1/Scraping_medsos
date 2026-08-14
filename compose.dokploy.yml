@@ -476,6 +476,9 @@ services:
       # ── System Metrics ──
       SYSTEM_METRICS_INTERVAL_MS: ${SYSTEM_METRICS_INTERVAL_MS:-30000}
       SYSTEM_METRICS_PROBE_TIMEOUT_MS: ${SYSTEM_METRICS_PROBE_TIMEOUT_MS:-15000}
+      THUMBNAIL_CACHE_DIR: /app/data/thumbnails
+    volumes:
+      - thumbnail-cache:/app/data/thumbnails
     command:
       - /bin/sh
       - -c
@@ -575,6 +578,7 @@ volumes:
   tiktok-adapter-data:
   news-jobs:
   news-output:
+  thumbnail-cache:
 
 # =============================================================================
 # NETWORKS

@@ -145,7 +145,7 @@ export class DatasetService {
   private readonly issueSourceDispatches = new Map<string, Promise<void>>();
   private readonly issueCreationPromises = new Map<
     string,
-    Promise<Awaited<ReturnType<DatasetService["issue"]>>>
+    Promise<Awaited<ReturnType<DatasetService["analysis"]>>>
   >();
   private readonly deletingIssueIds = new Set<string>();
   private readonly issueCommentSequenceLocks = new Set<string>();
@@ -1727,7 +1727,11 @@ export class DatasetService {
   private async createIssueOnce(workspaceId: string, userId: string, input: CreateDatasetIssueDto) {
     const keyword = input.keyword;
     const existing = await this.findExistingIssue(workspaceId, keyword);
-    if (existing) return this.issue(workspaceId, existing.id, false);
+    // Creating an issue only needs to return the persisted analysis identifier.
+    // Hydrating every matching post here can exceed the reverse-proxy timeout even
+    // though the issue row was already saved, which made idempotent retries appear
+    // as HTTP 500 responses in production.
+    if (existing) return this.serializable(await this.analysis(workspaceId, existing.id));
     const targetPosts = input.targetPosts ?? 20;
     const sortBy = this.sortMetrics(input.sortBy);
     await this.seedWorkspace(workspaceId);
@@ -1870,7 +1874,7 @@ export class DatasetService {
         }),
       );
     }
-    return this.issue(workspaceId, analysis.id, false);
+    return this.serializable(await this.analysis(workspaceId, analysis.id));
   }
 
   private async findExistingIssue(workspaceId: string, keyword: string) {
@@ -2126,15 +2130,24 @@ export class DatasetService {
         ? { officialSources: this.normalizedOfficialSourceSelection(filter.officialSources) }
         : {}),
     };
-    // Re-query while jobs are active so newly ingested records appear on every poll.
-    const posts = await this.findIssuePosts(
-      workspaceId,
-      terms,
-      issueQuery,
-      requiredTermGroups,
-      targetPosts,
-      typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : undefined,
-    );
+    // Once the saved selection has reached its quota, use its persisted IDs. A broad
+    // relevance re-query can take tens of seconds on a large Dataset Center and made
+    // a normal browser refresh look like missing output. Active/partial issues still
+    // re-query so freshly ingested records appear during polling.
+    const posts =
+      step.sourceStatus === "ready" && (step.postIds?.length ?? 0) > 0
+        ? await this.prisma.datasetPost.findMany({
+            where: { workspaceId, id: { in: step.postIds ?? [] }, archivedAt: null },
+            select: { id: true, platform: true },
+          })
+        : await this.findIssuePosts(
+            workspaceId,
+            terms,
+            issueQuery,
+            requiredTermGroups,
+            targetPosts,
+            typeof filter.datasetKeywordId === "string" ? filter.datasetKeywordId : undefined,
+          );
     const platformDeficits = this.issuePlatformDeficits(posts, targetPosts, requestedPlatform);
     const currentDeficit = this.issuePlatformDeficitTotal(posts, targetPosts, requestedPlatform);
     const refreshPendingPlatforms = this.pendingIssueRefreshPlatforms(
@@ -3159,6 +3172,24 @@ export class DatasetService {
       }
     }
     return advanced;
+  }
+
+  async startNextReadyIssueCommentSequence(workspaceId: string, userId: string): Promise<boolean> {
+    const analyses = await this.prisma.datasetAnalysis.findMany({
+      where: {
+        workspaceId,
+        datasetFilter: { path: ["kind"], equals: "issue" },
+      },
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, title: true, datasetFilter: true, datasetStep: true },
+    });
+    const analysis = this.uniqueIssuesByKeyword(analyses).find((candidate) => {
+      const step = this.record(candidate.datasetStep);
+      return step.sourceStatus === "ready" && step.commentsStatus === "idle";
+    });
+    if (!analysis) return false;
+    await this.scrapeComments(workspaceId, userId, analysis.id);
+    return true;
   }
 
   private async advanceIssueCommentSequence(

@@ -49,20 +49,41 @@ def _normalize(payload: Any) -> list[dict[str, Any]]:
     return clean
 
 
-def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     cookies = cookies or []
     names = sorted({str(item.get("name", "")) for item in cookies if item.get("name")})
     missing = sorted(REQUIRED_COOKIES.difference(names))
-    valid = bool(cookies) and not missing
+    cookie_valid = bool(cookies) and not missing
+    pool_active = 0
+    pool_total = 0
+    pool_error: str | None = None
+    try:
+        from twscrape import API
+
+        accounts = await API(settings.TWITTER_DB_PATH).pool.accounts_info()
+        pool_total = len(accounts)
+        pool_active = sum(
+            1
+            for account in accounts
+            if bool(getattr(account, "active", False))
+            and bool(getattr(account, "logged_in", False))
+        )
+    except Exception as exc:  # status must remain available during pool recovery
+        pool_error = type(exc).__name__
+    valid = cookie_valid or pool_active > 0
     return {
         "success": True,
         "data": {
             "valid": valid,
             "session_active": valid,
             "configured": valid,
+            "session_source": "account-pool" if pool_active > 0 else "cookie-file",
             "total_cookies": len(cookies),
             "cookie_names": names,
             "required_missing": missing,
+            "account_pool_total": pool_total,
+            "account_pool_active": pool_active,
+            "account_pool_error": pool_error,
         },
     }
 
@@ -93,7 +114,7 @@ async def _sync_twscrape(cookies: list[dict[str, Any]]) -> None:
 @router.get("/session")
 async def get_session(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
     _authorize(x_api_key)
-    return _status(_read())
+    return await _status(_read())
 
 
 @router.post("/session")
@@ -107,7 +128,7 @@ async def save_session(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
     await _sync_twscrape(cookies)
-    return _status(cookies)
+    return await _status(cookies)
 
 
 @router.delete("/session")
@@ -119,4 +140,4 @@ async def clear_session(x_api_key: str | None = Header(default=None, alias="X-AP
     from twscrape import API
     api = API(settings.TWITTER_DB_PATH)
     await api.pool.delete_accounts(SESSION_ACCOUNT)
-    return _status([])
+    return await _status([])

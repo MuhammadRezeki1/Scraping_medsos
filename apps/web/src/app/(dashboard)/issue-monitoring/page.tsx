@@ -17,6 +17,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PageHeader } from "../../../components/common/PageHeader";
+import { ErrorAlert } from "../../../components/common/ErrorAlert";
+import { LoadingState } from "../../../components/common/LoadingState";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
@@ -25,14 +28,22 @@ import { datasetService } from "../../../features/dataset/services/dataset.servi
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 
 const OFFICIAL_MEDIA = [
-  ["detikcom", "Detik"], ["kompascom", "Kompas"],
-  ["cnnindonesia", "CNN Indonesia"], ["tempodotco", "Tempo"],
-  ["liputan6", "Liputan6"], ["kumparan", "Kumparan"],
-  ["antaranews", "Antara"], ["metrotv", "Metro TV"],
-  ["tvonenews", "TV One"], ["cnbcindonesia", "CNBC Indonesia"],
-  ["bisniscom", "Bisnis Indonesia"], ["kontannews", "Kontan"],
-  ["republikaonline", "Republika"], ["beritasatu", "Beritasatu"],
-  ["sindonews", "SINDOnews"], ["idx_channel", "IDX Channel"],
+  ["detikcom", "Detik"],
+  ["kompascom", "Kompas"],
+  ["cnnindonesia", "CNN Indonesia"],
+  ["tempodotco", "Tempo"],
+  ["liputan6", "Liputan6"],
+  ["kumparan", "Kumparan"],
+  ["antaranews", "Antara"],
+  ["metrotv", "Metro TV"],
+  ["tvonenews", "TV One"],
+  ["cnbcindonesia", "CNBC Indonesia"],
+  ["bisniscom", "Bisnis Indonesia"],
+  ["kontannews", "Kontan"],
+  ["republikaonline", "Republika"],
+  ["beritasatu", "Beritasatu"],
+  ["sindonews", "SINDOnews"],
+  ["idx_channel", "IDX Channel"],
 ] as const;
 
 export default function IssueMonitoringPage() {
@@ -56,6 +67,7 @@ export default function IssueMonitoringPage() {
   const [sortBy, setSortBy] = useState<Array<"likes" | "comments" | "views" | "shares">>(["likes"]);
   const [issuePage, setIssuePage] = useState(1);
   const [issuePageSize, setIssuePageSize] = useState(9);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
   useEffect(() => {
     const timeout = window.setTimeout(() => {
       const params = new URLSearchParams(window.location.search);
@@ -113,6 +125,7 @@ export default function IssueMonitoringPage() {
     queryFn: () => datasetService.issues({ page: issuePage, limit: issuePageSize }),
     enabled: Boolean(workspaceId),
     refetchInterval: 15_000,
+    placeholderData: (previous) => previous,
   });
   const create = useMutation({
     mutationFn: () =>
@@ -385,10 +398,7 @@ export default function IssueMonitoringPage() {
                 key={issue.id}
                 className="rounded-md border border-border bg-card p-4 transition-colors hover:bg-accent/40"
               >
-                <Link
-                  href={`/issue-monitoring/${issue.id}`}
-                  className="flex items-start gap-3"
-                >
+                <Link href={`/issue-monitoring/${issue.id}`} className="flex items-start gap-3">
                   <div className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10 text-primary">
                     <Radar className="h-5 w-5" />
                   </div>
@@ -454,9 +464,7 @@ export default function IssueMonitoringPage() {
                         onClick={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
-                          if (window.confirm(`Hapus ${issue.title}? Job aktif terkait akan dibatalkan.`)) {
-                            removeIssue.mutate(issue.id);
-                          }
+                          setPendingDelete({ id: issue.id, title: issue.title });
                         }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -467,7 +475,21 @@ export default function IssueMonitoringPage() {
               </div>
             );
           })}
-          {!issueItems.length && (
+          {issues.isLoading && !issues.data && (
+            <div className="col-span-full py-10">
+              <LoadingState />
+            </div>
+          )}
+          {issues.isError && !issues.data && (
+            <div className="col-span-full">
+              <ErrorAlert
+                title="Daftar Search Issue gagal dimuat"
+                message={issues.error.message}
+                onRetry={() => issues.refetch()}
+              />
+            </div>
+          )}
+          {!issues.isLoading && !issues.isError && !issueItems.length && (
             <div className="col-span-full py-16 text-center text-sm text-muted-foreground">
               Belum ada Search Issue.
             </div>
@@ -492,6 +514,23 @@ export default function IssueMonitoringPage() {
           </div>
         )}
       </div>
+      <AlertDialog
+        open={pendingDelete !== null}
+        title="Hapus Search Issue?"
+        description={`${pendingDelete?.title ?? "Search Issue"} akan dihapus dan job aktif terkait akan dibatalkan.`}
+        confirmLabel="Hapus"
+        tone="destructive"
+        loading={removeIssue.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          removeIssue.mutate(pendingDelete.id, {
+            onSuccess: () => setPendingDelete(null),
+          });
+        }}
+        onOpenChange={(open) => {
+          if (!open && !removeIssue.isPending) setPendingDelete(null);
+        }}
+      />
     </PermissionGuard>
   );
 }

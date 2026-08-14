@@ -237,10 +237,50 @@ export class EngineService {
       const runtime = await this.runtime.statuses().catch(() => undefined);
       if (runtime?.[platform]?.status !== "running") {
         const metadata = await this.repository.sessionMetadata(platform);
-        return this.sleepingSessionStatus(platform, metadata?.value, metadata?.updatedAt);
+        const sleeping = this.sleepingSessionStatus(platform, metadata?.value, metadata?.updatedAt);
+        if (sleeping.status === "missing" || sleeping.status === "invalid") {
+          await this.alerts.notifyEngineAction({
+            workspaceId,
+            platform,
+            message: sleeping.message,
+            rateLimited: false,
+          });
+        }
+        return sleeping;
       }
     }
-    const status = await this.orchestrator.sessionStatus(platform);
+    let status: EngineSessionStatus;
+    try {
+      status = await this.orchestrator.sessionStatus(platform);
+    } catch (error) {
+      const metadata = await this.repository.sessionMetadata(platform);
+      const cached = this.sleepingSessionStatus(
+        platform as SourcePlatform,
+        metadata?.value,
+        metadata?.updatedAt,
+      );
+      const message =
+        error instanceof Error ? error.message : "Session engine tidak dapat divalidasi";
+      await this.alerts.notifyEngineAction({
+        workspaceId,
+        platform,
+        message: `Session ${platform} perlu diperiksa: ${message}`,
+        rateLimited: false,
+      });
+      this.logger.warn(
+        `Validasi session ${platform} gagal; menggunakan status terakhir: ${message}`,
+      );
+      return {
+        ...cached,
+        status: "invalid",
+        message:
+          "Engine sedang tidak dapat memvalidasi session. Status terakhir tetap ditampilkan; perbarui session bila peringatan ini berlanjut.",
+        details: {
+          ...(jsonRecord(cached.details) ?? {}),
+          validationUnavailable: true,
+        },
+      };
+    }
     await this.rememberSessionStatus(status);
     if (status.configured && status.status === "ready") {
       await this.alerts.resolveEngineSessionAlerts(workspaceId, platform);
@@ -257,6 +297,7 @@ export class EngineService {
     const configured = metadata?.configured === true;
     const lastKnownStatus =
       typeof metadata?.lastKnownStatus === "string" ? metadata.lastKnownStatus : null;
+    const invalid = lastKnownStatus === "invalid";
     const updatedAt =
       typeof metadata?.updatedAt === "string"
         ? metadata.updatedAt
@@ -267,10 +308,12 @@ export class EngineService {
       required: true,
       kind: "cookies",
       configured,
-      status: configured ? "configured" : "missing",
-      message: configured
-        ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
-        : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
+      status: invalid ? "invalid" : configured ? "configured" : "missing",
+      message: invalid
+        ? "Session terakhir terdeteksi tidak valid. Perbarui session sebelum engine digunakan kembali."
+        : configured
+          ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
+          : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
       updatedAt,
       details: {
         runtimeStatus: "stopped",

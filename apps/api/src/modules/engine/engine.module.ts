@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { AuditModule } from "../audit/audit.module";
 import { AlertModule } from "../alert/alert.module";
+import { MediaModule } from "../media/media.module";
 import { EngineAccessController } from "./engine-access.controller";
 import { EngineAccessService } from "./engine-access.service";
 import { EngineController } from "./engine.controller";
@@ -15,7 +16,7 @@ import { EngineService } from "./engine.service";
 import { PlatformRateLimiterService } from "./platform-rate-limiter.service";
 
 @Module({
-  imports: [AuditModule, AlertModule],
+  imports: [AuditModule, AlertModule, MediaModule],
   controllers: [EngineController, EngineAccessController],
   providers: [
     EngineRepository,

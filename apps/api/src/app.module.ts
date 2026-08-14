@@ -19,6 +19,7 @@ import { DatasetModule } from "./modules/dataset/dataset.module";
 import { EngineModule } from "./modules/engine/engine.module";
 import { InvestigationModule } from "./modules/investigation/investigation.module";
 import { MonitoringModule } from "./modules/monitoring/monitoring.module";
+import { MediaModule } from "./modules/media/media.module";
 import { ReportModule } from "./modules/report/report.module";
 import { RuntimeModule } from "./modules/runtime/runtime.module";
 import { SchedulerModule } from "./modules/scheduler/scheduler.module";
@@ -46,8 +47,7 @@ import { WorkspaceModule } from "./modules/workspace/workspace.module";
       useFactory: (config: ConfigService) => {
         const isProduction = config.get<string>("NODE_ENV") === "production";
         const secret =
-          config.get<string>("JWT_SECRET") ??
-          (isProduction ? "" : "development-only-change-me");
+          config.get<string>("JWT_SECRET") ?? (isProduction ? "" : "development-only-change-me");
         if (!secret) throw new Error("JWT_SECRET is required in production");
         return { secret };
       },
@@ -61,6 +61,7 @@ import { WorkspaceModule } from "./modules/workspace/workspace.module";
     DatasetModule,
     InvestigationModule,
     MonitoringModule,
+    MediaModule,
     RuntimeModule,
     SchedulerModule,
     BrowserModule,

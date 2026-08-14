@@ -100,6 +100,14 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
           continue;
         }
         try {
+          const issueCommentsStarted = await this.datasets.startNextReadyIssueCommentSequence(
+            workspace.id,
+            membership.userId,
+          );
+          if (issueCommentsStarted) {
+            this.logger.log("Started automatic Search Issue comment sequence");
+            continue;
+          }
           const keywordJob = await this.datasets.runNextKeyword(workspace.id, membership.userId);
           if (keywordJob) {
             this.logger.log(

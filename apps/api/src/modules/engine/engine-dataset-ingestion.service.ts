@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { DatasetKeywordStatus, JobStatus, RetrievalLayer, type Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { PrismaService } from "../../database/prisma.service";
@@ -10,6 +10,7 @@ import {
   nextDatasetCycleAt,
 } from "../dataset/dataset-keyword-progress";
 import { matchMasterTopic } from "../dataset/topic-classifier";
+import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import { normalizedSimilarity } from "../adaptive-reliability/adaptive-planner";
 import {
   normalizeStrategy,
@@ -70,7 +71,10 @@ const OFFICIAL_MEDIA_NAMES = new Map([
 export class EngineDatasetIngestionService {
   private readonly logger = new Logger(EngineDatasetIngestionService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly thumbnails?: ThumbnailCacheService,
+  ) {}
 
   async ingestCompleted(input: {
     workspaceId: string;
@@ -239,6 +243,10 @@ export class EngineDatasetIngestionService {
       input.sourceName,
     );
     if (!mapped.text && !mapped.sourceUrl) return;
+    if (mapped.thumbnailUrl && this.thumbnails) {
+      mapped.thumbnailUrl =
+        (await this.thumbnails.persist(mapped.thumbnailUrl)) ?? mapped.thumbnailUrl;
+    }
     if (input.platform !== "news" && !mapped.official && !input.allowPublicSocial) {
       this.logger.warn(
         `Dataset mengabaikan akun nonresmi ${mapped.authorUsername ?? "unknown"} (${input.platform})`,

@@ -325,6 +325,7 @@ services:
       AI_CIRCUIT_BREAKER_COOLDOWN_MS: ${AI_CIRCUIT_BREAKER_COOLDOWN_MS:-60000}
       AI_RETRY_DELAY_MS: ${AI_RETRY_DELAY_MS:-1000}
       AI_RETRY_JITTER_MS: ${AI_RETRY_JITTER_MS:-250}
+      THUMBNAIL_CACHE_DIR: /app/data/thumbnails
       SCHEDULER_AI_ANALYSIS_ATTEMPTS: ${SCHEDULER_AI_ANALYSIS_ATTEMPTS:-1}
       SCHEDULER_AI_ANALYSIS_TIMEOUT_MS: ${SCHEDULER_AI_ANALYSIS_TIMEOUT_MS:-1020000}
       AI_ANALYSIS_TIMEOUT_STEP_MS: ${AI_ANALYSIS_TIMEOUT_STEP_MS:-120000}
@@ -349,6 +350,8 @@ services:
         exec pnpm --filter api start
     ports:
       - "${SIOS_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-3310}:3100"
+    volumes:
+      - thumbnail-cache:/app/data/thumbnails
     depends_on:
       engine-database-init:
         condition: service_completed_successfully
@@ -398,3 +401,4 @@ volumes:
   tiktok-adapter-data:
   news-jobs:
   news-output:
+  thumbnail-cache:

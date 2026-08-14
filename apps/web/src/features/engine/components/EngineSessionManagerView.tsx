@@ -7,7 +7,7 @@ import type {
   SourcePlatform,
 } from "@sios/engine-contracts";
 import { Check, Copy, Cookie, Database, FileJson, RefreshCw, Trash2, Upload } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
@@ -27,6 +27,7 @@ const DEFAULT_PLATFORM: SourcePlatform = "instagram";
 type SessionDialog =
   | { kind: "confirm-save"; request: EngineSessionUpdateRequest }
   | { kind: "confirm-clear" }
+  | { kind: "session-warning"; title: string; description: string }
   | { kind: "success"; title: string; description: string };
 
 function statusVariant(
@@ -72,6 +73,7 @@ export function EngineSessionManagerView() {
   const [twitterDbBase64, setTwitterDbBase64] = useState("");
   const [localError, setLocalError] = useState("");
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
+  const warnedSession = useRef("");
   const [copiedActorId, setCopiedActorId] = useState("");
   const { enginesQuery, actorsQuery, sessionQuery, updateSession, clearSession } =
     useEngineSessions(activeWorkspaceId, selectedPlatform);
@@ -86,6 +88,19 @@ export function EngineSessionManagerView() {
     [engines, selectedPlatform],
   );
   const session = sessionQuery.data;
+  useEffect(() => {
+    if (!session || (session.status !== "invalid" && session.status !== "missing")) return;
+    const warningKey = `${selectedPlatform}:${session.status}:${session.updatedAt ?? "unknown"}`;
+    if (warnedSession.current === warningKey) return;
+    warnedSession.current = warningKey;
+    setDialog({
+      kind: "session-warning",
+      title: `Session ${selectedEngine?.displayName ?? selectedPlatform} perlu diperbarui`,
+      description:
+        session.message ||
+        "Session tidak valid atau belum tersedia. Perbarui session sebelum menjalankan scraping yang memerlukan login.",
+    });
+  }, [selectedEngine?.displayName, selectedPlatform, session]);
   const latestError =
     localError ||
     enginesQuery.error?.message ||
@@ -155,7 +170,7 @@ export function EngineSessionManagerView() {
 
   const confirmDialog = () => {
     if (!dialog) return;
-    if (dialog.kind === "success") {
+    if (dialog.kind === "success" || dialog.kind === "session-warning") {
       setDialog(null);
       return;
     }
@@ -428,25 +443,31 @@ export function EngineSessionManagerView() {
             ? "Simpan cookie session?"
             : dialog?.kind === "confirm-clear"
               ? "Hapus cookie session?"
-              : dialog?.kind === "success"
+              : dialog?.kind === "session-warning"
                 ? dialog.title
-                : ""
+                : dialog?.kind === "success"
+                  ? dialog.title
+                  : ""
         }
         description={
           dialog?.kind === "confirm-save"
             ? `Cookie akan disimpan untuk ${selectedEngine?.displayName ?? selectedPlatform} dan digunakan oleh seluruh actor ID platform tersebut.`
             : dialog?.kind === "confirm-clear"
               ? `Cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine. Actor yang membutuhkan login tidak dapat berjalan sampai session baru disimpan.`
-              : dialog?.kind === "success"
+              : dialog?.kind === "session-warning"
                 ? dialog.description
-                : ""
+                : dialog?.kind === "success"
+                  ? dialog.description
+                  : ""
         }
         confirmLabel={
           dialog?.kind === "confirm-save"
             ? "Simpan"
             : dialog?.kind === "confirm-clear"
               ? "Hapus"
-              : "Tutup"
+              : dialog?.kind === "session-warning"
+                ? "Mengerti"
+                : "Tutup"
         }
         tone={
           dialog?.kind === "confirm-clear"
@@ -456,7 +477,7 @@ export function EngineSessionManagerView() {
               : "default"
         }
         loading={updateSession.isPending || clearSession.isPending}
-        hideCancel={dialog?.kind === "success"}
+        hideCancel={dialog?.kind === "success" || dialog?.kind === "session-warning"}
         onConfirm={confirmDialog}
         onOpenChange={(open) => {
           if (!open && !updateSession.isPending && !clearSession.isPending) {
