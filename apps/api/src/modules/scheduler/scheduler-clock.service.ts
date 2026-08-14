@@ -45,7 +45,7 @@ export class SchedulerClockService implements OnApplicationBootstrap, OnModuleDe
   }
 
   private pollInterval(): number {
-    const configured = Number(process.env.SCHEDULER_POLL_INTERVAL_MS ?? 15_000);
-    return Number.isInteger(configured) && configured >= 1_000 ? configured : 15_000;
+    const configured = Number(process.env.SCHEDULER_POLL_INTERVAL_MS ?? 5_000);
+    return Number.isInteger(configured) && configured >= 1_000 ? configured : 5_000;
   }
 }
