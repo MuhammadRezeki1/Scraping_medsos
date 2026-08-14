@@ -252,6 +252,8 @@ describe("DatasetService collector priority scope", () => {
       status: "RUNNING",
       activeJob: { status: "RUNNING", platform: "tiktok" },
       platformProgress: { instagram: 30, tiktok: 0, twitter: 0, news: 0 },
+      targetPerPlatform: 50,
+      totalTarget: 200,
     });
     expect(findJobs.mock.calls[0]?.[0]?.where).not.toHaveProperty("input");
   });

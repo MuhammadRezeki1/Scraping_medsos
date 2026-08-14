@@ -1,7 +1,7 @@
 import { engineResultItems, engineResultRecords } from "../engine/engine-result-normalizer";
 
 export const DATASET_KEYWORD_PLATFORMS = ["instagram", "tiktok", "twitter", "news"] as const;
-export const DATASET_KEYWORD_TARGET_PER_PLATFORM = 30;
+export const DATASET_KEYWORD_TARGET_PER_PLATFORM = 50;
 export const DATASET_KEYWORD_FETCH_LIMIT = 50;
 
 export type DatasetKeywordPlatform = (typeof DATASET_KEYWORD_PLATFORMS)[number];

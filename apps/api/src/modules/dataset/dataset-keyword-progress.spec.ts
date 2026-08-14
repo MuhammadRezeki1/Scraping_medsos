@@ -12,6 +12,10 @@ import {
 } from "./dataset-keyword-progress";
 
 describe("dataset keyword progress", () => {
+  it("targets 50 valid posts for each of the four keyword platforms", () => {
+    expect(DATASET_KEYWORD_TARGET_PER_PLATFORM).toBe(50);
+  });
+
   it("keeps the best result for each platform without double counting retries", () => {
     const progress = datasetKeywordProgress([
       { platform: "instagram", output: { records: 8 } },

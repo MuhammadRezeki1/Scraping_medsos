@@ -264,7 +264,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       ? "Menghentikan setelah job aktif tersimpan"
       : collector.paused
         ? "Collector dihentikan"
-        : "Collector otomatis, target 30 post per platform";
+        : `Collector otomatis, target ${collector.batchSize} post per platform`;
   const keywordTotalPages = keywords.data?.totalPages ?? 1;
   const platformOverview = (
     view === "saved"
