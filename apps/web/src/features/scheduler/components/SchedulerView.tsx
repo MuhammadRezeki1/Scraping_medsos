@@ -2288,8 +2288,7 @@ function schedulerConfirmationContent(confirmation: SchedulerConfirmation | null
   if (confirmation.kind === "delete") {
     return {
       title: `Hapus "${confirmation.item.name}"?`,
-      description:
-        "Scheduler, antrean aktif, dan jadwal berikutnya akan dihentikan lalu dihapus. Riwayat laporan yang sudah tersimpan tetap tersedia.",
+      description: "Scheduler, antrean aktif, dan jadwal berikutnya akan dihentikan lalu dihapus.",
       confirmLabel: "Hapus",
     };
   }
