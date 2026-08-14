@@ -92,13 +92,13 @@ for (const name of [
 }
 
 for (const [name, expected] of [
-  ["ENGINE_RUNTIME_AUTOMATION", "true"],
+  ["ENGINE_RUNTIME_AUTOMATION", "false"],
   ["ENGINE_RUNTIME_PREWARM", "false"],
   ["ENGINE_RUNTIME_AUTO_STOP", "true"],
   ["ENGINE_RUNTIME_SINGLE_PLATFORM", "true"],
 ]) {
   if ((env.get(name) ?? expected).toLowerCase() !== expected) {
-    fail(`${name} harus ${expected} untuk mode engine on-demand hemat RAM`);
+    fail(`${name} harus ${expected} untuk deployment Compose dengan service engine permanen`);
   }
 }
 
@@ -150,7 +150,9 @@ for (const file of [
 
 notes.push("Platform aktif: Instagram, TikTok, Twitter/X, News");
 notes.push("Queue concurrency: 1 (serial dan hemat RAM)");
-notes.push("Runtime engine: on-demand, satu platform aktif, auto-stop saat idle");
+notes.push(
+  "Runtime engine: dikelola Compose; Core API tidak menjalankan Docker dari dalam container",
+);
 notes.push("AI provider dan seluruh kunci engine: terkonfigurasi");
 notes.push("Pemeriksaan ini tidak membuka network, Docker, WSL, atau service");
 

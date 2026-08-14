@@ -63,10 +63,11 @@ export function requiresExclusiveEngineCapacity(reason: string): boolean {
 @Injectable()
 export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EngineRuntimeService.name);
-  private readonly enabled =
+  private readonly requested =
     process.env.ENGINE_RUNTIME_AUTOMATION?.toLowerCase() !== "false" &&
     process.env.NODE_ENV !== "test";
-  private readonly projectRoot = this.enabled ? this.resolveProjectRoot() : "";
+  private readonly projectRoot = this.requested ? this.resolveProjectRoot() : "";
+  private readonly enabled = this.requested && Boolean(this.projectRoot);
   private readonly prewarmEnabled = process.env.ENGINE_RUNTIME_PREWARM?.toLowerCase() === "true";
   private readonly autoStopEnabled =
     process.env.ENGINE_RUNTIME_AUTO_STOP?.toLowerCase() !== "false";
@@ -99,6 +100,11 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
   private scanTimer?: NodeJS.Timeout;
 
   constructor(private readonly repository: EngineRepository) {
+    if (this.requested && !this.enabled) {
+      this.logger.warn(
+        "Engine runtime automation requested but local Compose files are unavailable; using permanent engine services",
+      );
+    }
     for (const platform of Object.keys(RUNTIME_GROUPS) as RuntimePlatform[]) {
       this.states.set(platform, "stopped");
     }
@@ -411,9 +417,6 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
     const root = candidates.find((candidate) =>
       existsSync(resolve(candidate, "infrastructure/docker-compose.local.yml")),
     );
-    if (!root) {
-      throw new Error("SIOS project root could not be resolved for engine runtime automation");
-    }
-    return root;
+    return root ?? "";
   }
 }

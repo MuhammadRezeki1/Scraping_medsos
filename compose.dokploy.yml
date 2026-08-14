@@ -400,7 +400,9 @@ services:
       # ── Engine Orchestrator (internal service) ──
       ENGINE_ORCHESTRATOR_URL: http://engine-orchestrator:3200
       ENGINE_ORCHESTRATOR_INTERNAL_KEY: ${ENGINE_ORCHESTRATOR_INTERNAL_KEY}
-      ENGINE_RUNTIME_AUTOMATION: ${ENGINE_RUNTIME_AUTOMATION:-false}
+      # Dokploy already owns the permanent engine containers. Core API must not
+      # try to run the local Docker Compose runtime from inside its container.
+      ENGINE_RUNTIME_AUTOMATION: "false"
       # ── Auth & Security ──
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES_SECONDS: ${JWT_EXPIRES_SECONDS:-28800}
