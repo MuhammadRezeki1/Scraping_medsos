@@ -14,7 +14,11 @@ import {
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
-import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
+import {
+  FINAL_TOP_COMMENT_LIMIT,
+  selectComments,
+  type CommentSelectionStrategy,
+} from "../report/comment-selection";
 import { ReportService } from "../report/report.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
@@ -1401,6 +1405,7 @@ export class SchedulerJobProcessor {
         queries,
         this.mergeReportSources(freshSources, storedSources),
       ),
+      this.scheduledCommentSelectionStrategy(message),
     );
     let generated;
     if (typeof databaseAnalyzer === "function") {
@@ -1706,7 +1711,7 @@ export class SchedulerJobProcessor {
       schedulerExecutionId: message.executionId,
       maxPostsPerPlatform,
       commentBudgetsPerPost: commentLimits,
-      commentSelectionStrategy: message.configuration.commentSelectionStrategy ?? "representative",
+      commentSelectionStrategy: this.scheduledCommentSelectionStrategy(message),
       ...(message.queuePriority !== undefined
         ? { priority: Math.min(5, Math.max(1, Math.trunc(message.queuePriority))) }
         : {}),
@@ -1994,6 +1999,14 @@ export class SchedulerJobProcessor {
     if (platform === "tiktok") return "TikTok";
     if (platform === "instagram") return "Instagram";
     return "komentar";
+  }
+
+  private scheduledCommentSelectionStrategy(
+    message: SchedulerQueueMessage,
+  ): CommentSelectionStrategy {
+    return message.configuration.commentSelectionStrategy === "latest_activity"
+      ? "latest_activity"
+      : "top_engagement";
   }
 
   private scheduledCommentLimits(
@@ -2579,6 +2592,21 @@ export class SchedulerJobProcessor {
       1,
       Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
     );
+    const commentSelectionStrategy = this.scheduledCommentSelectionStrategy(message);
+    const commentOrderBy =
+      commentSelectionStrategy === "latest_activity"
+        ? ([
+            { postedAt: "desc" },
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { externalId: "asc" },
+          ] satisfies Prisma.DatasetCommentOrderByWithRelationInput[])
+        : ([
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ] satisfies Prisma.DatasetCommentOrderByWithRelationInput[]);
     const selected = new Map<string, Record<string, unknown>>();
     for (const searchTerm of searchTerms) {
       const entityProfile = buildDynamicEntityProfile(searchTerm);
@@ -2638,12 +2666,7 @@ export class SchedulerJobProcessor {
                 include: {
                   keyword: { select: { keyword: true } },
                   comments: {
-                    orderBy: [
-                      { likeCount: "desc" },
-                      { replyCount: "desc" },
-                      { postedAt: "desc" },
-                      { externalId: "asc" },
-                    ],
+                    orderBy: commentOrderBy,
                     take: COMMENT_CANDIDATE_LIMIT,
                   },
                 },
@@ -2684,12 +2707,7 @@ export class SchedulerJobProcessor {
           include: {
             keyword: { select: { keyword: true } },
             comments: {
-              orderBy: [
-                { likeCount: "desc" },
-                { replyCount: "desc" },
-                { postedAt: "desc" },
-                { externalId: "asc" },
-              ],
+              orderBy: commentOrderBy,
               take: COMMENT_CANDIDATE_LIMIT,
             },
           },
@@ -2802,7 +2820,7 @@ export class SchedulerJobProcessor {
           viewsCount: Number(post.viewCount),
           commentsCount: Number(post.commentCount),
           sharesCount: Number(post.shareCount),
-          topComments: this.finalTopComments(post.comments),
+          topComments: this.finalTopComments(post.comments, commentSelectionStrategy),
         });
       }
     }
@@ -2868,6 +2886,7 @@ export class SchedulerJobProcessor {
   private async withDatasetPostIds(
     workspaceId: string,
     sources: Array<Record<string, unknown>>,
+    commentSelectionStrategy: CommentSelectionStrategy = "top_engagement",
   ): Promise<Array<Record<string, unknown>>> {
     if (!this.prisma) return sources;
     const urls = sources.map((source) => String(source.url ?? "")).filter(Boolean);
@@ -2888,12 +2907,20 @@ export class SchedulerJobProcessor {
       include: {
         keyword: { select: { keyword: true } },
         comments: {
-          orderBy: [
-            { likeCount: "desc" },
-            { replyCount: "desc" },
-            { postedAt: "desc" },
-            { externalId: "asc" },
-          ],
+          orderBy:
+            commentSelectionStrategy === "latest_activity"
+              ? [
+                  { postedAt: "desc" },
+                  { likeCount: "desc" },
+                  { replyCount: "desc" },
+                  { externalId: "asc" },
+                ]
+              : [
+                  { likeCount: "desc" },
+                  { replyCount: "desc" },
+                  { postedAt: "desc" },
+                  { externalId: "asc" },
+                ],
           take: COMMENT_CANDIDATE_LIMIT,
         },
       },
@@ -2928,7 +2955,9 @@ export class SchedulerJobProcessor {
           post.keyword?.keyword ? [post.keyword.keyword] : [],
         ),
         topComments:
-          post.comments.length > 0 ? this.finalTopComments(post.comments) : source.topComments,
+          post.comments.length > 0
+            ? this.finalTopComments(post.comments, commentSelectionStrategy)
+            : source.topComments,
       };
     });
   }
@@ -2953,6 +2982,7 @@ export class SchedulerJobProcessor {
       postedAt: Date | null;
       metadata: Prisma.JsonValue | null;
     }>,
+    strategy: CommentSelectionStrategy = "top_engagement",
   ): Array<Record<string, unknown>> {
     const selection = selectComments(
       comments.map((comment) => ({
@@ -2964,7 +2994,7 @@ export class SchedulerJobProcessor {
         posted_at: comment.postedAt?.toISOString() ?? null,
       })),
       {
-        strategy: "top_engagement",
+        strategy,
         maxCandidates: COMMENT_CANDIDATE_LIMIT,
         selectedLimit: FINAL_TOP_COMMENT_LIMIT,
       },
@@ -2977,7 +3007,7 @@ export class SchedulerJobProcessor {
       replies: comment.replies,
       postedAt: comment.postedAt ?? "",
       selectionScore: comment.score,
-      selectionStrategy: "top_engagement",
+      selectionStrategy: strategy,
       selectionCategories: comment.categories,
     }));
   }

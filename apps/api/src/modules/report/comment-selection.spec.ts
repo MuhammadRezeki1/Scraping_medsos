@@ -1,7 +1,7 @@
 import { selectComments } from "./comment-selection";
 
 describe("comment selection strategy", () => {
-  it("keeps the configured strategy as metadata but always selects final Top Engagement", () => {
+  it("uses the default representative strategy to rank the final selection", () => {
     const result = selectComments(
       [
         { id: "viral", username: "viral", text: "Topik lain yang sangat ramai", likes: 10_000 },
@@ -19,10 +19,10 @@ describe("comment selection strategy", () => {
     );
 
     expect(result.strategy).toBe("representative");
-    expect(result.selected[0]?.externalId).toBe("viral");
+    expect(result.selected[0]?.externalId).toBe("relevant");
   });
 
-  it("uses the same deterministic Top Engagement final selection for every strategy", () => {
+  it("uses the selected engagement or latest-activity formula for the final selection", () => {
     const records = [
       {
         id: "popular",
@@ -44,7 +44,7 @@ describe("comment selection strategy", () => {
       "popular",
     );
     expect(selectComments(records, { strategy: "latest_activity" }).selected[0]?.externalId).toBe(
-      "popular",
+      "latest",
     );
   });
 
@@ -109,7 +109,7 @@ describe("comment selection strategy", () => {
           created_at: "2026-08-10T01:00:00Z",
         },
       ],
-      { selectedLimit: 10 },
+      { strategy: "top_engagement", selectedLimit: 10 },
     );
 
     expect(result.selected.map((comment) => comment.externalId)).toEqual(["new", "a", "b", "z"]);

@@ -224,7 +224,9 @@ export function selectComments(
       (left, right) =>
         scoreFor(right, selectedStrategy) - scoreFor(left, selectedStrategy) ||
         right.likes - left.likes ||
-        right.replies - left.replies,
+        right.replies - left.replies ||
+        postedAtTimestamp(right.postedAt) - postedAtTimestamp(left.postedAt) ||
+        left.externalId.localeCompare(right.externalId),
     );
   const top = ranked("top_engagement").slice(0, Math.min(5, selectedLimit));
   const representative = ranked("representative").slice(0, Math.min(5, selectedLimit));
@@ -249,12 +251,10 @@ export function selectComments(
       categoryMap.set(item.externalId, categories);
     }
   }
-  // FINAL_TOP_COMMENT_LIMIT is an internal business rule. Candidate strategy
-  // remains backward-compatible metadata, while the final AI/report payload is
-  // always the deterministic engagement Top 10 requested by the product.
-  const primary = [...candidates]
-    .sort(compareTopEngagement)
-    .slice(0, Math.min(FINAL_TOP_COMMENT_LIMIT, selectedLimit));
+  // The configured strategy controls the final deterministic Top 10. Scheduler
+  // defaults to top_engagement, while latest_activity can explicitly prioritize
+  // recent public conversation without bypassing validation and deduplication.
+  const primary = ranked(strategy).slice(0, Math.min(FINAL_TOP_COMMENT_LIMIT, selectedLimit));
   const selectedCandidates = primary;
   const selected = selectedCandidates.map((item) => ({
     externalId: item.externalId,

@@ -94,6 +94,33 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("defaults scheduler comments to engagement and preserves the latest-comments option", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => { commentSelectionStrategy?: string };
+      }
+    ).engineConfiguration.bind(service);
+    const base = {
+      type: "engine_actor_group",
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 5 },
+        },
+      ],
+    };
+
+    expect(engineConfiguration(base).commentSelectionStrategy).toBe("top_engagement");
+    expect(
+      engineConfiguration({ ...base, commentSelectionStrategy: "latest_activity" })
+        .commentSelectionStrategy,
+    ).toBe("latest_activity");
+  });
+
   it("keeps broad social discovery while News remains official-media only", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (

@@ -1505,6 +1505,7 @@ describe("SchedulerJobProcessor", () => {
         context: "Analisis percakapan dan komentar publik.",
         includeTopComments: true,
         commentLimits: { tiktok: 20 },
+        commentSelectionStrategy: "latest_activity",
       },
     };
     const repository = {
@@ -1608,6 +1609,7 @@ describe("SchedulerJobProcessor", () => {
         schedulerExecutionId: "execution-1",
         maxPostsPerPlatform: { tiktok: 5 },
         commentBudgetsPerPost: { tiktok: 20 },
+        commentSelectionStrategy: "latest_activity",
       }),
     );
     expect(reports.summarizeScraping).toHaveBeenCalledWith(

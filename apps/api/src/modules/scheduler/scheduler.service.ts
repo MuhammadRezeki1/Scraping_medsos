@@ -1677,7 +1677,7 @@ export class SchedulerService {
           value.commentSelectionStrategy === "latest_activity" ||
           value.commentSelectionStrategy === "deep_investigation"
             ? value.commentSelectionStrategy
-            : "representative",
+            : "top_engagement",
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
         tasks: normalizedTasks,
         targetPerPlatform: Math.min(

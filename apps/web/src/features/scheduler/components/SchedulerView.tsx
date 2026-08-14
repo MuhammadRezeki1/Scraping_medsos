@@ -158,6 +158,10 @@ const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
   tiktok: "TikTok",
   twitter: "X / Twitter",
 };
+
+function schedulerCommentStrategy(value: unknown): CommentSelectionStrategy {
+  return value === "latest_activity" ? "latest_activity" : "top_engagement";
+}
 const OFFICIAL_MEDIA_OPTIONS = [
   {
     id: "detik",
@@ -737,74 +741,79 @@ export function SchedulerView() {
   });
 
   useEffect(() => {
-    if (isTodayLimitError) setTodayLimitErrorOpen(true);
+    if (!isTodayLimitError) return;
+    const timer = window.setTimeout(() => setTodayLimitErrorOpen(true), 0);
+    return () => window.clearTimeout(timer);
   }, [isTodayLimitError]);
 
   useEffect(() => {
     if (!activeWorkspaceId || draftHydratedWorkspaceRef.current === activeWorkspaceId) return;
     draftHydratedWorkspaceRef.current = activeWorkspaceId;
-    try {
-      const raw = window.localStorage.getItem(schedulerDraftKey(activeWorkspaceId));
-      if (!raw) return;
-      const draft = JSON.parse(raw) as Partial<SchedulerFormDraft>;
-      if (draft.version !== SCHEDULER_DRAFT_VERSION) return;
-      setShowCreate(draft.showCreate === true);
-      setEditingId(typeof draft.editingId === "string" ? draft.editingId : null);
-      setName(typeof draft.name === "string" ? draft.name : "");
-      setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
-      setSearchType(draft.searchType === "hashtag" ? "hashtag" : "keyword");
-      setRelevanceMode(draft.relevanceMode === "broad" ? "broad" : "strict");
-      setSelectedOfficialMedia(
-        Array.isArray(draft.selectedOfficialMedia)
-          ? draft.selectedOfficialMedia.filter(
-              (value): value is string => typeof value === "string",
-            )
-          : [...ALL_OFFICIAL_MEDIA_IDS],
-      );
-      setQueryText(typeof draft.queryText === "string" ? draft.queryText : "prabowo");
-      setShowUrlRecommendation(draft.showUrlRecommendation === true);
-      setRecommendationSourceUrl(
-        typeof draft.recommendationSourceUrl === "string" ? draft.recommendationSourceUrl : "",
-      );
-      setAnalysisContext(
-        typeof draft.analysisContext === "string"
-          ? draft.analysisContext
-          : "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
-      );
-      setSelectedPlatforms(
-        Array.isArray(draft.selectedPlatforms)
-          ? draft.selectedPlatforms.filter((value): value is SourcePlatform =>
-              SEARCH_PLATFORM_OPTIONS.includes(value as SourcePlatform),
-            )
-          : [...SEARCH_PLATFORM_OPTIONS],
-      );
-      setMaxItems(Number.isFinite(draft.maxItems) ? Number(draft.maxItems) : 20);
-      const restoredLookback = [7, 14, 30].includes(Number(draft.lookbackDays))
-        ? (Number(draft.lookbackDays) as LookbackDays)
-        : 30;
-      setLookbackDays(restoredLookback);
-      const fallbackWindow = presetDateWindow(restoredLookback);
-      setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
-      setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
-      setIncludeTopComments(draft.includeTopComments !== false);
-      setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
-      setCommentSelectionStrategy("top_engagement");
-      setScheduleTimes(
-        Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
-          ? draft.scheduleTimes.slice(0, 3)
-          : [
-              { hour: 8, minute: 0 },
-              { hour: 13, minute: 0 },
-              { hour: 20, minute: 0 },
-            ],
-      );
-      setIntervalMinutes(
-        Number.isFinite(draft.intervalMinutes) ? Number(draft.intervalMinutes) : 60,
-      );
-      setFrequencyMode("custom");
-    } catch {
-      window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(schedulerDraftKey(activeWorkspaceId));
+        if (!raw) return;
+        const draft = JSON.parse(raw) as Partial<SchedulerFormDraft>;
+        if (draft.version !== SCHEDULER_DRAFT_VERSION) return;
+        setShowCreate(draft.showCreate === true);
+        setEditingId(typeof draft.editingId === "string" ? draft.editingId : null);
+        setName(typeof draft.name === "string" ? draft.name : "");
+        setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
+        setSearchType(draft.searchType === "hashtag" ? "hashtag" : "keyword");
+        setRelevanceMode(draft.relevanceMode === "broad" ? "broad" : "strict");
+        setSelectedOfficialMedia(
+          Array.isArray(draft.selectedOfficialMedia)
+            ? draft.selectedOfficialMedia.filter(
+                (value): value is string => typeof value === "string",
+              )
+            : [...ALL_OFFICIAL_MEDIA_IDS],
+        );
+        setQueryText(typeof draft.queryText === "string" ? draft.queryText : "prabowo");
+        setShowUrlRecommendation(draft.showUrlRecommendation === true);
+        setRecommendationSourceUrl(
+          typeof draft.recommendationSourceUrl === "string" ? draft.recommendationSourceUrl : "",
+        );
+        setAnalysisContext(
+          typeof draft.analysisContext === "string"
+            ? draft.analysisContext
+            : "Analisa harian percakapan publik dan isu utama dari hasil scraping lintas media sosial.",
+        );
+        setSelectedPlatforms(
+          Array.isArray(draft.selectedPlatforms)
+            ? draft.selectedPlatforms.filter((value): value is SourcePlatform =>
+                SEARCH_PLATFORM_OPTIONS.includes(value as SourcePlatform),
+              )
+            : [...SEARCH_PLATFORM_OPTIONS],
+        );
+        setMaxItems(Number.isFinite(draft.maxItems) ? Number(draft.maxItems) : 20);
+        const restoredLookback = [7, 14, 30].includes(Number(draft.lookbackDays))
+          ? (Number(draft.lookbackDays) as LookbackDays)
+          : 30;
+        setLookbackDays(restoredLookback);
+        const fallbackWindow = presetDateWindow(restoredLookback);
+        setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
+        setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
+        setIncludeTopComments(draft.includeTopComments !== false);
+        setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
+        setCommentSelectionStrategy(schedulerCommentStrategy(draft.commentSelectionStrategy));
+        setScheduleTimes(
+          Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
+            ? draft.scheduleTimes.slice(0, 3)
+            : [
+                { hour: 8, minute: 0 },
+                { hour: 13, minute: 0 },
+                { hour: 20, minute: 0 },
+              ],
+        );
+        setIntervalMinutes(
+          Number.isFinite(draft.intervalMinutes) ? Number(draft.intervalMinutes) : 60,
+        );
+        setFrequencyMode("custom");
+      } catch {
+        window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [activeWorkspaceId]);
 
   useEffect(() => {
@@ -1008,7 +1017,7 @@ export function SchedulerView() {
         Math.max(1, Math.trunc(Number(configuration.commentLimits?.twitter ?? 100))),
       ),
     });
-    setCommentSelectionStrategy("top_engagement");
+    setCommentSelectionStrategy(schedulerCommentStrategy(configuration.commentSelectionStrategy));
     setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 3));
     setFrequencyMode("custom");
     setShowCreate(true);
@@ -1049,7 +1058,7 @@ export function SchedulerView() {
         analysisContext,
         can("report.comments.enrich") && includeTopComments,
         commentLimits,
-        "top_engagement",
+        commentSelectionStrategy,
         scheduleTimes,
         recommendation?.requiredTermGroups ?? [],
         recommendation?.excludedTerms ?? [],
@@ -1700,19 +1709,70 @@ export function SchedulerView() {
                     onChange={(e) => setIncludeTopComments(e.target.checked)}
                     className="h-4 w-4 rounded border-border accent-primary"
                   />
-                  <span>Analisis 10 Komentar dengan Like Terbanyak</span>
+                  <span>Analisis 10 Komentar Prioritas</span>
                 </label>
 
                 {includeTopComments && (
                   <div className="space-y-4 border-t border-border pt-4">
+                    <fieldset className="space-y-2">
+                      <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                        Strategi Pemilihan
+                      </legend>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {(
+                          [
+                            {
+                              value: "top_engagement",
+                              label: "Prioritas engagement postingan",
+                              description:
+                                "Default. Dahulukan postingan ber-engagement tinggi, lalu pilih komentar berdasarkan like dan balasan.",
+                            },
+                            {
+                              value: "latest_activity",
+                              label: "Komentar terbaru",
+                              description:
+                                "Dahulukan komentar paling baru dengan engagement sebagai penguat peringkat.",
+                            },
+                          ] as const
+                        ).map((option) => (
+                          <label
+                            key={option.value}
+                            className={`cursor-pointer rounded-lg border p-3 transition-colors ${
+                              commentSelectionStrategy === option.value
+                                ? "border-primary bg-primary/10"
+                                : "border-border bg-background hover:border-primary/50"
+                            }`}
+                          >
+                            <span className="flex items-start gap-2">
+                              <input
+                                type="radio"
+                                name="scheduler-comment-selection-strategy"
+                                value={option.value}
+                                checked={commentSelectionStrategy === option.value}
+                                onChange={() => setCommentSelectionStrategy(option.value)}
+                                className="mt-0.5 h-4 w-4 accent-primary"
+                              />
+                              <span className="space-y-1">
+                                <span className="block text-xs font-semibold text-foreground">
+                                  {option.label}
+                                </span>
+                                <span className="block text-[10px] leading-relaxed text-muted-foreground">
+                                  {option.description}
+                                </span>
+                              </span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
                     <div className="space-y-2">
                       <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
                         Jumlah Maksimal Kandidat
                       </p>
                       <p className="text-[10px] leading-relaxed text-muted-foreground">
                         Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
-                        duplikasi, lalu memilih maksimal 10 komentar dengan engagement tertinggi
-                        untuk analisis.
+                        duplikasi, lalu memilih maksimal 10 komentar sesuai strategi di atas untuk
+                        analisis.
                       </p>
                       <div className="grid gap-3 sm:grid-cols-3">
                         {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
@@ -1812,7 +1872,11 @@ export function SchedulerView() {
                   <p>
                     Analisis Komentar:{" "}
                     <strong className="text-foreground">
-                      {includeTopComments ? "Aktif" : "Nonaktif"}
+                      {includeTopComments
+                        ? commentSelectionStrategy === "latest_activity"
+                          ? "Aktif - Komentar terbaru"
+                          : "Aktif - Prioritas engagement"
+                        : "Nonaktif"}
                     </strong>
                   </p>
                   <p>
@@ -1849,6 +1913,7 @@ export function SchedulerView() {
             maxItems={maxItems}
             includeTopComments={includeTopComments}
             commentLimits={commentLimits}
+            commentSelectionStrategy={commentSelectionStrategy}
             triggerType={triggerType}
             selectedSlots={scheduleTimes}
             intervalMinutes={intervalMinutes}
