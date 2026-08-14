@@ -33,24 +33,46 @@ export function AlertDialog({
   const titleId = useId();
   const descriptionId = useId();
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const loadingRef = useRef(loading);
+  const onOpenChangeRef = useRef(onOpenChange);
+  loadingRef.current = loading;
+  onOpenChangeRef.current = onOpenChange;
 
   useEffect(() => {
     if (!open) return;
 
     const previousOverflow = document.body.style.overflow;
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.style.overflow = "hidden";
-    cancelButtonRef.current?.focus();
+    window.requestAnimationFrame(() => cancelButtonRef.current?.focus());
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !loading) onOpenChange(false);
+      if (event.key === "Escape" && !loadingRef.current) onOpenChangeRef.current(false);
+      if (event.key !== "Tab") return;
+      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable?.length) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", onKeyDown);
+      previousFocus?.focus();
     };
-  }, [loading, onOpenChange, open]);
+  }, [open]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -73,10 +95,12 @@ export function AlertDialog({
       }}
     >
       <div
+        ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
+        aria-busy={loading}
         className="w-full max-w-md rounded-md border border-border bg-card p-5 shadow-2xl"
       >
         <div className="flex items-start gap-3">

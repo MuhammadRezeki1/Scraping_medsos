@@ -2,17 +2,52 @@ import type { SourcePlatform } from "@sios/engine-contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { engineService } from "../../engine/services/engine.service";
 import { schedulerService } from "../services/scheduler.service";
-import type { CreateSchedulerInput, UpdateSchedulerInput } from "../types/scheduler.types";
+import type {
+  CreateSchedulerInput,
+  SchedulerItem,
+  UpdateSchedulerInput,
+} from "../types/scheduler.types";
+
+const ACTIVE_POLL_MS = 2_000;
+const SCHEDULED_POLL_MAX_MS = 30_000;
+
+function activeStatus(value: unknown) {
+  return ["CREATED", "QUEUED", "RUNNING", "RETRYING"].includes(String(value ?? "").toUpperCase());
+}
+
+export function schedulerRefetchInterval(
+  schedulers: SchedulerItem[] | SchedulerItem | undefined,
+  now = Date.now(),
+): number | false {
+  const items = Array.isArray(schedulers) ? schedulers : schedulers ? [schedulers] : [];
+  if (
+    items.some(
+      (scheduler) =>
+        activeStatus(scheduler.status) || activeStatus(scheduler.activeMission?.status),
+    )
+  ) {
+    return ACTIVE_POLL_MS;
+  }
+  const scheduled = items.filter(
+    (scheduler) => String(scheduler.status).toUpperCase() === "SCHEDULED",
+  );
+  if (scheduled.length === 0) return false;
+
+  const untilNextRun = scheduled.reduce((minimum, scheduler) => {
+    const timestamp = scheduler.nextRunAt ? new Date(scheduler.nextRunAt).getTime() : Number.NaN;
+    return Number.isFinite(timestamp) ? Math.min(minimum, timestamp - now) : minimum;
+  }, Number.POSITIVE_INFINITY);
+  if (!Number.isFinite(untilNextRun)) return 10_000;
+  if (untilNextRun <= 60_000) return ACTIVE_POLL_MS;
+  return Math.min(SCHEDULED_POLL_MAX_MS, Math.max(5_000, untilNextRun - 30_000));
+}
 
 export function useSchedulers(workspaceId: string | null) {
   return useQuery({
     queryKey: ["workspace", workspaceId, "schedulers"],
     queryFn: () => schedulerService.list(),
     enabled: Boolean(workspaceId),
-    refetchInterval: (query) =>
-      query.state.data?.some((scheduler) => ["RUNNING", "QUEUED"].includes(scheduler.status))
-        ? 2_000
-        : false,
+    refetchInterval: (query) => schedulerRefetchInterval(query.state.data),
     refetchIntervalInBackground: true,
   });
 }
@@ -22,8 +57,7 @@ export function useScheduler(workspaceId: string | null, schedulerId: string) {
     queryKey: ["workspace", workspaceId, "schedulers", schedulerId],
     queryFn: () => schedulerService.detail(schedulerId),
     enabled: Boolean(workspaceId && schedulerId),
-    refetchInterval: (query) =>
-      ["RUNNING", "QUEUED"].includes(query.state.data?.status ?? "") ? 2_000 : false,
+    refetchInterval: (query) => schedulerRefetchInterval(query.state.data),
     refetchIntervalInBackground: true,
   });
 }
@@ -49,7 +83,7 @@ export function useSchedulerExecutionDetail(
     enabled: Boolean(workspaceId && schedulerId && executionId),
     refetchInterval: (query) => {
       const status = String(query.state.data?.status ?? "").toUpperCase();
-      return status === "QUEUED" || status === "RUNNING" ? 2_000 : false;
+      return activeStatus(status) ? ACTIVE_POLL_MS : false;
     },
     refetchIntervalInBackground: true,
   });

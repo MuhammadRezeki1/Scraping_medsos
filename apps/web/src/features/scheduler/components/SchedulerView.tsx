@@ -2548,6 +2548,7 @@ function SchedulerExecutionResults({
   const [selectedJobPlatform, setSelectedJobPlatform] = useState<SourcePlatform | "">("");
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
   const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
+  const [pendingDeleteExecutionId, setPendingDeleteExecutionId] = useState("");
   const executionsQuery = useSchedulerExecutions(workspaceId, schedulerId);
   const deleteExecution = useDeleteSchedulerExecution(workspaceId, schedulerId);
   const executions = executionsQuery.data ?? [];
@@ -2673,20 +2674,7 @@ function SchedulerExecutionResults({
                       disabled={deleteExecution.isPending}
                       title="Hapus riwayat canceled (dataset tetap tersimpan)"
                       aria-label="Hapus riwayat canceled"
-                      onClick={() => {
-                        const confirmed = window.confirm(
-                          "Hapus riwayat eksekusi canceled ini? Dataset dan hasil scraping tetap tersimpan.",
-                        );
-                        if (!confirmed) return;
-                        deleteExecution.mutate(execution.id, {
-                          onSuccess: () => {
-                            if (selectedExecutionId === execution.id) {
-                              setSelectedExecutionId("");
-                              setSelectedJobPlatform("");
-                            }
-                          },
-                        });
-                      }}
+                      onClick={() => setPendingDeleteExecutionId(execution.id)}
                       className="shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -2929,6 +2917,30 @@ function SchedulerExecutionResults({
           )}
         </>
       )}
+      <AlertDialog
+        open={Boolean(pendingDeleteExecutionId)}
+        title="Hapus riwayat eksekusi?"
+        description="Riwayat eksekusi canceled akan dihapus. Dataset dan hasil scraping tetap tersimpan."
+        confirmLabel="Hapus riwayat"
+        tone="destructive"
+        loading={deleteExecution.isPending}
+        onConfirm={() => {
+          const executionId = pendingDeleteExecutionId;
+          if (!executionId) return;
+          deleteExecution.mutate(executionId, {
+            onSuccess: () => {
+              if (selectedExecutionId === executionId) {
+                setSelectedExecutionId("");
+                setSelectedJobPlatform("");
+              }
+              setPendingDeleteExecutionId("");
+            },
+          });
+        }}
+        onOpenChange={(open) => {
+          if (!open && !deleteExecution.isPending) setPendingDeleteExecutionId("");
+        }}
+      />
       <AlertDialog
         open={copyAlertOpen}
         title="Format WhatsApp Tersalin"

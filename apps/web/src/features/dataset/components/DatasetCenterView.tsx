@@ -34,6 +34,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "../../../components/ui/button";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
 import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
@@ -75,6 +76,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const [keywordPageSize, setKeywordPageSize] = useState(20);
   const [newKeyword, setNewKeyword] = useState("");
   const [newKeywordTopicId, setNewKeywordTopicId] = useState("");
+  const [pendingDeleteKeyword, setPendingDeleteKeyword] = useState<{
+    id: string;
+    keyword: string;
+  } | null>(null);
   const [editingKeyword, setEditingKeyword] = useState<{
     id: string;
     keyword: string;
@@ -907,13 +912,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                           variant="ghost"
                           title="Hapus keyword"
                           disabled={deleteKeyword.isPending || keyword.status === "RUNNING"}
-                          onClick={() => {
-                            if (
-                              window.confirm(`Hapus keyword "${keyword.keyword}" dari prioritas?`)
-                            ) {
-                              deleteKeyword.mutate(keyword.id);
-                            }
-                          }}
+                          onClick={() =>
+                            setPendingDeleteKeyword({ id: keyword.id, keyword: keyword.keyword })
+                          }
                         >
                           <Trash2 className="h-4 w-4 text-red-400" />
                         </Button>
@@ -942,6 +943,23 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           </div>
         </div>
       )}
+      <AlertDialog
+        open={pendingDeleteKeyword !== null}
+        title="Hapus keyword prioritas?"
+        description={`Keyword “${pendingDeleteKeyword?.keyword ?? ""}” akan dihapus dari daftar prioritas.`}
+        confirmLabel="Hapus keyword"
+        tone="destructive"
+        loading={deleteKeyword.isPending}
+        onConfirm={() => {
+          if (!pendingDeleteKeyword) return;
+          deleteKeyword.mutate(pendingDeleteKeyword.id, {
+            onSuccess: () => setPendingDeleteKeyword(null),
+          });
+        }}
+        onOpenChange={(open) => {
+          if (!open && !deleteKeyword.isPending) setPendingDeleteKeyword(null);
+        }}
+      />
     </div>
   );
 }

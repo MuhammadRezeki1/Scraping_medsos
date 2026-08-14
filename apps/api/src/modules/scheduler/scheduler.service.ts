@@ -209,6 +209,9 @@ export class SchedulerService {
       : await this.repository.findOrCreateDailyMonitoringInvestigation(workspaceId, userId);
     if (!investigation) throw new NotFoundException("Investigation not found");
     const name = input.name.trim();
+    if (!name) {
+      throw new BadRequestException("Nama laporan harian wajib diisi");
+    }
     if (await this.repository.findByName(workspaceId, name)) {
       throw new ConflictException(
         `Nama laporan harian "${name}" sudah digunakan. Gunakan nama yang berbeda.`,
@@ -390,12 +393,7 @@ export class SchedulerService {
           { ...payload, executionId: queued.execution.id, queueId: queued.queue.id },
           priorityValue[missionPriority],
         );
-        await this.repository.markDispatched(
-          workspaceId,
-          id,
-          recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.QUEUED,
-          nextRunAt,
-        );
+        await this.repository.markDispatched(workspaceId, id, SchedulerStatus.QUEUED, nextRunAt);
       } catch (error) {
         await this.repository.markDispatchFailed(
           workspaceId,
@@ -1560,6 +1558,13 @@ export class SchedulerService {
             ),
           ].slice(0, 32)
         : [];
+      if (
+        value.officialSources !== undefined &&
+        (!Array.isArray(value.officialSources) ||
+          officialSources.length !== value.officialSources.length)
+      ) {
+        throw new BadRequestException("Daftar sumber media resmi tidak valid");
+      }
       const tasks = value.tasks.map((task) => {
         if (!task || typeof task !== "object" || Array.isArray(task)) {
           throw new BadRequestException("Scheduler group actor task is invalid");
@@ -1765,6 +1770,10 @@ export class SchedulerService {
     if (from.getTime() > to.getTime()) {
       throw new BadRequestException("Tanggal mulai tidak boleh melewati tanggal selesai");
     }
+    const inclusiveDays = Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1;
+    if (inclusiveDays > 30) {
+      throw new BadRequestException("Rentang tanggal scheduler maksimal 30 hari");
+    }
     const today = new Date();
     today.setUTCHours(0, 0, 0, 0);
     if (to.getTime() > today.getTime()) {
@@ -1808,13 +1817,24 @@ export class SchedulerService {
     value: unknown,
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
     const record = this.jsonRecord(value);
-    if (!record) return {};
-    return Object.fromEntries(
+    if (value === undefined) return {};
+    if (!record) throw new BadRequestException("Batas kandidat komentar tidak valid");
+    const result = Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const limit = Number(record[platform]);
         return Number.isInteger(limit) && limit >= 1 && limit <= 200 ? [[platform, limit]] : [];
       }),
     );
+    const suppliedPlatforms = Object.keys(record);
+    if (
+      suppliedPlatforms.some(
+        (platform) =>
+          !["instagram", "tiktok", "twitter"].includes(platform) || !(platform in result),
+      )
+    ) {
+      throw new BadRequestException("Batas kandidat komentar harus bilangan 1-200");
+    }
+    return result;
   }
 
   private excludedTerms(value: unknown): string[] {
@@ -1883,7 +1903,11 @@ export class SchedulerService {
   }
 
   private scheduleTimes(value: unknown): Array<{ hour: number; minute: number }> | undefined {
-    if (!Array.isArray(value)) return undefined;
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > 3) {
+      throw new BadRequestException("Jadwal harian harus berisi 1-3 waktu yang valid");
+    }
+    if (value.length === 0) return undefined;
     const slots = value.flatMap((item) => {
       const slot = this.jsonRecord(item);
       const hour = Number(slot?.hour);
@@ -1903,11 +1927,10 @@ export class SchedulerService {
           (candidate) => candidate.hour === slot.hour && candidate.minute === slot.minute,
         ) === index,
     );
-    return unique.length > 0
-      ? unique
-          .sort((left, right) => left.hour - right.hour || left.minute - right.minute)
-          .slice(0, 3)
-      : undefined;
+    if (slots.length !== value.length || unique.length !== slots.length) {
+      throw new BadRequestException("Waktu jadwal harian tidak valid atau duplikat");
+    }
+    return unique.sort((left, right) => left.hour - right.hour || left.minute - right.minute);
   }
 
   private scheduleTimesFromConfiguration(

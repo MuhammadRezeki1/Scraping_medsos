@@ -2054,4 +2054,45 @@ describe("SchedulerJobProcessor", () => {
       ]),
     );
   });
+
+  it("normalizes provider aliases and epoch timestamps without losing the source", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const extractor = processor as unknown as {
+      extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+    };
+
+    const [source] = extractor.extractSources([
+      {
+        platform: "twitter",
+        query: "RUU Perampasan Aset",
+        kind: "search",
+        result: {
+          result: {
+            tweets: [
+              {
+                tweet_url: "https://x.com/kompascom/status/42",
+                screen_name: "kompascom",
+                full_text: "Pembahasan RUU Perampasan Aset berlanjut.",
+                create_time: 1_786_694_400,
+                favoriteCount: 12,
+                replyCount: 4,
+                retweetCount: 3,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(source).toEqual(
+      expect.objectContaining({
+        author: "kompascom",
+        caption: "Pembahasan RUU Perampasan Aset berlanjut.",
+        postedAt: new Date(1_786_694_400_000).toISOString(),
+        likesCount: 12,
+        commentsCount: 4,
+        sharesCount: 3,
+      }),
+    );
+  });
 });

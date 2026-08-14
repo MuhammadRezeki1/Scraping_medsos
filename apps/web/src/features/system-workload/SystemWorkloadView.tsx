@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
+import { AlertDialog } from "../../components/ui/alert-dialog";
 import { Input } from "../../components/ui/input";
 import { useWorkspaceStore } from "../../stores/workspace.store";
 import { systemWorkloadService } from "./system-workload.service";
@@ -38,6 +39,7 @@ export function SystemWorkloadView() {
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const queryClient = useQueryClient();
   const [period, setPeriod] = useState<SystemWorkloadDashboard["period"]>("1h");
+  const [confirmation, setConfirmation] = useState<"save" | "pause" | "resume" | null>(null);
   const query = useQuery({
     queryKey: ["system-workload", workspaceId, period],
     queryFn: () => systemWorkloadService.dashboard(period),
@@ -378,31 +380,13 @@ export function SystemWorkloadView() {
           ))}
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button
-            onClick={() => {
-              if (
-                window.confirm(
-                  "Terapkan konfigurasi workload ini? Perubahan akan dicatat di audit log.",
-                )
-              )
-                save.mutate(policy);
-            }}
-            disabled={save.isPending}
-          >
+          <Button onClick={() => setConfirmation("save")} disabled={save.isPending}>
             <Settings2 className="mr-2 h-4 w-4" />
             {save.isPending ? "Menerapkan" : "Simpan konfigurasi"}
           </Button>
           <Button
             variant={data.workload.policy.paused ? "default" : "destructive"}
-            onClick={() => {
-              const nextPause = !data.workload.policy.paused;
-              if (
-                window.confirm(
-                  nextPause ? "Jeda queue? Job aktif tetap diselesaikan." : "Lanjutkan queue?",
-                )
-              )
-                control.mutate(nextPause);
-            }}
+            onClick={() => setConfirmation(data.workload.policy.paused ? "resume" : "pause")}
             disabled={control.isPending}
           >
             {data.workload.policy.paused ? (
@@ -437,6 +421,37 @@ export function SystemWorkloadView() {
           )}
         </div>
       </Panel>
+      <AlertDialog
+        open={confirmation !== null}
+        title={
+          confirmation === "save"
+            ? "Terapkan konfigurasi workload?"
+            : confirmation === "pause"
+              ? "Jeda antrean workload?"
+              : "Lanjutkan antrean workload?"
+        }
+        description={
+          confirmation === "save"
+            ? "Perubahan batas workload akan diterapkan dan dicatat di audit log."
+            : confirmation === "pause"
+              ? "Job aktif tetap diselesaikan, tetapi job baru akan menunggu."
+              : "Worker akan kembali mengambil job sesuai prioritas antrean."
+        }
+        confirmLabel={
+          confirmation === "save" ? "Terapkan" : confirmation === "pause" ? "Jeda" : "Lanjutkan"
+        }
+        tone={confirmation === "pause" ? "destructive" : "default"}
+        loading={save.isPending || control.isPending}
+        onConfirm={() => {
+          if (confirmation === "save")
+            save.mutate(policy, { onSuccess: () => setConfirmation(null) });
+          else if (confirmation)
+            control.mutate(confirmation === "pause", { onSuccess: () => setConfirmation(null) });
+        }}
+        onOpenChange={(open) => {
+          if (!open && !save.isPending && !control.isPending) setConfirmation(null);
+        }}
+      />
     </div>
   );
 }

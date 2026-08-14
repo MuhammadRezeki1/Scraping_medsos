@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "../../../components/ui/button";
 import { AlertCircle, Eye, EyeOff, Lock, Mail, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "../../../components/ui/alert";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
 
 export function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
@@ -17,6 +18,7 @@ export function LoginForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [loadingLabel, setLoadingLabel] = useState("Memverifikasi Kredensial...");
+  const [helpOpen, setHelpOpen] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
   const { login, isLoading } = useAuth();
@@ -108,9 +110,7 @@ export function LoginForm() {
           />
         </div>
         {errors.email && (
-          <p className="text-[11px] font-medium text-destructive">
-            {errors.email.message}
-          </p>
+          <p className="text-[11px] font-medium text-destructive">{errors.email.message}</p>
         )}
       </div>
 
@@ -124,7 +124,7 @@ export function LoginForm() {
             href="#"
             onClick={(e) => {
               e.preventDefault();
-              alert("Gunakan akun demo yang tersedia atau hubungi Administrator Sistem.");
+              setHelpOpen(true);
             }}
             className="text-xs text-primary hover:underline font-medium"
           >
@@ -160,9 +160,7 @@ export function LoginForm() {
           </button>
         </div>
         {errors.password && (
-          <p className="text-[11px] font-medium text-destructive">
-            {errors.password.message}
-          </p>
+          <p className="text-[11px] font-medium text-destructive">{errors.password.message}</p>
         )}
         {capsLock && !errors.password && (
           <p className="text-[11px] font-medium text-amber-400" role="status">
@@ -180,7 +178,10 @@ export function LoginForm() {
           disabled={busy}
           className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
         />
-        <label htmlFor="rememberMe" className="text-xs text-muted-foreground select-none cursor-pointer">
+        <label
+          htmlFor="rememberMe"
+          className="text-xs text-muted-foreground select-none cursor-pointer"
+        >
           Ingat sesi masuk di perangkat ini
         </label>
       </div>
@@ -200,6 +201,15 @@ export function LoginForm() {
           "Masuk ke Portal O.M.E.G.A"
         )}
       </Button>
+      <AlertDialog
+        open={helpOpen}
+        title="Bantuan kata sandi"
+        description="Gunakan akun demo yang tersedia atau hubungi Administrator Sistem."
+        confirmLabel="Tutup"
+        hideCancel
+        onConfirm={() => setHelpOpen(false)}
+        onOpenChange={setHelpOpen}
+      />
     </form>
   );
 }

@@ -2394,7 +2394,17 @@ export class SchedulerJobProcessor {
         ]);
         if (!url) return [];
         const embedded = this.embeddedEngagement(
-          this.stringField(record, ["caption", "text", "content", "description", "title"]),
+          this.stringField(record, [
+            "caption",
+            "text",
+            "content",
+            "description",
+            "title",
+            "desc",
+            "full_text",
+            "rawContent",
+            "tweetText",
+          ]),
         );
         return [
           {
@@ -2408,11 +2418,17 @@ export class SchedulerJobProcessor {
               "account",
               "name",
               "source",
+              "owner_username",
+              "ownerUsername",
+              "owner_full_name",
+              "ownerFullName",
+              "screen_name",
+              "screenName",
             ]),
             caption: embedded.caption,
             url,
             imageUrl: this.mediaImageField(record),
-            postedAt: this.stringField(record, [
+            postedAt: this.dateField(record, [
               "postedAt",
               "posted_at",
               "publishedAt",
@@ -2424,6 +2440,9 @@ export class SchedulerJobProcessor {
               "create_time_iso",
               "published_time_iso",
               "date",
+              "taken_at",
+              "create_time",
+              "published_time",
             ]),
             likesCount:
               this.numberField(record, [
@@ -2432,7 +2451,9 @@ export class SchedulerJobProcessor {
                 "like_count",
                 "likes_count",
                 "favorite_count",
+                "favoriteCount",
                 "digg_count",
+                "diggCount",
               ]) || embedded.likesCount,
             viewsCount:
               this.numberField(record, [
@@ -2449,10 +2470,16 @@ export class SchedulerJobProcessor {
                 "comment_count",
                 "comments_count",
                 "reply_count",
+                "replyCount",
               ]) || embedded.commentsCount,
             sharesCount:
-              this.numberField(record, ["shares", "shareCount", "share_count", "retweet_count"]) ||
-              embedded.sharesCount,
+              this.numberField(record, [
+                "shares",
+                "shareCount",
+                "share_count",
+                "retweet_count",
+                "retweetCount",
+              ]) || embedded.sharesCount,
             topComments:
               commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
           },
@@ -3014,6 +3041,23 @@ export class SchedulerJobProcessor {
             return nestedValue.trim();
           }
         }
+      }
+    }
+    return "";
+  }
+
+  private dateField(record: Record<string, unknown>, keys: string[]): string {
+    for (const key of keys) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim()) {
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric)) return value.trim();
+        const parsed = new Date(numeric < 10_000_000_000 ? numeric * 1_000 : numeric);
+        if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
+      }
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const parsed = new Date(value < 10_000_000_000 ? value * 1_000 : value);
+        if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
       }
     }
     return "";

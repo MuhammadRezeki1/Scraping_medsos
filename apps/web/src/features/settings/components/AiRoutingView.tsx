@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
 import {
   Card,
   CardContent,
@@ -42,6 +43,7 @@ export function AiRoutingView() {
   const [showKey, setShowKey] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [comboDrafts, setComboDrafts] = useState<Record<string, string>>({});
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -316,10 +318,7 @@ export function AiRoutingView() {
                   variant="destructive"
                   size="sm"
                   disabled={deleteMutation.isPending}
-                  onClick={() =>
-                    window.confirm(`Hapus konfigurasi ${route.name}?`) &&
-                    deleteMutation.mutate(route.id)
-                  }
+                  onClick={() => setPendingDelete({ id: route.id, name: route.name })}
                 >
                   <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Hapus
                 </Button>
@@ -333,6 +332,21 @@ export function AiRoutingView() {
           </p>
         )}
       </div>
+      <AlertDialog
+        open={pendingDelete !== null}
+        title="Hapus konfigurasi AI?"
+        description={`Konfigurasi ${pendingDelete?.name ?? "AI"} akan dihapus permanen.`}
+        confirmLabel="Hapus konfigurasi"
+        tone="destructive"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          deleteMutation.mutate(pendingDelete.id, { onSuccess: () => setPendingDelete(null) });
+        }}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) setPendingDelete(null);
+        }}
+      />
     </div>
   );
 }

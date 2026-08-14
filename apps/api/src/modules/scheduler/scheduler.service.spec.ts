@@ -55,7 +55,6 @@ describe("SchedulerService", () => {
         { hour: 1, minute: 0 },
         { hour: 2, minute: 0 },
         { hour: 3, minute: 0 },
-        { hour: 4, minute: 0 },
       ],
     });
 
@@ -67,6 +66,32 @@ describe("SchedulerService", () => {
       { hour: 2, minute: 0 },
       { hour: 3, minute: 0 },
     ]);
+  });
+
+  it("rejects invalid schedule slots and comment limits at the API boundary", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as { engineConfiguration: (input: unknown) => unknown }
+    ).engineConfiguration.bind(service);
+    const base = {
+      type: "engine_actor_group",
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 5 },
+        },
+      ],
+    };
+
+    expect(() =>
+      engineConfiguration({ ...base, scheduleTimes: [{ hour: 25, minute: 0 }] }),
+    ).toThrow("Waktu jadwal harian tidak valid");
+    expect(() => engineConfiguration({ ...base, commentLimits: { instagram: 0 } })).toThrow(
+      "Batas kandidat komentar harus bilangan 1-200",
+    );
   });
 
   it("keeps broad social discovery while News remains official-media only", () => {
@@ -494,6 +519,13 @@ describe("SchedulerService", () => {
         queueId: "queue-2",
         reuseLatestDataset: true,
       }),
+    );
+    expect(repository.markDispatched).toHaveBeenNthCalledWith(
+      1,
+      "workspace-1",
+      "scheduler-1",
+      SchedulerStatus.QUEUED,
+      expect.any(Date),
     );
   });
 
