@@ -13,6 +13,8 @@ export const settingsService = {
   listUsers: (workspaceId: string): Promise<UserListItem[]> =>
     api.get("/users", { params: { workspaceId } }),
   createUser: (_workspaceId: string, input: CreateUserInput) => api.post("/users", input),
+  deleteUser: (_workspaceId: string, id: string): Promise<{ id: string; deleted: boolean }> =>
+    api.delete(`/users/${id}`),
   listAiRoutes: (): Promise<AiRouteProfile[]> => api.get("/ai-routing"),
   createAiRoute: (input: AiRouteInput): Promise<AiRouteProfile> => api.post("/ai-routing", input),
   updateAiRoute: (id: string, input: Partial<AiRouteInput>): Promise<AiRouteProfile> =>

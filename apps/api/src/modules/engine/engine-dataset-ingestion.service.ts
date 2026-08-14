@@ -179,12 +179,20 @@ export class EngineDatasetIngestionService {
       Math.min(Math.max(0, keyword?.retryCount ?? 0), 5)
     ]!;
     const maximumReached = (keyword?.retryCount ?? 0) >= 5;
+    const input = this.record(jobInput);
+    const actor = this.text(input?.actor) ?? "engine";
+    const detail =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string" && error.trim()
+          ? error.trim()
+          : "Engine job failed";
     await this.prisma.datasetKeyword.updateMany({
       where: { id: keywordId, workspaceId },
       data: {
         status: maximumReached ? DatasetKeywordStatus.PAUSED : DatasetKeywordStatus.RETRY,
         retryCount: { increment: 1 },
-        errorMessage: error instanceof Error ? error.message.slice(0, 1000) : "Engine job failed",
+        errorMessage: `${actor}: ${detail}`.slice(0, 1000),
         nextCrawlAt: maximumReached ? null : new Date(Date.now() + retrySeconds * 1000),
       },
     });

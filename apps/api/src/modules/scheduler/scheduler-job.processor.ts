@@ -1892,34 +1892,13 @@ export class SchedulerJobProcessor {
       );
       const completedComments = references.length - pendingReferences.length;
       const completedPlatformComments = platformReferences.length - platformPending.length;
-      const candidateLimit = Math.min(
-        COMMENT_CANDIDATE_LIMIT,
-        Math.max(
-          1,
-          Math.trunc(
-            Number(
-              message.configuration.commentLimits?.[
-                pendingPlatform as "instagram" | "tiktok" | "twitter"
-              ] ?? 100,
-            ),
-          ),
-        ),
-      );
-      const activeCommentJob = batch.items.find(
-        (item) => item.registryJobId === pendingReferences[0]?.registryJobId,
-      );
-      const collectedCandidates = Math.min(
-        candidateLimit,
-        Math.max(0, Math.trunc(Number(activeCommentJob?.records ?? 0))),
-      );
-      const activeBatch = Math.max(1, Math.ceil(Math.max(1, collectedCandidates) / 20));
       await this.updateMissionProgress(message.workspaceId, message.executionId, {
         progress: Math.min(
           96,
           91 + Math.round((completedComments / Math.max(1, references.length)) * 5),
         ),
         currentPlatform: pendingPlatform,
-        currentTask: `Mengambil komentar ${this.commentPlatformLabel(pendingPlatform)} - Post ${Math.min(completedPlatformComments + 1, platformReferences.length)}/${platformReferences.length} · Batch ${activeBatch} · ${collectedCandidates}/${candidateLimit} kandidat (${completedPlatformComments} selesai)`,
+        currentTask: `Mengambil komentar ${this.commentPlatformLabel(pendingPlatform)} - Post ${Math.min(completedPlatformComments + 1, platformReferences.length)}/${platformReferences.length}`,
         worker: `${pendingPlatform}-comment-worker`,
         commentProgress: Object.fromEntries(
           (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
@@ -2170,15 +2149,6 @@ export class SchedulerJobProcessor {
   private sourceMatchesScheduledQuery(source: Record<string, unknown>, query: string): boolean {
     const normalizedQuery = normalizeEntityText(query);
     if (!normalizedQuery) return false;
-    const matchedQueries = Array.isArray(source.matchedQueries)
-      ? source.matchedQueries.map(String)
-      : [String(source.query ?? "")];
-    const attributedByQuery = matchedQueries.some(
-      (candidate) =>
-        normalizeEntityText(candidate.replace(/\s+-filter:[^\s]+/gi, "")) === normalizedQuery,
-    );
-    if (attributedByQuery) return true;
-
     const sourceText = this.sourceSearchText(source);
     if (!sourceText.trim()) return false;
     const profile = buildDynamicEntityProfile(query);
@@ -2208,21 +2178,11 @@ export class SchedulerJobProcessor {
       (source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
-        const candidates = (
-          Array.isArray(source.matchedQueries) ? source.matchedQueries : [source.query]
-        )
-          .map((value) => String(value ?? "").trim())
-          .filter(Boolean);
         const sourceText = this.sourceSearchText(source);
         const matchedQueries = configuredQueries.filter((query) => {
           const normalizedQuery = normalizeEntityText(query);
-          const attributedByJob = candidates.some((candidate) => {
-            const normalizedCandidate = normalizeEntityText(
-              candidate.replace(/\s+-filter:[^\s]+/gi, ""),
-            );
-            return normalizedCandidate === normalizedQuery;
-          });
-          if (attributedByJob) return true;
+          // Query attribution is provenance, not proof that the returned post
+          // actually discusses the issue. Always validate the content itself.
           const profile = buildDynamicEntityProfile(query);
           if (!profile) {
             return ` ${normalizeEntityText(sourceText)} `.includes(` ${normalizedQuery} `);
@@ -2296,7 +2256,6 @@ export class SchedulerJobProcessor {
       source.summary,
       source.description,
       source.aiTopic,
-      source.query,
       source.url,
       metadata?.author,
       metadata?.title,
@@ -2460,6 +2419,10 @@ export class SchedulerJobProcessor {
               "published_at",
               "createdAt",
               "created_at",
+              "timestamp",
+              "taken_at_iso",
+              "create_time_iso",
+              "published_time_iso",
               "date",
             ]),
             likesCount:
@@ -2772,20 +2735,14 @@ export class SchedulerJobProcessor {
           summary: metadata?.summary,
           description: metadata?.description,
           aiTopic: post.aiTopic ?? "",
-          query: post.keyword?.keyword ?? searchTerm,
           url: post.sourceUrl ?? "",
           metadata: post.metadata,
         });
         if (entityProfile && message.configuration.relevanceMode !== "broad") {
-          const storedKeyword = normalizeEntityText(post.keyword?.keyword ?? "");
-          const upstreamEntityMatch = discoveryTerms.some(
-            (term) => normalizeEntityText(term) === storedKeyword,
-          );
           const relevance = scoreDynamicEntityCandidate(
             postSearchText,
             entityProfile,
             Math.min(100, Math.log10(Number(post.likeCount) + 1) * 25),
-            upstreamEntityMatch ? 85 : 0,
           );
           if (!relevance.accepted) continue;
         }
@@ -3190,15 +3147,20 @@ export class SchedulerJobProcessor {
     for (const key of [
       "thumbnail_url",
       "thumbnailUrl",
+      "thumbnail_src",
       "thumbnail",
       "video_thumbnail",
       "displayImage",
+      "displayUrl",
       "display_url",
       "image_url",
       "imageUrl",
       "cover",
+      "coverUrl",
       "cover_url",
+      "originCover",
       "origin_cover",
+      "dynamicCover",
       "dynamic_cover",
       "media_url",
       "media_url_https",

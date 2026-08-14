@@ -893,4 +893,31 @@ describe("EngineDatasetIngestionService", () => {
       }),
     ).toBe("https://pbs.twimg.com/card_img/report.jpg");
   });
+
+  it("preserves the engine error text when a dataset keyword enters retry", async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const service = new EngineDatasetIngestionService({
+      datasetKeyword: {
+        findFirst: jest.fn().mockResolvedValue({ retryCount: 0 }),
+        updateMany,
+      },
+    } as unknown as PrismaService);
+
+    await service.markFailed(
+      "workspace-1",
+      {
+        actor: "twitter_search_tweets",
+        params: { dataset_keyword_id: "keyword-1" },
+      },
+      "unable to open database file",
+    );
+
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          errorMessage: "twitter_search_tweets: unable to open database file",
+        }),
+      }),
+    );
+  });
 });

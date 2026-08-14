@@ -102,6 +102,16 @@ export class SettingsController {
     return this.service.updateUser(workspaceId, actor.id, id, input);
   }
 
+  @Delete("users/:id")
+  @RequirePermissions("user.manage")
+  deleteUser(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.deleteUser(workspaceId, actor.id, id);
+  }
+
   @Get("roles")
   @RequirePermissions("role.manage", "workspace.read")
   roles() {

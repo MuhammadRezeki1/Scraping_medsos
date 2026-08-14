@@ -17,7 +17,7 @@ export class SettingsRepository {
 
   listUsers(workspaceId: string) {
     return this.prisma.user.findMany({
-      where: { workspaces: { some: { workspaceId } } },
+      where: { deletedAt: null, workspaces: { some: { workspaceId } } },
       select: {
         id: true,
         name: true,
@@ -33,7 +33,51 @@ export class SettingsRepository {
 
   findUser(workspaceId: string, id: string) {
     return this.prisma.user.findFirst({
-      where: { id, workspaces: { some: { workspaceId } } },
+      where: { id, deletedAt: null, workspaces: { some: { workspaceId } } },
+      include: {
+        workspaces: {
+          where: { workspaceId },
+          select: { role: { select: { name: true } } },
+        },
+      },
+    });
+  }
+
+  countWorkspaceManagers(workspaceId: string) {
+    return this.prisma.userWorkspace.count({
+      where: {
+        workspaceId,
+        user: { active: true, deletedAt: null },
+        role: { name: { in: ["Owner", "Administrator"] } },
+      },
+    });
+  }
+
+  deleteUserFromWorkspace(workspaceId: string, id: string) {
+    return this.prisma.$transaction(async (transaction) => {
+      await transaction.refreshToken.updateMany({
+        where: { userId: id, session: { workspaceId } },
+        data: { revokedAt: new Date() },
+      });
+      await transaction.userSession.updateMany({
+        where: { userId: id, workspaceId },
+        data: { revokedAt: new Date() },
+      });
+      await transaction.apiKey.updateMany({
+        where: { userId: id, workspaceId },
+        data: { isActive: false, revokedAt: new Date() },
+      });
+      await transaction.userWorkspace.delete({
+        where: { userId_workspaceId: { userId: id, workspaceId } },
+      });
+      const remainingWorkspaces = await transaction.userWorkspace.count({ where: { userId: id } });
+      if (remainingWorkspaces === 0) {
+        await transaction.user.update({
+          where: { id },
+          data: { active: false, deletedAt: new Date() },
+        });
+      }
+      return { id, deleted: true, deactivated: remainingWorkspaces === 0 };
     });
   }
 
@@ -129,10 +173,7 @@ export class SettingsRepository {
     return this.prisma.permission.create({ data });
   }
 
-  updatePermission(
-    id: string,
-    data: { name?: string; description?: string },
-  ) {
+  updatePermission(id: string, data: { name?: string; description?: string }) {
     return this.prisma.permission.update({ where: { id }, data });
   }
 

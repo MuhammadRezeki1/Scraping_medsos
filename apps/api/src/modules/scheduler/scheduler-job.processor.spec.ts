@@ -359,6 +359,51 @@ describe("SchedulerJobProcessor", () => {
     expect(limited.some((source) => String(source.query).includes("-filter:"))).toBe(false);
   });
 
+  it("rejects a source whose crawler label matches but content is unrelated", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "strict",
+        targetPerPlatform: 5,
+        tasks: [],
+      },
+    };
+
+    const limited = internals.limitSourcesForSchedule(
+      value,
+      ["RUU Perampasan Aset"],
+      [
+        {
+          platform: "tiktok",
+          query: "RUU Perampasan Aset",
+          matchedQueries: ["RUU Perampasan Aset"],
+          caption: "Polisi menangkap pelaku pencurian brankas di kampus.",
+          url: "https://www.tiktok.com/@media/video/1",
+        },
+        {
+          platform: "tiktok",
+          query: "RUU Perampasan Aset",
+          matchedQueries: ["RUU Perampasan Aset"],
+          caption: "DPR kembali membahas RUU Perampasan Aset.",
+          url: "https://www.tiktok.com/@media/video/2",
+        },
+      ],
+    );
+
+    expect(limited).toEqual([
+      expect.objectContaining({ url: "https://www.tiktok.com/@media/video/2" }),
+    ]);
+  });
+
   it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
@@ -1183,7 +1228,7 @@ describe("SchedulerJobProcessor", () => {
       "execution-1",
       expect.objectContaining({
         currentPlatform: "tiktok",
-        currentTask: "Mengambil komentar TikTok - Post 2/2 · Batch 2 · 37/50 kandidat (1 selesai)",
+        currentTask: "Mengambil komentar TikTok - Post 2/2",
         commentProgress: {
           instagram: { completed: 1, total: 1 },
           tiktok: { completed: 1, total: 2 },
@@ -1350,7 +1395,7 @@ describe("SchedulerJobProcessor", () => {
               result: {
                 articles: [
                   {
-                    title: "Berita nasional",
+                    title: "Berita nasional tentang Prabowo",
                     link: "https://example.test/berita",
                   },
                 ],
@@ -1671,7 +1716,7 @@ describe("SchedulerJobProcessor", () => {
               result: {
                 parentPostUrl: "https://www.instagram.com/p/post-1/",
                 parentPostAuthor: "metrotv",
-                parentPostCaption: "Caption Instagram",
+                parentPostCaption: "Prabowo hadir dalam agenda nasional",
                 parentPostImageUrl: "https://cdn.instagram.test/post-1.jpg",
                 topComments: [{ author: "publik", text: "Komentar Instagram", likes: 41 }],
               },
@@ -1700,7 +1745,7 @@ describe("SchedulerJobProcessor", () => {
             expect.objectContaining({
               platform: "instagram",
               author: "metrotv",
-              caption: "Caption Instagram",
+              caption: "Prabowo hadir dalam agenda nasional",
               url: "https://www.instagram.com/p/post-1/",
               imageUrl: "https://cdn.instagram.test/post-1.jpg",
               topComments: [
@@ -1949,5 +1994,64 @@ describe("SchedulerJobProcessor", () => {
     expect(extractor.extractSources(items, "strict")).toEqual([
       expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),
     ]);
+  });
+
+  it("normalizes fresh social timestamps and thumbnails before comment enrichment", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const extractor = processor as unknown as {
+      extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+    };
+
+    const sources = extractor.extractSources([
+      {
+        platform: "instagram",
+        query: "RUU Perampasan Aset",
+        kind: "search",
+        result: {
+          result: {
+            posts: [
+              {
+                url: "https://www.instagram.com/p/example/",
+                caption: "DPR membahas RUU Perampasan Aset",
+                timestamp: "2026-08-14T09:00:00.000Z",
+                displayUrl: "https://cdninstagram.com/example.jpg",
+              },
+            ],
+          },
+        },
+      },
+      {
+        platform: "tiktok",
+        query: "RUU Perampasan Aset",
+        kind: "search",
+        result: {
+          result: {
+            posts: [
+              {
+                url: "https://www.tiktok.com/@media/video/1",
+                caption: "Pembahasan RUU Perampasan Aset",
+                create_time_iso: "2026-08-14T10:00:00.000Z",
+                thumbnail_url: "https://tiktokcdn.com/example.jpg",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          platform: "instagram",
+          postedAt: "2026-08-14T09:00:00.000Z",
+          imageUrl: "https://cdninstagram.com/example.jpg",
+        }),
+        expect.objectContaining({
+          platform: "tiktok",
+          postedAt: "2026-08-14T10:00:00.000Z",
+          imageUrl: "https://tiktokcdn.com/example.jpg",
+        }),
+      ]),
+    );
   });
 });

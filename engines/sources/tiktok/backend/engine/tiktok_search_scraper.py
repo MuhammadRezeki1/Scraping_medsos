@@ -46,10 +46,10 @@ os.makedirs(CHROME_PROFILE, exist_ok=True)
 MAX_RETRIES        = 3
 RETRY_BASE_DELAY   = 2.0
 RATE_LIMIT_WAIT    = 30
-MAX_PRIORITY_QUERIES = max(1, int(os.getenv("TIKTOK_MAX_PRIORITY_QUERIES", "16")))
+MAX_PRIORITY_QUERIES = max(1, int(os.getenv("TIKTOK_MAX_PRIORITY_QUERIES", "4")))
 KEYWORD_SEARCH_BUDGET_SECONDS = max(
     90,
-    int(os.getenv("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "240")),
+    int(os.getenv("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "180")),
 )
 QUERY_GAP_MIN = max(0.5, float(os.getenv("TIKTOK_QUERY_GAP_MIN", "1.2")))
 QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "2.4")))
@@ -813,6 +813,46 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             return str(value.get("url") or "")
         return ""
 
+    @classmethod
+    def _video_thumbnail(cls, video: object) -> str:
+        if not isinstance(video, dict):
+            return ""
+        for key in (
+            "cover",
+            "originCover",
+            "origin_cover",
+            "dynamicCover",
+            "dynamic_cover",
+            "coverUrl",
+            "cover_url",
+            "thumbnail",
+            "thumbnail_url",
+        ):
+            url = cls._asset_url(video.get(key))
+            if url:
+                return url
+        return ""
+
+    @staticmethod
+    def _keyword_direct_queries(
+        keyword: str,
+        media_only: bool,
+        accounts: List[str],
+        max_posts: int,
+    ) -> List[str]:
+        normalized = " ".join(re.findall(r"[A-Za-z0-9]+", keyword)).lower()
+        broad_terms = [token for token in normalized.split() if len(token) >= 3]
+        if not media_only:
+            return list(dict.fromkeys([keyword, *broad_terms]))
+
+        # Official-media mode keeps the complete issue phrase. Searching each
+        # standalone token creates noisy results and multiplied browser calls.
+        account_limit = min(MAX_PRIORITY_QUERIES, max(2, min(6, max_posts)))
+        selected_accounts = list(dict.fromkeys(accounts))[:account_limit]
+        return list(
+            dict.fromkeys([keyword, *[f"{keyword} {account}" for account in selected_accounts]])
+        )
+
     def _parse_video_item(self, item: dict, source: str, rank: int) -> Optional[Dict]:
         """
         Parse item dari Challenge API / Search API.
@@ -887,17 +927,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         music      = item.get("music", {}) or {}
         music_title = music.get("title", "")
 
-        # Thumbnail
-        thumb = ""
-        covers = video_info.get("cover", {}) or {}
-        urls   = covers.get("url_list", []) if isinstance(covers, dict) else []
-        if urls:
-            thumb = urls[0]
-        if not thumb:
-            thumb = (video_info.get("originCover", "") or
-                     item.get("video", {}).get("dynamicCover", ""))
-            if isinstance(thumb, dict):
-                thumb = thumb.get("url_list", [""])[0]
+        # Thumbnail can be a string or an object with a URL list depending on
+        # whether the item came from Search API, SIGI_STATE, or an embed page.
+        thumb = self._video_thumbnail(video_info)
 
         # URL video
         url = f"https://www.tiktok.com/@{username}/video/{vid_id}" if username else f"https://www.tiktok.com/video/{vid_id}"
@@ -997,7 +1029,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             "music_title":     music.get("title", ""),
             "create_time":     create_time,
             "create_time_iso": created_iso,
-            "thumbnail_url":   "",
+            "thumbnail_url":   self._video_thumbnail(video_info),
             "source":          source,
             "rank":            rank,
         }
@@ -1111,23 +1143,18 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     count += 1
                 return count
 
-            broad_terms = [
-                token for token in normalized_query.split()
-                if len(token) >= 3
-            ]
-            allowed_media = {
+            configured_accounts = [
                 _canonical_media_account(username)
                 for username in (official_media_accounts or PRIORITY_MEDIA_ACCOUNT_LIST)
                 if _canonical_media_account(username) in PRIORITY_MEDIA_ACCOUNTS
-            } or set(PRIORITY_MEDIA_ACCOUNTS)
-            direct_queries = [
+            ] or list(PRIORITY_MEDIA_ACCOUNT_LIST)
+            allowed_media = set(configured_accounts)
+            direct_queries = self._keyword_direct_queries(
                 kw,
-                *broad_terms,
-                *[
-                    f"{kw} {username}"
-                    for username in list(allowed_media)[:MAX_PRIORITY_QUERIES]
-                ],
-            ] if media_only else [kw, *broad_terms]
+                media_only,
+                configured_accounts,
+                max_posts,
+            )
             search_deadline = time.monotonic() + KEYWORD_SEARCH_BUDGET_SECONDS
             if "amran" in normalized_query and "gula" in normalized_query:
                 direct_queries.append("mentan amran pabrik gula")
@@ -1144,8 +1171,10 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     _canonical_media_account(post.get("username")) in allowed_media
                     for post in agg
                 )
+                if media_only and trusted_count >= max_posts:
+                    break
                 print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
-                remaining = max(10, max_posts - trusted_count)
+                remaining = max(5, max_posts - trusted_count)
                 direct_posts = self._fetch_via_search_api(direct_query, remaining)
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
                 result["searched_sources"].append({

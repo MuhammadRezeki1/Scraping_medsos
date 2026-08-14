@@ -72,6 +72,14 @@ export function useUserManagement(workspaceId: string | null, enabled: boolean) 
       });
     },
   });
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => settingsService.deleteUser(workspaceId as string, id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ["workspace", workspaceId, "settings"],
+      });
+    },
+  });
 
-  return { usersQuery, createMutation };
+  return { usersQuery, createMutation, deleteMutation };
 }

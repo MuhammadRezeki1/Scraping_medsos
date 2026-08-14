@@ -51,7 +51,9 @@ export function RoleSettingsView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can("settings.full") && <Badge variant="info">Full settings</Badge>}
-          {can("engine.integration.manage") && <Badge variant="secondary">Engine integration</Badge>}
+          {can("engine.integration.manage") && (
+            <Badge variant="secondary">Engine integration</Badge>
+          )}
           {can("settings.personal") && <Badge variant="outline">Personal</Badge>}
           {can("profile.view") && <Badge variant="outline">Profile only</Badge>}
         </div>
@@ -193,6 +195,7 @@ export function RoleSettingsView() {
       {showUsers && can("user.manage") ? (
         <UserManagementPanel
           workspaceId={activeWorkspaceId}
+          currentUserId={user?.id ?? null}
           onClose={() => setShowUsers(false)}
         />
       ) : null}

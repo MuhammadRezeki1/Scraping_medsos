@@ -1700,7 +1700,7 @@ export function SchedulerView() {
                     onChange={(e) => setIncludeTopComments(e.target.checked)}
                     className="h-4 w-4 rounded border-border accent-primary"
                   />
-                  <span>Analisis Komentar Teratas</span>
+                  <span>Analisis 10 Komentar dengan Like Terbanyak</span>
                 </label>
 
                 {includeTopComments && (

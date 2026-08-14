@@ -1,12 +1,15 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { Trash2 } from "lucide-react";
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Input } from "../../../components/ui/input";
 import { Label } from "../../../components/ui/label";
+import { AlertDialog } from "../../../components/ui/alert-dialog";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { userSchema, UserFormValues } from "../schemas/user.schema";
@@ -14,14 +17,21 @@ import { useUserManagement } from "../hooks/useSettings";
 
 interface UserManagementPanelProps {
   workspaceId: string;
+  currentUserId: string | null;
   onClose: () => void;
 }
 
 export function UserManagementPanel({
   workspaceId,
+  currentUserId,
   onClose,
 }: UserManagementPanelProps) {
-  const { usersQuery, createMutation } = useUserManagement(workspaceId, true);
+  const { usersQuery, createMutation, deleteMutation } = useUserManagement(workspaceId, true);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    name: string;
+    email: string;
+  } | null>(null);
   const {
     register,
     handleSubmit,
@@ -44,7 +54,7 @@ export function UserManagementPanel({
         <form
           className="grid gap-3 md:grid-cols-2 xl:grid-cols-5"
           onSubmit={handleSubmit((values) =>
-            createMutation.mutate(values, { onSuccess: () => reset() })
+            createMutation.mutate(values, { onSuccess: () => reset() }),
           )}
         >
           <div className="space-y-2">
@@ -84,6 +94,9 @@ export function UserManagementPanel({
         {createMutation.error ? (
           <ErrorAlert title="Gagal membuat user" message={createMutation.error.message} />
         ) : null}
+        {deleteMutation.error ? (
+          <ErrorAlert title="Gagal menghapus user" message={deleteMutation.error.message} />
+        ) : null}
         {usersQuery.isLoading ? <LoadingState /> : null}
         {usersQuery.error ? (
           <ErrorAlert
@@ -102,16 +115,54 @@ export function UserManagementPanel({
                 <p className="font-semibold text-foreground">{user.name}</p>
                 <p className="text-muted-foreground">{user.email}</p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2">
                 <Badge variant="outline">{user.role.name}</Badge>
                 <Badge variant={user.active ? "success" : "warning"}>
                   {user.active ? "active" : "disabled"}
                 </Badge>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  title={
+                    user.id === currentUserId
+                      ? "Akun yang sedang digunakan tidak dapat dihapus"
+                      : `Hapus ${user.name}`
+                  }
+                  disabled={user.id === currentUserId || deleteMutation.isPending}
+                  onClick={() => {
+                    deleteMutation.reset();
+                    setDeleteTarget({ id: user.id, name: user.name, email: user.email });
+                  }}
+                >
+                  <Trash2 className="h-4 w-4 text-destructive" />
+                </Button>
               </div>
             </div>
           ))}
         </div>
       </CardContent>
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        title="Hapus user dari workspace?"
+        description={
+          deleteTarget
+            ? `${deleteTarget.name} (${deleteTarget.email}) akan dikeluarkan dan seluruh sesi aktifnya pada workspace ini dicabut.`
+            : ""
+        }
+        confirmLabel="Hapus User"
+        tone="destructive"
+        loading={deleteMutation.isPending}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) setDeleteTarget(null);
+        }}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          deleteMutation.mutate(deleteTarget.id, {
+            onSuccess: () => setDeleteTarget(null),
+          });
+        }}
+      />
     </Card>
   );
 }

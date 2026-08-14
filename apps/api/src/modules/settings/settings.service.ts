@@ -1,8 +1,4 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { hashPassword } from "../../common/security/password";
 import { AuditService } from "../audit/audit.service";
 import type {
@@ -51,21 +47,14 @@ export class SettingsService {
     return user;
   }
 
-  async updateUser(
-    workspaceId: string,
-    actorId: string,
-    id: string,
-    input: UpdateUserDto,
-  ) {
+  async updateUser(workspaceId: string, actorId: string, id: string, input: UpdateUserDto) {
     if (!(await this.repository.findUser(workspaceId, id))) {
       throw new NotFoundException("User not found in this workspace");
     }
     const user = await this.repository.updateUser(workspaceId, id, {
       ...(input.name ? { name: input.name } : {}),
       ...(input.email ? { email: input.email.toLowerCase() } : {}),
-      ...(input.password
-        ? { passwordHash: await hashPassword(input.password) }
-        : {}),
+      ...(input.password ? { passwordHash: await hashPassword(input.password) } : {}),
       ...(input.active !== undefined ? { active: input.active } : {}),
       ...(input.role ? { roleName: input.role } : {}),
     });
@@ -73,26 +62,37 @@ export class SettingsService {
     return user;
   }
 
+  async deleteUser(workspaceId: string, actorId: string, id: string) {
+    if (actorId === id) {
+      throw new ConflictException("Akun yang sedang digunakan tidak dapat dihapus");
+    }
+    const user = await this.repository.findUser(workspaceId, id);
+    if (!user) throw new NotFoundException("User not found in this workspace");
+
+    const roleName = user.workspaces[0]?.role.name;
+    if (
+      (roleName === "Owner" || roleName === "Administrator") &&
+      (await this.repository.countWorkspaceManagers(workspaceId)) <= 1
+    ) {
+      throw new ConflictException("Workspace harus memiliki minimal satu Owner atau Administrator");
+    }
+
+    const deleted = await this.repository.deleteUserFromWorkspace(workspaceId, id);
+    await this.record(workspaceId, actorId, "user.delete", "user", id);
+    return deleted;
+  }
+
   listRoles() {
     return this.repository.listRoles();
   }
 
-  async createRole(
-    workspaceId: string,
-    actorId: string,
-    input: CreateRoleDto,
-  ) {
+  async createRole(workspaceId: string, actorId: string, input: CreateRoleDto) {
     const role = await this.repository.createRole(input);
     await this.record(workspaceId, actorId, "role.create", "role", role.id);
     return role;
   }
 
-  async updateRole(
-    workspaceId: string,
-    actorId: string,
-    id: string,
-    input: UpdateRoleDto,
-  ) {
+  async updateRole(workspaceId: string, actorId: string, id: string, input: UpdateRoleDto) {
     const role = await this.repository.updateRole(id, input);
     await this.record(workspaceId, actorId, "role.update", "role", id);
     return role;
@@ -112,19 +112,9 @@ export class SettingsService {
     return this.repository.listPermissions();
   }
 
-  async createPermission(
-    workspaceId: string,
-    actorId: string,
-    input: CreatePermissionDto,
-  ) {
+  async createPermission(workspaceId: string, actorId: string, input: CreatePermissionDto) {
     const permission = await this.repository.createPermission(input);
-    await this.record(
-      workspaceId,
-      actorId,
-      "permission.create",
-      "permission",
-      permission.id,
-    );
+    await this.record(workspaceId, actorId, "permission.create", "permission", permission.id);
     return permission;
   }
 
@@ -135,25 +125,13 @@ export class SettingsService {
     input: UpdatePermissionDto,
   ) {
     const permission = await this.repository.updatePermission(id, input);
-    await this.record(
-      workspaceId,
-      actorId,
-      "permission.update",
-      "permission",
-      id,
-    );
+    await this.record(workspaceId, actorId, "permission.update", "permission", id);
     return permission;
   }
 
   async deletePermission(workspaceId: string, actorId: string, id: string) {
     const permission = await this.repository.deletePermission(id);
-    await this.record(
-      workspaceId,
-      actorId,
-      "permission.delete",
-      "permission",
-      id,
-    );
+    await this.record(workspaceId, actorId, "permission.delete", "permission", id);
     return permission;
   }
 
@@ -172,11 +150,7 @@ export class SettingsService {
     return this.repository.systemSettings(workspaceId);
   }
 
-  async updateSystemSettings(
-    workspaceId: string,
-    actorId: string,
-    input: UpdateSystemSettingsDto,
-  ) {
+  async updateSystemSettings(workspaceId: string, actorId: string, input: UpdateSystemSettingsDto) {
     const settings = await this.repository.updateSystemSettings(workspaceId, input.settings);
     await this.record(workspaceId, actorId, "system.settings.update", "settings");
     return settings;
