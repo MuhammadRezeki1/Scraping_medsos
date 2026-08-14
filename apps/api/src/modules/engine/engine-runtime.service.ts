@@ -119,6 +119,10 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
     if (this.scanTimer) clearInterval(this.scanTimer);
   }
 
+  automationEnabled(): boolean {
+    return this.enabled;
+  }
+
   async statuses(): Promise<Partial<Record<SourcePlatform, EngineRuntimeState>>> {
     await this.refreshStatuses();
     return Object.fromEntries(

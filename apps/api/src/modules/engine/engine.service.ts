@@ -233,7 +233,10 @@ export class EngineService {
 
   async sessionStatus(workspaceId: string, platform: string) {
     await this.detail(workspaceId, platform);
-    if (platform === "twitter" || platform === "instagram" || platform === "tiktok") {
+    if (
+      this.runtime.automationEnabled() &&
+      (platform === "twitter" || platform === "instagram" || platform === "tiktok")
+    ) {
       const runtime = await this.runtime.statuses().catch(() => undefined);
       if (runtime?.[platform]?.status !== "running") {
         const metadata = await this.repository.sessionMetadata(platform);

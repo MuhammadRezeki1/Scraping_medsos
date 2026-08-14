@@ -1,4 +1,5 @@
-import { requiresExclusiveEngineCapacity } from "./engine-runtime.service";
+import { EngineRuntimeService, requiresExclusiveEngineCapacity } from "./engine-runtime.service";
+import type { EngineRepository } from "./engine.repository";
 
 describe("EngineRuntimeService capacity policy", () => {
   it.each(["session-update", "session-clear"])(
@@ -14,4 +15,10 @@ describe("EngineRuntimeService capacity policy", () => {
       expect(requiresExclusiveEngineCapacity(reason)).toBe(true);
     },
   );
+
+  it("exposes disabled automation so permanent deployments query the live engine", () => {
+    const service = new EngineRuntimeService({} as EngineRepository);
+
+    expect(service.automationEnabled()).toBe(false);
+  });
 });
