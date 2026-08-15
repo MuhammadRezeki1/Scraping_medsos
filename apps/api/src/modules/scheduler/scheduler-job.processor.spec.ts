@@ -223,12 +223,12 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.filter((source) => source.platform === "news").length).toBeLessThanOrEqual(5);
   });
 
-  it("keeps the configured target for every keyword on every platform", async () => {
-    const makePost = (keyword: string, platform: "instagram" | "news", index: number) => ({
-      id: `${keyword}-${platform}-${index}`,
-      platform,
+  it("returns four deduplicated posts split across prabowo and gibran", async () => {
+    const makePost = (keyword: string, index: number) => ({
+      id: `${keyword}-instagram-${index}`,
+      platform: "instagram",
       text: `${keyword} posting ${index}`,
-      sourceUrl: `https://example.com/${platform}/${keyword}/${index}`,
+      sourceUrl: `https://example.com/instagram/${keyword}/${index}`,
       authorDisplayName: "Media Resmi",
       authorUsername: "mediaresmi",
       thumbnailUrl: null,
@@ -245,10 +245,7 @@ describe("SchedulerJobProcessor", () => {
         findMany: jest.fn(
           async (args: { where?: { OR?: Array<{ text?: { contains?: string } }> } }) => {
             const keyword = String(args.where?.OR?.[0]?.text?.contains ?? "");
-            return [
-              ...Array.from({ length: 7 }, (_, index) => makePost(keyword, "instagram", index)),
-              ...Array.from({ length: 7 }, (_, index) => makePost(keyword, "news", index)),
-            ];
+            return Array.from({ length: 7 }, (_, index) => makePost(keyword, index));
           },
         ),
       },
@@ -274,14 +271,14 @@ describe("SchedulerJobProcessor", () => {
         type: "engine_actor_group",
         query: "prabowo, Gibran Rakabuming",
         queries: ["prabowo", "Gibran Rakabuming"],
-        targetPerPlatform: 5,
+        targetPerPlatform: 4,
         tasks: [
           ...["prabowo", "Gibran Rakabuming"].map((keyword) => ({
             type: "engine_actor" as const,
             platform: "instagram" as const,
             actor: "keyword_search",
             mode: "async" as const,
-            params: { keyword, schedule_query: keyword, max_posts: 5 },
+            params: { keyword, schedule_query: keyword, max_posts: 2 },
           })),
         ],
       },
@@ -292,13 +289,13 @@ describe("SchedulerJobProcessor", () => {
       "Gibran Rakabuming",
     ]);
 
-    expect(sources.filter((source) => source.platform === "instagram")).toHaveLength(10);
-    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(10);
-    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(10);
-    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 10 });
+    expect(sources).toHaveLength(4);
+    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(2);
+    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(2);
+    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 4 });
   });
 
-  it("caps report sources independently per keyword and canonicalizes X search operators", () => {
+  it("caps report sources to the platform target and canonicalizes X search operators", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       limitSourcesForSchedule(
@@ -312,7 +309,7 @@ describe("SchedulerJobProcessor", () => {
       configuration: {
         type: "engine_actor_group",
         queries: ["prabowo", "Gibran Rakabuming"],
-        targetPerPlatform: 5,
+        targetPerPlatform: 4,
         tasks: [
           {
             type: "engine_actor",
@@ -349,13 +346,13 @@ describe("SchedulerJobProcessor", () => {
       sources,
     );
 
-    expect(limited).toHaveLength(10);
+    expect(limited).toHaveLength(4);
     expect(
       limited.filter((source) => (source.matchedQueries as string[]).includes("prabowo")),
-    ).toHaveLength(5);
+    ).toHaveLength(2);
     expect(
       limited.filter((source) => (source.matchedQueries as string[]).includes("Gibran Rakabuming")),
-    ).toHaveLength(5);
+    ).toHaveLength(2);
     expect(limited.some((source) => String(source.query).includes("-filter:"))).toBe(false);
   });
 

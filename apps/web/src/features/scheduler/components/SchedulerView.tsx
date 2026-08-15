@@ -79,7 +79,7 @@ import {
 } from "../utils/scheduler-report-export";
 const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
-const SCHEDULER_POST_MIN = 5;
+const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
 const SCHEDULER_DRAFT_VERSION = 1;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
@@ -604,7 +604,7 @@ function buildGroupConfiguration(
       const platformTarget = clampSchedulerPostLimit(maxItems);
       const platformTerms =
         platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries;
-      const taskTarget = Math.max(5, Math.ceil(platformTarget / platformTerms.length));
+      const taskTarget = Math.max(1, Math.ceil(platformTarget / platformTerms.length));
       return platformTerms.map((query: string) =>
         taskForPlatform(
           platform,
@@ -1642,7 +1642,7 @@ export function SchedulerView() {
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Top 5-50 postingan per platform setelah filter, deduplikasi, dan ranking
+                    Top 1-50 postingan total per platform setelah filter, deduplikasi, dan ranking
                     kandidat.
                   </p>
                 </div>

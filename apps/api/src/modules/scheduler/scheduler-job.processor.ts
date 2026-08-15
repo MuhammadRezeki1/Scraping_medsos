@@ -525,10 +525,7 @@ export class SchedulerJobProcessor {
                 "",
             ).trim() === query,
         );
-        const target = Math.max(
-          1,
-          Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
-        );
+        const target = this.scheduledQueryTarget(message, platform, query, queryOrder.length);
         const querySources = preloadedSources.filter(
           (source) =>
             String(source.platform ?? "") === platform &&
@@ -2053,11 +2050,44 @@ export class SchedulerJobProcessor {
             total + Math.max(1, this.requestedResultLimit(task.params) ?? (configuredTarget || 1)),
           0,
         );
-        // Each task represents one schedule keyword. Limits therefore add up
-        // per platform; using configuredTarget here silently discarded every
-        // keyword after the first one.
-        return [[platform, Math.min(400, Math.max(1, taskTarget))]];
+        return [
+          [
+            platform,
+            Math.min(400, Math.max(1, configuredTarget > 0 ? configuredTarget : taskTarget)),
+          ],
+        ];
       }),
+    );
+  }
+
+  private scheduledQueryTarget(
+    message: SchedulerQueueMessage,
+    platform: string,
+    query: string,
+    queryCount: number,
+  ): number {
+    const totalTarget = Math.max(
+      1,
+      Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
+    );
+    const normalizedQuery = normalizeEntityText(query);
+    const configured = (message.configuration.tasks ?? [])
+      .filter((task) => {
+        if (task.platform !== platform) return false;
+        const taskQuery = String(
+          task.params.schedule_query ??
+            task.params.keyword ??
+            task.params.hashtag ??
+            task.params.query ??
+            task.params.target ??
+            "",
+        );
+        return normalizeEntityText(taskQuery) === normalizedQuery;
+      })
+      .reduce((total, task) => total + Math.max(1, this.requestedResultLimit(task.params) ?? 1), 0);
+    return Math.min(
+      totalTarget,
+      configured > 0 ? configured : Math.max(1, Math.ceil(totalTarget / Math.max(1, queryCount))),
     );
   }
 
@@ -2221,6 +2251,12 @@ export class SchedulerJobProcessor {
     const selected = new Map<string, Record<string, unknown>>();
     for (const platform of configuredPlatforms) {
       for (const query of configuredQueries) {
+        const queryTarget = this.scheduledQueryTarget(
+          message,
+          platform,
+          query,
+          configuredQueries.length,
+        );
         const candidates = canonicalized
           .filter(
             (source) =>
@@ -2234,10 +2270,14 @@ export class SchedulerJobProcessor {
           .sort(
             (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
           )
-          .slice(0, target);
+          .slice(0, queryTarget);
         for (const source of candidates) {
           const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
           const current = selected.get(key);
+          const platformCount = [...selected.values()].filter(
+            (candidate) => candidate.platform === platform,
+          ).length;
+          if (!current && platformCount >= target) continue;
           const matchedQueries = this.mergeMatchedQueries(
             Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
             [query],
@@ -2248,6 +2288,25 @@ export class SchedulerJobProcessor {
             query: matchedQueries.join(", "),
             matchedQueries,
           });
+        }
+      }
+      const selectedCount = [...selected.values()].filter(
+        (candidate) => candidate.platform === platform,
+      ).length;
+      if (selectedCount < target) {
+        const remaining = canonicalized
+          .filter((source) => source.platform === platform)
+          .sort(
+            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
+          );
+        for (const source of remaining) {
+          const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
+          if (selected.has(key)) continue;
+          selected.set(key, source);
+          const platformTotal = [...selected.values()].filter(
+            (candidate) => candidate.platform === platform,
+          ).length;
+          if (platformTotal >= target) break;
         }
       }
     }
@@ -2608,7 +2667,8 @@ export class SchedulerJobProcessor {
             { externalId: "asc" },
           ] satisfies Prisma.DatasetCommentOrderByWithRelationInput[]);
     const selected = new Map<string, Record<string, unknown>>();
-    for (const searchTerm of searchTerms) {
+    const selectedPerPlatform = new Map<string, number>();
+    for (const [searchIndex, searchTerm] of searchTerms.entries()) {
       const entityProfile = buildDynamicEntityProfile(searchTerm);
       const discoveryTerms = [
         searchTerm,
@@ -2791,11 +2851,25 @@ export class SchedulerJobProcessor {
           );
           if (!relevance.accepted) continue;
         }
-        const currentCount = perPlatform.get(post.platform) ?? 0;
-        if (currentCount >= maximumPerPlatform) continue;
-        perPlatform.set(post.platform, currentCount + 1);
         const key = `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`;
         const current = selected.get(key);
+        if (!current) {
+          const currentCount = perPlatform.get(post.platform) ?? 0;
+          const selectedCount = selectedPerPlatform.get(post.platform) ?? 0;
+          const configuredQueryTarget = this.scheduledQueryTarget(
+            message,
+            post.platform,
+            searchTerm,
+            searchTerms.length,
+          );
+          const queryTarget =
+            searchIndex === searchTerms.length - 1
+              ? Math.max(configuredQueryTarget, maximumPerPlatform - selectedCount)
+              : configuredQueryTarget;
+          if (currentCount >= queryTarget || selectedCount >= maximumPerPlatform) continue;
+          perPlatform.set(post.platform, currentCount + 1);
+          selectedPerPlatform.set(post.platform, selectedCount + 1);
+        }
         const matchedQueries = this.mergeMatchedQueries(
           Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
           [searchTerm],

@@ -23,7 +23,7 @@ describe("SchedulerService", () => {
     expect(message).not.toContain("524");
   });
 
-  it("clamps scheduled post targets to the supported 5-50 range", () => {
+  it("clamps scheduled post targets to the supported 1-50 range", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
       service as unknown as {
@@ -58,7 +58,7 @@ describe("SchedulerService", () => {
       ],
     });
 
-    expect(configuration.tasks[0]?.params.max_posts).toBe(5);
+    expect(configuration.tasks[0]?.params.max_posts).toBe(1);
     expect(configuration.tasks[1]?.params.max_posts).toBe(50);
     expect(configuration.targetPerPlatform).toBe(50);
     expect(configuration.scheduleTimes).toEqual([
@@ -66,6 +66,29 @@ describe("SchedulerService", () => {
       { hour: 2, minute: 0 },
       { hour: 3, minute: 0 },
     ]);
+
+    const fourPostConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          targetPerPlatform: number;
+          tasks: Array<{ params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration({
+      type: "engine_actor_group",
+      targetPerPlatform: 4,
+      queries: ["prabowo", "gibran"],
+      tasks: ["prabowo", "gibran"].map((keyword) => ({
+        type: "engine_actor",
+        platform: "instagram",
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword, schedule_query: keyword, max_posts: 2 },
+      })),
+    });
+
+    expect(fourPostConfiguration.targetPerPlatform).toBe(4);
+    expect(fourPostConfiguration.tasks.map((task) => task.params.max_posts)).toEqual([2, 2]);
   });
 
   it("rejects invalid schedule slots and comment limits at the API boundary", () => {

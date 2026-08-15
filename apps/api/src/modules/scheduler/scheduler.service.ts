@@ -1573,7 +1573,7 @@ export class SchedulerService {
           task as Record<string, unknown>,
           timezone,
         );
-        const minimumTarget = 5;
+        const minimumTarget = 1;
         const maximumTarget = 50;
         const params = { ...normalized.params };
         const officialNews = normalized.platform === "news";
@@ -1683,12 +1683,16 @@ export class SchedulerService {
         targetPerPlatform: Math.min(
           50,
           Math.max(
-            5,
-            ...normalizedTasks.map((task) => {
-              const params = task.params as Record<string, unknown>;
-              const target = Number(params.max_posts ?? params.max_articles ?? params.limit ?? 5);
-              return Number.isFinite(target) ? Math.trunc(target) : 5;
-            }),
+            1,
+            Number.isFinite(Number(value.targetPerPlatform)) && Number(value.targetPerPlatform) > 0
+              ? Math.trunc(Number(value.targetPerPlatform))
+              : normalizedTasks.reduce((largest, task) => {
+                  const params = task.params as Record<string, unknown>;
+                  const target = Number(
+                    params.max_posts ?? params.max_articles ?? params.limit ?? 1,
+                  );
+                  return Number.isFinite(target) ? Math.max(largest, Math.trunc(target)) : largest;
+                }, 1),
           ),
         ),
         timezone,
