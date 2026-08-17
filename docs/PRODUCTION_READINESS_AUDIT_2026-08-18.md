@@ -56,11 +56,14 @@ impact concern as noted below.
 
 ## Database and deployment result
 
-- Eight database migrations were found and no migration was pending.
+- Nine database migrations were found and no migration was pending.
 - The active seed completed successfully.
-- Post-seed totals: 5 users, 3 workspaces, 5 roles, 110 permissions, 21
-  non-deleted engine records, 298 active topics, 1,750 active keywords, and
-  7,132 active posts across all workspaces.
+- Post-seed access totals: 2 active users (Administrator and Analyst), 4 active
+  workspace memberships, and 3 workspaces. Owner, Operator, and Viewer were
+  soft-deleted, their sessions and refresh tokens were removed, and their
+  historical audit/content relations were preserved.
+- Dataset totals after the new seed: 298 active topics, 1,750 active keywords,
+  and 7,159 non-archived posts across all workspaces.
 - The Primary Intel Operation workspace exposed 7,124 posts and 606 active
   keywords through the public authenticated API during verification.
 - Compose services are running; API and orchestrator services are healthy, the

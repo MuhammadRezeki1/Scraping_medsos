@@ -30,10 +30,9 @@ loadDotEnv(join(__dirname, "../.env"));
 
 const prisma = new PrismaClient();
 const isProduction = process.env.NODE_ENV === "production";
-const seedDemoUsers = !isProduction || process.env.SIOS_SEED_DEMO_USERS === "true";
 
-if (isProduction && !process.env.SIOS_SEED_OWNER_PASSWORD) {
-  throw new Error("SIOS_SEED_OWNER_PASSWORD is required when seeding production");
+if (isProduction && !process.env.SIOS_SEED_ADMIN_PASSWORD) {
+  throw new Error("SIOS_SEED_ADMIN_PASSWORD is required when seeding production");
 }
 
 function seedPassword(environmentName, developmentFallback) {
@@ -250,56 +249,28 @@ const workspaces = [
 
 const users = [
   {
-    id: "user-owner",
-    name: "Owner User",
-    email: "owner@sios.local",
-    password: seedPassword("SIOS_SEED_OWNER_PASSWORD", "demosios123!"),
-    active: true,
-    role: "Owner",
-    defaultWorkspace: "primary-intel",
-    workspaces: workspaces.map(({ id }) => id),
-  },
-  {
     id: "user-admin",
     name: "Administrator User",
     email: "admin@sios.local",
     password: seedPassword("SIOS_SEED_ADMIN_PASSWORD", "demosios123!"),
-    active: seedDemoUsers,
+    active: true,
     role: "Administrator",
     defaultWorkspace: "primary-intel",
     workspaces: workspaces.map(({ id }) => id),
-  },
-  {
-    id: "user-operator",
-    name: "Operator User",
-    email: "operator@sios.local",
-    password: seedPassword("SIOS_SEED_OPERATOR_PASSWORD", "demosios123!"),
-    active: seedDemoUsers,
-    role: "Operator",
-    defaultWorkspace: "osint-field",
-    workspaces: ["osint-field"],
   },
   {
     id: "user-analyst",
     name: "Analyst User",
     email: "analyst@sios.local",
     password: seedPassword("SIOS_SEED_ANALYST_PASSWORD", "demosios123!"),
-    active: seedDemoUsers,
+    active: true,
     role: "Analyst",
     defaultWorkspace: "primary-intel",
     workspaces: ["primary-intel"],
   },
-  {
-    id: "user-viewer",
-    name: "Viewer User",
-    email: "viewer@sios.local",
-    password: seedPassword("SIOS_SEED_VIEWER_PASSWORD", "demosios123!"),
-    active: seedDemoUsers,
-    role: "Viewer",
-    defaultWorkspace: "primary-intel",
-    workspaces: ["primary-intel"],
-  },
 ];
+
+const retiredUserRoleNames = ["Owner", "Operator", "Viewer"];
 
 const engines = [
   ["twitter", "Twitter/X Engine", "http://127.0.0.1:8001", "/health", true],
@@ -644,6 +615,29 @@ async function seedWorkspacesAndUsers() {
       })),
     });
   }
+
+  const retiredUsers = await prisma.user.findMany({
+    where: { role: { name: { in: retiredUserRoleNames } } },
+    select: { id: true },
+  });
+  const retiredUserIds = retiredUsers.map(({ id }) => id);
+  if (retiredUserIds.length === 0) return;
+
+  const retiredAt = new Date();
+  await prisma.$transaction([
+    prisma.refreshToken.deleteMany({ where: { userId: { in: retiredUserIds } } }),
+    prisma.userSession.deleteMany({ where: { userId: { in: retiredUserIds } } }),
+    prisma.passwordResetToken.deleteMany({ where: { userId: { in: retiredUserIds } } }),
+    prisma.apiKey.updateMany({
+      where: { userId: { in: retiredUserIds } },
+      data: { isActive: false, revokedAt: retiredAt },
+    }),
+    prisma.userWorkspace.deleteMany({ where: { userId: { in: retiredUserIds } } }),
+    prisma.user.updateMany({
+      where: { id: { in: retiredUserIds } },
+      data: { active: false, deletedAt: retiredAt },
+    }),
+  ]);
 }
 
 async function seedRegistries() {
