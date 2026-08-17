@@ -18,6 +18,7 @@ import {
 import { PrismaService } from "../../database/prisma.service";
 import { AuditService } from "../audit/audit.service";
 import { EngineService } from "../engine/engine.service";
+import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import { ReportAiService } from "../report/report-ai.service";
 import { ReportService } from "../report/report.service";
 import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
@@ -159,6 +160,7 @@ export class DatasetService {
     private readonly ai: ReportAiService,
     private readonly reports: ReportService,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly thumbnails?: ThumbnailCacheService,
   ) {}
 
   async seedWorkspace(workspaceId: string): Promise<void> {
@@ -503,11 +505,12 @@ export class DatasetService {
       }),
       this.prisma.datasetPost.count({ where }),
     ]);
-    const hydratedItems = items.map((item) => ({
-      ...item,
-      thumbnailUrl:
-        item.thumbnailUrl ?? this.thumbnailFromStoredMetadata(this.record(item.metadata)),
-    }));
+    const hydratedItems = await Promise.all(
+      items.map(async (item) => ({
+        ...item,
+        thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
+      })),
+    );
     return this.serializable({ items: hydratedItems, total, page, limit });
   }
 
@@ -585,8 +588,7 @@ export class DatasetService {
     if (!item) throw new NotFoundException("Dataset post tidak ditemukan");
     return this.serializable({
       ...item,
-      thumbnailUrl:
-        item.thumbnailUrl ?? this.thumbnailFromStoredMetadata(this.record(item.metadata)),
+      thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
     });
   }
 
@@ -4463,6 +4465,43 @@ export class DatasetService {
       if (found) return found;
     }
     return null;
+  }
+
+  private async resolveStoredThumbnail(
+    workspaceId: string,
+    item: {
+      id: string;
+      platform: string;
+      sourceUrl: string | null;
+      thumbnailUrl: string | null;
+      metadata: unknown;
+    },
+  ): Promise<string | null> {
+    const metadataUrl = this.thumbnailFromStoredMetadata(this.record(item.metadata));
+    const platform = item.platform.toLowerCase();
+    if (!this.thumbnails || !["instagram", "tiktok", "twitter"].includes(platform)) {
+      return item.thumbnailUrl ?? metadataUrl;
+    }
+
+    const resolved = await this.thumbnails.resolveForPost(
+      platform,
+      item.thumbnailUrl,
+      item.sourceUrl,
+      metadataUrl,
+    );
+    if (resolved !== item.thumbnailUrl) {
+      try {
+        await this.prisma.datasetPost.updateMany({
+          where: { id: item.id, workspaceId, thumbnailUrl: item.thumbnailUrl },
+          data: { thumbnailUrl: resolved },
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Thumbnail post ${item.id} berhasil dipulihkan tetapi gagal disimpan: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+    }
+    return resolved;
   }
 
   private record(value: unknown): Record<string, unknown> {

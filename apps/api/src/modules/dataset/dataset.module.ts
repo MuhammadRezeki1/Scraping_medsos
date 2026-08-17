@@ -1,12 +1,13 @@
 import { Module } from "@nestjs/common";
 import { EngineModule } from "../engine/engine.module";
+import { MediaModule } from "../media/media.module";
 import { ReportModule } from "../report/report.module";
 import { DatasetCollectorService } from "./dataset-collector.service";
 import { DatasetController } from "./dataset.controller";
 import { DatasetService } from "./dataset.service";
 
 @Module({
-  imports: [EngineModule, ReportModule],
+  imports: [EngineModule, MediaModule, ReportModule],
   controllers: [DatasetController],
   providers: [DatasetService, DatasetCollectorService],
   exports: [DatasetService],

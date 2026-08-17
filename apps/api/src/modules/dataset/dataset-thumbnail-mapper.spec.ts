@@ -39,4 +39,53 @@ describe("Dataset stored thumbnail mapper", () => {
       thumbnailFromStoredMetadata({ raw: { url: "https://x.com/account/status/1" } }),
     ).toBeNull();
   });
+
+  it("persists a recovered social thumbnail without changing post content", async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const resolveForPost = jest
+      .fn()
+      .mockResolvedValue(`/api/v1/media/thumbnails/${"b".repeat(64)}.jpg`);
+    const recoveryService = new DatasetService(
+      { datasetPost: { updateMany } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      { resolveForPost } as never,
+    );
+    const resolveStoredThumbnail = (
+      recoveryService as unknown as {
+        resolveStoredThumbnail(
+          workspaceId: string,
+          item: {
+            id: string;
+            platform: string;
+            sourceUrl: string | null;
+            thumbnailUrl: string | null;
+            metadata: unknown;
+          },
+        ): Promise<string | null>;
+      }
+    ).resolveStoredThumbnail.bind(recoveryService);
+
+    const resolved = await resolveStoredThumbnail("workspace-1", {
+      id: "post-1",
+      platform: "twitter",
+      sourceUrl: "https://x.com/omega/status/1",
+      thumbnailUrl: null,
+      metadata: { raw: { media: [{ media_url_https: "https://pbs.twimg.com/post.jpg" }] } },
+    });
+
+    expect(resolved).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.jpg$/);
+    expect(resolveForPost).toHaveBeenCalledWith(
+      "twitter",
+      null,
+      "https://x.com/omega/status/1",
+      "https://pbs.twimg.com/post.jpg",
+    );
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "post-1", workspaceId: "workspace-1", thumbnailUrl: null },
+      data: { thumbnailUrl: resolved },
+    });
+  });
 });

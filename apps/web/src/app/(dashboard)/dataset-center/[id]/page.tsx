@@ -147,6 +147,7 @@ export default function DatasetPostDetailPage() {
                         thumbnailUrl={item.thumbnailUrl}
                         sourceUrl={item.sourceUrl}
                         alt={`Thumbnail ${item.authorDisplayName || item.authorUsername || item.platform}`}
+                        fallbackText={item.text}
                       />
                     </div>
                     <div className="rounded-md border border-border bg-card p-5">

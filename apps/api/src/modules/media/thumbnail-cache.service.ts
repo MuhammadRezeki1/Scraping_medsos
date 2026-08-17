@@ -73,7 +73,10 @@ export class ThumbnailCacheService {
     sourceUrl: string | null | undefined,
   ): Promise<string | null> {
     if (remoteUrl) {
-      if (remoteUrl.startsWith("/api/v1/media/thumbnails/")) return remoteUrl;
+      const cachedFilename = this.cachedFilename(remoteUrl);
+      if (cachedFilename) {
+        return (await this.exists(join(this.directory, cachedFilename))) ? remoteUrl : null;
+      }
       if (!this.allowedUrl(remoteUrl)) return null;
       return (await this.persist(remoteUrl)) ?? remoteUrl;
     }
@@ -102,6 +105,21 @@ export class ThumbnailCacheService {
       );
       return null;
     }
+  }
+
+  async resolveForPost(
+    platform: string,
+    storedUrl: string | null | undefined,
+    sourceUrl: string | null | undefined,
+    metadataUrl: string | null | undefined,
+  ): Promise<string | null> {
+    const cachedFilename = this.cachedFilename(storedUrl);
+    if (cachedFilename) {
+      if (await this.exists(join(this.directory, cachedFilename))) return storedUrl!;
+      return this.persistForPost(platform, metadataUrl, sourceUrl);
+    }
+    if (storedUrl) return storedUrl;
+    return this.persistForPost(platform, metadataUrl, sourceUrl);
   }
 
   private allowedHost(hostname: string): boolean {
@@ -141,6 +159,14 @@ export class ThumbnailCacheService {
     } catch {
       return false;
     }
+  }
+
+  private cachedFilename(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl) return null;
+    const prefix = "/api/v1/media/thumbnails/";
+    if (!rawUrl.startsWith(prefix)) return null;
+    const filename = rawUrl.slice(prefix.length);
+    return /^[a-f0-9]{64}\.(avif|gif|jpg|png|webp)$/.test(filename) ? filename : null;
   }
 
   private async fetchAllowed(rawUrl: string): Promise<Response> {

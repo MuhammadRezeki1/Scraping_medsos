@@ -109,4 +109,57 @@ describe("ThumbnailCacheService", () => {
     ).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("repairs a stale local Instagram thumbnail from stored metadata", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(Buffer.from("instagram-image"), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      }),
+    );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const resolved = await service.resolveForPost(
+      "instagram",
+      `/api/v1/media/thumbnails/${"a".repeat(64)}.jpg`,
+      "https://www.instagram.com/p/example/",
+      "https://scontent.cdninstagram.com/example.jpg",
+    );
+
+    expect(resolved).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.jpg$/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a missing Twitter thumbnail from stored metadata", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(Buffer.from("twitter-image"), {
+        status: 200,
+        headers: { "content-type": "image/webp" },
+      }),
+    );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const resolved = await service.resolveForPost(
+      "twitter",
+      null,
+      "https://x.com/omega/status/1",
+      "https://pbs.twimg.com/media/example.webp",
+    );
+
+    expect(resolved).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.webp$/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a text-only Twitter post without an artificial thumbnail", async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    await expect(
+      service.resolveForPost("twitter", null, "https://x.com/omega/status/2", null),
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
