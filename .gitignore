@@ -2,6 +2,7 @@
 # Runtime & Temporary
 # =========================================================
 .runtime/
+.runtime-logs/
 .turbo/
 tmp/
 temp/

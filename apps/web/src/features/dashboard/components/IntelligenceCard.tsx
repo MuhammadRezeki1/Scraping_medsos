@@ -7,7 +7,6 @@ export interface IntelligenceCardProps {
   title: string;
   subtitle?: string;
   badgeText?: string;
-  badgeVariant?: "default" | "success" | "warning" | "danger" | "info";
   statusLight?: "healthy" | "warning" | "critical" | "idle";
   action?: React.ReactNode;
   children: React.ReactNode;
@@ -18,7 +17,6 @@ export function IntelligenceCard({
   title,
   subtitle,
   badgeText,
-  badgeVariant: _badgeVariant = "info",
   statusLight,
   action,
   children,
@@ -31,15 +29,19 @@ export function IntelligenceCard({
         borderColor: "var(--border-default)",
         color: "var(--text-primary-token)",
         boxShadow: "var(--card-shadow-token)",
-        transition: "background-color 250ms ease, border-color 250ms ease, color 250ms ease, box-shadow 250ms ease",
+        transition:
+          "background-color 250ms ease, border-color 250ms ease, color 250ms ease, box-shadow 250ms ease",
       }}
       className={cn(
         "rounded-xl border p-4 sm:p-5 flex flex-col justify-between backdrop-blur-md relative overflow-hidden group hover:border-blue-500/40",
-        className
+        className,
       )}
     >
       {/* Header Bar */}
-      <div className="flex items-start justify-between gap-3 pb-3 mb-3 border-b" style={{ borderColor: "var(--border-default)" }}>
+      <div
+        className="flex items-start justify-between gap-3 pb-3 mb-3 border-b"
+        style={{ borderColor: "var(--border-default)" }}
+      >
         <div className="flex items-center gap-2.5">
           {statusLight && (
             <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -49,7 +51,7 @@ export function IntelligenceCard({
                   statusLight === "healthy" && "bg-emerald-400",
                   statusLight === "warning" && "bg-amber-400",
                   statusLight === "critical" && "bg-rose-400",
-                  statusLight === "idle" && "bg-slate-400"
+                  statusLight === "idle" && "bg-slate-400",
                 )}
               />
               <span
@@ -58,17 +60,23 @@ export function IntelligenceCard({
                   statusLight === "healthy" && "bg-emerald-500",
                   statusLight === "warning" && "bg-amber-500",
                   statusLight === "critical" && "bg-rose-500",
-                  statusLight === "idle" && "bg-slate-400"
+                  statusLight === "idle" && "bg-slate-400",
                 )}
               />
             </span>
           )}
           <div>
-            <h3 className="text-sm font-bold tracking-tight font-mono uppercase" style={{ color: "var(--text-primary-token)" }}>
+            <h3
+              className="text-sm font-bold tracking-tight font-mono uppercase"
+              style={{ color: "var(--text-primary-token)" }}
+            >
               {title}
             </h3>
             {subtitle && (
-              <p className="text-[11px] font-mono mt-0.5" style={{ color: "var(--text-secondary-token)" }}>
+              <p
+                className="text-[11px] font-mono mt-0.5"
+                style={{ color: "var(--text-secondary-token)" }}
+              >
                 {subtitle}
               </p>
             )}

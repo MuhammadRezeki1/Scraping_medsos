@@ -70,6 +70,7 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
     },
   },
   Administrator: {
+    "issue-monitoring": { accessLevel: "none", canAccess: false, allowedActions: [] },
     dashboard: {
       accessLevel: "manage",
       canAccess: true,
@@ -259,6 +260,7 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
     settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
   },
   Analyst: {
+    "issue-monitoring": { accessLevel: "none", canAccess: false, allowedActions: [] },
     dashboard: {
       accessLevel: "analyze",
       canAccess: true,

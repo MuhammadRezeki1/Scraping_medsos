@@ -28,11 +28,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type {
-  ActorNetworkData,
-  NetworkLink,
-  NetworkNode,
-} from "../adapters/visualizationAdapter";
+import type { ActorNetworkData, NetworkLink, NetworkNode } from "../adapters/visualizationAdapter";
 import { EntityDetailPanel } from "./EntityDetailPanel";
 
 export interface NetworkGraphProps {
@@ -117,7 +113,7 @@ function compactNumber(value: number) {
   return String(value);
 }
 
-function buildLayout(nodes: NetworkNode[], _links: NetworkLink[]): PositionedNode[] {
+function buildLayout(nodes: NetworkNode[]): PositionedNode[] {
   type Lane = "issues" | "keywords" | "sources" | "context" | "platforms";
   const laneFor = (kind: VisualKind): Lane => {
     if (kind === "issue") return "issues";
@@ -330,7 +326,7 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
 
   const { nodes = [], links = [] } = data;
   const graphHeight = Math.max(height, MIN_GRAPH_HEIGHT);
-  const positionedNodes = useMemo(() => buildLayout(nodes, links), [nodes, links]);
+  const positionedNodes = useMemo(() => buildLayout(nodes), [nodes]);
   const nodeById = useMemo(
     () => new Map(positionedNodes.map((node) => [node.id, node])),
     [positionedNodes],
@@ -388,7 +384,10 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
     return filtered;
   }, [expandedCluster, kindFilter, links, platformFilter, positionedNodes, selectedNode]);
 
-  const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
+  const visibleNodeIds = useMemo(
+    () => new Set(visibleNodes.map((node) => node.id)),
+    [visibleNodes],
+  );
   const selectedConnectedNodes = selectedNode
     ? nodes.filter(
         (node) =>
@@ -701,8 +700,20 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
             </radialGradient>
             {Object.entries(NODE_STYLE).map(([kind, style]) => (
               <filter key={kind} id={`glow-${kind}`} x="-80%" y="-80%" width="260%" height="260%">
-                <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor={style.color} floodOpacity="0.42" />
-                <feDropShadow dx="0" dy="12" stdDeviation="12" floodColor="#000000" floodOpacity="0.55" />
+                <feDropShadow
+                  dx="0"
+                  dy="0"
+                  stdDeviation="5"
+                  floodColor={style.color}
+                  floodOpacity="0.42"
+                />
+                <feDropShadow
+                  dx="0"
+                  dy="12"
+                  stdDeviation="12"
+                  floodColor="#000000"
+                  floodOpacity="0.55"
+                />
               </filter>
             ))}
             {Object.entries(EDGE_STYLE).map(([kind, style]) => (
@@ -732,8 +743,20 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
             animate={{ r: [120, 430], opacity: [0.38, 0] }}
             transition={{ duration: 5.5, repeat: Infinity, ease: "linear" }}
           />
-          <line x1={VIEWBOX_WIDTH / 2} y1="0" x2={VIEWBOX_WIDTH / 2} y2={VIEWBOX_HEIGHT} stroke="rgba(234,179,8,.12)" />
-          <line x1="0" y1={VIEWBOX_HEIGHT / 2} x2={VIEWBOX_WIDTH} y2={VIEWBOX_HEIGHT / 2} stroke="rgba(234,179,8,.12)" />
+          <line
+            x1={VIEWBOX_WIDTH / 2}
+            y1="0"
+            x2={VIEWBOX_WIDTH / 2}
+            y2={VIEWBOX_HEIGHT}
+            stroke="rgba(234,179,8,.12)"
+          />
+          <line
+            x1="0"
+            y1={VIEWBOX_HEIGHT / 2}
+            x2={VIEWBOX_WIDTH}
+            y2={VIEWBOX_HEIGHT / 2}
+            stroke="rgba(234,179,8,.12)"
+          />
           <rect width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} fill="url(#radar-vignette)" />
 
           <g
@@ -746,13 +769,21 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
               const target = nodeById.get(link.target);
               if (!source || !target) return null;
               if (!visibleNodeIds.has(source.id) || !visibleNodeIds.has(target.id)) return null;
-              const focused = !activeFocus && !normalizedSearch
-                ? true
-                : connectedNodeIds.has(source.id) && connectedNodeIds.has(target.id);
+              const focused =
+                !activeFocus && !normalizedSearch
+                  ? true
+                  : connectedNodeIds.has(source.id) && connectedNodeIds.has(target.id);
               const visual = edgeVisual(link);
               const path = relationPath(source, target, (index % 5) * 9 - 18);
-              const opacity = focusMode && !focused ? 0.05 : focused ? Math.min(0.9, 0.28 + (link.strength || 1) * 0.24) : 0.13;
-              const marker = Object.entries(EDGE_STYLE).find(([, item]) => item.color === visual.color)?.[0] ?? "unknown";
+              const opacity =
+                focusMode && !focused
+                  ? 0.05
+                  : focused
+                    ? Math.min(0.9, 0.28 + (link.strength || 1) * 0.24)
+                    : 0.13;
+              const marker =
+                Object.entries(EDGE_STYLE).find(([, item]) => item.color === visual.color)?.[0] ??
+                "unknown";
 
               return (
                 <g key={`${link.source}-${link.target}-${index}`} opacity={opacity}>
@@ -783,7 +814,11 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
                     />
                   ) : null}
                   {link.label && focused ? (
-                    <text dy="-6" fill={visual.color} className="pointer-events-none text-[9px] font-mono">
+                    <text
+                      dy="-6"
+                      fill={visual.color}
+                      className="pointer-events-none text-[9px] font-mono"
+                    >
                       <textPath href={`#edge-${index}`} startOffset="48%">
                         {link.label}
                       </textPath>
@@ -794,8 +829,11 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
             })}
 
             {visibleNodes.map((node) => {
-              const matched = normalizedSearch ? node.label.toLowerCase().includes(normalizedSearch) : false;
-              const focused = selectedNode?.id === node.id || hoveredNode?.id === node.id || matched;
+              const matched = normalizedSearch
+                ? node.label.toLowerCase().includes(normalizedSearch)
+                : false;
+              const focused =
+                selectedNode?.id === node.id || hoveredNode?.id === node.id || matched;
               const dimmed =
                 (focusMode || normalizedSearch.length > 0 || Boolean(activeFocus)) &&
                 !connectedNodeIds.has(node.id) &&
@@ -831,14 +869,21 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
             >
               <div className="font-bold text-foreground">{hoveredNode.label}</div>
               <div className="mt-1 text-muted-foreground">
-                {NODE_STYLE[classifyNode(hoveredNode)].label} / Confidence {hoveredNode.confidence ?? 88}%
+                {NODE_STYLE[classifyNode(hoveredNode)].label} / Confidence{" "}
+                {hoveredNode.confidence ?? 88}%
               </div>
               <p className="mt-2 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
                 {hoveredNode.summary ?? "Entity detected in the active intelligence dataset."}
               </p>
               <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
-                <Metric label="Engagement" value={compactNumber(hoveredNode.engagement ?? hoveredNode.mentions ?? 0)} />
-                <Metric label="Source" value={hoveredNode.source ?? hoveredNode.categoryLabel ?? "Dataset"} />
+                <Metric
+                  label="Engagement"
+                  value={compactNumber(hoveredNode.engagement ?? hoveredNode.mentions ?? 0)}
+                />
+                <Metric
+                  label="Source"
+                  value={hoveredNode.source ?? hoveredNode.categoryLabel ?? "Dataset"}
+                />
                 <Metric label="First Seen" value={hoveredNode.firstSeen ?? "Dataset snapshot"} />
                 <Metric label="Last Update" value={hoveredNode.lastUpdate ?? "Live"} />
               </div>
@@ -865,9 +910,18 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
         <Metric label="Top Connected Entity" value={topConnected?.label ?? "-"} />
         <Metric label="Top Influencer" value={topMedia?.label ?? "-"} />
         <Metric label="Most Mentioned Keyword" value={topKeyword?.label ?? "-"} />
-        <Metric label="Highest Engagement" value={compactNumber(Math.max(...positionedNodes.map((node) => node.mentions ?? 0), 0))} />
-        <Metric label="Most Active Platform" value={positionedNodes.find((node) => node.visualKind === "platform")?.label ?? "-"} />
-        <Metric label="Most Shared Topic" value={positionedNodes.find((node) => node.visualKind === "issue")?.label ?? "-"} />
+        <Metric
+          label="Highest Engagement"
+          value={compactNumber(Math.max(...positionedNodes.map((node) => node.mentions ?? 0), 0))}
+        />
+        <Metric
+          label="Most Active Platform"
+          value={positionedNodes.find((node) => node.visualKind === "platform")?.label ?? "-"}
+        />
+        <Metric
+          label="Most Shared Topic"
+          value={positionedNodes.find((node) => node.visualKind === "issue")?.label ?? "-"}
+        />
         <Metric label="AI Confidence" value={`${avgConfidence}%`} />
       </div>
     </div>

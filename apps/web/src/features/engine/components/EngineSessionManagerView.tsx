@@ -23,6 +23,8 @@ import { useEngineSessions } from "../hooks/useEngineSessions";
 import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
+const MAX_SESSION_FILE_BYTES = 3 * 1024 * 1024;
+const MAX_SESSION_JSON_CHARACTERS = 1_000_000;
 
 type SessionDialog =
   | { kind: "confirm-save"; request: EngineSessionUpdateRequest }
@@ -155,6 +157,9 @@ export function EngineSessionManagerView() {
   const requestSave = () => {
     setLocalError("");
     try {
+      if (sessionText.length > MAX_SESSION_JSON_CHARACTERS) {
+        throw new Error("Session JSON terlalu besar. Batas maksimum adalah 1 MB teks.");
+      }
       const payload =
         kind === "account-db"
           ? { accountDbBase64: twitterDbBase64, filename: twitterFileName }
@@ -215,6 +220,12 @@ export function EngineSessionManagerView() {
   const onTwitterFile = async (file: File | undefined) => {
     setLocalError("");
     if (!file) return;
+    if (file.size > MAX_SESSION_FILE_BYTES) {
+      setTwitterFileName("");
+      setTwitterDbBase64("");
+      setLocalError("File session terlalu besar. Batas maksimum adalah 3 MB.");
+      return;
+    }
     setTwitterFileName(file.name);
     try {
       setTwitterDbBase64(await fileToBase64(file));

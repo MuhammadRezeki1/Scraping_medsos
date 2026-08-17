@@ -93,6 +93,7 @@ interface IssueDatasetStep {
   sourceStatus?: "ready" | "collecting" | "partial" | "empty" | "failed";
   sourceJobIds?: string[];
   sourceAttempts?: number;
+  sourcePlatformAttempts?: Partial<Record<DatasetPlatform, number>>;
   sourceLastTotal?: number;
   sourceStalledAttempts?: number;
   sourceEvaluatedAttempts?: number;
@@ -1971,6 +1972,8 @@ export class DatasetService {
             ...(latest.datasetStep as IssueDatasetStep),
             sourceJobIds: jobs.map((job) => job.registryJobId),
             sourceAttempts: jobs.length > 0 ? 1 : 0,
+            sourcePlatformAttempts:
+              dispatchPlatform && jobs.length > 0 ? { [dispatchPlatform]: 1 } : {},
             sourceStatus:
               jobs.length > 0 ? "collecting" : input.posts.length > 0 ? "partial" : "failed",
           }),
@@ -2164,6 +2167,7 @@ export class DatasetService {
       ),
     );
     const sourceAttempts = step.sourceAttempts ?? 0;
+    const sourcePlatformAttempts = { ...(step.sourcePlatformAttempts ?? {}) };
     let replacementJobIds = step.sourceJobIds ?? [];
     let nextAttempts = sourceAttempts;
     let sourceLastTotal = step.sourceLastTotal ?? 0;
@@ -2204,13 +2208,7 @@ export class DatasetService {
       try {
         await this.preemptAutomaticCollectorJobs(workspaceId, analysis.createdBy);
         const limits = this.issueSourceLimits(posts, targetPosts, requestedPlatform);
-        const platformAttempts = Object.fromEntries(
-          PLATFORMS.map((platform) => [
-            platform,
-            sourceJobs.filter((job) => job.engine.platform === platform).length,
-          ]),
-        ) as Record<DatasetPlatform, number>;
-        const dispatchPlatform = nextIssueSourcePlatform(PLATFORMS, limits, platformAttempts);
+        const dispatchPlatform = nextIssueSourcePlatform(PLATFORMS, limits, sourcePlatformAttempts);
         const refillJobs =
           (await this.runIssueSourceDispatch(analysis.id, () =>
             this.dispatchIssueSources(
@@ -2227,12 +2225,18 @@ export class DatasetService {
                 ...(dispatchPlatform ? { dispatchPlatform } : {}),
                 limits,
                 query: issueQuery,
-                queryVariantIndex: dispatchPlatform ? platformAttempts[dispatchPlatform] : 0,
+                queryVariantIndex: dispatchPlatform
+                  ? (sourcePlatformAttempts[dispatchPlatform] ?? 0)
+                  : 0,
               },
             ),
           )) ?? [];
         replacementJobIds = refillJobs.map((job) => job.registryJobId);
         nextAttempts += refillJobs.length > 0 ? 1 : 0;
+        if (dispatchPlatform && refillJobs.length > 0) {
+          sourcePlatformAttempts[dispatchPlatform] =
+            (sourcePlatformAttempts[dispatchPlatform] ?? 0) + 1;
+        }
         sourceStatus =
           refillJobs.length > 0 ? "collecting" : posts.length > 0 ? "partial" : "empty";
       } catch (error) {
@@ -2264,6 +2268,7 @@ export class DatasetService {
       sourceStatus,
       sourceJobIds: replacementJobIds,
       sourceAttempts: nextAttempts,
+      sourcePlatformAttempts,
       sourceLastTotal,
       sourceStalledAttempts,
       sourceEvaluatedAttempts,
@@ -2373,6 +2378,7 @@ export class DatasetService {
           ...step,
           sourceJobIds: [],
           sourceAttempts: 0,
+          sourcePlatformAttempts: {},
           sourceStalledAttempts: 0,
           sourceEvaluatedAttempts: 0,
           sourceLastDeficit: Number.MAX_SAFE_INTEGER,

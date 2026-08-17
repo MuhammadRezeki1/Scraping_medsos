@@ -47,6 +47,7 @@ export class DatasetController {
   }
 
   @Post("keywords/run-all")
+  @RequirePermissions("engine.execute", "system.manage")
   runAllKeywords(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.runAllKeywords(workspaceId, user.id);
   }
@@ -62,6 +63,7 @@ export class DatasetController {
   }
 
   @Post("keywords/run-priority")
+  @RequirePermissions("engine.execute", "system.manage")
   runPriorityKeywords(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -70,6 +72,7 @@ export class DatasetController {
   }
 
   @Post("keywords/stop")
+  @RequirePermissions("operational.control", "system.manage")
   stopCollector(@CurrentWorkspace() workspaceId: string) {
     return this.service.stopCollector(workspaceId);
   }
@@ -96,6 +99,7 @@ export class DatasetController {
   }
 
   @Post("keywords/:id/run")
+  @RequirePermissions("engine.execute", "system.manage")
   runKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -105,6 +109,7 @@ export class DatasetController {
   }
 
   @Post("topics/:id/expand")
+  @RequirePermissions("engine.execute", "system.manage")
   expandTopic(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.expandTopic(workspaceId, id);
   }
@@ -130,6 +135,7 @@ export class DatasetController {
   }
 
   @Post("posts/:id/permanent")
+  @RequirePermissions("engine.execute", "system.manage")
   permanent(
     @CurrentWorkspace() workspaceId: string,
     @Param("id") id: string,
@@ -139,6 +145,7 @@ export class DatasetController {
   }
 
   @Delete("posts/:id")
+  @RequirePermissions("system.manage")
   removePost(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.archivePost(workspaceId, id);
   }
@@ -149,6 +156,7 @@ export class DatasetController {
   }
 
   @Post("posts/:id/analysis")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   createPostAnalysis(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -176,6 +184,7 @@ export class DatasetController {
   }
 
   @Post("issues")
+  @RequirePermissions("investigation.create", "system.manage")
   createIssue(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -190,11 +199,13 @@ export class DatasetController {
   }
 
   @Post("issues/:id/refresh")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   refreshIssue(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.refreshIssue(workspaceId, id);
   }
 
   @Delete("issues/:id")
+  @RequirePermissions("investigation.delete", "system.manage")
   removeIssue(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -204,6 +215,7 @@ export class DatasetController {
   }
 
   @Post("analyses")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   createAnalysis(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -218,6 +230,7 @@ export class DatasetController {
   }
 
   @Post("analyses/:id/steps")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   runAnalysisStep(
     @CurrentWorkspace() workspaceId: string,
     @Param("id") id: string,
@@ -227,6 +240,7 @@ export class DatasetController {
   }
 
   @Post("analyses/:id/step-jobs")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   startAnalysisStepJob(
     @CurrentWorkspace() workspaceId: string,
     @Param("id") id: string,
@@ -245,11 +259,13 @@ export class DatasetController {
   }
 
   @Post("analyses/:id/reanalyze")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   reanalyzeIssueIntelligence(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.reanalyzeIssueIntelligence(workspaceId, id);
   }
 
   @Post("analyses/:id/reanalysis-jobs")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   startIssueReanalysis(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.startIssueReanalysis(workspaceId, id);
   }
@@ -264,6 +280,7 @@ export class DatasetController {
   }
 
   @Post("analyses/:id/comments")
+  @RequirePermissions("report.comments.enrich", "engine.execute", "system.manage")
   comments(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -274,6 +291,7 @@ export class DatasetController {
   }
 
   @Post("analyses/:id/whatsapp")
+  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   whatsapp(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.service.whatsappSummary(workspaceId, id);
   }

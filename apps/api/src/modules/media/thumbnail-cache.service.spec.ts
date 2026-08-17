@@ -48,4 +48,65 @@ describe("ThumbnailCacheService", () => {
     await expect(service.persist("https://example.com/private.jpg")).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("rejects redirects from an allowed CDN to an internal host", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://127.0.0.1:3100/private" },
+      }),
+    );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    await expect(service.persist("https://pbs.twimg.com/media/example.jpg")).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://pbs.twimg.com/media/example.jpg",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+  });
+
+  it("resolves, stores, and returns a missing TikTok post thumbnail", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ thumbnail_url: "https://p16-sign.tiktokcdn.com/example.webp" }),
+      )
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("tiktok-image"), {
+          status: 200,
+          headers: { "content-type": "image/webp" },
+        }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const stored = await service.persistForPost(
+      "tiktok",
+      null,
+      "https://www.tiktok.com/@omega/video/123456789",
+    );
+
+    expect(stored).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.webp$/);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        origin: "https://www.tiktok.com",
+        pathname: "/oembed",
+      }),
+      expect.objectContaining({ redirect: "error" }),
+    );
+  });
+
+  it("does not resolve TikTok thumbnails for an untrusted source URL", async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    await expect(
+      service.persistForPost("tiktok", null, "https://example.com/@omega/video/123"),
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

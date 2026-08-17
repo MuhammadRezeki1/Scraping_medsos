@@ -126,7 +126,11 @@ export const visualizationAdapter = {
       const previous = timeSeries.slice(0, 3).reduce((sum, point) => sum + point.records, 0);
       const current = timeSeries.slice(3).reduce((sum, point) => sum + point.records, 0);
       const growth =
-        previous === 0 ? (current > 0 ? 100 : 0) : Math.round(((current - previous) / previous) * 100);
+        previous === 0
+          ? current > 0
+            ? 100
+            : 0
+          : Math.round(((current - previous) / previous) * 100);
       return {
         id: item.platform,
         displayName: platformMeta[item.platform].displayName,
@@ -267,7 +271,9 @@ export const visualizationAdapter = {
         x: 120 + nodes.length * 60,
         y: 360,
       });
-      for (const source of topSources.filter((item) => item.platform === platform.platform).slice(0, 2)) {
+      for (const source of topSources
+        .filter((item) => item.platform === platform.platform)
+        .slice(0, 2)) {
         links.push({
           source: platformId,
           target: `source-${source.platform}-${source.source}`,
@@ -438,10 +444,7 @@ export const visualizationAdapter = {
     return result;
   },
 
-  getSocialPulse(
-    scrapingRuns?: ScrapingRunItem[],
-    _analysisItems?: ScrapingAnalysisItem[],
-  ): SocialPulsePoint[] {
+  getSocialPulse(scrapingRuns?: ScrapingRunItem[]): SocialPulsePoint[] {
     if (!scrapingRuns || scrapingRuns.length === 0) {
       // Default baseline derived telemetry
       return [
@@ -530,10 +533,7 @@ export const visualizationAdapter = {
     ];
   },
 
-  getPlatformStats(
-    scrapingRuns?: ScrapingRunItem[],
-    _analysisItems?: ScrapingAnalysisItem[],
-  ): PlatformStat[] {
+  getPlatformStats(scrapingRuns?: ScrapingRunItem[]): PlatformStat[] {
     const platformCounts: Record<string, number> = {
       instagram: 0,
       tiktok: 0,
@@ -594,10 +594,7 @@ export const visualizationAdapter = {
     ];
   },
 
-  getActorNetwork(
-    scrapingRuns?: ScrapingRunItem[],
-    _analysisItems?: ScrapingAnalysisItem[],
-  ): ActorNetworkData {
+  getActorNetwork(scrapingRuns?: ScrapingRunItem[]): ActorNetworkData {
     const nodes: NetworkNode[] = [
       {
         id: "n1",
@@ -791,7 +788,12 @@ export const visualizationAdapter = {
     }
 
     return [
-      { service: "O.M.E.G.A API Gateway", status: "HEALTHY", latencyMs: 8, lastHeartbeat: "Just now" },
+      {
+        service: "O.M.E.G.A API Gateway",
+        status: "HEALTHY",
+        latencyMs: 8,
+        lastHeartbeat: "Just now",
+      },
       {
         service: "Playwright Scraping Engine",
         status: "HEALTHY",

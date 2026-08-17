@@ -300,7 +300,10 @@ export function Sidebar() {
     // Analysts need direct access to each collected platform, while Dataset
     // Center remains an administrative surface.
     if (role === "Analyst" && item.href === "/dataset-center") return false;
-    if ((role === "Administrator" || role === "Analyst") && item.href === "/reports") {
+    if (
+      (role === "Administrator" || role === "Analyst") &&
+      (item.href === "/reports" || item.href === "/issue-monitoring")
+    ) {
       return false;
     }
     return true;

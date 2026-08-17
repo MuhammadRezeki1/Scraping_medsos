@@ -2,12 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Lightbulb,
-  Sparkles,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lightbulb, Sparkles } from "lucide-react";
 import { cn } from "../../lib/utils";
 
 export interface InsightCardItem {
@@ -23,10 +18,8 @@ export interface InsightCardItem {
 export interface InsightCardProps {
   item: InsightCardItem;
   index: number;
-  total: number;
   isActive: boolean;
   isPrev: boolean;
-  isNext: boolean;
   onClick: () => void;
 }
 
@@ -36,10 +29,7 @@ function renderFormattedText(text: string) {
   return parts.map((part, i) => {
     if (/^\d+(?:[.,]\d+)?%?$/.test(part)) {
       return (
-        <span
-          key={i}
-          className="font-mono font-bold text-primary"
-        >
+        <span key={i} className="font-mono font-bold text-primary">
           {part}
         </span>
       );
@@ -69,36 +59,31 @@ function getBadgeIcon(tone?: string) {
 }
 
 function getBadgeStyle(tone?: string) {
-  if (tone === "critical") return "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30";
-  if (tone === "warning") return "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30";
-  if (tone === "success") return "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30";
+  if (tone === "critical")
+    return "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30";
+  if (tone === "warning")
+    return "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30";
+  if (tone === "success")
+    return "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30";
   return "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30";
 }
 
-export function InsightCard({
-  item,
-  index,
-  total: _total,
-  isActive,
-  isPrev,
-  isNext: _isNext,
-  onClick,
-}: InsightCardProps) {
+export function InsightCard({ item, index, isActive, isPrev, onClick }: InsightCardProps) {
   const categoryName =
     item.category ||
     (item.type === "issue"
       ? "Identifikasi Risiko & Kebocoran"
       : item.type === "finding"
-      ? "Persepsi Publik & Fakta Data"
-      : "Langkah Aksi & Mitigasi");
+        ? "Persepsi Publik & Fakta Data"
+        : "Langkah Aksi & Mitigasi");
 
   const badgeText =
     item.badgeText ||
     (item.type === "issue"
       ? "Critical Insight"
       : item.type === "finding"
-      ? "Key Finding"
-      : "Strategic Action");
+        ? "Key Finding"
+        : "Strategic Action");
 
   const badgeTone =
     item.badgeTone ||
@@ -133,7 +118,7 @@ export function InsightCard({
         "absolute top-0 w-full max-w-[760px] md:w-[90vw] lg:w-[760px] rounded-2xl border p-5 sm:p-7 shadow-xl select-none font-mono transition-colors duration-300",
         isActive
           ? "cursor-default border-primary/50 shadow-[0_20px_60px_rgba(0,0,0,0.5)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.7)] bg-card"
-          : "cursor-pointer hover:opacity-60 border-border bg-card/60"
+          : "cursor-pointer hover:opacity-60 border-border bg-card/60",
       )}
       style={{
         boxShadow: isActive
@@ -153,9 +138,7 @@ export function InsightCard({
             <h3 className="text-base sm:text-lg font-extrabold tracking-tight uppercase text-foreground">
               {item.title}
             </h3>
-            <p className="text-[11px] text-muted-foreground mt-0.5 tracking-wide">
-              {categoryName}
-            </p>
+            <p className="text-[11px] text-muted-foreground mt-0.5 tracking-wide">{categoryName}</p>
           </div>
         </div>
 
@@ -167,7 +150,7 @@ export function InsightCard({
           <span
             className={cn(
               "inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg border",
-              getBadgeStyle(badgeTone)
+              getBadgeStyle(badgeTone),
             )}
           >
             {getBadgeIcon(badgeTone)}

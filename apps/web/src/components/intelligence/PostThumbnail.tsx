@@ -1,7 +1,8 @@
 "use client";
 
 import { ImageOff, Instagram, MessageCircle, Music2, Newspaper } from "lucide-react";
-import { useCallback, useState } from "react";
+import Image from "next/image";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface PostThumbnailProps {
   platform: string;
@@ -28,14 +29,14 @@ function PostThumbnailState({
   fallbackText,
 }: PostThumbnailProps) {
   const [imageUrl, setImageUrl] = useState(thumbnailUrl ?? null);
-  const [oembedTried, setOembedTried] = useState(false);
+  const oembedTried = useRef(false);
 
   const recoverTikTokThumbnail = useCallback(async () => {
-    if (platform !== "tiktok" || !sourceUrl || oembedTried) {
+    if (platform !== "tiktok" || !sourceUrl || oembedTried.current) {
       setImageUrl(null);
       return;
     }
-    setOembedTried(true);
+    oembedTried.current = true;
     try {
       const response = await fetch(
         `https://www.tiktok.com/oembed?url=${encodeURIComponent(sourceUrl)}`,
@@ -50,15 +51,23 @@ function PostThumbnailState({
     } catch {
       setImageUrl(null);
     }
-  }, [oembedTried, platform, sourceUrl]);
+  }, [platform, sourceUrl]);
+
+  useEffect(() => {
+    if (!imageUrl && platform === "tiktok" && sourceUrl && !oembedTried.current) {
+      void recoverTikTokThumbnail();
+    }
+  }, [imageUrl, platform, recoverTikTokThumbnail, sourceUrl]);
 
   return (
     <div className="relative aspect-video overflow-hidden border-b border-border bg-muted">
       {imageUrl ? (
-        <img
+        <Image
           src={imageUrl}
           alt={alt}
-          loading="lazy"
+          fill
+          sizes="(min-width: 1280px) 25vw, (min-width: 640px) 50vw, 100vw"
+          unoptimized
           referrerPolicy="no-referrer"
           className="absolute inset-0 h-full w-full object-cover"
           onError={() => void recoverTikTokThumbnail()}

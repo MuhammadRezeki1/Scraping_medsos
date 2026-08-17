@@ -76,7 +76,7 @@ export function InsightCarousel({
       aria-label="Intelligence Insight Carousel Deck"
       className={cn(
         "relative w-full rounded-2xl border border-border bg-card p-5 sm:p-7 shadow-sm font-mono select-none overflow-hidden space-y-5 transition-colors duration-300",
-        className
+        className,
       )}
     >
       {/* ── Top Intelligence Header Bar ─────────────────────────────── */}
@@ -95,9 +95,7 @@ export function InsightCarousel({
           <Sparkles className="h-3.5 w-3.5 text-primary" />
           <span>
             AI ANALYSIS:{" "}
-            <strong className="text-foreground">
-              {metadata?.model || "Model provider"}
-            </strong>
+            <strong className="text-foreground">{metadata?.model || "Model provider"}</strong>
           </span>
         </div>
       </div>
@@ -129,10 +127,8 @@ export function InsightCarousel({
               key={item.id || `card-${idx}`}
               item={item}
               index={idx}
-              total={total}
               isActive={isActive}
               isPrev={isPrev}
-              isNext={isNext}
               onClick={() => handleSelect(idx)}
             />
           );

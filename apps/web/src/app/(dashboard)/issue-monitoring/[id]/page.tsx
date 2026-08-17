@@ -24,9 +24,11 @@ import {
   Share2,
 } from "lucide-react";
 import Link from "next/link";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button, buttonVariants } from "../../../../components/ui/button";
+import { PostThumbnail } from "../../../../components/intelligence/PostThumbnail";
 import { ExecutiveStanceVisualization } from "../../../../components/intelligence/ExecutiveStanceVisualization";
 import { Input } from "../../../../components/ui/input";
 import { Pagination } from "../../../../components/ui/pagination";
@@ -808,12 +810,13 @@ function IssuePostCard({
   const detailHref = `/dataset-center/${encodeURIComponent(post.id)}?issueId=${encodeURIComponent(issueId)}`;
   return (
     <article className="overflow-hidden rounded-md border border-border bg-background">
-      {post.thumbnailUrl && (
-        <div
-          className="aspect-video border-b border-border bg-muted bg-cover bg-center"
-          style={{ backgroundImage: `url("${post.thumbnailUrl.replace(/"/g, "%22")}")` }}
-        />
-      )}
+      <PostThumbnail
+        platform={post.platform}
+        thumbnailUrl={post.thumbnailUrl}
+        sourceUrl={post.sourceUrl}
+        alt={`Thumbnail ${post.authorDisplayName || post.authorUsername || post.platform}`}
+        fallbackText={post.text}
+      />
       <div className="space-y-3 p-4">
         {selectable && (
           <label className="flex items-center justify-between gap-3 rounded border border-border bg-muted/30 px-3 py-2 text-[11px] font-semibold text-muted-foreground">
@@ -836,9 +839,12 @@ function IssuePostCard({
           >
             {(post.authorUsername ?? post.authorDisplayName ?? "M").slice(0, 1)}
             {post.authorAvatarUrl && (
-              <img
+              <Image
                 src={post.authorAvatarUrl}
                 alt=""
+                fill
+                sizes="32px"
+                unoptimized
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 h-full w-full object-cover"
                 onError={(event) => {

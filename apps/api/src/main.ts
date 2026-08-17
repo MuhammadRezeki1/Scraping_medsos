@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { Logger, ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -13,6 +14,7 @@ import { PrismaService } from "./database/prisma.service";
 
 async function bootstrap(): Promise<void> {
   const logger = new Logger("Bootstrap");
+  const httpLogger = new Logger("HTTP");
   const port = readPort(logger);
   await ensurePortAvailable(port, logger);
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -20,8 +22,29 @@ async function bootstrap(): Promise<void> {
   });
 
   app.set("trust proxy", 1);
-  app.use((_request: Request, response: Response, next: NextFunction) => {
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    const incomingRequestId = request.header("x-request-id")?.trim();
+    const requestId =
+      incomingRequestId && /^[a-zA-Z0-9._-]{1,128}$/.test(incomingRequestId)
+        ? incomingRequestId
+        : randomUUID();
+    (request as Request & { requestId?: string }).requestId = requestId;
+    response.setHeader("X-Request-ID", requestId);
     response.setHeader("Cache-Control", "no-store");
+    const startedAt = process.hrtime.bigint();
+    response.once("finish", () => {
+      const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+      httpLogger.log(
+        JSON.stringify({
+          event: "http_request",
+          requestId,
+          method: request.method,
+          path: request.path,
+          statusCode: response.statusCode,
+          durationMs: Math.round(durationMs * 100) / 100,
+        }),
+      );
+    });
     next();
   });
   const requestBodyLimit = process.env.REQUEST_BODY_LIMIT ?? "5mb";

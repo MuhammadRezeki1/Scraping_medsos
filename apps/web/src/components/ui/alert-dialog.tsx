@@ -34,11 +34,6 @@ export function AlertDialog({
   const descriptionId = useId();
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const loadingRef = useRef(loading);
-  const onOpenChangeRef = useRef(onOpenChange);
-  loadingRef.current = loading;
-  onOpenChangeRef.current = onOpenChange;
-
   useEffect(() => {
     if (!open) return;
 
@@ -49,7 +44,7 @@ export function AlertDialog({
     window.requestAnimationFrame(() => cancelButtonRef.current?.focus());
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !loadingRef.current) onOpenChangeRef.current(false);
+      if (event.key === "Escape" && !loading) onOpenChange(false);
       if (event.key !== "Tab") return;
       const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -72,7 +67,7 @@ export function AlertDialog({
       window.removeEventListener("keydown", onKeyDown);
       previousFocus?.focus();
     };
-  }, [open]);
+  }, [loading, onOpenChange, open]);
 
   if (!open || typeof document === "undefined") return null;
 

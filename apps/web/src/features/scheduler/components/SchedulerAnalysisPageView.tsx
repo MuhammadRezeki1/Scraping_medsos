@@ -41,6 +41,7 @@ export function SchedulerAnalysisPageView({
 }) {
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const detail = useSchedulerExecutionDetail(workspaceId, schedulerId, executionId);
+  const refetchDetail = detail.refetch;
   const reanalysis = useSchedulerReanalysis(workspaceId, schedulerId, executionId);
   const [notice, setNotice] = useState<"copy" | "pdf" | "reanalyze" | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
@@ -51,26 +52,27 @@ export function SchedulerAnalysisPageView({
     const jobId = schedulerService.storedReanalysisJob(schedulerId, executionId);
     if (!jobId) return;
     let active = true;
-    setResumedReanalysis(true);
-    schedulerService
-      .resumeReanalysis(schedulerId, executionId, jobId)
-      .then(async (result) => {
+    const resume = async () => {
+      setResumedReanalysis(true);
+      try {
+        const result = await schedulerService.resumeReanalysis(schedulerId, executionId, jobId);
         if (!active) return;
         setSelectedReportId(result.dailyReport?.id ?? null);
-        const refreshed = await detail.refetch();
+        const refreshed = await refetchDetail();
+        if (!active) return;
         setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
         setNotice("reanalyze");
-      })
-      .catch(() => {
+      } catch {
         schedulerService.clearReanalysis(schedulerId, executionId, jobId);
-      })
-      .finally(() => {
+      } finally {
         if (active) setResumedReanalysis(false);
-      });
+      }
+    };
+    void resume();
     return () => {
       active = false;
     };
-  }, [detail.refetch, executionId, schedulerId, workspaceId]);
+  }, [executionId, refetchDetail, schedulerId, workspaceId]);
 
   if (!workspaceId || detail.isLoading) return <LoadingState />;
   if (detail.isError) {

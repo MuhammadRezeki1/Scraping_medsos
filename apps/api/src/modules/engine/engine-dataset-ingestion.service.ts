@@ -251,9 +251,12 @@ export class EngineDatasetIngestionService {
       input.sourceName,
     );
     if (!mapped.text && !mapped.sourceUrl) return;
-    if (mapped.thumbnailUrl && this.thumbnails) {
-      mapped.thumbnailUrl =
-        (await this.thumbnails.persist(mapped.thumbnailUrl)) ?? mapped.thumbnailUrl;
+    if (this.thumbnails) {
+      mapped.thumbnailUrl = await this.thumbnails.persistForPost(
+        input.platform,
+        mapped.thumbnailUrl,
+        mapped.sourceUrl,
+      );
     }
     if (input.platform !== "news" && !mapped.official && !input.allowPublicSocial) {
       this.logger.warn(

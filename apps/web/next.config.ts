@@ -62,16 +62,6 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  async rewrites() {
-    const apiUrl = process.env.SIOS_API_URL ?? "http://127.0.0.1:3100";
-
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${apiUrl}/api/v1/:path*`,
-      },
-    ];
-  },
 };
 
 export default nextConfig;

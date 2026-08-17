@@ -96,10 +96,7 @@ export function RoleDashboard() {
   const platformData =
     datasetPlatformData.length > 0
       ? datasetPlatformData
-      : visualizationAdapter.getPlatformStats(
-          scrapingRunsQuery.data?.items,
-          scrapingAnalysisQuery.data?.items,
-        );
+      : visualizationAdapter.getPlatformStats(scrapingRunsQuery.data?.items);
   const systemHealthData = visualizationAdapter.getRuntimeHealth(monitoringQuery.data);
 
   const aiSummaryText =

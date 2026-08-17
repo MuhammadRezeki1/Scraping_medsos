@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { loginSchema, LoginInput } from "../schemas/login.schema";
@@ -39,52 +39,61 @@ export function LoginForm() {
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  const onSubmit = async (data: LoginInput) => {
-    if (submittingRef.current) return;
+  const onSubmit = useCallback(
+    async (data: LoginInput) => {
+      if (submittingRef.current) return;
 
-    submittingRef.current = true;
-    setIsSubmitting(true);
-    setLoginError(null);
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    const retryDelays = [0, 1_000, 2_000, 4_000, 8_000, 15_000];
-    const retryDelay = retryDelays[Math.min(failedAttempts, retryDelays.length - 1)] ?? 15_000;
-    const startedAt = Date.now();
+      submittingRef.current = true;
+      setIsSubmitting(true);
+      setLoginError(null);
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+      const retryDelays = [0, 1_000, 2_000, 4_000, 8_000, 15_000];
+      const retryDelay = retryDelays[Math.min(failedAttempts, retryDelays.length - 1)] ?? 15_000;
+      const startedAt = Date.now();
 
-    try {
-      if (retryDelay > 0) {
-        setLoadingLabel(`Perlindungan percobaan aktif (${retryDelay / 1_000} dtk)...`);
-        await waitFor(retryDelay, controller.signal);
+      try {
+        if (retryDelay > 0) {
+          setLoadingLabel(`Perlindungan percobaan aktif (${retryDelay / 1_000} dtk)...`);
+          await waitFor(retryDelay, controller.signal);
+        }
+        setLoadingLabel("Memverifikasi kredensial...");
+        await login({ ...data, email: data.email.trim() }, controller.signal);
+        await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
+        setLoadingLabel("Mengamankan sesi...");
+        await waitFor(180, controller.signal);
+        setLoadingLabel("Menyiapkan workspace...");
+        await waitFor(180, controller.signal);
+        router.push("/dashboard");
+      } catch {
+        if (controller.signal.aborted) return;
+        await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
+        setFailedAttempts((count) => count + 1);
+        setLoginError("Kredensial tidak valid. Silakan periksa kembali.");
+      } finally {
+        if (requestRef.current === controller) {
+          requestRef.current = null;
+          submittingRef.current = false;
+          setIsSubmitting(false);
+          setLoadingLabel("Memverifikasi Kredensial...");
+        }
       }
-      setLoadingLabel("Memverifikasi kredensial...");
-      await login({ ...data, email: data.email.trim() }, controller.signal);
-      await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
-      setLoadingLabel("Mengamankan sesi...");
-      await waitFor(180, controller.signal);
-      setLoadingLabel("Menyiapkan workspace...");
-      await waitFor(180, controller.signal);
-      router.push("/dashboard");
-    } catch {
-      if (controller.signal.aborted) return;
-      await waitFor(Math.max(0, 900 - (Date.now() - startedAt)), controller.signal);
-      setFailedAttempts((count) => count + 1);
-      setLoginError("Kredensial tidak valid. Silakan periksa kembali.");
-    } finally {
-      if (requestRef.current === controller) {
-        requestRef.current = null;
-        submittingRef.current = false;
-        setIsSubmitting(false);
-        setLoadingLabel("Memverifikasi Kredensial...");
-      }
-    }
-  };
+    },
+    [failedAttempts, login, router],
+  );
 
   const busy = isLoading || isSubmitting;
   const passwordField = register("password");
+  const submitForm = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      void handleSubmit(onSubmit)(event);
+    },
+    [handleSubmit, onSubmit],
+  );
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 w-full">
+    <form onSubmit={submitForm} className="space-y-4 w-full">
       {loginError && (
         <Alert variant="destructive" className="py-2.5">
           <AlertCircle className="h-4 w-4" />

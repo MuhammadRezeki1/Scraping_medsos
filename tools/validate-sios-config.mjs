@@ -67,6 +67,7 @@ required("ENGINE_TIKTOK_API_KEY", 16);
 required("ENGINE_NEWS_API_KEY", 16);
 
 validUrl("ENGINE_ORCHESTRATOR_URL", "http://127.0.0.1:3320");
+validUrl("SIOS_API_URL", "http://127.0.0.1:3310");
 validUrl("ENGINE_TWITTER_BASE_URL", "http://127.0.0.1:8001");
 validUrl("ENGINE_INSTAGRAM_BASE_URL", "http://127.0.0.1:8100");
 validUrl("ENGINE_TIKTOK_BASE_URL", "http://127.0.0.1:8601");

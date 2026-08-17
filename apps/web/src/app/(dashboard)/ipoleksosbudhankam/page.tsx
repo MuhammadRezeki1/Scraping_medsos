@@ -28,6 +28,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { PageHeader } from "../../../components/common/PageHeader";
@@ -492,9 +493,12 @@ function PostCard({ post }: { post: DatasetPost }) {
           >
             {(post.authorUsername ?? post.authorDisplayName ?? "M").slice(0, 1)}
             {post.authorAvatarUrl && (
-              <img
+              <Image
                 src={post.authorAvatarUrl}
                 alt=""
+                fill
+                sizes="32px"
+                unoptimized
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 h-full w-full object-cover"
                 onError={(event) => {
