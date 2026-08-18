@@ -56,25 +56,42 @@ class TwitterService:
             query_parts.append(f"since:{since}")
         if until:
             query_parts.append(f"until:{until}")
-        query = " ".join(query_parts)
+        dated_query = " ".join(query_parts)
+        date_only_query = " ".join(
+            part
+            for part in [
+                keyword,
+                f"since:{since}" if since else None,
+                f"until:{until}" if until else None,
+            ]
+            if part
+        )
+        # SearchTimeline occasionally returns an empty page for a valid query
+        # when language/date operators are combined. Retry progressively broader
+        # upstream queries; the API normalizer still enforces the requested date,
+        # language, relevance, and result limit before persisting any post.
+        candidate_queries = list(dict.fromkeys([dated_query, date_only_query, keyword]))
+        for query in candidate_queries:
+            tweets = await self._search_query(query, limit, product)
+            if tweets:
+                return [object_to_dict(tweet) for tweet in tweets[:limit]]
+        return []
 
+    async def _search_query(
+        self,
+        query: str,
+        limit: int,
+        product: str,
+    ) -> list[Any]:
         if product in ["Top", "Media"]:
-            tweets = await gather(
+            return await gather(
                 self.api.search(
                     query,
                     limit=limit,
-                    kv={"product": product}
+                    kv={"product": product},
                 )
             )
-        else:
-            tweets = await gather(
-                self.api.search(
-                    query,
-                    limit=limit
-                )
-            )
-
-        return [object_to_dict(tweet) for tweet in tweets]
+        return await gather(self.api.search(query, limit=limit))
 
     async def get_profile(self, username: str) -> dict[str, Any] | None:
         user = await self.api.user_by_login(username)

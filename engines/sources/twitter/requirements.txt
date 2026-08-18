@@ -1,5 +1,5 @@
 # Keep the Twitter account-pool/session contract reproducible across rebuilds.
-twscrape[curl]==0.19.1
+twscrape[curl]==0.20.0
 fastapi
 uvicorn[standard]
 python-dotenv
