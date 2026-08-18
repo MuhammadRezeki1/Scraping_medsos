@@ -4,7 +4,8 @@ from fastapi import FastAPI
 
 from app.api.v1.public.actors import router as public_actor_router
 from app.api.v1.public.jobs import router as public_job_router
-from app.core.database import database_health, initialize_runtime_database
+from app.core.database import database_health, execute, initialize_runtime_database
+from app.jobs.job_runner import TwitterJobRunner
 from app.routers.session import account_pool_summary
 from app.routers.session import router as session_router
 from app.routers.twitter import router as twitter_router
@@ -42,6 +43,28 @@ def twscrape_runtime() -> dict[str, object]:
 @app.on_event("startup")
 async def startup():
     initialize_runtime_database()
+    fail_interrupted_jobs()
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    await TwitterJobRunner.shutdown_all()
+
+
+def fail_interrupted_jobs() -> None:
+    """Tandai job in-process yang task-nya hilang setelah restart container."""
+    execute(
+        """
+        UPDATE twitter_jobs
+           SET status = 'failed',
+               progress_message = 'Job stopped because the Twitter worker restarted',
+               error_code = 'WORKER_RESTARTED',
+               error_message = 'Twitter worker restarted before the job completed; safe retry required',
+               finished_at = NOW(),
+               updated_at = NOW()
+         WHERE status IN ('queued', 'running')
+        """
+    )
 
 
 @app.get("/")

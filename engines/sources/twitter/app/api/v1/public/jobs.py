@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.core.security import get_api_key_header
 from app.jobs.job_runner import TwitterJobRunner
@@ -51,7 +51,6 @@ async def get_job_result(job_id: str, api_key: str = Depends(get_api_key_header)
 @router.post("/{job_id}/retry")
 async def retry_job(
     job_id: str,
-    background_tasks: BackgroundTasks,
     api_key: str = Depends(get_api_key_header),
 ):
     client = client_repository.authenticate(api_key, "ACTORS:RUN")
@@ -63,7 +62,7 @@ async def retry_job(
         )
 
     job_repository.increment_retry(job_id)
-    background_tasks.add_task(job_runner.run, job_id)
+    job_runner.enqueue(job_id)
     return {
         "success": True,
         "message": "Twitter actor job queued for retry",
@@ -81,6 +80,7 @@ async def cancel_job(job_id: str, api_key: str = Depends(get_api_key_header)):
             detail={"code": "JOB_CANCELLED", "message": f"Job already {job['status']}"},
         )
     job_repository.update_status(job_id, "cancelled", progress_message="Job cancelled")
+    await job_runner.cancel(job_id)
     return {
         "success": True,
         "message": "Twitter actor job cancelled",

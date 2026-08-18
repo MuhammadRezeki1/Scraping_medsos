@@ -2,12 +2,18 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from multiprocessing.context import BaseContext
+from multiprocessing.process import BaseProcess
+from queue import Empty
 import os
 import re
+import signal
 import sys
 import time
+import traceback
+import uuid
 from pathlib import Path
-from threading import Timer
+from threading import Lock, Timer
 from typing import Any
 from urllib.parse import urlparse
 
@@ -32,15 +38,105 @@ class InstagramScrapingEngine:
         self._session_message = "Persistent session has not been started"
         self._idle_timer: Timer | None = None
         self._shutting_down = False
+        self._process_lock = Lock()
+        self._active_processes: dict[str, BaseProcess] = {}
 
-    async def run(self, actor: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def run(
+        self,
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None = None,
+    ) -> dict[str, Any]:
         settings = get_settings()
         if not settings.instagram_local_scraper_enabled:
             return self._placeholder(actor, params)
         if self._shutting_down:
             raise RuntimeError("Instagram scraping engine is shutting down")
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._run_sync, actor, params)
+        # Scraper lama memakai Playwright sinkron. Future executor tidak dapat
+        # menghentikan thread yang sudah berjalan, sehingga cancel sebelumnya
+        # hanya mengubah status DB dan browser tetap hidup. Proses terisolasi
+        # dapat dihentikan beserta Chromium-nya tanpa merusak worker API.
+        import multiprocessing
+
+        key = job_uid or f"instagram-run-{uuid.uuid4()}"
+        context: BaseContext = multiprocessing.get_context("spawn")
+        result_queue = context.Queue(maxsize=1)
+        process = context.Process(
+            target=_run_isolated,
+            args=(actor, params, result_queue),
+            name=f"instagram-job-{key}",
+            daemon=True,
+        )
+        with self._process_lock:
+            self._active_processes[key] = process
+        try:
+            process.start()
+            while True:
+                try:
+                    # Baca queue sebelum join. Hasil scraping bisa besar dan
+                    # child akan menunggu feeder queue selesai; join lebih dulu
+                    # dapat membuat parent-child saling menunggu (deadlock).
+                    outcome, payload = await asyncio.to_thread(result_queue.get, True, 0.1)
+                    break
+                except Empty:
+                    if not process.is_alive():
+                        raise RuntimeError(
+                            f"Instagram scraper process stopped unexpectedly (exit {process.exitcode})"
+                        )
+            await asyncio.to_thread(process.join, 5)
+            if process.is_alive():
+                raise RuntimeError("Instagram scraper process did not exit after returning its result")
+            if outcome == "error":
+                raise RuntimeError(str(payload))
+            return payload
+        except asyncio.CancelledError:
+            await self._terminate_process(key, process)
+            raise
+        finally:
+            if process.is_alive():
+                await self._terminate_process(key, process)
+            with self._process_lock:
+                if self._active_processes.get(key) is process:
+                    self._active_processes.pop(key, None)
+            result_queue.close()
+            result_queue.join_thread()
+
+    async def cancel(self, job_uid: str) -> bool:
+        with self._process_lock:
+            process = self._active_processes.get(job_uid)
+        if not process:
+            return False
+        await self._terminate_process(job_uid, process)
+        return True
+
+    async def _terminate_process(self, job_uid: str, process: BaseProcess) -> None:
+        if process.is_alive():
+            self._signal_process_tree(process, force=False)
+            await asyncio.to_thread(process.join, 5)
+        if process.is_alive():
+            self._signal_process_tree(process, force=True)
+            await asyncio.to_thread(process.join, 5)
+        with self._process_lock:
+            if self._active_processes.get(job_uid) is process:
+                self._active_processes.pop(job_uid, None)
+
+    def _signal_process_tree(self, process: BaseProcess, *, force: bool) -> None:
+        # Child membuat process group sendiri di Linux (target VPS). Membunuh
+        # group ikut membersihkan Node/Chromium keturunan Playwright, bukan hanya
+        # proses Python yang dapat meninggalkan browser orphan.
+        if os.name == "posix" and process.pid:
+            try:
+                group_id = os.getpgid(process.pid)
+                if group_id == process.pid:
+                    os.killpg(group_id, signal.SIGKILL if force else signal.SIGTERM)
+                    return
+            except (ProcessLookupError, PermissionError):
+                return
+        if force:
+            process.kill()
+        else:
+            process.terminate()
 
     async def shutdown(self) -> None:
         if self._shutting_down:
@@ -49,6 +145,10 @@ class InstagramScrapingEngine:
         if self._idle_timer:
             self._idle_timer.cancel()
             self._idle_timer = None
+        with self._process_lock:
+            active = list(self._active_processes.items())
+        for job_uid, process in active:
+            await self._terminate_process(job_uid, process)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(self._executor, self._close_comment_scraper, "application shutdown")
         self._executor.shutdown(wait=True, cancel_futures=True)
@@ -433,6 +533,31 @@ class InstagramScrapingEngine:
             "items": [],
             "message": reason,
         }
+
+
+def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None:
+    """Entry point yang picklable untuk multiprocessing mode spawn."""
+    if os.name == "posix":
+        os.setsid()
+    engine = InstagramScrapingEngine()
+    try:
+        outcome: tuple[str, Any] = ("ok", engine._run_sync(actor, params))
+    except BaseException as exc:  # child must always return a serializable failure
+        detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+        outcome = ("error", detail)
+    finally:
+        # Timer idle dan browser persistent harus ditutup di thread yang sama
+        # sebelum child keluar; jika tidak, Timer non-daemon menahan proses dan
+        # parent akan melihat job seolah masih running.
+        if engine._idle_timer:
+            engine._idle_timer.cancel()
+            engine._idle_timer = None
+        try:
+            engine._close_comment_scraper("isolated job completed")
+        except Exception:
+            pass
+        engine._executor.shutdown(wait=False, cancel_futures=True)
+    result_queue.put(outcome)
 
 
 instagram_scraping_engine = InstagramScrapingEngine()

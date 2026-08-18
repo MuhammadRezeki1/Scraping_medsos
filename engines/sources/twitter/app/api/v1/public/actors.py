@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.security import get_api_key_header
 from app.jobs.job_runner import TwitterJobRunner
@@ -39,7 +39,6 @@ async def get_actor_detail(actor_id: str):
 @router.post("/run")
 async def run_actor(
     payload: ActorRunRequest,
-    background_tasks: BackgroundTasks,
     api_key: str = Depends(get_api_key_header),
 ):
     client = client_repository.authenticate(api_key, "ACTORS:RUN")
@@ -55,7 +54,7 @@ async def run_actor(
     )
 
     if payload.mode == "async":
-        background_tasks.add_task(job_runner.run, job["job_uid"])
+        job_runner.enqueue(job["job_uid"])
 
     response_data = {
         "job_id": job["job_uid"],

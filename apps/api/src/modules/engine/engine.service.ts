@@ -143,13 +143,14 @@ export class EngineService {
           try {
             const result = await this.orchestrator.status(job.engine.platform, job.externalJobId);
             const status = this.toJobStatus(result.status);
-            const updated = await this.repository.updateJob(job.id, {
+            await this.repository.updateActiveJob(job.id, {
               status,
               output: result as unknown as Prisma.InputJsonValue,
               ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
               ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
             });
-            persisted = { ...persisted, ...updated };
+            const updated = await this.repository.getJob(job.id);
+            if (updated) persisted = { ...persisted, ...updated };
           } catch {
             return persisted;
           }
@@ -654,12 +655,20 @@ export class EngineService {
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
     const status = this.toJobStatus(result.status);
-    let updated = await this.repository.updateJob(job.id, {
+    const persisted = await this.repository.updateActiveJob(job.id, {
       status,
       output: result as unknown as Prisma.InputJsonValue,
       ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
       ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
     });
+    let updated = await this.repository.getJob(job.id);
+    if (!updated) throw new NotFoundException("Engine job not found");
+    // Cancel dapat menang saat request status masih menunggu upstream. UPDATE
+    // bersyarat mencegah respons terlambat menghidupkan job terminal kembali.
+    if (persisted.count === 0) {
+      await this.ingestTerminalResult(workspaceId, platform, updated);
+      return this.serializeJob(updated, platform);
+    }
     if (
       job.externalJobId &&
       status === JobStatus.COMPLETED &&
@@ -668,9 +677,10 @@ export class EngineService {
       try {
         const payload = await this.orchestrator.result(platform, job.externalJobId);
         const normalized = normalizeEngineResult(payload, updated.input);
-        updated = await this.repository.updateJob(job.id, {
+        await this.repository.updateJob(job.id, {
           output: normalized as Prisma.InputJsonValue,
         });
+        updated = { ...updated, output: normalized as Prisma.JsonValue };
       } catch {
         // Status remains completed; the result endpoint can retry retrieval later.
       }
@@ -678,9 +688,10 @@ export class EngineService {
     if (updated.status === JobStatus.COMPLETED && updated.output) {
       const normalized = normalizeEngineResult(updated.output, updated.input) as Prisma.JsonValue;
       if (JSON.stringify(normalized) !== JSON.stringify(updated.output)) {
-        updated = await this.repository.updateJob(job.id, {
+        await this.repository.updateJob(job.id, {
           output: normalized as Prisma.InputJsonValue,
         });
+        updated = { ...updated, output: normalized };
       }
     }
     await this.ingestTerminalResult(workspaceId, platform, updated);
@@ -731,11 +742,14 @@ export class EngineService {
       await this.record(workspaceId, userId, "engine.cancel", job.id);
       return this.serializeJob(job, platform);
     }
-    const cancelled = await this.repository.updateJob(job.id, {
+    const persisted = await this.repository.updateActiveJob(job.id, {
       status: JobStatus.CANCELLED,
       finishedAt: new Date(),
       errorMessage: null,
     });
+    const cancelled = await this.repository.getJob(job.id);
+    if (!cancelled) throw new NotFoundException("Engine job not found");
+    if (persisted.count === 0) return this.serializeJob(cancelled, platform);
     await this.dataset?.markCancelled(workspaceId, job.input);
     if (job.externalJobId) {
       await this.orchestrator.cancel(platform, job.externalJobId).catch((error: unknown) => {
@@ -853,6 +867,7 @@ export class EngineService {
 
   private toJobStatus(status?: string): JobStatus {
     const normalized = status?.toUpperCase();
+    if (normalized === "EXPIRED" || normalized === "UNKNOWN") return JobStatus.FAILED;
     return Object.values(JobStatus).includes(normalized as JobStatus)
       ? (normalized as JobStatus)
       : JobStatus.RUNNING;
@@ -861,6 +876,7 @@ export class EngineService {
   private isTerminal(status: JobStatus): boolean {
     return (
       status === JobStatus.COMPLETED ||
+      status === JobStatus.PARTIAL_SUCCESS ||
       status === JobStatus.FAILED ||
       status === JobStatus.CANCELLED
     );

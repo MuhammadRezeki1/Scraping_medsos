@@ -234,6 +234,49 @@ describe("EngineOrchestratorService", () => {
     }
   });
 
+  it("uses the Dokploy Twitter cancel route and X-API-Key contract", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    let requestedHeaders: Headers | undefined;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      requestedUrl = input.toString();
+      requestedHeaders = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { job_id: "tw_job_123", status: "cancelled" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const job = await new HttpEngineClient().cancel(
+        {
+          ...definition,
+          platform: "twitter",
+          displayName: "Twitter/X Engine",
+          baseUrl: "http://twitter:8001",
+          apiKey: "twitter-key",
+          auth: "x-api-key",
+          healthPath: "/health",
+          sessionPath: "/session",
+        },
+        "tw_job_123",
+      );
+
+      assert.equal(job.jobId, "tw_job_123");
+      assert.equal(job.status, "cancelled");
+      assert.equal(
+        requestedUrl,
+        "http://twitter:8001/api/v1/public/twitter/jobs/tw_job_123/cancel",
+      );
+      assert.equal(requestedHeaders?.get("X-API-Key"), "twitter-key");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("uses the Instagram-specific API key header", async () => {
     const originalFetch = globalThis.fetch;
     let requestedHeaders: Headers | undefined;
@@ -425,10 +468,7 @@ describe("EngineOrchestratorService", () => {
     const originalFetch = globalThis.fetch;
     let configured = false;
     const requests: string[] = [];
-    globalThis.fetch = (async (
-      input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       requests.push(`${init?.method ?? "GET"} ${input.toString()}`);
       if (init?.method === "POST") configured = true;
       if (init?.method === "DELETE") configured = false;

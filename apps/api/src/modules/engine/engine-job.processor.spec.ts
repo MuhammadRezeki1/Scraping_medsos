@@ -280,6 +280,7 @@ describe("EngineJobProcessor", () => {
         getJob: jest.fn(async () => ({
           id: "orphaned-scheduler-job",
           status: "QUEUED",
+          externalJobId: "upstream-orphaned-job",
           schedulerExecution: { status: schedulerStatus },
           input: { actor: "keyword_search", params: { keyword: "prabowo" } },
         })),
@@ -290,6 +291,11 @@ describe("EngineJobProcessor", () => {
         crawl: jest.fn(),
         status: jest.fn(),
         result: jest.fn(),
+        cancel: jest.fn(async () => ({
+          jobId: "upstream-orphaned-job",
+          status: "cancelled",
+          records: 0,
+        })),
       };
       const processor = new EngineJobProcessor(
         repository as never,
@@ -311,6 +317,7 @@ describe("EngineJobProcessor", () => {
       });
 
       expect(orchestrator.crawl).not.toHaveBeenCalled();
+      expect(orchestrator.cancel).toHaveBeenCalledWith("tiktok", "upstream-orphaned-job");
       expect(repository.updateJob).toHaveBeenCalledWith(
         "orphaned-scheduler-job",
         expect.objectContaining({
@@ -430,6 +437,109 @@ describe("EngineJobProcessor", () => {
 
     expect(orchestrator.cancel).toHaveBeenCalledWith("instagram", "ig-upstream-job");
     expect(orchestrator.result).not.toHaveBeenCalled();
+  });
+
+  it("cancels an upstream job when cancellation wins the dispatch race", async () => {
+    const job = {
+      id: "cancelled-during-dispatch",
+      status: "QUEUED",
+      externalJobId: null,
+      startedAt: null,
+      input: { actor: "keyword_search", params: { keyword: "prabowo" } },
+    };
+    const updateActiveJob = jest
+      .fn()
+      .mockResolvedValueOnce({ count: 1 })
+      .mockImplementationOnce(async () => {
+        job.status = "CANCELLED";
+        return { count: 0 };
+      });
+    const repository = {
+      getJob: jest.fn(async () => job),
+      updateActiveJob,
+      updateJob: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(async () => ({
+        jobId: "late-instagram-job",
+        status: "queued",
+        records: 0,
+      })),
+      cancel: jest.fn(async () => ({
+        jobId: "late-instagram-job",
+        status: "cancelled",
+        records: 0,
+      })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn() } as never,
+      { notifyEngineAction: jest.fn() } as never,
+    );
+
+    await processor.process({
+      registryJobId: job.id,
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "prabowo" },
+      },
+    });
+
+    expect(orchestrator.cancel).toHaveBeenCalledWith("instagram", "late-instagram-job");
+    expect(repository.updateJob).not.toHaveBeenCalled();
+  });
+
+  it("treats an expired upstream job as terminal instead of polling forever", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "expired-twitter-job",
+        status: "QUEUED",
+        externalJobId: null,
+        startedAt: null,
+        input: { actor: "twitter_search_tweets", params: { keyword: "prabowo" } },
+      })),
+      updateJob: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(async () => ({
+        jobId: "expired-upstream-job",
+        status: "expired",
+        records: 0,
+        errorMessage: "Job lease expired",
+      })),
+      status: jest.fn(),
+      result: jest.fn(),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await processor.process({
+      registryJobId: "expired-twitter-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "twitter",
+      request: {
+        actor: "twitter_search_tweets",
+        mode: "async",
+        params: { keyword: "prabowo" },
+      },
+    });
+
+    expect(orchestrator.status).not.toHaveBeenCalled();
+    expect(orchestrator.result).not.toHaveBeenCalled();
+    expect(repository.updateJob).toHaveBeenLastCalledWith(
+      "expired-twitter-job",
+      expect.objectContaining({ status: "FAILED" }),
+    );
   });
 
   it("redispatches an upstream job that stayed queued and never started", async () => {

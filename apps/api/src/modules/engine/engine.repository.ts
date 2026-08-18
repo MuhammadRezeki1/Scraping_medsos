@@ -247,6 +247,23 @@ export class EngineRepository {
     return this.prisma.engineJob.update({ where: { id }, data });
   }
 
+  updateActiveJob(id: string, data: Prisma.EngineJobUpdateManyMutationInput) {
+    return this.prisma.engineJob.updateMany({
+      where: {
+        id,
+        status: {
+          notIn: [
+            JobStatus.COMPLETED,
+            JobStatus.PARTIAL_SUCCESS,
+            JobStatus.FAILED,
+            JobStatus.CANCELLED,
+          ],
+        },
+      },
+      data,
+    });
+  }
+
   async recordHealth(
     workspaceId: string,
     engineId: string,

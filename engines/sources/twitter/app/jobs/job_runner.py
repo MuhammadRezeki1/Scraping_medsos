@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 
 from app.jobs.job_ids import new_delivery_uid
@@ -14,6 +15,11 @@ from app.services.twitter_service import TwitterService
 
 
 class TwitterJobRunner:
+    # Satu uvicorn worker dipakai pada compose Dokploy. Registry tingkat kelas
+    # membuat endpoint actor dan endpoint job mengendalikan task yang sama,
+    # walaupun keduanya membangun instance runner masing-masing.
+    _active_tasks: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
+
     def __init__(
         self,
         job_repository: JobRepository | None = None,
@@ -47,6 +53,9 @@ class TwitterJobRunner:
 
         try:
             raw_items = await self._run_actor(job["actor_id"], job["params"])
+            current_job = self.job_repository.get_job(job_uid)
+            if not current_job or current_job["status"] == "cancelled":
+                return current_job
             item_type = infer_item_type(job["actor_id"])
             mapped_items = [
                 select_fields(normalize_result(job["actor_id"], item), job["requested_fields"])
@@ -81,7 +90,19 @@ class TwitterJobRunner:
             if updated_job and updated_job.get("callback_url"):
                 self._create_webhook_delivery(updated_job, "twitter.job.completed")
             return updated_job
+        except asyncio.CancelledError:
+            current_job = self.job_repository.get_job(job_uid)
+            if current_job and current_job["status"] != "cancelled":
+                self.job_repository.update_status(
+                    job_uid,
+                    "cancelled",
+                    progress_message="Job cancelled",
+                )
+            return self.job_repository.get_job(job_uid)
         except Exception as exc:  # noqa: BLE001 - persist scraper failures as job state
+            current_job = self.job_repository.get_job(job_uid)
+            if current_job and current_job["status"] == "cancelled":
+                return current_job
             self.job_repository.update_status(
                 job_uid,
                 "failed",
@@ -93,6 +114,41 @@ class TwitterJobRunner:
             if failed_job and failed_job.get("callback_url"):
                 self._create_webhook_delivery(failed_job, "twitter.job.failed")
             return failed_job
+
+    def enqueue(self, job_uid: str) -> asyncio.Task[dict[str, Any] | None]:
+        existing = self._active_tasks.get(job_uid)
+        if existing and not existing.done():
+            return existing
+        task = asyncio.create_task(self.run(job_uid), name=f"twitter-job-{job_uid}")
+        self._active_tasks[job_uid] = task
+        task.add_done_callback(lambda completed: self._forget_task(job_uid, completed))
+        return task
+
+    async def cancel(self, job_uid: str) -> bool:
+        task = self._active_tasks.get(job_uid)
+        if not task or task.done():
+            return False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    @classmethod
+    async def shutdown_all(cls) -> None:
+        tasks = [task for task in cls._active_tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        cls._active_tasks.clear()
+
+    @classmethod
+    def _forget_task(
+        cls,
+        job_uid: str,
+        completed: asyncio.Task[dict[str, Any] | None],
+    ) -> None:
+        if cls._active_tasks.get(job_uid) is completed:
+            cls._active_tasks.pop(job_uid, None)
 
     async def _run_actor(self, actor_id: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if actor_id == "twitter_search_tweets":

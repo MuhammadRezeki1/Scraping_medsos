@@ -28,6 +28,7 @@ class PublicApiService:
         # Playwright uses a persistent profile and the legacy scraper changes cwd.
         # Serializing local executions prevents profile locks and cross-job state leaks.
         self._execution_lock = asyncio.Lock()
+        self._background_tasks: dict[str, asyncio.Task[None]] = {}
 
     async def list_actors(self, db: AsyncSession) -> list[dict]:
         return await actor_service.list_catalog(db)
@@ -65,17 +66,23 @@ class PublicApiService:
 
         settings = get_settings()
         if payload.mode == "sync":
-            await self._execute_inline(db, job, endpoint, payload.callback_url)
+            async with self._execution_lock:
+                await self._execute_inline(db, job, endpoint, payload.callback_url)
         elif settings.instagram_public_job_dispatch_mode == "inline":
             # "async" actor requests must return immediately. The previous implementation
             # executed inline and regularly exceeded the orchestrator's HTTP timeout.
             await db.commit()
-            asyncio.create_task(
+            task = asyncio.create_task(
                 self._execute_background(
                     job.job_uid,
                     endpoint.id if endpoint else None,
                     payload.callback_url,
-                )
+                ),
+                name=f"instagram-job-{job.job_uid}",
+            )
+            self._background_tasks[job.job_uid] = task
+            task.add_done_callback(
+                lambda completed, uid=job.job_uid: self._forget_background_task(uid, completed)
             )
 
         return job_to_dict(job)
@@ -110,7 +117,11 @@ class PublicApiService:
         await db.commit()
 
         try:
-            raw = await instagram_scraping_engine.run(job.canonical_actor, job.params)
+            raw = await instagram_scraping_engine.run(
+                job.canonical_actor,
+                job.params,
+                job_uid=job.job_uid,
+            )
             await db.refresh(job)
             if job.status == "cancelled":
                 return
@@ -137,6 +148,9 @@ class PublicApiService:
             job.finished_at = datetime.now(timezone.utc)
             await webhook_delivery_service.enqueue_job_completed(db, job, endpoint, callback_url)
         except Exception as exc:
+            await db.refresh(job)
+            if job.status == "cancelled":
+                return
             job.status = "failed"
             job.error_code = (
                 "SOURCE_ERROR" if str(exc).startswith("SOURCE_ERROR:") else "SCRAPER_FAILED"
@@ -311,7 +325,26 @@ class PublicApiService:
             job.error_message = None
             job.finished_at = datetime.now(timezone.utc)
             await db.flush()
+            # Commit status terminal sebelum menghentikan subprocess. Dengan ini
+            # exception/cancel yang datang dari scraper tidak dapat menimpanya.
+            await db.commit()
+            await instagram_scraping_engine.cancel(job_uid)
+            task = self._background_tasks.get(job_uid)
+            if task and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await db.refresh(job)
         return job_to_dict(job)
+
+    def _forget_background_task(
+        self,
+        job_uid: str,
+        completed: asyncio.Task[None],
+    ) -> None:
+        if self._background_tasks.get(job_uid) is completed:
+            self._background_tasks.pop(job_uid, None)
+        if not completed.cancelled():
+            completed.exception()
 
     async def get_job_results(self, db: AsyncSession, client: InstagramApiClient, job_uid: str) -> list[dict] | None:
         job = await self.jobs.get_by_uid(db, job_uid)

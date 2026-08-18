@@ -47,7 +47,7 @@ export class EngineJobProcessor {
       return;
     }
     if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
-      await this.cancelOrphanedSchedulerJob(current.id);
+      await this.cancelOrphanedSchedulerJob(current.id, message.platform, current.externalJobId);
       return;
     }
     if (this.runtime) {
@@ -75,14 +75,17 @@ export class EngineJobProcessor {
       return;
     }
     if (current.schedulerExecution && this.isTerminal(current.schedulerExecution.status)) {
-      await this.cancelOrphanedSchedulerJob(current.id);
+      await this.cancelOrphanedSchedulerJob(current.id, message.platform, current.externalJobId);
       return;
     }
 
-    await this.repository.updateJob(current.id, {
-      status: JobStatus.RUNNING,
-      startedAt: current.startedAt ?? new Date(),
-    });
+    if (
+      !(await this.updateActiveJob(current.id, {
+        status: JobStatus.RUNNING,
+        startedAt: current.startedAt ?? new Date(),
+      }))
+    )
+      return;
 
     try {
       // RabbitMQ can redeliver an unacked message after an API restart. Resume
@@ -91,23 +94,30 @@ export class EngineJobProcessor {
         ? await this.orchestrator.status(message.platform, current.externalJobId)
         : await this.dispatchWithRetry(message);
       let status = this.toJobStatus(result.status);
-      await this.repository.updateJob(current.id, {
-        externalJobId: result.jobId,
-        status: this.registryJobStatus(result.status),
-        output: result as unknown as Prisma.InputJsonValue,
-        ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-        ...(status === JobStatus.COMPLETED ||
-        status === JobStatus.FAILED ||
-        status === JobStatus.CANCELLED
-          ? { finishedAt: new Date() }
-          : {}),
-      });
+      if (
+        !(await this.updateActiveJob(current.id, {
+          externalJobId: result.jobId,
+          status: this.registryJobStatus(result.status),
+          output: result as unknown as Prisma.InputJsonValue,
+          ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+          ...(status === JobStatus.COMPLETED ||
+          status === JobStatus.FAILED ||
+          status === JobStatus.CANCELLED
+            ? { finishedAt: new Date() }
+            : {}),
+        }))
+      ) {
+        await this.cancelIfRegistryCancelled(message.platform, current.id, result.jobId);
+        return;
+      }
       if (
         status === JobStatus.QUEUED ||
         status === JobStatus.RUNNING ||
         status === JobStatus.RETRYING
       ) {
-        result = await this.waitForTerminal(message, current.id, result);
+        const terminal = await this.waitForTerminal(message, current.id, result);
+        if (!terminal) return;
+        result = terminal;
         status = this.toJobStatus(result.status);
       }
 
@@ -157,7 +167,7 @@ export class EngineJobProcessor {
       if ((await this.repository.getJob(current.id))?.status === JobStatus.CANCELLED) return;
       const messageText = error instanceof Error ? error.message : "Engine dispatch failed";
       const failure = classifyScrapingFailure(messageText);
-      await this.repository.updateJob(current.id, {
+      await this.updateActiveJob(current.id, {
         status: JobStatus.FAILED,
         errorMessage: messageText,
         failureCode: failure.code,
@@ -207,7 +217,9 @@ export class EngineJobProcessor {
     while (
       result.status !== "completed" &&
       result.status !== "failed" &&
-      result.status !== "cancelled"
+      result.status !== "cancelled" &&
+      result.status !== "expired" &&
+      result.status !== "unknown"
     ) {
       if ((await this.repository.getJob(registryJobId))?.status === JobStatus.CANCELLED) {
         await this.orchestrator.cancel(message.platform, result.jobId).catch(() => undefined);
@@ -232,12 +244,17 @@ export class EngineJobProcessor {
         result = await this.dispatchWithRetry(message);
         queuedSince = this.timestamp(result.createdAt) ?? Date.now();
         pollImmediately = true;
-        await this.repository.updateJob(registryJobId, {
-          externalJobId: result.jobId,
-          status: this.registryJobStatus(result.status),
-          output: result as unknown as Prisma.InputJsonValue,
-          errorMessage: result.errorMessage ?? null,
-        });
+        if (
+          !(await this.updateActiveJob(registryJobId, {
+            externalJobId: result.jobId,
+            status: this.registryJobStatus(result.status),
+            output: result as unknown as Prisma.InputJsonValue,
+            errorMessage: result.errorMessage ?? null,
+          }))
+        ) {
+          await this.cancelIfRegistryCancelled(message.platform, registryJobId, result.jobId);
+          return null;
+        }
         continue;
       }
       if (Date.now() >= nextWarningAt) {
@@ -251,17 +268,54 @@ export class EngineJobProcessor {
       }
       pollImmediately = false;
       result = await this.orchestrator.status(message.platform, result.jobId);
-      await this.repository.updateJob(registryJobId, {
-        status: this.registryJobStatus(result.status),
-        output: result as unknown as Prisma.InputJsonValue,
-        errorMessage: result.errorMessage ?? null,
-        ...(result.startedAt ? { startedAt: new Date(result.startedAt) } : {}),
-      });
+      if (
+        !(await this.updateActiveJob(registryJobId, {
+          status: this.registryJobStatus(result.status),
+          output: result as unknown as Prisma.InputJsonValue,
+          errorMessage: result.errorMessage ?? null,
+          ...(result.startedAt ? { startedAt: new Date(result.startedAt) } : {}),
+        }))
+      ) {
+        await this.cancelIfRegistryCancelled(message.platform, registryJobId, result.jobId);
+        return null;
+      }
       if (result.status !== "queued" || result.startedAt) {
         queuedSince = Date.now();
       }
     }
     return result;
+  }
+
+  private async updateActiveJob(
+    id: string,
+    data: Prisma.EngineJobUpdateManyMutationInput,
+  ): Promise<boolean> {
+    // Fallback menjaga unit test lama yang menggunakan repository mock minimal;
+    // implementasi production selalu memakai UPDATE ... WHERE status non-terminal.
+    const conditional = (
+      this.repository as EngineRepository & {
+        updateActiveJob?: EngineRepository["updateActiveJob"];
+      }
+    ).updateActiveJob;
+    if (conditional) {
+      const result = await conditional.call(this.repository, id, data);
+      return result.count > 0;
+    }
+    const current = await this.repository.getJob(id);
+    if (!current || this.isTerminal(current.status)) return false;
+    await this.repository.updateJob(id, data as Prisma.EngineJobUpdateInput);
+    return true;
+  }
+
+  private async cancelIfRegistryCancelled(
+    platform: string,
+    registryJobId: string,
+    externalJobId: string,
+  ): Promise<void> {
+    const current = await this.repository.getJob(registryJobId);
+    if (current?.status === JobStatus.CANCELLED) {
+      await this.orchestrator.cancel(platform, externalJobId).catch(() => undefined);
+    }
   }
 
   private timestamp(value?: string): number | null {
@@ -270,12 +324,25 @@ export class EngineJobProcessor {
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  private async cancelOrphanedSchedulerJob(jobId: string): Promise<void> {
+  private async cancelOrphanedSchedulerJob(
+    jobId: string,
+    platform: string,
+    externalJobId?: string | null,
+  ): Promise<void> {
     await this.repository.updateJob(jobId, {
       status: JobStatus.CANCELLED,
       errorMessage: "Eksekusi scheduler induk sudah berakhir",
       finishedAt: new Date(),
     });
+    if (externalJobId) {
+      await this.orchestrator.cancel(platform, externalJobId).catch((error: unknown) => {
+        this.logger.warn(
+          `Gagal membatalkan orphan upstream ${platform}/${externalJobId}: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      });
+    }
   }
 
   private async fetchResultWithRetry(platform: string, jobId: string) {
@@ -338,6 +405,9 @@ export class EngineJobProcessor {
 
   private toJobStatus(status: EngineJobStatus): JobStatus {
     const normalized = status.toUpperCase();
+    // Prisma tidak memiliki EXPIRED/UNKNOWN. Keduanya terminal dari sudut
+    // pandang worker; memetakannya ke RUNNING membuat polling zombie selamanya.
+    if (status === "expired" || status === "unknown") return JobStatus.FAILED;
     return Object.values(JobStatus).includes(normalized as JobStatus)
       ? (normalized as JobStatus)
       : JobStatus.RUNNING;
