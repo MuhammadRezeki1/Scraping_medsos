@@ -57,12 +57,7 @@ const ACTORS = {
     body: (params) => ({
       url: requiredText(params, "post_url"),
       batch_size: 20,
-      max_total: boundedNumber(
-        params.adaptive_maximum ?? params.max_comments,
-        100,
-        20,
-        500,
-      ),
+      max_total: boundedNumber(params.adaptive_maximum ?? params.max_comments, 100, 20, 500),
       sort_type: 0,
       cooldown_min: boundedNumber(params.cooldown_min, 4, 3, 30),
       cooldown_max: boundedNumber(params.cooldown_max, 8, 4, 45),
@@ -235,13 +230,17 @@ export class TikTokBridgeRunner {
   }
 
   async cancel(jobId) {
-    this.controllers.get(jobId)?.abort();
     const upstream = this.upstreamJobs.get(jobId);
+    this.controllers.get(jobId)?.abort();
     if (upstream?.deep) {
       await this.#request(
         `/api/search/deep/jobs/${encodeURIComponent(upstream.upstreamJobId)}/cancel`,
         { method: "POST" },
       ).catch(() => undefined);
+    } else if (upstream?.upstreamJobId) {
+      await this.#request(`/api/jobs/${encodeURIComponent(upstream.upstreamJobId)}/cancel`, {
+        method: "POST",
+      }).catch(() => undefined);
     }
   }
 
@@ -287,6 +286,9 @@ export class TikTokBridgeRunner {
       }
       if (job.status === "error") {
         throw new Error(job.error || "TikTok upstream job failed");
+      }
+      if (job.status === "cancelled") {
+        throw new Error(job.error || "TikTok upstream job cancelled");
       }
     }
   }

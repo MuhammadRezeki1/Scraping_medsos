@@ -579,6 +579,75 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("preserves configured scheduler priority while reserving priority five for Search Issue", async () => {
+    const scheduler = {
+      id: "scheduler-low",
+      workspaceId: "workspace-1",
+      investigationId: "investigation-1",
+      name: "Pantauan prioritas rendah",
+      status: SchedulerStatus.SCHEDULED,
+      triggerType: SchedulerTriggerType.MANUAL,
+      cronExpression: null,
+      intervalSeconds: null,
+      priority: QueuePriority.LOW,
+      maxRetries: 1,
+      retryDelaySeconds: 30,
+      configuration: {
+        type: "engine_actor_group",
+        query: "prabowo",
+        queries: ["prabowo"],
+        lookbackDays: 7,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "news",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "prabowo", max_articles: 5 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    };
+    const repository = {
+      findById: jest.fn(async () => scheduler),
+      findActiveExecution: jest.fn(async () => null),
+      hasPriorExecution: jest.fn(async () => false),
+      enqueue: jest.fn(async () => ({
+        execution: { id: "execution-low", status: JobStatus.QUEUED },
+        queue: { id: "queue-low", status: JobStatus.QUEUED },
+      })),
+      markDispatched: jest.fn(async () => undefined),
+      markDispatchFailed: jest.fn(async () => undefined),
+    };
+    const queueInfrastructure = {
+      withLock: jest.fn(async (_key: string, operation: () => Promise<unknown>) => operation()),
+      publish: jest.fn(async () => undefined),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      queueInfrastructure as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    await service.run("workspace-1", "user-1", scheduler.id);
+
+    expect(repository.enqueue).toHaveBeenCalledWith(
+      "workspace-1",
+      scheduler.id,
+      scheduler.investigationId,
+      QueuePriority.LOW,
+      expect.objectContaining({ missionPriority: "LOW", queuePriority: 2 }),
+      expect.stringMatching(/^mission-/),
+    );
+    expect(queueInfrastructure.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ missionPriority: "LOW", queuePriority: 2 }),
+      2,
+    );
+  });
+
   it("queues different schedulers independently when their schedule times are different", async () => {
     const schedulerFor = (id: string, hour: number) => ({
       id,

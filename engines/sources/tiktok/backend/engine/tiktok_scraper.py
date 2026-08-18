@@ -431,7 +431,11 @@ class TikTokScraperV58(TikTokCheckpointMixin):
         # Keep natural browsing enabled, but do not pay a 30-second warm-up for
         # every isolated comment job. Rate-limit responses still use the normal
         # backoff/cooling path.
-        warm_up_time = max(10, int(os.getenv("TIKTOK_WARMUP_SECONDS", "12")))
+        comment_fast_mode = os.getenv("TIKTOK_COMMENT_FAST_MODE", "False").lower() == "true"
+        warm_up_time = max(
+            2 if comment_fast_mode else 10,
+            int(os.getenv("TIKTOK_WARMUP_SECONDS", "12")),
+        )
         print(Fore.YELLOW + "\n" + "=" * 70)
         print(Fore.YELLOW + f"🔥 WARM-UP SESSION ({warm_up_time}s) — natural browsing (sekali saja)")
         print(Fore.YELLOW + "=" * 70)

@@ -257,6 +257,7 @@ class CookieSaveRequest(BaseModel):
 
 _jobs: Dict[str, Dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
+_cancelled_jobs: set[str] = set()
 
 _engine_lock = BROWSER_EXECUTION_LOCK
 
@@ -296,7 +297,7 @@ def _cleanup_old_jobs():
     with _jobs_lock:
         to_del = []
         for jid, j in _jobs.items():
-            if j["status"] in ("done", "error") and j.get("finished_at"):
+            if j["status"] in ("done", "error", "cancelled") and j.get("finished_at"):
                 try:
                     fin = datetime.fromisoformat(j["finished_at"]).timestamp()
                     if now - fin > JOB_TTL_SECONDS:
@@ -305,16 +306,30 @@ def _cleanup_old_jobs():
                     pass
         for jid in to_del:
             del _jobs[jid]
+            _cancelled_jobs.discard(jid)
 
 
 def _run_job(job_id: str, fn, *args):
     _cleanup_old_jobs()
-    _update_job(job_id, status="running", started_at=datetime.now().isoformat())
+    with _jobs_lock:
+        if job_id in _cancelled_jobs:
+            return
     dbg(f"[job {job_id}] menunggu engine lock...")
     with _engine_lock:
+        with _jobs_lock:
+            if job_id in _cancelled_jobs:
+                return
+        # A thread waiting for the single browser is still QUEUED. Marking it
+        # RUNNING before this lock made every pending TikTok request appear
+        # active and made cancellation target the wrong browser process.
+        _update_job(job_id, status="running", started_at=datetime.now().isoformat())
         dbg(f"[job {job_id}] mulai eksekusi")
         try:
             result = _without_sentiment(fn(*args))
+            with _jobs_lock:
+                cancelled = job_id in _cancelled_jobs
+            if cancelled:
+                return
             saved = result.get("_saved_file") if isinstance(result, dict) else None
             _update_job(
                 job_id,
@@ -325,6 +340,10 @@ def _run_job(job_id: str, fn, *args):
             )
             ok(f"[job {job_id}] selesai")
         except Exception as e:
+            with _jobs_lock:
+                cancelled = job_id in _cancelled_jobs
+            if cancelled:
+                return
             import traceback
             tb = traceback.format_exc()[-1500:]
             _update_job(
@@ -750,6 +769,12 @@ def _scrape_video_checkpoint_engine(
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
     adaptive: bool, confidence_threshold: float,
 ) -> dict:
+    # Dokploy already enables this switch. Honour it in code by removing only
+    # the redundant outer checkpoint cooldown. Per-page pacing and rate-limit
+    # backoff remain active inside the scraper, so session protection is kept.
+    if os.environ.get("TIKTOK_COMMENT_FAST_MODE", "False").lower() == "true":
+        cooldown_min = 0
+        cooldown_max = 0
     timeout = _estimate_checkpoint_timeout(max_total, batch_size)
     return _run_persistent_comment_worker(
         {
@@ -1043,6 +1068,29 @@ def get_job(job_id: str):
     if not j:
         raise HTTPException(404, "Job tidak ditemukan (mungkin sudah kedaluwarsa)")
     return success(j)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Cancel bridge work as well as the caller's local polling operation."""
+    job = _get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job tidak ditemukan (mungkin sudah kedaluwarsa)")
+    if job["status"] in ("done", "error", "cancelled"):
+        return success(job, "Job sudah terminal")
+    with _jobs_lock:
+        _cancelled_jobs.add(job_id)
+    _update_job(
+        job_id,
+        status="cancelled",
+        finished_at=datetime.now().isoformat(),
+        error="Job dibatalkan",
+    )
+    # Checkpoint comments run in the dedicated child process. Terminating that
+    # process releases a hung Playwright page; the next job recreates it cleanly.
+    if job.get("kind") == "checkpoint" and job.get("status") == "running":
+        _stop_comment_worker()
+    return success(_get_job(job_id), "Job dibatalkan")
 
 
 # ════════════════════════════════════════════════════════════════

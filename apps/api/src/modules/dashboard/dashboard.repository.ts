@@ -38,7 +38,11 @@ export class DashboardRepository {
       this.prisma.engineJob.count({
         where: {
           workspaceId,
-          status: { in: [JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.RETRYING] },
+          // "Collector berjalan" is runtime telemetry, not queue depth. Counting
+          // QUEUED/RETRYING jobs here made a single serialized schedule look like
+          // many collectors were executing at once (for example, five pending
+          // comment jobs plus the current one).
+          status: JobStatus.RUNNING,
         },
       }),
       this.prisma.runtime.count({

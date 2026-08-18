@@ -45,6 +45,10 @@ def _create_scraper() -> Any:
     global _scraper
     import tiktok_scraper
 
+    if os.getenv("TIKTOK_COMMENT_FAST_MODE", "False").lower() == "true":
+        os.environ["TIKTOK_WARMUP_SECONDS"] = os.getenv(
+            "TIKTOK_COMMENT_WARMUP_SECONDS", "4"
+        )
     class_name = os.getenv("TIKTOK_SCRAPER_CLASS", "TikTokScraperV58")
     scraper_class = getattr(tiktok_scraper, class_name)
     _scraper = scraper_class()

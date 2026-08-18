@@ -357,10 +357,10 @@ export class SchedulerService {
         typeof priorExecutionCheck === "function"
           ? await priorExecutionCheck.call(this.repository, workspaceId, id)
           : false;
-      // Semua pekerjaan Schedule Report berada satu tingkat di bawah Search Issue
-      // (engine priority 5), termasuk tombol "Jalankan sekarang". Job yang sudah
-      // aktif diselesaikan secara atomik; prioritas berlaku pada giliran berikutnya.
-      const missionPriority = QueuePriority.HIGH;
+      // Respect the scheduler priority selected by the user, while reserving
+      // engine priority 5 for Search Issue. Previously every schedule was forced
+      // to HIGH, so RabbitMQ could not order two due schedules by configuration.
+      const missionPriority = this.scheduleQueuePriority(scheduler.priority);
       const correlationId = `mission-${randomUUID()}`;
       const payload = {
         schedulerId: id,
@@ -373,7 +373,7 @@ export class SchedulerService {
         manualRun,
         missionType,
         reuseLatestDataset,
-        missionPriority: "HIGH",
+        missionPriority: this.missionPriorityLabel(missionPriority),
         queuePriority: priorityValue[missionPriority],
         maxRetries: scheduler.maxRetries,
         retryDelaySeconds: scheduler.retryDelaySeconds,
@@ -411,6 +411,16 @@ export class SchedulerService {
 
   refresh(workspaceId: string, userId: string, id: string) {
     return this.run(workspaceId, userId, id, true, "manual_refresh");
+  }
+
+  private scheduleQueuePriority(priority: QueuePriority): QueuePriority {
+    return priority === QueuePriority.HIGHEST ? QueuePriority.HIGH : priority;
+  }
+
+  private missionPriorityLabel(priority: QueuePriority): "CRITICAL" | "HIGH" | "NORMAL" | "LOW" {
+    if (priority === QueuePriority.HIGH || priority === QueuePriority.HIGHEST) return "HIGH";
+    if (priority === QueuePriority.NORMAL) return "NORMAL";
+    return "LOW";
   }
 
   async stop(workspaceId: string, userId: string, id: string) {

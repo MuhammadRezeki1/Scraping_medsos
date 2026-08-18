@@ -30,11 +30,19 @@ export class SchedulerClockService implements OnApplicationBootstrap, OnModuleDe
     this.ticking = true;
     try {
       const due = await this.repository.findDue(new Date());
-      await Promise.allSettled(
-        due.map((item) =>
-          this.scheduler.run(item.workspaceId, item.investigation.createdBy, item.id),
-        ),
-      );
+      // findDue already returns priority DESC, nextRunAt ASC. Publish in that
+      // exact order; concurrent publishing could invert equal-priority slots.
+      for (const item of due) {
+        try {
+          await this.scheduler.run(item.workspaceId, item.investigation.createdBy, item.id);
+        } catch (error) {
+          this.logger.warn(
+            `Scheduler ${item.id} gagal diantrikan: ${
+              error instanceof Error ? error.message : "unknown error"
+            }`,
+          );
+        }
+      }
     } catch (error) {
       this.logger.warn(
         `Scheduler clock tick failed: ${error instanceof Error ? error.message : "unknown error"}`,

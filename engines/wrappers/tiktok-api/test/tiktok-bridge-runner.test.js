@@ -189,6 +189,40 @@ test("scheduled video comments use the full requested pool without adaptive samp
   }
 });
 
+test("cancelling a normal TikTok job also cancels its backend browser job", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url: String(url), method: options.method ?? "GET" });
+    if (String(url).endsWith("/cancel")) {
+      return Response.json({ success: true, data: { status: "cancelled" } });
+    }
+    if (String(url).includes("/api/jobs/")) {
+      return Response.json({ success: true, data: { status: "running" } });
+    }
+    return Response.json({ success: true, data: { job_id: "backend-comment", status: "queued" } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 50);
+    const execution = runner.run("cancel-comments", "video_comments", {
+      post_url: "https://www.tiktok.com/@user/video/1",
+      max_comments: 100,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runner.cancel("cancel-comments");
+    await assert.rejects(execution, /cancel/i);
+    assert.ok(
+      requests.some(
+        (request) =>
+          request.url.endsWith("/api/jobs/backend-comment/cancel") && request.method === "POST",
+      ),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("background session errors are surfaced as failed jobs", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
