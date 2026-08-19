@@ -3,10 +3,15 @@ import { PERMISSIONS_KEY } from "../../common/decorators/permissions.decorator";
 import { DatasetController } from "./dataset.controller";
 
 const MUTATING_METHODS = [
+  "createKeyword",
+  "updateKeyword",
+  "deleteKeyword",
   "runAllKeywords",
   "runPriorityKeywords",
   "stopCollector",
   "runKeyword",
+  "pauseKeyword",
+  "resumeKeyword",
   "expandTopic",
   "permanent",
   "removePost",

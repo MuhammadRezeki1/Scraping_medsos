@@ -98,6 +98,9 @@ export interface DatasetKeyword {
   priority: number;
   status: string;
   active: boolean;
+  pausedAt: string | null;
+  pausedBy: string | null;
+  pauseReason: string | null;
   platformCursor: number;
   crawlCount: number;
   resultCount: number;

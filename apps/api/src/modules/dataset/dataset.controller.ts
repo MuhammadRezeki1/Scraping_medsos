@@ -105,7 +105,27 @@ export class DatasetController {
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.runKeyword(workspaceId, user.id, id);
+    return this.service.startKeyword(workspaceId, user.id, id);
+  }
+
+  @Post("keywords/:id/pause")
+  @RequirePermissions("operational.control", "system.manage")
+  pauseKeyword(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.pauseKeyword(workspaceId, user.id, id);
+  }
+
+  @Post("keywords/:id/resume")
+  @RequirePermissions("operational.control", "engine.execute", "system.manage")
+  resumeKeyword(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+  ) {
+    return this.service.resumeKeyword(workspaceId, user.id, id);
   }
 
   @Post("topics/:id/expand")

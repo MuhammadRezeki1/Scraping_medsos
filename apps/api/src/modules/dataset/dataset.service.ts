@@ -220,9 +220,9 @@ export class DatasetService {
             priority: dailyPriority ? 5 : 3,
             nextCrawlAt: new Date(),
           },
-          update: {
-            active: true,
-          },
+          // Taxonomy synchronization must never override an operator pause or
+          // revive a soft-deleted keyword.
+          update: { keyword, priority: dailyPriority ? 5 : 3 },
         });
       }
     }
@@ -241,7 +241,9 @@ export class DatasetService {
         this.prisma.datasetComment.count({
           where: { post: { workspaceId, archivedAt: null } },
         }),
-        this.prisma.datasetKeyword.count({ where: { workspaceId, active: true } }),
+        this.prisma.datasetKeyword.count({
+          where: { workspaceId, deletedAt: null, active: true },
+        }),
         this.prisma.datasetPost.groupBy({
           by: ["platform"],
           where: { workspaceId, archivedAt: null },
@@ -370,6 +372,7 @@ export class DatasetService {
     const limit = this.positiveInteger(query.limit, 20, 100);
     const where: Prisma.DatasetKeywordWhereInput = {
       workspaceId,
+      deletedAt: null,
       ...(query.scope === "priority" ? { id: { in: priorityIds } } : {}),
     };
     const [items, total] = await Promise.all([
@@ -748,6 +751,11 @@ export class DatasetService {
         priority: input.priority ?? 5,
         active: true,
         status: DatasetKeywordStatus.WAITING,
+        pausedAt: null,
+        pausedBy: null,
+        pauseReason: null,
+        deletedAt: null,
+        deletedBy: null,
         nextCrawlAt: new Date(),
         errorMessage: null,
       },
@@ -769,9 +777,11 @@ export class DatasetService {
     workspaceId: string,
     id: string,
     input: UpdateDatasetKeywordDto,
-    userId?: string,
+    userId: string,
   ) {
-    const current = await this.prisma.datasetKeyword.findFirst({ where: { id, workspaceId } });
+    const current = await this.prisma.datasetKeyword.findFirst({
+      where: { id, workspaceId, deletedAt: null },
+    });
     if (!current) throw new NotFoundException("Keyword tidak ditemukan");
     const keyword = input.keyword?.replace(/\s+/g, " ").trim();
     if (input.keyword !== undefined && (!keyword || keyword.length < 2)) {
@@ -783,23 +793,49 @@ export class DatasetService {
       });
       if (!topic) throw new NotFoundException("Master topic aktif tidak ditemukan");
     }
-    const data: Prisma.DatasetKeywordUpdateManyMutationInput = {
+    const nextMasterTopicId = input.masterTopicId ?? current.masterTopicId;
+    const nextNormalizedKeyword = keyword?.toLocaleLowerCase() ?? current.normalizedKeyword;
+    const duplicate = await this.prisma.datasetKeyword.findFirst({
+      where: {
+        workspaceId,
+        masterTopicId: nextMasterTopicId,
+        normalizedKeyword: nextNormalizedKeyword,
+        deletedAt: null,
+        NOT: { id },
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException("Keyword sudah ada pada master topic tersebut");
+    }
+    if (keyword || input.masterTopicId) {
+      const activeJob = await this.prisma.engineJob.findFirst({
+        where: {
+          workspaceId,
+          status: { in: ACTIVE_ENGINE_JOB_STATUSES },
+          input: { path: ["params", "dataset_keyword_id"], equals: id },
+        },
+        select: { id: true },
+      });
+      if (activeJob) {
+        throw new ConflictException("Jeda keyword sebelum mengubah nama atau master topic");
+      }
+    }
+    const data: Prisma.DatasetKeywordUpdateInput = {
       ...(keyword ? { keyword, normalizedKeyword: keyword.toLocaleLowerCase() } : {}),
       ...(input.masterTopicId ? { masterTopicId: input.masterTopicId } : {}),
-      ...(input.active !== undefined ? { active: input.active } : {}),
       ...(input.priority !== undefined ? { priority: input.priority } : {}),
-      ...(input.active === false ? { status: DatasetKeywordStatus.PAUSED } : {}),
-      ...(input.active === true
-        ? { status: DatasetKeywordStatus.WAITING, nextCrawlAt: new Date() }
-        : {}),
     };
-    const result = await this.prisma.datasetKeyword.updateMany({
-      where: { id, workspaceId },
-      data,
-    });
-    if (result.count === 0) throw new NotFoundException("Keyword tidak ditemukan");
-    const updated = await this.prisma.datasetKeyword.findUnique({ where: { id } });
-    if (userId && updated) {
+    let updated = current;
+    if (Object.keys(data).length > 0) {
+      try {
+        updated = await this.prisma.datasetKeyword.update({ where: { id }, data });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          throw new ConflictException("Keyword sudah ada pada master topic tersebut");
+        }
+        throw error;
+      }
       await this.audit?.record({
         workspaceId,
         userId,
@@ -812,23 +848,142 @@ export class DatasetService {
         },
       });
     }
+    if (input.active === false) return this.pauseKeyword(workspaceId, userId, id);
+    if (input.active === true) return this.resumeKeyword(workspaceId, userId, id);
     return updated;
   }
 
-  async deleteKeyword(workspaceId: string, userId: string, id: string) {
-    const keyword = await this.prisma.datasetKeyword.findFirst({ where: { id, workspaceId } });
-    if (!keyword) throw new NotFoundException("Keyword tidak ditemukan");
-    const activeJob = await this.prisma.engineJob.findFirst({
-      where: {
-        workspaceId,
-        status: { in: ACTIVE_ENGINE_JOB_STATUSES },
-        input: { path: ["params", "dataset_keyword_id"], equals: id },
-      },
-      select: { id: true },
+  async pauseKeyword(workspaceId: string, userId: string, id: string) {
+    const keyword = await this.prisma.datasetKeyword.findFirst({
+      where: { id, workspaceId, deletedAt: null },
     });
-    if (activeJob)
-      throw new ConflictException("Keyword masih memiliki job aktif dan belum aman dihapus");
-    await this.prisma.datasetKeyword.delete({ where: { id } });
+    if (!keyword) throw new NotFoundException("Keyword tidak ditemukan");
+    const pausedAt = new Date();
+    const paused = await this.prisma.datasetKeyword.update({
+      where: { id },
+      data: {
+        active: false,
+        status: DatasetKeywordStatus.PAUSED,
+        pausedAt,
+        pausedBy: userId,
+        pauseReason: "operator",
+        nextCrawlAt: null,
+      },
+    });
+    // Read active jobs after persisting the pause so a concurrent dispatcher
+    // observes inactive state before we cancel anything it already created.
+    const activeJobs = await this.keywordActiveJobs(workspaceId, id);
+    await Promise.allSettled(
+      activeJobs.map((job) =>
+        this.engines.cancel(workspaceId, userId, job.engine.platform, job.id, undefined, {
+          force: true,
+        }),
+      ),
+    );
+    await this.audit?.record({
+      workspaceId,
+      userId,
+      action: "dataset.keyword.pause",
+      resource: "dataset-keyword",
+      resourceId: id,
+      metadata: { keyword: keyword.keyword, cancelledJobs: activeJobs.length },
+    });
+    return { ...paused, cancelledJobs: activeJobs.length };
+  }
+
+  async resumeKeyword(workspaceId: string, userId: string, id: string) {
+    const keyword = await this.prisma.datasetKeyword.findFirst({
+      where: { id, workspaceId, deletedAt: null },
+    });
+    if (!keyword) throw new NotFoundException("Keyword tidak ditemukan");
+    if ((await this.keywordActiveJobs(workspaceId, id)).length > 0) {
+      throw new ConflictException("Keyword masih memiliki job aktif dan belum dapat dilanjutkan");
+    }
+    const resumed = await this.prisma.datasetKeyword.update({
+      where: { id },
+      data: {
+        active: true,
+        status: DatasetKeywordStatus.WAITING,
+        pausedAt: null,
+        pausedBy: null,
+        pauseReason: null,
+        retryCount: 0,
+        errorMessage: null,
+        nextCrawlAt: new Date(),
+      },
+    });
+    await this.audit?.record({
+      workspaceId,
+      userId,
+      action: "dataset.keyword.resume",
+      resource: "dataset-keyword",
+      resourceId: id,
+      metadata: { keyword: keyword.keyword },
+    });
+    return resumed;
+  }
+
+  async startKeyword(workspaceId: string, userId: string, id: string) {
+    const keyword = await this.prisma.datasetKeyword.findFirst({
+      where: { id, workspaceId, deletedAt: null },
+    });
+    if (!keyword) throw new NotFoundException("Keyword tidak ditemukan");
+    if ((await this.keywordActiveJobs(workspaceId, id)).length > 0) {
+      throw new ConflictException("Keyword masih memiliki job aktif");
+    }
+    await this.prisma.datasetKeyword.update({
+      where: { id },
+      data: {
+        active: true,
+        status: DatasetKeywordStatus.WAITING,
+        pausedAt: null,
+        pausedBy: null,
+        pauseReason: null,
+        retryCount: 0,
+        errorMessage: null,
+        nextCrawlAt: new Date(),
+      },
+    });
+    const result = await this.runKeyword(workspaceId, userId, id, {
+      forceNewCycle: keyword.status === DatasetKeywordStatus.COMPLETED,
+    });
+    await this.audit?.record({
+      workspaceId,
+      userId,
+      action: "dataset.keyword.start",
+      resource: "dataset-keyword",
+      resourceId: id,
+      metadata: { keyword: keyword.keyword, restartedCycle: keyword.status === "COMPLETED" },
+    });
+    return result;
+  }
+
+  async deleteKeyword(workspaceId: string, userId: string, id: string) {
+    const keyword = await this.prisma.datasetKeyword.findFirst({
+      where: { id, workspaceId, deletedAt: null },
+    });
+    if (!keyword) throw new NotFoundException("Keyword tidak ditemukan");
+    await this.prisma.datasetKeyword.update({
+      where: { id },
+      data: {
+        active: false,
+        status: DatasetKeywordStatus.CANCELLED,
+        deletedAt: new Date(),
+        deletedBy: userId,
+        pausedAt: null,
+        pausedBy: null,
+        pauseReason: null,
+        nextCrawlAt: null,
+      },
+    });
+    const activeJobs = await this.keywordActiveJobs(workspaceId, id);
+    await Promise.allSettled(
+      activeJobs.map((job) =>
+        this.engines.cancel(workspaceId, userId, job.engine.platform, job.id, undefined, {
+          force: true,
+        }),
+      ),
+    );
     await this.savePriorityKeywordIds(
       workspaceId,
       (await this.priorityKeywordIds(workspaceId)).filter((keywordId) => keywordId !== id),
@@ -839,9 +994,9 @@ export class DatasetService {
       action: "dataset.keyword.delete",
       resource: "dataset-keyword",
       resourceId: id,
-      metadata: { keyword: keyword.keyword },
+      metadata: { keyword: keyword.keyword, cancelledJobs: activeJobs.length },
     });
-    return { id, deleted: true };
+    return { id, deleted: true, cancelledJobs: activeJobs.length };
   }
 
   async expandTopic(workspaceId: string, topicId: string) {
@@ -889,10 +1044,16 @@ export class DatasetService {
     workspaceId: string,
     userId: string,
     keywordId: string,
-    options: { force?: boolean; platform?: DatasetPlatform } = {},
+    options: { forceNewCycle?: boolean; platform?: DatasetPlatform } = {},
   ) {
     const keyword = await this.prisma.datasetKeyword.findFirst({
-      where: { id: keywordId, workspaceId, active: true },
+      where: {
+        id: keywordId,
+        workspaceId,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      },
       include: { masterTopic: true },
     });
     if (!keyword) throw new NotFoundException("Keyword aktif tidak ditemukan");
@@ -908,13 +1069,15 @@ export class DatasetService {
       },
       select: { id: true },
     });
-    if (activeJob && !options.force) {
+    if (activeJob) {
       throw new ConflictException("Keyword masih memiliki job aktif");
     }
-    const cycleDay = await this.keywordCycleKey(workspaceId, keyword.id);
+    const cycleDay = options.forceNewCycle
+      ? `${datasetCycleDay()}-manual-${randomUUID()}`
+      : await this.keywordCycleKey(workspaceId, keyword.id);
     const cycleState = await this.keywordCycleState(workspaceId, keyword.id, cycleDay);
     const { progress, jobCount: cycleJobCount } = cycleState;
-    if (cycleState.complete && !options.force) {
+    if (cycleState.complete) {
       throw new ConflictException(
         `Keyword sudah lengkap ${collectionSpec.targetPerPlatform} posting per platform`,
       );
@@ -932,8 +1095,14 @@ export class DatasetService {
     }
     const investigation = await this.collectorInvestigation(workspaceId, userId);
     const nextCrawlAt = new Date(Date.now() + this.intervalForPriority(keyword.priority));
-    await this.prisma.datasetKeyword.update({
-      where: { id: keyword.id },
+    const claimed = await this.prisma.datasetKeyword.updateMany({
+      where: {
+        id: keyword.id,
+        workspaceId,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      },
       data: {
         status: DatasetKeywordStatus.RUNNING,
         platformCursor: cycleJobCount > 0 ? { increment: 1 } : 1,
@@ -943,6 +1112,9 @@ export class DatasetService {
         errorMessage: null,
       },
     });
+    if (claimed.count === 0) {
+      throw new ConflictException("Keyword sudah dijeda atau dihapus");
+    }
     try {
       const actor = platform === "twitter" ? "twitter_search_tweets" : "keyword_search";
       const searchTerms = this.collectorSearchTerms(keyword.keyword, keyword.masterTopic.name);
@@ -1002,8 +1174,14 @@ export class DatasetService {
         job,
       };
     } catch (error) {
-      await this.prisma.datasetKeyword.update({
-        where: { id: keyword.id },
+      await this.prisma.datasetKeyword.updateMany({
+        where: {
+          id: keyword.id,
+          workspaceId,
+          active: true,
+          pausedAt: null,
+          deletedAt: null,
+        },
         data: {
           status: DatasetKeywordStatus.RETRY,
           retryCount: { increment: 1 },
@@ -1021,7 +1199,7 @@ export class DatasetService {
     await this.seedWorkspace(workspaceId);
     const [keywords, jobs, activeJob] = await Promise.all([
       this.prisma.datasetKeyword.findMany({
-        where: { workspaceId, active: true },
+        where: { workspaceId, active: true, pausedAt: null, deletedAt: null },
         select: { id: true },
       }),
       this.keywordProgressJobs(workspaceId, [JobStatus.COMPLETED], undefined, datasetCycleDay()),
@@ -1077,6 +1255,8 @@ export class DatasetService {
         where: {
           workspaceId,
           active: true,
+          pausedAt: null,
+          deletedAt: null,
           id: { in: priorityKeywordIds },
         },
         select: { id: true },
@@ -1172,6 +1352,28 @@ export class DatasetService {
     });
   }
 
+  private keywordActiveJobs(workspaceId: string, keywordId: string) {
+    return this.prisma.engineJob
+      .findMany({
+        where: {
+          workspaceId,
+          status: { in: ACTIVE_ENGINE_JOB_STATUSES },
+          input: { path: ["params", "dataset_keyword_id"], equals: keywordId },
+        },
+        select: {
+          id: true,
+          input: true,
+          engine: { select: { platform: true } },
+        },
+      })
+      .then((jobs) =>
+        jobs.filter((job) => {
+          const params = this.record(this.record(job.input).params);
+          return typeof params.dataset_analysis_id !== "string";
+        }),
+      );
+  }
+
   async activeCollectorJobCount(workspaceId: string): Promise<number> {
     return (await this.activeCollectorJobs(workspaceId)).length;
   }
@@ -1186,6 +1388,8 @@ export class DatasetService {
       where: {
         workspaceId,
         active: true,
+        pausedAt: null,
+        deletedAt: null,
         OR: [
           {
             status: DatasetKeywordStatus.RUNNING,
@@ -1226,6 +1430,9 @@ export class DatasetService {
         where: {
           id: keyword.id,
           workspaceId,
+          active: true,
+          pausedAt: null,
+          deletedAt: null,
           status: { in: [DatasetKeywordStatus.RUNNING, DatasetKeywordStatus.RETRY] },
         },
         data: {
@@ -1288,6 +1495,8 @@ export class DatasetService {
       where: {
         workspaceId,
         active: true,
+        pausedAt: null,
+        deletedAt: null,
         id: { in: priorityKeywordIds },
         status: {
           in: [
@@ -1354,7 +1563,7 @@ export class DatasetService {
     const pinned =
       pinnedIds.length > 0
         ? await this.prisma.datasetKeyword.findMany({
-            where: { workspaceId, id: { in: pinnedIds } },
+            where: { workspaceId, deletedAt: null, id: { in: pinnedIds } },
             include: { masterTopic: { select: { name: true } } },
           })
         : [];
@@ -1403,16 +1612,10 @@ export class DatasetService {
       const normalizedKeyword = keyword.toLocaleLowerCase();
       const current = byNormalized.get(normalizedKeyword);
       if (current) {
-        if (!current.active || current.priority < 5) {
+        if (!current.deletedAt && current.priority < 5) {
           const updated = await this.prisma.datasetKeyword.update({
             where: { id: current.id },
-            data: {
-              active: true,
-              priority: 5,
-              ...(!current.active
-                ? { status: DatasetKeywordStatus.WAITING, nextCrawlAt: new Date() }
-                : {}),
-            },
+            data: { priority: 5 },
             include: { masterTopic: { select: { name: true } } },
           });
           byNormalized.set(normalizedKeyword, updated);
@@ -1437,7 +1640,7 @@ export class DatasetService {
     }
     const result = requested.flatMap((keyword) => {
       const item = byNormalized.get(keyword.toLocaleLowerCase());
-      return item ? [item] : [];
+      return item && !item.deletedAt ? [item] : [];
     });
     await this.savePriorityKeywordIds(
       workspaceId,
@@ -1459,6 +1662,8 @@ export class DatasetService {
         where: {
           workspaceId,
           active: true,
+          pausedAt: null,
+          deletedAt: null,
           priority: 5,
           lastCrawlAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
         },
@@ -1786,11 +1991,7 @@ export class DatasetService {
         nextCrawlAt: null,
       },
       update: {
-        active: true,
         priority: 5,
-        status: DatasetKeywordStatus.WAITING,
-        nextCrawlAt: null,
-        errorMessage: null,
       },
     });
     const issueQuery: DatasetPostsQueryDto = {
@@ -2363,9 +2564,14 @@ export class DatasetService {
 
     if (typeof filter.datasetKeywordId === "string") {
       await this.prisma.datasetKeyword.updateMany({
-        where: { workspaceId, id: filter.datasetKeywordId },
-        data: {
+        where: {
+          workspaceId,
+          id: filter.datasetKeywordId,
           active: true,
+          pausedAt: null,
+          deletedAt: null,
+        },
+        data: {
           priority: 5,
           status: DatasetKeywordStatus.WAITING,
           nextCrawlAt: null,

@@ -898,7 +898,6 @@ async function seedDatasetTaxonomy(workspaceId) {
           update: {
             keyword,
             priority: trending ? 5 : 3,
-            active: true,
           },
         });
         keywordByKey.set(`${topic.id}:${normalizedKeyword}`, row);
@@ -929,8 +928,6 @@ async function seedDatasetTaxonomy(workspaceId) {
       update: {
         keyword,
         priority: 5,
-        active: true,
-        nextCrawlAt: new Date(),
       },
     });
     keywordByKey.set(`${topic.id}:${normalizedKeyword}`, row);
@@ -1133,6 +1130,11 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         priority: item.priority ?? 3,
         status: item.status ?? "WAITING",
         active: item.active ?? true,
+        pausedAt: item.pausedAt ? asDate(item.pausedAt) : null,
+        pausedBy: item.pausedBy ?? null,
+        pauseReason: item.pauseReason ?? null,
+        deletedAt: item.deletedAt ? asDate(item.deletedAt) : null,
+        deletedBy: item.deletedBy ?? null,
         crawlCount: item.crawlCount ?? 0,
         resultCount: item.resultCount ?? 0,
         retryCount: item.retryCount ?? 0,
@@ -1142,7 +1144,8 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
       update: {
         keyword: item.keyword,
         priority: item.priority ?? 3,
-        active: item.active ?? true,
+        // A repeated seed must not reactivate an operator-paused or deleted
+        // keyword. Lifecycle fields are restored only by the create branch.
         resultCount: item.resultCount ?? 0,
         retryCount: item.retryCount ?? 0,
         lastCrawlAt: item.lastCrawlAt ? asDate(item.lastCrawlAt) : null,

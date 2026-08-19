@@ -86,7 +86,7 @@ async function main() {
     orderBy: { id: "asc" },
   });
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     description: "SIOS dataset seed snapshot. Generated from local Dataset Center tables.",
     workspaces: [],

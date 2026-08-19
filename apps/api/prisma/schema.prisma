@@ -1512,6 +1512,11 @@ model DatasetKeyword {
   priority          Int                  @default(3)
   status            DatasetKeywordStatus @default(WAITING)
   active            Boolean              @default(true)
+  pausedAt          DateTime?
+  pausedBy          String?
+  pauseReason       String?
+  deletedAt         DateTime?
+  deletedBy         String?
   platformCursor    Int                  @default(0)
   crawlCount        Int                  @default(0)
   resultCount       Int                  @default(0)
@@ -1526,7 +1531,7 @@ model DatasetKeyword {
   updatedAt         DateTime             @updatedAt
 
   @@unique([workspaceId, masterTopicId, normalizedKeyword])
-  @@index([workspaceId, active, status, nextCrawlAt])
+  @@index([workspaceId, deletedAt, active, status, nextCrawlAt])
   @@index([workspaceId, priority, updatedAt])
 }
 

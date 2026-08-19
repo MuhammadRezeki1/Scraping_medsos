@@ -71,6 +71,12 @@ export const datasetService = {
   removePost: (id: string): Promise<{ id: string; archived: boolean }> =>
     api.delete(`/dataset/posts/${encodeURIComponent(id)}`),
   runKeyword: (id: string) => api.post(`/dataset/keywords/${encodeURIComponent(id)}/run`),
+  pauseKeyword: (
+    id: string,
+  ): Promise<{ id: string; status: string; active: boolean; cancelledJobs: number }> =>
+    api.post(`/dataset/keywords/${encodeURIComponent(id)}/pause`),
+  resumeKeyword: (id: string): Promise<{ id: string; status: string; active: boolean }> =>
+    api.post(`/dataset/keywords/${encodeURIComponent(id)}/resume`),
   createKeyword: (data: { keyword: string; masterTopicId: string; priority?: number }) =>
     api.post("/dataset/keywords", data),
   runAllKeywords: (): Promise<{
@@ -97,7 +103,7 @@ export const datasetService = {
     id: string,
     data: { keyword?: string; masterTopicId?: string; active?: boolean; priority?: number },
   ) => api.patch(`/dataset/keywords/${encodeURIComponent(id)}`, data),
-  deleteKeyword: (id: string): Promise<{ id: string; deleted: boolean }> =>
+  deleteKeyword: (id: string): Promise<{ id: string; deleted: boolean; cancelledJobs: number }> =>
     api.delete(`/dataset/keywords/${encodeURIComponent(id)}`),
   expandTopic: (id: string) => api.post(`/dataset/topics/${encodeURIComponent(id)}/expand`),
   analyses: (): Promise<{ items: DatasetAnalysis[] }> => api.get("/dataset/analyses"),

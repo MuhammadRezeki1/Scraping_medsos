@@ -2,7 +2,6 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Archive,
   BrainCircuit,
   BookmarkCheck,
   Bot,
@@ -19,6 +18,7 @@ import {
   LoaderCircle,
   MessageCircle,
   Newspaper,
+  Pause,
   Play,
   Plus,
   Pencil,
@@ -171,9 +171,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     mutationFn: datasetService.stopKeywords,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
   });
-  const toggleKeyword = useMutation({
-    mutationFn: ({ id, active }: { id: string; active: boolean }) =>
-      datasetService.updateKeyword(id, { active }),
+  const controlKeyword = useMutation({
+    mutationFn: ({ id, paused }: { id: string; paused: boolean }) =>
+      paused ? datasetService.pauseKeyword(id) : datasetService.resumeKeyword(id),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
   });
   const createKeyword = useMutation({
@@ -736,6 +736,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               )}
             </div>
           )}
+          {(runKeyword.error || controlKeyword.error) && (
+            <p className="text-xs text-red-400">
+              {(runKeyword.error ?? controlKeyword.error)?.message}
+            </p>
+          )}
           {editingKeyword && (
             <div className="rounded-md border border-primary/40 bg-primary/5 p-3">
               <p className="mb-2 text-xs font-semibold uppercase text-primary">Edit keyword</p>
@@ -866,36 +871,45 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       : "-"}
                   </span>
                   <div className="flex justify-end gap-1">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      title="Jalankan platform berikutnya"
-                      disabled={
-                        !keyword.active ||
-                        keyword.status === "RUNNING" ||
-                        keyword.status === "COMPLETED" ||
-                        runKeyword.isPending
-                      }
-                      onClick={() => runKeyword.mutate(keyword.id)}
-                    >
-                      <Play className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      title={keyword.active ? "Jeda keyword" : "Aktifkan keyword"}
-                      onClick={() =>
-                        toggleKeyword.mutate({ id: keyword.id, active: !keyword.active })
-                      }
-                    >
-                      <Archive className={`h-4 w-4 ${keyword.active ? "" : "text-red-400"}`} />
-                    </Button>
+                    {(can("engine.execute") || can("system.manage")) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title={
+                          keyword.status === "COMPLETED"
+                            ? "Mulai siklus baru"
+                            : "Jalankan platform berikutnya"
+                        }
+                        disabled={Boolean(keyword.activeJob) || runKeyword.isPending}
+                        onClick={() => runKeyword.mutate(keyword.id)}
+                      >
+                        <Play className="h-4 w-4" />
+                      </Button>
+                    )}
+                    {(can("operational.control") || can("system.manage")) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title={keyword.active ? "Jeda keyword" : "Lanjutkan keyword"}
+                        disabled={controlKeyword.isPending}
+                        onClick={() =>
+                          controlKeyword.mutate({ id: keyword.id, paused: keyword.active })
+                        }
+                      >
+                        {keyword.active ? (
+                          <Pause className="h-4 w-4" />
+                        ) : (
+                          <Play className="h-4 w-4 text-emerald-400" />
+                        )}
+                      </Button>
+                    )}
                     {can("system.manage") && (
                       <>
                         <Button
                           size="icon"
                           variant="ghost"
                           title="Edit keyword"
+                          disabled={Boolean(keyword.activeJob)}
                           onClick={() =>
                             setEditingKeyword({
                               id: keyword.id,
@@ -911,7 +925,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                           size="icon"
                           variant="ghost"
                           title="Hapus keyword"
-                          disabled={deleteKeyword.isPending || keyword.status === "RUNNING"}
+                          disabled={deleteKeyword.isPending}
                           onClick={() =>
                             setPendingDeleteKeyword({ id: keyword.id, keyword: keyword.keyword })
                           }

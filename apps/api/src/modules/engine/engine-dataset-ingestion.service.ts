@@ -148,7 +148,13 @@ export class EngineDatasetIngestionService {
         const cycleState = await this.keywordCycleState(input.workspaceId, keywordId, cycleDay);
         const { progress, complete } = cycleState;
         await this.prisma.datasetKeyword.updateMany({
-          where: { id: keywordId, workspaceId: input.workspaceId },
+          where: {
+            id: keywordId,
+            workspaceId: input.workspaceId,
+            active: true,
+            pausedAt: null,
+            deletedAt: null,
+          },
           data: {
             status: complete ? DatasetKeywordStatus.COMPLETED : DatasetKeywordStatus.WAITING,
             resultCount: keywordProgressTotal(progress),
@@ -188,9 +194,23 @@ export class EngineDatasetIngestionService {
           ? error.trim()
           : "Engine job failed";
     await this.prisma.datasetKeyword.updateMany({
-      where: { id: keywordId, workspaceId },
+      where: {
+        id: keywordId,
+        workspaceId,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      },
       data: {
         status: maximumReached ? DatasetKeywordStatus.PAUSED : DatasetKeywordStatus.RETRY,
+        ...(maximumReached
+          ? {
+              active: false,
+              pausedAt: new Date(),
+              pausedBy: null,
+              pauseReason: "max-retries",
+            }
+          : {}),
         retryCount: { increment: 1 },
         errorMessage: `${actor}: ${detail}`.slice(0, 1000),
         nextCrawlAt: maximumReached ? null : new Date(Date.now() + retrySeconds * 1000),
@@ -202,7 +222,13 @@ export class EngineDatasetIngestionService {
     const keywordId = this.text(this.params(jobInput).dataset_keyword_id);
     if (!keywordId) return;
     await this.prisma.datasetKeyword.updateMany({
-      where: { id: keywordId, workspaceId },
+      where: {
+        id: keywordId,
+        workspaceId,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      },
       data: {
         status: DatasetKeywordStatus.WAITING,
         errorMessage: null,
