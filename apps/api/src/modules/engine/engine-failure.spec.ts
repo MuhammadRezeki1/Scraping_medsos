@@ -52,4 +52,16 @@ describe("classifyEngineFailure", () => {
       }),
     );
   });
+
+  it("retries a transient empty Instagram comment endpoint", () => {
+    expect(
+      classifyEngineFailure(
+        "Endpoint komentar Instagram tidak mengembalikan data dan jumlah komentar posting tidak terverifikasi nol; hasil parsial tidak diterima",
+      ),
+    ).toEqual({
+      code: "engine_error",
+      retryable: true,
+      requiresSessionUpdate: false,
+    });
+  });
 });

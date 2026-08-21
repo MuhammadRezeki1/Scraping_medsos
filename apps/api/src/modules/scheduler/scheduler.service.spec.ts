@@ -8,6 +8,82 @@ import {
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("repairs scheduler thumbnails through the durable media cache before returning the report", async () => {
+    const cachedUrl = `/api/v1/media/thumbnails/${"c".repeat(64)}.jpg`;
+    const repository = {
+      dailySourceDatasetPosts: jest.fn(async () => [
+        {
+          id: "instagram-post-1",
+          platform: "instagram",
+          sourceUrl: "https://www.instagram.com/p/Example123/",
+          thumbnailUrl: "https://scontent.cdninstagram.com/expired.jpg",
+          metadata: {
+            image_versions2: {
+              candidates: [{ url: "https://scontent.cdninstagram.com/fresh.jpg" }],
+            },
+          },
+          authorDisplayName: "Kompas.com",
+          authorUsername: "kompascom",
+          text: "Laporan demonstrasi mahasiswa",
+          postedAt: new Date("2026-08-18T03:00:00.000Z"),
+          likeCount: 100n,
+          commentCount: 20n,
+          viewCount: 1_000n,
+          shareCount: 5n,
+          keyword: { keyword: "Demo Mahasiswa" },
+          masterTopic: { name: "Politik" },
+          comments: [],
+        },
+      ]),
+      updateDailySourceThumbnail: jest.fn(async () => ({ count: 1 })),
+    };
+    const thumbnails = {
+      resolveForPost: jest.fn(async () => cachedUrl),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      thumbnails as never,
+    );
+    const hydrate = (
+      service as unknown as {
+        hydrateDailyReportSources<T extends { sources: unknown[] }>(
+          workspaceId: string,
+          report: T,
+        ): Promise<T>;
+      }
+    ).hydrateDailyReportSources.bind(service);
+
+    const report = await hydrate("workspace-1", {
+      sources: [
+        {
+          datasetPostId: "instagram-post-1",
+          platform: "instagram",
+          url: "https://www.instagram.com/p/Example123/",
+          imageUrl: "https://scontent.cdninstagram.com/expired-report.jpg",
+          matchedQueries: ["Demo Mahasiswa"],
+        },
+      ],
+    });
+
+    expect(report.sources[0]).toEqual(expect.objectContaining({ imageUrl: cachedUrl }));
+    expect(thumbnails.resolveForPost).toHaveBeenCalledWith(
+      "instagram",
+      "https://scontent.cdninstagram.com/expired.jpg",
+      "https://www.instagram.com/p/Example123/",
+      "https://scontent.cdninstagram.com/fresh.jpg",
+    );
+    expect(repository.updateDailySourceThumbnail).toHaveBeenCalledWith(
+      "workspace-1",
+      "instagram-post-1",
+      "https://scontent.cdninstagram.com/expired.jpg",
+      cachedUrl,
+    );
+  });
+
   it("validates the end-date boundary using the WIB calendar day", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-20T18:30:00.000Z"));
     try {

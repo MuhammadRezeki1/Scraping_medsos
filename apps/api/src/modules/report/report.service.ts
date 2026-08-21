@@ -521,7 +521,7 @@ export class ReportService {
     const queuedByPlatform = new Map<string, number>();
     for (const [targetIndex, target] of selected.entries()) {
       try {
-        const actor = this.commentActor(target.platform);
+        const actor = this.commentActor(target.platform, target.url);
         const job = await this.engines.crawl(
           workspaceId,
           userId,
@@ -1767,9 +1767,9 @@ export class ReportService {
     return parsed;
   }
 
-  private commentActor(platform: "instagram" | "tiktok" | "twitter"): string {
+  private commentActor(platform: "instagram" | "tiktok" | "twitter", sourceUrl = ""): string {
     if (platform === "instagram") {
-      return "post_comments";
+      return /\/(?:reel|reels)\//i.test(sourceUrl) ? "reels_comments" : "post_comments_only";
     }
     if (platform === "tiktok") return "video_comments";
     return "twitter_tweet_replies";

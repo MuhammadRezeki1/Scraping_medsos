@@ -608,4 +608,84 @@ describe("EngineJobProcessor", () => {
     );
     expect(orchestrator.result).toHaveBeenCalledWith("instagram", "replacement-upstream-job");
   });
+
+  it("retries a transient Instagram comment failure before marking the registry job terminal", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "instagram-comment-job",
+        status: "RUNNING",
+        externalJobId: "instagram-comment-upstream-1",
+        startedAt: new Date(),
+        input: {
+          actor: "post_comments_only",
+          params: { post_url: "https://www.instagram.com/p/Example123/" },
+        },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const transientMessage =
+      "Endpoint komentar Instagram tidak mengembalikan data dan jumlah komentar posting tidak terverifikasi nol; hasil parsial tidak diterima";
+    const orchestrator = {
+      status: jest
+        .fn()
+        .mockResolvedValueOnce({
+          jobId: "instagram-comment-upstream-1",
+          status: "queued",
+          records: 0,
+          createdAt: new Date().toISOString(),
+        })
+        .mockResolvedValueOnce({
+          jobId: "instagram-comment-upstream-1",
+          status: "failed",
+          records: 0,
+          errorMessage: transientMessage,
+        })
+        .mockResolvedValueOnce({
+          jobId: "instagram-comment-upstream-2",
+          status: "completed",
+          records: 5,
+        }),
+      crawl: jest.fn(async () => ({
+        jobId: "instagram-comment-upstream-2",
+        status: "queued",
+        records: 0,
+        createdAt: new Date().toISOString(),
+      })),
+      result: jest.fn(async () => ({
+        jobId: "instagram-comment-upstream-2",
+        status: "completed",
+        records: 5,
+        result: { comments: [{ id: "comment-1", text: "Komentar berhasil" }] },
+      })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+    (processor as unknown as { delay(milliseconds: number): Promise<void> }).delay = jest.fn(
+      async () => undefined,
+    );
+
+    await processor.process({
+      registryJobId: "instagram-comment-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "instagram",
+      request: {
+        actor: "post_comments_only",
+        mode: "async",
+        params: { post_url: "https://www.instagram.com/p/Example123/" },
+      },
+    });
+
+    expect(orchestrator.crawl).toHaveBeenCalledTimes(1);
+    expect(orchestrator.result).toHaveBeenCalledWith("instagram", "instagram-comment-upstream-2");
+    expect(repository.updateJob).toHaveBeenLastCalledWith(
+      "instagram-comment-job",
+      expect.objectContaining({ status: "COMPLETED", errorMessage: null }),
+    );
+  });
 });

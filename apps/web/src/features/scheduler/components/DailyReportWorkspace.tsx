@@ -21,8 +21,8 @@ import {
   UsersRound,
 } from "lucide-react";
 import Link from "next/link";
-import Image from "next/image";
 import { useMemo, useState } from "react";
+import { PostThumbnail } from "../../../components/intelligence/PostThumbnail";
 import { Badge } from "../../../components/ui/badge";
 import { Button, buttonVariants } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
@@ -436,18 +436,13 @@ function DailySourceCard({ source }: { source: ReturnType<typeof normalizeSource
   const Icon = meta.icon;
   return (
     <article className="overflow-hidden rounded-md border border-border bg-card">
-      {source.imageUrl ? (
-        <div className="relative aspect-video overflow-hidden border-b border-border bg-muted">
-          <Image
-            src={source.imageUrl}
-            alt={`Thumbnail ${source.author || meta.label}`}
-            fill
-            unoptimized
-            referrerPolicy="no-referrer"
-            className="object-cover"
-          />
-        </div>
-      ) : null}
+      <PostThumbnail
+        platform={source.platform}
+        thumbnailUrl={source.imageUrl}
+        sourceUrl={source.url}
+        alt={`Thumbnail ${source.author || meta.label}`}
+        fallbackText={source.caption}
+      />
       <div className="space-y-3 p-4">
         <div className="flex items-center gap-2">
           <Icon className={`h-5 w-5 ${meta.accent}`} />

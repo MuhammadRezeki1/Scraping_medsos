@@ -212,6 +212,8 @@ export class EngineJobProcessor {
     let nextWarningAt = Date.now() + warningIntervalMs;
     let queuedSince = this.timestamp(initial.createdAt) ?? Date.now();
     let recoveryAttempts = 0;
+    let terminalRetryAttempts = 0;
+    const maximumTerminalRetries = this.maximumTerminalRetries(message);
     let pollImmediately = true;
     let result = initial;
     while (
@@ -268,6 +270,35 @@ export class EngineJobProcessor {
       }
       pollImmediately = false;
       result = await this.orchestrator.status(message.platform, result.jobId);
+      const terminalFailure =
+        result.status === "failed" ? classifyEngineFailure(result.errorMessage) : null;
+      if (
+        terminalFailure?.retryable &&
+        terminalRetryAttempts < maximumTerminalRetries &&
+        (await this.repository.getJob(registryJobId))?.status !== JobStatus.CANCELLED
+      ) {
+        terminalRetryAttempts += 1;
+        this.logger.warn(
+          `${message.platform} comment job ${result.jobId} gagal sementara; dispatch ulang (${terminalRetryAttempts}/${maximumTerminalRetries})`,
+        );
+        await this.delay(this.retryDelay(terminalRetryAttempts));
+        result = await this.dispatchWithRetry(message);
+        queuedSince = this.timestamp(result.createdAt) ?? Date.now();
+        pollImmediately = true;
+        if (
+          !(await this.updateActiveJob(registryJobId, {
+            externalJobId: result.jobId,
+            status: this.registryJobStatus(result.status),
+            output: result as unknown as Prisma.InputJsonValue,
+            errorMessage: result.errorMessage ?? null,
+            ...(result.startedAt ? { startedAt: new Date(result.startedAt) } : {}),
+          }))
+        ) {
+          await this.cancelIfRegistryCancelled(message.platform, registryJobId, result.jobId);
+          return null;
+        }
+        continue;
+      }
       if (
         !(await this.updateActiveJob(registryJobId, {
           status: this.registryJobStatus(result.status),
@@ -284,6 +315,12 @@ export class EngineJobProcessor {
       }
     }
     return result;
+  }
+
+  private maximumTerminalRetries(message: EngineQueueMessage): number {
+    if (!/comment|repl(?:y|ies)/i.test(message.request.actor)) return 0;
+    const configured = Number(process.env.ENGINE_COMMENT_TERMINAL_RETRIES ?? 1);
+    return Number.isFinite(configured) ? Math.max(0, Math.min(Math.trunc(configured), 2)) : 1;
   }
 
   private async updateActiveJob(

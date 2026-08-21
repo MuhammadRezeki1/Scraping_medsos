@@ -434,7 +434,7 @@ describe("ReportService scraping", () => {
       "user-1",
       "instagram",
       expect.objectContaining({
-        actor: "post_comments",
+        actor: "reels_comments",
         params: {
           post_url: "https://www.instagram.com/reel/Example123/",
           max_comments: 100,
@@ -450,6 +450,34 @@ describe("ReportService scraping", () => {
           maxCandidates: 100,
         },
       }),
+    );
+  });
+
+  it("uses the comments-only actor for regular Instagram posts", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources: [
+        {
+          platform: "instagram",
+          url: "https://www.instagram.com/p/ExamplePost/",
+          query: "Demo Mahasiswa",
+          likesCount: 50,
+        },
+      ],
+    });
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "instagram",
+      expect.objectContaining({
+        actor: "post_comments_only",
+        params: expect.objectContaining({
+          post_url: "https://www.instagram.com/p/ExamplePost/",
+          max_comments: 100,
+        }),
+      }),
+      expect.any(Object),
     );
   });
 
@@ -810,9 +838,9 @@ describe("ReportService scraping", () => {
 
     expect(result.queuedJobs).toBe(3);
     expect(engines.crawl.mock.calls.map((call) => call[3].actor)).toEqual([
-      "post_comments",
-      "post_comments",
-      "post_comments",
+      "post_comments_only",
+      "post_comments_only",
+      "post_comments_only",
     ]);
     expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([
       20, 20, 20,

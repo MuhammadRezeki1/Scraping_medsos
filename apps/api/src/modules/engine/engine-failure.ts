@@ -21,7 +21,9 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (
     explicitSessionFailure &&
     (!ambiguousSessionSuggestion ||
-      /checkpoint|challenge|verifikasi keamanan|security verification|unauthori[sz]ed/i.test(message))
+      /checkpoint|challenge|verifikasi keamanan|security verification|unauthori[sz]ed/i.test(
+        message,
+      ))
   ) {
     return {
       code: "session_required",
@@ -49,6 +51,18 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (/timeout|timed out/i.test(message)) {
     return {
       code: "timeout",
+      retryable: true,
+      requiresSessionUpdate: false,
+    };
+  }
+
+  if (
+    /endpoint komentar.*tidak mengembalikan data|comment endpoint.*(?:empty|no data)|hasil parsial tidak diterima/i.test(
+      message,
+    )
+  ) {
+    return {
+      code: "engine_error",
       retryable: true,
       requiresSessionUpdate: false,
     };

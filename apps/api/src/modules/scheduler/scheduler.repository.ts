@@ -942,6 +942,18 @@ export class SchedulerRepository {
     });
   }
 
+  updateDailySourceThumbnail(
+    workspaceId: string,
+    postId: string,
+    previousUrl: string | null,
+    thumbnailUrl: string | null,
+  ) {
+    return this.prisma.datasetPost.updateMany({
+      where: { id: postId, workspaceId, thumbnailUrl: previousUrl },
+      data: { thumbnailUrl },
+    });
+  }
+
   queue(workspaceId: string, schedulerId: string) {
     return this.prisma.schedulerQueue.findMany({
       where: { workspaceId, schedulerId },

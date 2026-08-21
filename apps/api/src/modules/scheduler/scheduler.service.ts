@@ -25,6 +25,7 @@ import {
 } from "../engine/engine-search-query";
 import { EngineService, jakartaCalendarDate } from "../engine/engine.service";
 import { ReportService } from "../report/report.service";
+import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
@@ -111,6 +112,7 @@ export class SchedulerService {
     private readonly audit: AuditService,
     private readonly engines: EngineService,
     @Optional() private readonly reports?: ReportService,
+    @Optional() private readonly thumbnails?: ThumbnailCacheService,
   ) {}
 
   async list(workspaceId: string) {
@@ -947,55 +949,142 @@ export class SchedulerService {
         .filter((post) => post.sourceUrl)
         .map((post) => [`${post.platform}|${this.canonicalSourceUrl(post.sourceUrl!)}`, post]),
     );
-    const hydrated = sources.map((source) => {
-      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
-      const url = String(source.url ?? "");
-      const post =
-        byId.get(String(source.datasetPostId ?? "")) ??
-        byCanonicalUrl.get(`${platform}|${this.canonicalSourceUrl(url)}`);
-      if (!post) return source;
-      const storedKeyword = post.keyword?.keyword ? [post.keyword.keyword] : [];
-      const matchedQueries = [
-        ...(Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String) : []),
-        ...storedKeyword,
-      ].filter((value, index, values) => {
-        const normalized = value.trim().toLocaleLowerCase("id-ID");
-        return (
-          normalized &&
-          values.findIndex(
-            (candidate) => candidate.trim().toLocaleLowerCase("id-ID") === normalized,
-          ) === index
-        );
-      });
-      return {
-        ...source,
-        datasetPostId: post.id,
-        platform: post.platform,
-        author: post.authorDisplayName ?? post.authorUsername ?? String(source.author ?? ""),
-        caption: post.text || String(source.caption ?? ""),
-        url: post.sourceUrl ?? url,
-        imageUrl: post.thumbnailUrl ?? String(source.imageUrl ?? ""),
-        postedAt: post.postedAt?.toISOString() ?? String(source.postedAt ?? ""),
-        likesCount: Number(post.likeCount),
-        commentsCount: Number(post.commentCount),
-        viewsCount: Number(post.viewCount),
-        sharesCount: Number(post.shareCount),
-        query: matchedQueries.join(", ") || String(source.query ?? ""),
-        matchedQueries,
-        masterTopic: post.masterTopic?.name ?? null,
-        topComments:
-          post.comments.length > 0
-            ? post.comments.map((comment) => ({
-                author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
-                text: comment.text,
-                likes: Number(comment.likeCount),
-              }))
-            : Array.isArray(source.topComments)
-              ? source.topComments
-              : [],
-      };
-    });
+    const hydrated = await Promise.all(
+      sources.map(async (source) => {
+        const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+        const url = String(source.url ?? "");
+        const post =
+          byId.get(String(source.datasetPostId ?? "")) ??
+          byCanonicalUrl.get(`${platform}|${this.canonicalSourceUrl(url)}`);
+        if (!post) return source;
+        const sourceImageUrl = String(source.imageUrl ?? "").trim() || null;
+        const metadataImageUrl = this.thumbnailFromStoredMetadata(post.metadata) ?? sourceImageUrl;
+        let imageUrl = post.thumbnailUrl ?? sourceImageUrl ?? "";
+        if (this.thumbnails && ["instagram", "tiktok", "twitter"].includes(platform)) {
+          const resolved = await this.thumbnails.resolveForPost(
+            platform,
+            post.thumbnailUrl,
+            post.sourceUrl ?? url,
+            metadataImageUrl,
+          );
+          imageUrl = resolved ?? "";
+          if (resolved !== post.thumbnailUrl) {
+            await this.repository
+              .updateDailySourceThumbnail(workspaceId, post.id, post.thumbnailUrl, resolved)
+              .catch((error: unknown) => {
+                this.logger.warn(
+                  `Thumbnail schedule ${post.id} berhasil dipulihkan tetapi gagal disimpan: ${
+                    error instanceof Error ? error.message : "unknown error"
+                  }`,
+                );
+              });
+          }
+        }
+        const storedKeyword = post.keyword?.keyword ? [post.keyword.keyword] : [];
+        const matchedQueries = [
+          ...(Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String) : []),
+          ...storedKeyword,
+        ].filter((value, index, values) => {
+          const normalized = value.trim().toLocaleLowerCase("id-ID");
+          return (
+            normalized &&
+            values.findIndex(
+              (candidate) => candidate.trim().toLocaleLowerCase("id-ID") === normalized,
+            ) === index
+          );
+        });
+        return {
+          ...source,
+          datasetPostId: post.id,
+          platform: post.platform,
+          author: post.authorDisplayName ?? post.authorUsername ?? String(source.author ?? ""),
+          caption: post.text || String(source.caption ?? ""),
+          url: post.sourceUrl ?? url,
+          imageUrl,
+          postedAt: post.postedAt?.toISOString() ?? String(source.postedAt ?? ""),
+          likesCount: Number(post.likeCount),
+          commentsCount: Number(post.commentCount),
+          viewsCount: Number(post.viewCount),
+          sharesCount: Number(post.shareCount),
+          query: matchedQueries.join(", ") || String(source.query ?? ""),
+          matchedQueries,
+          masterTopic: post.masterTopic?.name ?? null,
+          topComments:
+            post.comments.length > 0
+              ? post.comments.map((comment) => ({
+                  author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+                  text: comment.text,
+                  likes: Number(comment.likeCount),
+                }))
+              : Array.isArray(source.topComments)
+                ? source.topComments
+                : [],
+        };
+      }),
+    );
     return { ...report, sources: hydrated };
+  }
+
+  private thumbnailFromStoredMetadata(value: unknown, depth = 0): string | null {
+    if (depth > 6) return null;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = this.thumbnailFromStoredMetadata(item, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    const record = this.jsonRecord(value);
+    if (!record) return null;
+    const directKeys = [
+      "thumbnail_url",
+      "thumbnailUrl",
+      "thumbnail_src",
+      "display_url",
+      "displayUrl",
+      "image_url",
+      "imageUrl",
+      "preview_image_url",
+      "previewImageUrl",
+      "media_url_https",
+      "mediaUrl",
+      "cover_url",
+      "coverUrl",
+      ...(depth > 0 ? ["url", "src", "uri"] : []),
+    ];
+    for (const key of directKeys) {
+      const candidate = record[key];
+      if (typeof candidate === "string" && /^https:\/\//i.test(candidate.trim())) {
+        return candidate.trim();
+      }
+      if (candidate && typeof candidate === "object") {
+        const found = this.thumbnailFromStoredMetadata(candidate, depth + 1);
+        if (found) return found;
+      }
+    }
+    for (const key of [
+      "raw",
+      "media",
+      "card",
+      "extended_entities",
+      "attachments",
+      "image_versions2",
+      "candidates",
+      "carousel_media",
+      "display_resources",
+      "photos",
+      "images",
+      "videos",
+      "video",
+      "photo",
+      "cover",
+    ]) {
+      const nested = record[key];
+      if (nested === null || nested === undefined) continue;
+      const found = this.thumbnailFromStoredMetadata(nested, key === "raw" ? 0 : depth + 1);
+      if (found) return found;
+    }
+    return null;
   }
 
   private readableAnalysisText(value: unknown): string {
