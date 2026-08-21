@@ -349,7 +349,7 @@ describe("EngineOrchestratorService", () => {
       assert.equal(session.status, "ready");
       assert.equal(requestedUrl, "http://instagram-engine/api/v1/admin/instagram/session/cookies");
       assert.equal(requestedHeaders?.get("X-Instagram-Admin-Key"), "admin-key");
-      assert.equal(requestedHeaders?.get("X-Instagram-API-Key"), null);
+      assert.equal(requestedHeaders?.get("X-Instagram-API-Key"), "test-key");
       assert.match(requestedBody, /sessionid/);
     } finally {
       globalThis.fetch = originalFetch;

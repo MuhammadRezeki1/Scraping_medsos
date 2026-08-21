@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+from fastapi import HTTPException
+from starlette.requests import Request
+
+
+SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, SOURCE_DIR)
+
+from app.application.instagram.session_cookies import CookieSessionService  # noqa: E402
+from app.core.config import Settings  # noqa: E402
+from app.core.security import require_admin_key  # noqa: E402
+from engine_instagram.engine.cookie_injector import to_playwright_cookies  # noqa: E402
+
+
+def request(path: str) -> Request:
+    return Request({"type": "http", "method": "POST", "path": path, "headers": []})
+
+
+def exported_cookies() -> list[dict[str, object]]:
+    return [
+        {
+            "domain": ".instagram.com",
+            "expirationDate": 2_000_000_000,
+            "hostOnly": False,
+            "httpOnly": False,
+            "name": "csrftoken",
+            "path": "/",
+            "sameSite": "unspecified",
+            "secure": True,
+            "session": False,
+            "storeId": "0",
+            "value": "csrf-test",
+            "id": 1,
+        },
+        {
+            "domain": ".instagram.com",
+            "expirationDate": 2_000_000_000,
+            "httpOnly": False,
+            "name": "ds_user_id",
+            "path": "/",
+            "sameSite": "no_restriction",
+            "secure": True,
+            "value": "123456",
+        },
+        {
+            "domain": ".instagram.com",
+            "expirationDate": 2_000_000_000,
+            "httpOnly": True,
+            "name": "sessionid",
+            "path": "/",
+            "sameSite": "no_restriction",
+            "secure": True,
+            "value": "123456%3Adummy-session",
+        },
+        {
+            "domain": ".instagram.com",
+            "httpOnly": True,
+            "name": "rur",
+            "path": "/",
+            "sameSite": "lax",
+            "secure": True,
+            "session": True,
+            "value": "test-routing-cookie",
+        },
+    ]
+
+
+class InstagramSessionCookieContractTests(unittest.TestCase):
+    def test_cookie_editor_export_is_accepted_and_converted(self) -> None:
+        service = CookieSessionService()
+        cookies = service.parse_cookie_payload({"cookies": exported_cookies(), "label": "test"})
+        missing, user_id, expired = service.validate(cookies)
+
+        self.assertEqual(missing, [])
+        self.assertEqual(user_id, "123456")
+        self.assertFalse(expired)
+
+        converted = to_playwright_cookies(cookies)
+        self.assertEqual(len(converted), 4)
+        self.assertEqual(converted[0]["sameSite"], "Lax")
+        self.assertEqual(converted[1]["sameSite"], "None")
+        self.assertNotIn("hostOnly", converted[0])
+        self.assertNotIn("storeId", converted[0])
+        self.assertNotIn("id", converted[0])
+
+    def test_engine_api_key_is_only_accepted_for_session_routes(self) -> None:
+        settings = Settings(
+            instagram_public_admin_key="admin-key",
+            engine_instagram_api_key="engine-key",
+        )
+
+        require_admin_key(
+            request("/api/v1/admin/instagram/session/cookies"),
+            x_instagram_api_key="engine-key",
+            settings=settings,
+        )
+
+        with self.assertRaises(HTTPException):
+            require_admin_key(
+                request("/api/v1/admin/instagram/clients"),
+                x_instagram_api_key="engine-key",
+                settings=settings,
+            )
+
+    def test_admin_key_remains_valid_for_all_admin_routes(self) -> None:
+        settings = Settings(
+            instagram_public_admin_key="admin-key",
+            engine_instagram_api_key="engine-key",
+        )
+
+        require_admin_key(
+            request("/api/v1/admin/instagram/clients"),
+            x_instagram_admin_key="admin-key",
+            settings=settings,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

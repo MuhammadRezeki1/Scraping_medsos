@@ -464,6 +464,9 @@ export class HttpEngineClient implements EngineClient {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (definition.adminKeyHeader) {
       headers[definition.adminKeyHeader] = key;
+      if (definition.platform === "instagram" && definition.apiKey && definition.apiKeyHeader) {
+        headers[definition.apiKeyHeader] = definition.apiKey;
+      }
     } else if (definition.auth === "bearer") {
       headers.Authorization = `Bearer ${key}`;
     } else {

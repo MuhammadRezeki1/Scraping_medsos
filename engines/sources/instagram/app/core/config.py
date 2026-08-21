@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/1"
 
     instagram_public_admin_key: str = "admin_instagram_local_123456789"
+    engine_instagram_api_key: str = ""
     instagram_public_client_name: str = "result-instagram"
     instagram_public_webhook_secret: str = "instagram_webhook_secret_local"
 

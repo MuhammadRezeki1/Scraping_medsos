@@ -3,7 +3,7 @@ import hmac
 import secrets
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -27,17 +27,30 @@ def new_token(prefix: str) -> str:
 
 
 def require_admin_key(
+    request: Request,
     x_instagram_admin_key: Annotated[str | None, Header()] = None,
+    x_instagram_api_key: Annotated[str | None, Header()] = None,
     settings: Settings = Depends(get_settings),
 ) -> None:
-    if not x_instagram_admin_key or not hmac.compare_digest(
-        x_instagram_admin_key,
+    admin_valid = bool(x_instagram_admin_key) and hmac.compare_digest(
+        x_instagram_admin_key or "",
         settings.instagram_public_admin_key,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Instagram admin key",
-        )
+    )
+    session_path = request.url.path.rstrip("/").endswith("/admin/instagram/session") or (
+        "/admin/instagram/session/" in request.url.path
+    )
+    session_api_key_valid = (
+        session_path
+        and bool(settings.engine_instagram_api_key)
+        and bool(x_instagram_api_key)
+        and hmac.compare_digest(x_instagram_api_key or "", settings.engine_instagram_api_key)
+    )
+    if admin_valid or session_api_key_valid:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid Instagram admin key",
+    )
 
 
 async def get_current_client(

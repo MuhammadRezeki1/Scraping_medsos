@@ -47,7 +47,10 @@ function definitions(): EngineDefinition[] {
       enabled: enabled("ENGINE_INSTAGRAM_ENABLED", true),
       baseUrl: value("ENGINE_INSTAGRAM_BASE_URL", "http://127.0.0.1:8100"),
       apiKey: value("ENGINE_INSTAGRAM_API_KEY"),
-      adminKey: value("ENGINE_INSTAGRAM_ADMIN_KEY", "admin_instagram_local_123456789"),
+      adminKey:
+        value("ENGINE_INSTAGRAM_ADMIN_KEY") ??
+        value("ENGINE_INSTAGRAM_API_KEY") ??
+        "admin_instagram_local_123456789",
       apiStyle: "actor-v1",
       auth: "custom-header",
       apiKeyHeader: "X-Instagram-API-Key",
