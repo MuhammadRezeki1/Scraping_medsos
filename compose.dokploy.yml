@@ -479,22 +479,8 @@ services:
           false) printf '%s\n' '[api-startup] Database migration and seed skipped.' ;;
           true)
             printf '%s\n' '[api-startup] Running database migrations.'
-            if pnpm --filter api db:deploy 2>&1; then
-              printf '%s\n' '[api-startup] Migrations applied successfully.'
-            else
-              printf '%s\n' '[api-startup] migrate deploy failed, falling back to prisma db push.'
-              pnpm --filter api exec -- prisma db push --skip-generate --accept-data-loss
-              printf '%s\n' '[api-startup] Resolving migration history.'
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260723000100_initial_sios
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260723021500_enterprise_domains
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260723031500_password_reset_tokens
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260725033000_scheduler_engine_results
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260727020000_report_ai_jobs_async
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260731090000_dataset_collector
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260802190000_mission_queue_metrics
-              pnpm --filter api exec -- prisma migrate resolve --applied 20260802223000_adaptive_scraping_reliability
-              printf '%s\n' '[api-startup] All migrations resolved.'
-            fi
+            pnpm --filter api db:deploy
+            printf '%s\n' '[api-startup] Migrations applied successfully.'
             printf '%s\n' '[api-startup] Running idempotent database seed.'
             pnpm --filter api db:seed
             ;;
