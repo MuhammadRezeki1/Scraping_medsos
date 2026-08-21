@@ -1473,6 +1473,12 @@ export class SchedulerService {
           job.status === JobStatus.FAILED ||
           job.status === JobStatus.CANCELLED,
       );
+      const successfulComments = terminalComments.filter(
+        (job) => job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS,
+      );
+      const failedComments = terminalComments.filter(
+        (job) => job.status === JobStatus.FAILED || job.status === JobStatus.CANCELLED,
+      );
       const pendingComments = platformCommentJobs.filter(
         (job) =>
           job.status === JobStatus.CREATED ||
@@ -1529,7 +1535,17 @@ export class SchedulerService {
             : collectionEtaMs + remainingCommentMs;
       const commentsComplete =
         plannedCommentPosts === 0 ||
-        (platformCommentJobs.length >= plannedCommentPosts && pendingComments.length === 0);
+        (successfulComments.length >= plannedCommentPosts &&
+          failedComments.length === 0 &&
+          pendingComments.length === 0);
+      const commentWorkIsTerminal = platformCommentJobs.length > 0 && pendingComments.length === 0;
+      const commentCoveragePartial =
+        plannedCommentPosts > 0 &&
+        commentWorkIsTerminal &&
+        !commentsComplete &&
+        (executionTerminal ||
+          isReportStage ||
+          (activeCommentJob !== undefined && activeCommentJob.engine.platform !== item.platform));
       const collectionComplete =
         isCommentStage ||
         isReportStage ||
@@ -1537,9 +1553,11 @@ export class SchedulerService {
         item.searchStatus === "completed" ||
         item.searchStatus === "failed";
       const status = executionTerminal
-        ? item.searchStatus === "failed" && item.records === 0
+        ? commentCoveragePartial
           ? "failed"
-          : "completed"
+          : item.searchStatus === "failed" && item.records === 0
+            ? "failed"
+            : "completed"
         : item.searchStatus === "failed" && platformCommentJobs.length === 0
           ? "failed"
           : pendingComments.some(
@@ -1547,16 +1565,18 @@ export class SchedulerService {
               )
             ? "running"
             : pendingComments.length > 0 || (collectionComplete && !commentsComplete)
-              ? "waiting"
+              ? commentCoveragePartial
+                ? "failed"
+                : "waiting"
               : item.searchStatus;
       const stage = executionTerminal
         ? "completed"
         : !collectionComplete
           ? "collection"
-          : !commentsComplete
+          : !commentsComplete && !commentCoveragePartial
             ? "comments"
             : "completed";
-      const completedCommentCount = Math.min(plannedCommentPosts, terminalComments.length);
+      const completedCommentCount = Math.min(plannedCommentPosts, successfulComments.length);
       const completedSearchDurations = searchJobs.flatMap((job) => {
         if (
           job.engine.platform !== item.platform ||
@@ -1648,6 +1668,7 @@ export class SchedulerService {
       ...configuredPlatforms.flatMap((platform) => {
         const jobs = commentJobs.filter((job) => job.engine.platform === platform);
         if (jobs.length === 0) return [];
+        const progress = platformProgress.find((item) => item.platform === platform);
         const firstStarted = jobs.find((job) => job.startedAt)?.startedAt;
         const allTerminal = jobs.every(
           (job) =>
@@ -1657,6 +1678,12 @@ export class SchedulerService {
             job.status === JobStatus.CANCELLED,
         );
         const lastFinished = [...jobs].reverse().find((job) => job.finishedAt)?.finishedAt;
+        const completedComments = progress?.comments.completed ?? 0;
+        const totalComments = progress?.comments.total ?? jobs.length;
+        const partial =
+          jobs.some(
+            (job) => job.status === JobStatus.FAILED || job.status === JobStatus.CANCELLED,
+          ) || completedComments < totalComments;
         return [
           ...(firstStarted
             ? [
@@ -1669,7 +1696,9 @@ export class SchedulerService {
           ...(allTerminal && lastFinished
             ? [
                 {
-                  event: `${this.platformLabel(platform)} Comments Completed`,
+                  event: `${this.platformLabel(platform)} Comments ${
+                    partial ? "Partial" : "Completed"
+                  } (${completedComments}/${totalComments})`,
                   timestamp: lastFinished.toISOString(),
                 },
               ]

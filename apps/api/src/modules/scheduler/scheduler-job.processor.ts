@@ -1808,9 +1808,26 @@ export class SchedulerJobProcessor {
           freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
         }
       }
+      // A platform can already have part of its requested sample in Dataset
+      // Center while the search job supplies only the missing records. Always
+      // reconcile that persisted portion before creating comment jobs. Without
+      // this step a 5 cached + 5 fresh Instagram sample queued comments for
+      // only the five fresh posts while mission progress still expected ten.
+      const persistedSources = this.prisma
+        ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(
+            (error: unknown) => {
+              this.logger.warn(
+                `Dataset komentar execution ${message.executionId} tidak dapat dimuat ulang: ${
+                  error instanceof Error ? error.message : "unknown error"
+                }; memakai sumber yang sudah tersedia`,
+              );
+              return [];
+            },
+          )
+        : [];
       const combinedSources = this.eligibleScheduledCommentSources(
         message,
-        this.mergeReportSources(freshSources, storedSources),
+        this.mergeReportSources(freshSources, [...storedSources, ...persistedSources]),
       );
       expectedCommentTargets = combinedSources.filter((source) =>
         ["instagram", "tiktok", "twitter"].includes(

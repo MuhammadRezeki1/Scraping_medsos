@@ -1209,6 +1209,92 @@ describe("SchedulerService", () => {
     expect(mission.etaSeconds).toBeGreaterThanOrEqual(1_200);
   });
 
+  it("reports terminal Instagram comment coverage gaps as partial instead of completed", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const startedAt = new Date("2026-08-21T15:35:00.000Z");
+    const finishedAt = new Date("2026-08-21T15:43:00.000Z");
+    const searchJob = (platform: "instagram" | "tiktok") => ({
+      status: JobStatus.COMPLETED,
+      input: { actor: "keyword_search", params: { keyword: "Prabowo" } },
+      output: { status: "completed", records: 10 },
+      startedAt,
+      finishedAt,
+      createdAt: startedAt,
+      updatedAt: finishedAt,
+      engine: { platform, name: `${platform}-engine` },
+    });
+    const instagramCommentJobs = Array.from({ length: 5 }, (_, index) => ({
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "post_comments_only",
+        schedulerTaskKey: `scheduler-comment:execution-partial:instagram:${index}`,
+      },
+      output: { status: "completed", records: 10 },
+      startedAt,
+      finishedAt,
+      createdAt: startedAt,
+      updatedAt: finishedAt,
+      engine: { platform: "instagram", name: "instagram-comment-worker" },
+    }));
+    const tiktokCommentJob = {
+      status: JobStatus.RUNNING,
+      input: {
+        actor: "video_comments",
+        schedulerTaskKey: "scheduler-comment:execution-partial:tiktok:1",
+      },
+      output: null,
+      startedAt,
+      finishedAt: null,
+      createdAt: startedAt,
+      updatedAt: startedAt,
+      engine: { platform: "tiktok", name: "tiktok-comment-worker" },
+    };
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{
+            platform: string;
+            status: string;
+            stage: string;
+            comments: { completed: number; total: number };
+          }>;
+          timeline: Array<{ event: string }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-partial",
+      status: JobStatus.RUNNING,
+      startedAt,
+      finishedAt: null,
+      createdAt: startedAt,
+      plannedTargets: { instagram: 10, tiktok: 10 },
+      progressState: {
+        progress: 93,
+        currentPlatform: "tiktok",
+        currentTask: "Mengambil komentar X / Twitter",
+        commentPlan: { enabled: true, limits: { instagram: 100, tiktok: 100 } },
+        datasets: { instagram: 10, tiktok: 10 },
+      },
+      engineJobs: [
+        searchJob("instagram"),
+        searchJob("tiktok"),
+        ...instagramCommentJobs,
+        tiktokCommentJob,
+      ],
+    });
+
+    expect(mission.platforms.find((platform) => platform.platform === "instagram")).toMatchObject({
+      status: "failed",
+      stage: "completed",
+      comments: { completed: 5, total: 10 },
+    });
+    expect(mission.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "Instagram Comments Partial (5/10)" }),
+      ]),
+    );
+  });
+
   it("estimates comment ETA from parallel platform queues and keeps the progress platform aligned", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const startedAt = new Date("2026-08-10T09:00:00.000Z");

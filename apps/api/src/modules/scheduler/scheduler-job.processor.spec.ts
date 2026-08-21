@@ -1282,6 +1282,128 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
+  it("queues comments for persisted and fresh Instagram posts in one reconciled sample", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const cachedSource = {
+      datasetPostId: "instagram-cached",
+      platform: "instagram",
+      author: "Media Lama",
+      caption: "Prabowo dalam agenda nasional",
+      url: "https://www.instagram.com/p/CachedPost/",
+      postedAt: new Date().toISOString(),
+      likesCount: 500,
+      commentsCount: 50,
+      viewsCount: 1_000,
+      sharesCount: 5,
+      query: "Prabowo",
+      matchedQueries: ["Prabowo"],
+    };
+    const freshSource = {
+      datasetPostId: "instagram-fresh",
+      platform: "instagram",
+      author: "Media Baru",
+      caption: "Prabowo menghadiri acara publik",
+      url: "https://www.instagram.com/p/FreshPost/",
+      postedAt: new Date().toISOString(),
+      likesCount: 400,
+      commentsCount: 40,
+      viewsCount: 900,
+      sharesCount: 4,
+      query: "Prabowo",
+      matchedQueries: ["Prabowo"],
+    };
+    const reports = {
+      enrichDatasetComments: jest.fn(async (_workspaceId, _userId, input) => ({
+        requestedPosts: input.sources.length,
+        queuedJobs: input.sources.length,
+        requestedByPlatform: { instagram: input.sources.length },
+        queuedByPlatform: { instagram: input.sources.length },
+        jobs: input.sources.map((source: Record<string, unknown>, index: number) => ({
+          platform: "instagram",
+          registryJobId: `comment-${index + 1}`,
+          query: "Prabowo",
+          parentPostUrl: source.url,
+        })),
+        errors: [],
+      })),
+      scrapingResults: jest
+        .fn()
+        .mockResolvedValueOnce({ pending: 0, items: [{ kind: "search" }] })
+        .mockResolvedValueOnce({
+          pending: 0,
+          items: [
+            { platform: "instagram", registryJobId: "comment-1", status: "completed" },
+            { platform: "instagram", registryJobId: "comment-2", status: "completed" },
+          ],
+        }),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      reports as never,
+      {} as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule: jest.Mock;
+      extractSources: jest.Mock;
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: Array<{
+          platform: "instagram";
+          registryJobId: string;
+          query: string;
+          kind: "search";
+        }>,
+      ): Promise<Array<{ registryJobId: string }>>;
+    };
+    internals.datasetSourcesForSchedule = jest.fn(async () => [cachedSource]);
+    internals.extractSources = jest.fn(() => [freshSource]);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries: ["Prabowo"],
+        targetPerPlatform: 2,
+        includeTopComments: true,
+        commentLimits: { instagram: 100 },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "instagram",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Prabowo", max_posts: 2 },
+          },
+        ],
+      },
+    };
+
+    await expect(
+      internals.enrichScheduledComments(value, [
+        {
+          platform: "instagram",
+          registryJobId: "instagram-search",
+          query: "Prabowo",
+          kind: "search",
+        },
+      ]),
+    ).resolves.toHaveLength(2);
+
+    expect(reports.enrichDatasetComments).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      expect.objectContaining({
+        sources: expect.arrayContaining([
+          expect.objectContaining({ datasetPostId: "instagram-cached" }),
+          expect.objectContaining({ datasetPostId: "instagram-fresh" }),
+        ]),
+      }),
+      expect.any(Object),
+    );
+  });
+
   it("resumes a queued engine job before an upstream id exists without dispatching a duplicate", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({

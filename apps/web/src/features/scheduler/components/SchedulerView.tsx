@@ -2134,6 +2134,11 @@ export function SchedulerView() {
                         <p className="mt-2 font-mono text-[11px] text-primary">
                           {scheduleLabel(item)}
                         </p>
+                        {item.dataFilter ? (
+                          <Badge variant="outline" className="mt-2">
+                            Filter: {item.dataFilter.label}
+                          </Badge>
+                        ) : null}
                       </button>
                       <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs">
                         <p className="font-semibold uppercase text-foreground">
@@ -2424,7 +2429,7 @@ export function SchedulerDetail({
   return (
     <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
       <div>
-        <div className="grid gap-3 font-mono text-xs md:grid-cols-3 xl:grid-cols-5">
+        <div className="grid gap-3 font-mono text-xs md:grid-cols-3 xl:grid-cols-6">
           <div>
             <p className="text-muted-foreground">Cron Expression</p>
             <p className="mt-1 font-bold text-foreground">{item.cronExpression ?? "-"}</p>
@@ -2453,6 +2458,12 @@ export function SchedulerDetail({
                 : "Parameter actor"}
             </p>
           </div>
+          <div>
+            <p className="text-muted-foreground">Filter Data</p>
+            <p className="mt-1 font-bold text-foreground">
+              {item.dataFilter?.label ?? "Tidak teridentifikasi"}
+            </p>
+          </div>
         </div>
         <div className="mt-4 grid gap-2 lg:grid-cols-2">
           {tasks.map((task, index) => (
@@ -2467,6 +2478,11 @@ export function SchedulerDetail({
                   {task.platform}
                 </p>
                 <div className="flex items-center gap-2">
+                  {item.dataFilter?.platforms?.[task.platform] ? (
+                    <Badge variant="outline">
+                      Filter: {item.dataFilter.platforms[task.platform]?.label}
+                    </Badge>
+                  ) : null}
                   {item.datasetPreview ? (
                     <Badge
                       variant={
@@ -3116,11 +3132,6 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
               {missionPlatformStage(platform)}
               {platform.etaSeconds > 0 ? ` · ETA ${missionEta(platform.etaSeconds)}` : ""}
             </p>
-            {platform.postThroughputPerMinute !== null ? (
-              <p className="mt-1 text-muted-foreground">
-                Throughput {platform.postThroughputPerMinute} posting/menit
-              </p>
-            ) : null}
           </div>
         ))}
       </div>
