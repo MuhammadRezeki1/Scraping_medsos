@@ -262,9 +262,17 @@ describe("DatasetService collector priority scope", () => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const prisma = {
       datasetKeyword: {
-        findMany: jest.fn().mockResolvedValue([{ id: "keyword-stale" }]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: "keyword-stale",
+            normalizedKeyword: "demo mahasiswa",
+            relevanceMode: "broad",
+          },
+        ]),
         updateMany,
       },
+      scheduler: { findMany: jest.fn().mockResolvedValue([]) },
+      datasetAnalysis: { findMany: jest.fn().mockResolvedValue([]) },
       engineJob: {
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),

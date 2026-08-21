@@ -64,27 +64,20 @@ export function redistributeAdaptiveTarget(
   health: PlannerHealth[] = [],
 ): Record<string, number> {
   const target = Math.max(1, Math.trunc(targetPerPlatform));
-  const desiredTotal = ASRE_PLATFORM_ORDER.length * target;
-  const currentTotal = ASRE_PLATFORM_ORDER.reduce(
-    (sum, platform) => sum + Math.max(0, counts[platform] ?? 0),
-    0,
-  );
-  let deficit = Math.max(0, desiredTotal - currentTotal);
   const healthMap = new Map(health.map((item) => [item.platform, item]));
-  const candidates = ["news", "twitter", "tiktok", "instagram"].sort((left, right) => {
-    const leftHealth = healthMap.get(left);
-    const rightHealth = healthMap.get(right);
-    const leftScore = (leftHealth?.availability ?? 100) - (leftHealth?.rateLimited ? 50 : 0);
-    const rightScore = (rightHealth?.availability ?? 100) - (rightHealth?.rateLimited ? 50 : 0);
-    return rightScore - leftScore;
+  const candidates = ASRE_PLATFORM_ORDER.filter(
+    (platform) => Math.max(0, counts[platform] ?? 0) < target,
+  ).sort((left, right) => {
+    const score = (platform: string) => {
+      const current = healthMap.get(platform);
+      return (current?.availability ?? 100) - (current?.rateLimited ? 50 : 0);
+    };
+    return score(right) - score(left);
   });
   const additions: Record<string, number> = {};
-  let cursor = 0;
-  while (deficit > 0 && candidates.length > 0) {
-    const platform = candidates[cursor % candidates.length]!;
-    additions[platform] = (additions[platform] ?? 0) + 1;
-    deficit -= 1;
-    cursor += 1;
+  for (const platform of candidates) {
+    const shortfall = Math.max(0, target - Math.max(0, counts[platform] ?? 0));
+    if (shortfall > 0) additions[platform] = shortfall;
   }
   return additions;
 }

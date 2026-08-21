@@ -390,15 +390,18 @@ export class DatasetService {
       [JobStatus.COMPLETED, ...ACTIVE_ENGINE_JOB_STATUSES],
       items.map((item) => item.id),
     );
-    const latestCycleByKeyword = new Map<string, string>();
+    const latestCycleByKeyword = new Map<string, { cycle: string; relevanceMode: string | null }>();
     for (const job of jobs) {
       const keywordId = datasetKeywordId(job.input);
       if (!keywordId || latestCycleByKeyword.has(keywordId)) continue;
       const params = this.record(this.record(job.input).params);
-      latestCycleByKeyword.set(
-        keywordId,
-        typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy",
-      );
+      latestCycleByKeyword.set(keywordId, {
+        cycle: typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy",
+        relevanceMode:
+          params.relevance_mode === "strict" || params.relevance_mode === "broad"
+            ? params.relevance_mode
+            : null,
+      });
     }
     const latestCycleJobs = jobs.filter((job) => {
       const keywordId = datasetKeywordId(job.input);
@@ -406,7 +409,12 @@ export class DatasetService {
       const params = this.record(this.record(job.input).params);
       const cycle =
         typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy";
-      return latestCycleByKeyword.get(keywordId) === cycle;
+      const latest = latestCycleByKeyword.get(keywordId);
+      const relevanceMode =
+        params.relevance_mode === "strict" || params.relevance_mode === "broad"
+          ? params.relevance_mode
+          : null;
+      return latest?.cycle === cycle && latest.relevanceMode === relevanceMode;
     });
     const progressByKeyword = this.progressByKeyword(latestCycleJobs);
     const completedKeywordIds = this.completedKeywordIds(latestCycleJobs);
@@ -741,6 +749,7 @@ export class DatasetService {
         masterTopicId: topic.id,
         keyword,
         normalizedKeyword,
+        relevanceMode: input.relevanceMode,
         priority: input.priority ?? 5,
         active: true,
         status: DatasetKeywordStatus.WAITING,
@@ -748,6 +757,7 @@ export class DatasetService {
       },
       update: {
         keyword,
+        relevanceMode: input.relevanceMode,
         priority: input.priority ?? 5,
         active: true,
         status: DatasetKeywordStatus.WAITING,
@@ -768,7 +778,11 @@ export class DatasetService {
       action: "dataset.keyword.create",
       resource: "dataset-keyword",
       resourceId: created.id,
-      metadata: { keyword: created.keyword, priority: created.priority },
+      metadata: {
+        keyword: created.keyword,
+        priority: created.priority,
+        relevanceMode: created.relevanceMode,
+      },
     });
     return { ...created, queued: true };
   }
@@ -808,7 +822,7 @@ export class DatasetService {
     if (duplicate) {
       throw new ConflictException("Keyword sudah ada pada master topic tersebut");
     }
-    if (keyword || input.masterTopicId) {
+    if (keyword || input.masterTopicId || input.relevanceMode !== undefined) {
       const activeJob = await this.prisma.engineJob.findFirst({
         where: {
           workspaceId,
@@ -818,13 +832,16 @@ export class DatasetService {
         select: { id: true },
       });
       if (activeJob) {
-        throw new ConflictException("Jeda keyword sebelum mengubah nama atau master topic");
+        throw new ConflictException(
+          "Jeda keyword sebelum mengubah nama, master topic, atau filter sumber",
+        );
       }
     }
     const data: Prisma.DatasetKeywordUpdateInput = {
       ...(keyword ? { keyword, normalizedKeyword: keyword.toLocaleLowerCase() } : {}),
       ...(input.masterTopicId ? { masterTopicId: input.masterTopicId } : {}),
       ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.relevanceMode !== undefined ? { relevanceMode: input.relevanceMode } : {}),
     };
     let updated = current;
     if (Object.keys(data).length > 0) {
@@ -843,8 +860,18 @@ export class DatasetService {
         resource: "dataset-keyword",
         resourceId: id,
         metadata: {
-          before: { keyword: current.keyword, priority: current.priority, active: current.active },
-          after: { keyword: updated.keyword, priority: updated.priority, active: updated.active },
+          before: {
+            keyword: current.keyword,
+            priority: current.priority,
+            active: current.active,
+            relevanceMode: current.relevanceMode,
+          },
+          after: {
+            keyword: updated.keyword,
+            priority: updated.priority,
+            active: updated.active,
+            relevanceMode: updated.relevanceMode,
+          },
         },
       });
     }
@@ -1060,6 +1087,7 @@ export class DatasetService {
     const collectionSpec = await this.operationalKeywordCollectionSpec(
       workspaceId,
       keyword.normalizedKeyword,
+      keyword.relevanceMode,
     );
     const activeJob = await this.prisma.engineJob.findFirst({
       where: {
@@ -1074,8 +1102,13 @@ export class DatasetService {
     }
     const cycleDay = options.forceNewCycle
       ? `${datasetCycleDay()}-manual-${randomUUID()}`
-      : await this.keywordCycleKey(workspaceId, keyword.id);
-    const cycleState = await this.keywordCycleState(workspaceId, keyword.id, cycleDay);
+      : await this.keywordCycleKey(workspaceId, keyword.id, collectionSpec.relevanceMode);
+    const cycleState = await this.keywordCycleState(
+      workspaceId,
+      keyword.id,
+      cycleDay,
+      collectionSpec.relevanceMode,
+    );
     const { progress, jobCount: cycleJobCount } = cycleState;
     if (cycleState.complete) {
       throw new ConflictException(
@@ -1156,6 +1189,13 @@ export class DatasetService {
         params.use_playwright = false;
       } else {
         params.max_posts = collectionSpec.targetPerPlatform;
+        // The TikTok bridge otherwise expands 50 requested posts into a 200-item
+        // discovery pool. In strict mode every upstream item is already restricted
+        // to official accounts, so that 4x expansion only multiplies browser work
+        // and can exceed the worker's safe subprocess deadline.
+        if (platform === "tiktok" && collectionSpec.relevanceMode === "strict") {
+          params.discovery_candidate_limit = collectionSpec.targetPerPlatform;
+        }
       }
       const job = await this.engines.crawl(workspaceId, userId, platform, {
         investigationId: investigation.id,
@@ -1401,7 +1441,7 @@ export class DatasetService {
           },
         ],
       },
-      select: { id: true },
+      select: { id: true, normalizedKeyword: true, relevanceMode: true },
     });
     if (staleKeywords.length === 0) return 0;
 
@@ -1423,8 +1463,22 @@ export class DatasetService {
     let recovered = 0;
     for (const keyword of staleKeywords) {
       if (activeKeywordIds.has(keyword.id)) continue;
-      const cycleDay = await this.keywordCycleKey(workspaceId, keyword.id);
-      const cycleState = await this.keywordCycleState(workspaceId, keyword.id, cycleDay);
+      const collectionSpec = await this.operationalKeywordCollectionSpec(
+        workspaceId,
+        keyword.normalizedKeyword,
+        keyword.relevanceMode,
+      );
+      const cycleDay = await this.keywordCycleKey(
+        workspaceId,
+        keyword.id,
+        collectionSpec.relevanceMode,
+      );
+      const cycleState = await this.keywordCycleState(
+        workspaceId,
+        keyword.id,
+        cycleDay,
+        collectionSpec.relevanceMode,
+      );
       const { progress, complete } = cycleState;
       const updated = await this.prisma.datasetKeyword.updateMany({
         where: {
@@ -1515,8 +1569,22 @@ export class DatasetService {
       return leftRank - rightRank;
     });
     for (const keyword of prioritizedCandidates) {
-      const cycleDay = await this.keywordCycleKey(workspaceId, keyword.id);
-      const cycleState = await this.keywordCycleState(workspaceId, keyword.id, cycleDay);
+      const collectionSpec = await this.operationalKeywordCollectionSpec(
+        workspaceId,
+        keyword.normalizedKeyword,
+        keyword.relevanceMode,
+      );
+      const cycleDay = await this.keywordCycleKey(
+        workspaceId,
+        keyword.id,
+        collectionSpec.relevanceMode,
+      );
+      const cycleState = await this.keywordCycleState(
+        workspaceId,
+        keyword.id,
+        cycleDay,
+        collectionSpec.relevanceMode,
+      );
       const { progress, jobCount: cycleJobCount } = cycleState;
       if (cycleState.complete) {
         await this.prisma.datasetKeyword.update({
@@ -1692,6 +1760,7 @@ export class DatasetService {
   private async operationalKeywordCollectionSpec(
     workspaceId: string,
     normalizedKeyword: string,
+    keywordRelevanceMode: string | null,
   ): Promise<{
     targetPerPlatform: number;
     lookbackDays: number;
@@ -1728,6 +1797,13 @@ export class DatasetService {
         );
     });
     if (!matched) {
+      if (keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad") {
+        return {
+          targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
+          lookbackDays: 30,
+          relevanceMode: keywordRelevanceMode,
+        };
+      }
       const matchedIssue = issueAnalyses
         .map((analysis) => this.record(analysis.datasetFilter))
         .find(
@@ -4468,6 +4544,7 @@ export class DatasetService {
     workspaceId: string,
     keywordId: string,
     cycleDay = datasetCycleDay(),
+    relevanceMode?: "strict" | "broad",
   ): Promise<{
     progress: DatasetKeywordPlatformProgress;
     complete: boolean;
@@ -4479,6 +4556,9 @@ export class DatasetService {
         AND: [
           { input: { path: ["params", "dataset_keyword_id"], equals: keywordId } },
           { input: { path: ["params", "dataset_cycle_day"], equals: cycleDay } },
+          ...(relevanceMode
+            ? [{ input: { path: ["params", "relevance_mode"], equals: relevanceMode } }]
+            : []),
         ],
       },
       select: {
@@ -4498,12 +4578,19 @@ export class DatasetService {
     };
   }
 
-  private async keywordCycleKey(workspaceId: string, keywordId: string): Promise<string> {
+  private async keywordCycleKey(
+    workspaceId: string,
+    keywordId: string,
+    relevanceMode: "strict" | "broad",
+  ): Promise<string> {
     const currentCycle = datasetCycleDay();
     const latest = await this.prisma.engineJob.findFirst({
       where: {
         workspaceId,
-        input: { path: ["params", "dataset_keyword_id"], equals: keywordId },
+        AND: [
+          { input: { path: ["params", "dataset_keyword_id"], equals: keywordId } },
+          { input: { path: ["params", "relevance_mode"], equals: relevanceMode } },
+        ],
       },
       select: { input: true },
       orderBy: { createdAt: "desc" },
@@ -4512,7 +4599,7 @@ export class DatasetService {
     const latestCycle =
       typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : null;
     if (!latestCycle || latestCycle === currentCycle) return currentCycle;
-    const state = await this.keywordCycleState(workspaceId, keywordId, latestCycle);
+    const state = await this.keywordCycleState(workspaceId, keywordId, latestCycle, relevanceMode);
     // Never abandon an hourly cycle halfway through its platform rotation. Once
     // all four sources are terminal, the next due dispatch starts the new hour.
     return state.jobCount > 0 && !state.complete ? latestCycle : currentCycle;

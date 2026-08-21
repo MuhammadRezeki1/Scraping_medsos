@@ -318,8 +318,6 @@ services:
       context: .
       dockerfile: services/engine-orchestrator/Dockerfile
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
       # ── Server ──
       ENGINE_ORCHESTRATOR_HOST: 0.0.0.0
@@ -383,8 +381,6 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
       # ── Server ──
       PORT: 3100
@@ -419,7 +415,7 @@ services:
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
       # ── Engine Config ──
       ENGINE_QUEUE_CONCURRENCY: ${ENGINE_QUEUE_CONCURRENCY:-1}
-      ENGINE_GLOBAL_SERIAL_EXECUTION: ${ENGINE_GLOBAL_SERIAL_EXECUTION:-true}
+      ENGINE_GLOBAL_SERIAL_EXECUTION: ${ENGINE_GLOBAL_SERIAL_EXECUTION:-false}
       ENGINE_RUNTIME_PREWARM: ${ENGINE_RUNTIME_PREWARM:-false}
       ENGINE_RUNTIME_AUTO_STOP: ${ENGINE_RUNTIME_AUTO_STOP:-true}
       ENGINE_RUNTIME_SINGLE_PLATFORM: ${ENGINE_RUNTIME_SINGLE_PLATFORM:-true}
@@ -539,8 +535,6 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
       # ── API connection (internal Docker network, server-side rewrite) ──
       SIOS_API_URL: http://api:3100

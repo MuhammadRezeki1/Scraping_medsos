@@ -23,7 +23,7 @@ import {
   normalizePlatformSearchQuery,
   normalizeRelevanceMode,
 } from "../engine/engine-search-query";
-import { EngineService } from "../engine/engine.service";
+import { EngineService, jakartaCalendarDate } from "../engine/engine.service";
 import { ReportService } from "../report/report.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
@@ -36,6 +36,11 @@ const priorityValue: Record<QueuePriority, number> = {
   HIGH: 4,
   HIGHEST: 5,
 };
+
+// Report AI performs per-platform analysis followed by cross-platform
+// synthesis. Live runs are typically much closer to ten minutes than the old
+// two-minute placeholder, especially when a provider request needs one retry.
+const SCHEDULER_REPORT_ETA_MS = 10 * 60_000;
 
 interface EngineActorSchedule {
   type: "engine_actor";
@@ -55,6 +60,7 @@ interface EngineActorGroupSchedule {
   query?: string;
   queries?: string[];
   lookbackDays: 7 | 14 | 30;
+  dateRangeMode?: "rolling" | "custom";
   dateFrom?: string;
   dateTo?: string;
   context?: string;
@@ -114,6 +120,7 @@ export class SchedulerService {
       const payload = this.jsonRecord(queueItems[0]?.payload);
       return {
         ...scheduler,
+        dataFilter: this.safeSchedulerDataFilter(scheduler.configuration),
         activeMission: latestExecution
           ? {
               ...this.serializeExecution(latestExecution).mission,
@@ -140,20 +147,36 @@ export class SchedulerService {
       }
     ).datasetPreviewForSchedule;
     if (rawConfiguration?.type !== "engine_actor_group" || typeof previewLoader !== "function") {
-      return { ...scheduler, datasetPreview: null };
+      return {
+        ...scheduler,
+        dataFilter: this.safeSchedulerDataFilter(scheduler.configuration),
+        datasetPreview: null,
+      };
     }
 
-    const configuration = this.rollingSevenDayConfiguration(
-      this.engineConfiguration(scheduler.configuration),
-    );
+    const parsedConfiguration = this.engineConfiguration(scheduler.configuration);
+    const configuration =
+      parsedConfiguration.type === "engine_actor_group"
+        ? this.resolveExecutionDateConfiguration(parsedConfiguration, scheduler.createdAt)
+        : parsedConfiguration;
+    const dataFilter = this.schedulerDataFilter(configuration);
+
     if (configuration.type !== "engine_actor_group") {
-      return { ...scheduler, datasetPreview: null };
+      return {
+        ...scheduler,
+        configuration: configuration as unknown as Prisma.JsonValue,
+        dataFilter,
+        datasetPreview: null,
+      };
     }
     const queries = configuration.queries?.length
       ? configuration.queries
       : [configuration.query ?? scheduler.name];
     const platforms = [...new Set(configuration.tasks.map((task) => task.platform))];
-    const dateRange = this.datasetPreviewDateRange();
+    const dateRange =
+      configuration.dateFrom && configuration.dateTo
+        ? { from: configuration.dateFrom, to: configuration.dateTo }
+        : this.datasetPreviewDateRange();
     const checkedAt = new Date().toISOString();
     try {
       const preview = await previewLoader.call(this.repository, workspaceId, {
@@ -167,6 +190,7 @@ export class SchedulerService {
       return {
         ...scheduler,
         configuration: configuration as unknown as Prisma.JsonValue,
+        dataFilter,
         datasetPreview: {
           source: "dataset_center" as const,
           status: preview.total > 0 ? ("READY" as const) : ("NO_MATCH" as const),
@@ -185,6 +209,7 @@ export class SchedulerService {
       return {
         ...scheduler,
         configuration: configuration as unknown as Prisma.JsonValue,
+        dataFilter,
         datasetPreview: {
           source: "dataset_center" as const,
           status: "SOURCE_ERROR" as const,
@@ -201,6 +226,27 @@ export class SchedulerService {
         },
       };
     }
+  }
+
+  private async schedulerIdentity(workspaceId: string, id: string) {
+    const identityLoader = (
+      this.repository as SchedulerRepository & {
+        findIdentity?: SchedulerRepository["findIdentity"];
+      }
+    ).findIdentity;
+    const fullLoader = (this.repository as Partial<SchedulerRepository>).findById;
+    const scheduler =
+      typeof identityLoader === "function"
+        ? await identityLoader.call(this.repository, workspaceId, id)
+        : typeof fullLoader === "function"
+          ? await fullLoader.call(this.repository, workspaceId, id)
+          : await this.detail(workspaceId, id);
+    if (!scheduler) {
+      throw new NotFoundException(
+        "Pantauan harian tidak ditemukan. Tautan ini mungkin berasal dari scheduler yang sudah dihapus atau diganti.",
+      );
+    }
+    return scheduler;
   }
 
   async create(workspaceId: string, userId: string, input: CreateSchedulerDto) {
@@ -325,8 +371,9 @@ export class SchedulerService {
     if (scheduler.status === SchedulerStatus.CANCELLED) {
       throw new BadRequestException(`Scheduler cannot run while ${scheduler.status.toLowerCase()}`);
     }
-    const configuration = this.rollingSevenDayConfiguration(
+    const configuration = this.resolveExecutionDateConfiguration(
       this.engineConfiguration(scheduler.configuration),
+      scheduler.createdAt,
     );
     const recurring =
       scheduler.triggerType === SchedulerTriggerType.CRON ||
@@ -492,28 +539,28 @@ export class SchedulerService {
   }
 
   async history(workspaceId: string, id: string) {
-    await this.detail(workspaceId, id);
+    await this.schedulerIdentity(workspaceId, id);
     return this.repository.history(workspaceId, id);
   }
 
   async queue(workspaceId: string, id: string) {
-    await this.detail(workspaceId, id);
+    await this.schedulerIdentity(workspaceId, id);
     return this.repository.queue(workspaceId, id);
   }
 
   async metrics(workspaceId: string, id: string) {
-    await this.detail(workspaceId, id);
+    await this.schedulerIdentity(workspaceId, id);
     return this.repository.metrics(workspaceId, id);
   }
 
   async executions(workspaceId: string, id: string) {
-    await this.detail(workspaceId, id);
+    await this.schedulerIdentity(workspaceId, id);
     const executions = await this.repository.executions(workspaceId, id);
     return executions.map((execution) => this.serializeExecution(execution));
   }
 
   async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
-    await this.detail(workspaceId, schedulerId);
+    await this.schedulerIdentity(workspaceId, schedulerId);
     const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
     if (!execution) throw new NotFoundException("Scheduler execution not found");
     const historyLoader = (
@@ -569,7 +616,7 @@ export class SchedulerService {
     schedulerId: string,
     executionId: string,
   ) {
-    await this.detail(workspaceId, schedulerId);
+    await this.schedulerIdentity(workspaceId, schedulerId);
     const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
     if (!execution) throw new NotFoundException("Riwayat eksekusi tidak ditemukan");
     if (execution.status !== JobStatus.CANCELLED) {
@@ -682,7 +729,7 @@ export class SchedulerService {
     schedulerId: string,
     executionId: string,
   ) {
-    await this.detail(workspaceId, schedulerId);
+    await this.schedulerIdentity(workspaceId, schedulerId);
     const active = [...this.reanalysisJobs.values()].find(
       (job) =>
         job.workspaceId === workspaceId &&
@@ -732,7 +779,7 @@ export class SchedulerService {
     executionId: string,
     jobId: string,
   ) {
-    await this.detail(workspaceId, schedulerId);
+    await this.schedulerIdentity(workspaceId, schedulerId);
     const job = this.reanalysisJobs.get(jobId);
     if (
       !job ||
@@ -1152,7 +1199,15 @@ export class SchedulerService {
   }) {
     const persistedProgress = this.jsonRecord(execution.progressState);
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
+    const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
+    const persistedCommentLimits = this.jsonRecord(persistedCommentPlan?.limits);
     const plannedTargets = this.jsonRecord(execution.plannedTargets);
+    // While a mission is running, plannedTargets is the flat desired-target
+    // record. Validation replaces it with { desired, actual, ... } when the
+    // mission finishes. Normalize both shapes so the progress mapper never
+    // exposes raw adaptive-recovery counts or drops a cache-reused platform.
+    const desiredTargets = this.jsonRecord(plannedTargets?.desired) ?? plannedTargets;
+    const actualTargets = this.jsonRecord(plannedTargets?.actual);
     const isCommentJob = (job: (typeof execution.engineJobs)[number]) => {
       const input = this.jsonRecord(job.input);
       const actor = typeof input?.actor === "string" ? input.actor : "";
@@ -1162,7 +1217,7 @@ export class SchedulerService {
     const commentJobs = execution.engineJobs.filter(isCommentJob);
     const searchJobs = execution.engineJobs.filter((job) => !isCommentJob(job));
     const order = ["instagram", "tiktok", "twitter", "news"];
-    const plannedPlatforms = order.filter((platform) => platform in (plannedTargets ?? {}));
+    const plannedPlatforms = order.filter((platform) => platform in (desiredTargets ?? {}));
     const observedPlatforms = order.filter((platform) =>
       searchJobs.some((job) => job.engine.platform === platform),
     );
@@ -1172,40 +1227,53 @@ export class SchedulerService {
         : observedPlatforms.length > 0
           ? observedPlatforms
           : order;
-    const byPlatform = configuredPlatforms.map((platform) => {
+    const collectionByPlatform = configuredPlatforms.map((platform) => {
       const jobs = searchJobs.filter((job) => job.engine.platform === platform);
       const engineRecords = jobs.reduce(
         (sum, job) => sum + engineResultRecords(normalizeEngineResult(job.output, job.input)),
         0,
       );
       const datasetRecords = Number(persistedDatasets?.[platform] ?? 0);
-      const records = Math.max(
-        engineRecords,
-        Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
-      );
+      const validatedRecords = Number(actualTargets?.[platform]);
+      const observedRecords = Number.isFinite(validatedRecords)
+        ? Math.max(0, Math.trunc(validatedRecords))
+        : Math.max(
+            engineRecords,
+            Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
+          );
+      const plannedTarget = Number(desiredTargets?.[platform]);
+      const target =
+        Number.isFinite(plannedTarget) && plannedTarget > 0 ? Math.trunc(plannedTarget) : 1;
+      // Retry and adaptive-recovery jobs are candidate expansion. Their raw
+      // counts must not be added together in the mission badge, otherwise a
+      // request for 10 appears as 20 even though the final report is capped.
+      const records = Math.min(observedRecords, target);
       const running = jobs.find((job) => job.status === JobStatus.RUNNING);
       const retrying = jobs.find((job) => job.status === JobStatus.RETRYING);
       const latest = jobs.at(-1);
       const completed =
         latest?.status === JobStatus.COMPLETED || latest?.status === JobStatus.PARTIAL_SUCCESS;
       const failed = latest?.status === JobStatus.FAILED || latest?.status === JobStatus.CANCELLED;
-      const fulfilledFromDataset = jobs.length === 0 && records > 0;
-      return {
-        platform,
-        status: running
+      const fulfilledFromDataset = jobs.length === 0 && records >= target;
+      const searchStatus: "queued" | "waiting" | "running" | "completed" | "retry" | "failed" =
+        running
           ? "running"
           : retrying
             ? "retry"
             : failed
               ? "failed"
-              : completed
+              : completed || fulfilledFromDataset
                 ? "completed"
-                : fulfilledFromDataset
-                  ? "completed"
-                  : jobs.length > 0
-                    ? "waiting"
-                    : "queued",
+                : jobs.length > 0
+                  ? "waiting"
+                  : "queued";
+      return {
+        platform,
+        status: searchStatus,
+        searchStatus,
         records,
+        target,
+        remaining: Math.max(0, target - records),
         startedAt: jobs.find((job) => job.startedAt)?.startedAt?.toISOString() ?? null,
         finishedAt:
           running || retrying
@@ -1230,7 +1298,7 @@ export class SchedulerService {
         job.status === JobStatus.RETRYING,
     );
     const terminalCommentJobs = commentJobs.length - pendingCommentJobs.length;
-    const processedPlatforms = byPlatform.filter(
+    const processedPlatforms = collectionByPlatform.filter(
       (item) => item.status === "completed" || item.status === "failed",
     ).length;
     const isCommentStage =
@@ -1240,26 +1308,23 @@ export class SchedulerService {
     const isReportStage =
       execution.status === JobStatus.RUNNING &&
       !isCommentStage &&
-      byPlatform.length > 0 &&
-      byPlatform.every((item) => item.status === "completed" || item.status === "failed") &&
+      collectionByPlatform.length > 0 &&
+      collectionByPlatform.every(
+        (item) => item.searchStatus === "completed" || item.searchStatus === "failed",
+      ) &&
       persistedProgress?.currentPlatform === "report";
-    const durations = byPlatform.flatMap((item) => {
-      if (!item.startedAt || !item.finishedAt) return [];
-      return [Math.max(0, Date.parse(item.finishedAt) - Date.parse(item.startedAt))];
-    });
-    const averageMs = durations.length
-      ? durations.reduce((sum, value) => sum + value, 0) / durations.length
-      : 240_000;
     const activePlatform = activeJob?.engine.platform;
-    const activeSummary = byPlatform.find((item) => item.platform === activePlatform);
-    const configuredTarget = Number(plannedTargets?.[activePlatform ?? ""] ?? 1);
-    const target = Number.isFinite(configuredTarget) ? Math.max(1, configuredTarget) : 1;
+    const activeSummary = collectionByPlatform.find((item) => item.platform === activePlatform);
+    const target = activeSummary?.target ?? 1;
     const recordsFraction = activeSummary
       ? Math.min(0.9, Math.max(0, activeSummary.records / target))
       : 0;
     const activeSince = activeJob?.startedAt ?? activeJob?.createdAt;
+    const activeEstimatedMs = activeSummary
+      ? this.searchDurationEstimate(activeSummary.platform, activeSummary.target, searchJobs)
+      : 240_000;
     const elapsedFraction = activeSince
-      ? Math.min(0.85, Math.max(0, (Date.now() - activeSince.getTime()) / averageMs) * 0.85)
+      ? Math.min(0.85, Math.max(0, (Date.now() - activeSince.getTime()) / activeEstimatedMs) * 0.85)
       : 0;
     const activeFraction = activeJob ? Math.max(0.05, recordsFraction, elapsedFraction) : 0;
     const platformWeight = 90 / Math.max(1, configuredPlatforms.length);
@@ -1280,47 +1345,205 @@ export class SchedulerService {
     const progress = Number.isFinite(persistedPercent)
       ? Math.max(calculatedProgress, Math.min(100, Math.max(0, Math.round(persistedPercent))))
       : calculatedProgress;
-    const remainingPlatforms = Math.max(0, configuredPlatforms.length - processedPlatforms);
-    const remainingPlatformMs = activeJob
-      ? averageMs * Math.max(0, 1 - activeFraction) +
-        averageMs * Math.max(0, remainingPlatforms - 1)
-      : averageMs * remainingPlatforms;
+    const searchRemainingByPlatform = new Map<string, number>();
+    let sequentialSearchRemainingMs = 0;
+    for (const item of collectionByPlatform) {
+      if (
+        !isCommentStage &&
+        !isReportStage &&
+        item.searchStatus !== "completed" &&
+        item.searchStatus !== "failed"
+      ) {
+        const estimate = this.searchDurationEstimate(item.platform, item.target, searchJobs);
+        const activeForPlatform = searchJobs.find(
+          (job) =>
+            job.engine.platform === item.platform &&
+            (job.status === JobStatus.RUNNING || job.status === JobStatus.RETRYING),
+        );
+        const activeStartedAt = activeForPlatform?.startedAt ?? activeForPlatform?.createdAt;
+        const elapsed = activeStartedAt ? Math.max(0, Date.now() - activeStartedAt.getTime()) : 0;
+        sequentialSearchRemainingMs += Math.max(15_000, estimate - elapsed);
+      }
+      searchRemainingByPlatform.set(item.platform, sequentialSearchRemainingMs);
+    }
+
+    const commentPlanEnabled = persistedCommentPlan?.enabled === true || commentJobs.length > 0;
+    const executionTerminal =
+      execution.status === JobStatus.COMPLETED ||
+      execution.status === JobStatus.PARTIAL_SUCCESS ||
+      execution.status === JobStatus.FAILED ||
+      execution.status === JobStatus.CANCELLED;
+    const platformProgress = collectionByPlatform.map((item) => {
+      const platformCommentJobs = commentJobs.filter(
+        (job) => job.engine.platform === item.platform,
+      );
+      const terminalComments = platformCommentJobs.filter(
+        (job) =>
+          job.status === JobStatus.COMPLETED ||
+          job.status === JobStatus.PARTIAL_SUCCESS ||
+          job.status === JobStatus.FAILED ||
+          job.status === JobStatus.CANCELLED,
+      );
+      const pendingComments = platformCommentJobs.filter(
+        (job) =>
+          job.status === JobStatus.CREATED ||
+          job.status === JobStatus.QUEUED ||
+          job.status === JobStatus.RUNNING ||
+          job.status === JobStatus.RETRYING,
+      );
+      const plannedCommentPosts =
+        commentPlanEnabled && item.platform !== "news"
+          ? Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
+          : 0;
+      const completedDurations = terminalComments.flatMap((job) =>
+        job.startedAt && job.finishedAt
+          ? [Math.max(0, job.finishedAt.getTime() - job.startedAt.getTime())]
+          : [],
+      );
+      const configuredCommentLimit = Number(persistedCommentLimits?.[item.platform] ?? 100);
+      const durationPerCommentJob = this.commentDurationEstimate(
+        item.platform,
+        completedDurations,
+        configuredCommentLimit,
+      );
+      const activePlatformComment = pendingComments.find(
+        (job) => job.status === JobStatus.RUNNING || job.status === JobStatus.RETRYING,
+      );
+      const activeCommentStartedAt =
+        activePlatformComment?.startedAt ?? activePlatformComment?.createdAt;
+      const activeCommentRemainingMs = activePlatformComment
+        ? Math.max(
+            5_000,
+            durationPerCommentJob -
+              (activeCommentStartedAt
+                ? Math.max(0, Date.now() - activeCommentStartedAt.getTime())
+                : 0),
+          )
+        : 0;
+      const commentsNotCreated = Math.max(0, plannedCommentPosts - platformCommentJobs.length);
+      const queuedCommentCount = Math.max(
+        0,
+        pendingComments.length - (activePlatformComment ? 1 : 0),
+      );
+      const remainingCommentMs =
+        activeCommentRemainingMs +
+        (queuedCommentCount + commentsNotCreated) * durationPerCommentJob;
+      const collectionEtaMs = searchRemainingByPlatform.get(item.platform) ?? 0;
+      const etaMs =
+        execution.status === JobStatus.COMPLETED ||
+        execution.status === JobStatus.PARTIAL_SUCCESS ||
+        execution.status === JobStatus.FAILED ||
+        execution.status === JobStatus.CANCELLED
+          ? 0
+          : isCommentStage
+            ? remainingCommentMs
+            : collectionEtaMs + remainingCommentMs;
+      const commentsComplete =
+        plannedCommentPosts === 0 ||
+        (platformCommentJobs.length >= plannedCommentPosts && pendingComments.length === 0);
+      const collectionComplete =
+        isCommentStage ||
+        isReportStage ||
+        platformCommentJobs.length > 0 ||
+        item.searchStatus === "completed" ||
+        item.searchStatus === "failed";
+      const status = executionTerminal
+        ? item.searchStatus === "failed" && item.records === 0
+          ? "failed"
+          : "completed"
+        : item.searchStatus === "failed" && platformCommentJobs.length === 0
+          ? "failed"
+          : pendingComments.some(
+                (job) => job.status === JobStatus.RUNNING || job.status === JobStatus.RETRYING,
+              )
+            ? "running"
+            : pendingComments.length > 0 || (collectionComplete && !commentsComplete)
+              ? "waiting"
+              : item.searchStatus;
+      const stage = executionTerminal
+        ? "completed"
+        : !collectionComplete
+          ? "collection"
+          : !commentsComplete
+            ? "comments"
+            : "completed";
+      const completedCommentCount = Math.min(plannedCommentPosts, terminalComments.length);
+      const completedSearchDurations = searchJobs.flatMap((job) => {
+        if (
+          job.engine.platform !== item.platform ||
+          (job.status !== JobStatus.COMPLETED && job.status !== JobStatus.PARTIAL_SUCCESS) ||
+          !job.startedAt ||
+          !job.finishedAt
+        ) {
+          return [];
+        }
+        return [Math.max(1, job.finishedAt.getTime() - job.startedAt.getTime())];
+      });
+      const postThroughputPerMinute =
+        completedSearchDurations.length > 0 && item.records > 0
+          ? Number(
+              (
+                item.records /
+                (completedSearchDurations.reduce((sum, value) => sum + value, 0) / 60_000)
+              ).toFixed(2),
+            )
+          : null;
+      const etaSeconds = Math.max(0, Math.ceil(etaMs / 1000));
+      return {
+        ...item,
+        status,
+        stage,
+        etaSeconds,
+        estimatedCompletionAt:
+          etaSeconds > 0 ? new Date(Date.now() + etaSeconds * 1000).toISOString() : null,
+        postThroughputPerMinute,
+        comments: {
+          completed: completedCommentCount,
+          total: plannedCommentPosts,
+          limitPerPost: Number.isFinite(configuredCommentLimit)
+            ? Math.max(0, Math.trunc(configuredCommentLimit))
+            : 0,
+        },
+      };
+    });
+    const remainingPlatformMs = sequentialSearchRemainingMs;
     const remainingCommentMs = isCommentStage
-      ? Math.max(
+      ? Math.max(0, ...platformProgress.map((item) => item.etaSeconds * 1000))
+      : Math.max(
           0,
-          ...["instagram", "tiktok", "twitter"].map((platform) => {
-            const completedDurations = commentJobs.flatMap((job) => {
-              if (
-                job.engine.platform !== platform ||
-                (job.status !== JobStatus.COMPLETED && job.status !== JobStatus.PARTIAL_SUCCESS) ||
-                !job.startedAt ||
-                !job.finishedAt
-              ) {
-                return [];
-              }
-              return [Math.max(0, job.finishedAt.getTime() - job.startedAt.getTime())];
-            });
-            const durationPerJob = this.commentDurationEstimate(platform, completedDurations);
-            const pendingForPlatform = pendingCommentJobs.filter(
-              (job) => job.engine.platform === platform,
-            ).length;
-            return pendingForPlatform * durationPerJob;
+          ...platformProgress.map((item) => {
+            const collectionEta = searchRemainingByPlatform.get(item.platform) ?? 0;
+            return Math.max(0, item.etaSeconds * 1000 - collectionEta);
           }),
-        )
-      : 0;
+        );
     // Platform comment workers run independently. ETA follows the longest
     // remaining platform queue instead of incorrectly summing every social job.
-    const remainingReportMs = isCommentStage || isReportStage ? 120_000 : 0;
-    const etaSeconds =
-      execution.status === JobStatus.COMPLETED
-        ? 0
-        : Math.max(
-            15,
-            Math.round((remainingPlatformMs + remainingCommentMs + remainingReportMs) / 1000),
-          );
+    const reportUpdatedAt =
+      isReportStage && typeof persistedProgress?.updatedAt === "string"
+        ? Date.parse(persistedProgress.updatedAt)
+        : Number.NaN;
+    const reportElapsedMs = Number.isFinite(reportUpdatedAt)
+      ? Math.max(0, Date.now() - reportUpdatedAt)
+      : 0;
+    const expectsReport =
+      execution.status === JobStatus.CREATED ||
+      execution.status === JobStatus.QUEUED ||
+      execution.status === JobStatus.RUNNING ||
+      execution.status === JobStatus.RETRYING;
+    const remainingReportMs = expectsReport
+      ? isReportStage
+        ? Math.max(30_000, SCHEDULER_REPORT_ETA_MS - reportElapsedMs)
+        : SCHEDULER_REPORT_ETA_MS
+      : 0;
+    const etaSeconds = executionTerminal
+      ? 0
+      : Math.max(
+          15,
+          Math.round((remainingPlatformMs + remainingCommentMs + remainingReportMs) / 1000),
+        );
     const timeline = [
       { event: "Mission dibuat", timestamp: execution.createdAt.toISOString() },
-      ...byPlatform.flatMap((item) => [
+      ...collectionByPlatform.flatMap((item) => [
         ...(item.startedAt
           ? [{ event: `${this.platformLabel(item.platform)} Running`, timestamp: item.startedAt }]
           : []),
@@ -1450,15 +1673,56 @@ export class SchedulerService {
           ? persistedProgress.updatedAt
           : execution.createdAt.toISOString()),
       etaSeconds,
-      datasets: Object.fromEntries(byPlatform.map((item) => [item.platform, item.records])),
-      platforms: byPlatform,
+      datasets: Object.fromEntries(platformProgress.map((item) => [item.platform, item.records])),
+      platforms: platformProgress,
       timeline,
     };
   }
 
-  private commentDurationEstimate(platform: string, durations: number[]): number {
+  private searchDurationEstimate(
+    platform: string,
+    target: number,
+    jobs: Array<{
+      status: JobStatus;
+      startedAt: Date | null;
+      finishedAt: Date | null;
+      engine: { platform: string };
+    }>,
+  ): number {
+    const durations = jobs.flatMap((job) =>
+      job.engine.platform === platform &&
+      (job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS) &&
+      job.startedAt &&
+      job.finishedAt
+        ? [Math.max(1, job.finishedAt.getTime() - job.startedAt.getTime())]
+        : [],
+    );
+    if (durations.length > 0) {
+      const ordered = [...durations].sort((left, right) => left - right);
+      const middle = Math.floor(ordered.length / 2);
+      return ordered.length % 2 === 0
+        ? (ordered[middle - 1]! + ordered[middle]!) / 2
+        : ordered[middle]!;
+    }
+    const fallback =
+      platform === "instagram"
+        ? 300_000
+        : platform === "tiktok"
+          ? 240_000
+          : platform === "twitter"
+            ? 45_000
+            : 30_000;
+    return Math.max(15_000, fallback * Math.max(0.5, Math.min(5, target / 10)));
+  }
+
+  private commentDurationEstimate(
+    platform: string,
+    durations: number[],
+    limitPerPost = 100,
+  ): number {
     const fallback = platform === "tiktok" ? 120_000 : platform === "instagram" ? 75_000 : 60_000;
-    if (durations.length === 0) return fallback;
+    const limitScale = Math.max(0.5, Math.min(2, Math.max(1, limitPerPost) / 100));
+    if (durations.length === 0) return fallback * limitScale;
     const ordered = [...durations].sort((left, right) => left - right);
     const middle = Math.floor(ordered.length / 2);
     const median =
@@ -1485,6 +1749,52 @@ export class SchedulerService {
     return typeof record?.actor === "string" ? record.actor : "unknown";
   }
 
+  private safeSchedulerDataFilter(input: unknown) {
+    try {
+      return this.schedulerDataFilter(this.engineConfiguration(input));
+    } catch {
+      return null;
+    }
+  }
+
+  private schedulerDataFilter(configuration: SchedulerEngineConfiguration) {
+    const tasks =
+      configuration.type === "engine_actor_group" ? configuration.tasks : [configuration];
+    const groupMode =
+      configuration.type === "engine_actor_group"
+        ? configuration.relevanceMode === "broad"
+          ? "general"
+          : "official"
+        : null;
+    const platforms = Object.fromEntries(
+      tasks.map((task) => {
+        const taskMode =
+          task.platform === "news"
+            ? "official"
+            : (groupMode ??
+              (task.params.relevance_mode === "broad" || task.params.media_only === false
+                ? "general"
+                : "official"));
+        return [
+          task.platform,
+          {
+            mode: taskMode,
+            label: taskMode === "official" ? "Media Resmi" : "Umum",
+          },
+        ];
+      }),
+    );
+    const mode =
+      groupMode ??
+      (Object.values(platforms).some((item) => item.mode === "general") ? "general" : "official");
+
+    return {
+      mode,
+      label: mode === "official" ? "Media Resmi" : "Umum",
+      platforms,
+    } as const;
+  }
+
   private jsonRecord(value: unknown): Record<string, unknown> | null {
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -1504,19 +1814,28 @@ export class SchedulerService {
     return { from: nowWib.toISOString().slice(0, 10), to };
   }
 
-  private rollingSevenDayConfiguration(
+  private resolveExecutionDateConfiguration(
     configuration: SchedulerEngineConfiguration,
+    createdAt?: Date | string,
   ): SchedulerEngineConfiguration {
     if (configuration.type !== "engine_actor_group") return configuration;
+    const dateRangeMode =
+      configuration.dateRangeMode ?? this.legacyDateRangeMode(configuration, createdAt);
+    if (dateRangeMode === "custom" && configuration.dateFrom && configuration.dateTo) {
+      return { ...configuration, dateRangeMode };
+    }
+
+    const lookbackDays = configuration.lookbackDays;
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const dateTo = nowWib.toISOString().slice(0, 10);
-    nowWib.setUTCDate(nowWib.getUTCDate() - 6);
+    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
     const dateFrom = nowWib.toISOString().slice(0, 10);
     const twitterUntil = new Date(`${dateTo}T00:00:00.000Z`);
     twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
     return {
       ...configuration,
-      lookbackDays: 7,
+      dateRangeMode: "rolling",
+      lookbackDays,
       dateFrom,
       dateTo,
       tasks: configuration.tasks.map((task) => ({
@@ -1525,14 +1844,31 @@ export class SchedulerService {
           ...task.params,
           date_from: dateFrom,
           date_to: dateTo,
-          lookback_days: 7,
-          days: 7,
+          lookback_days: lookbackDays,
+          days: lookbackDays,
           ...(task.platform === "twitter"
             ? { since: dateFrom, until: twitterUntil.toISOString().slice(0, 10) }
             : {}),
         },
       })),
     };
+  }
+
+  private legacyDateRangeMode(
+    configuration: EngineActorGroupSchedule,
+    createdAt?: Date | string,
+  ): "rolling" | "custom" {
+    if (!configuration.dateFrom || !configuration.dateTo) return "rolling";
+    if (!createdAt) return "rolling";
+    const created = new Date(createdAt);
+    if (!Number.isFinite(created.getTime())) return "rolling";
+    const from = this.parseDateOnly(configuration.dateFrom, "Tanggal mulai");
+    const to = this.parseDateOnly(configuration.dateTo, "Tanggal selesai");
+    const inclusiveDays = Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1;
+    const looksLikePreset =
+      configuration.dateTo === jakartaCalendarDate(created) &&
+      inclusiveDays === configuration.lookbackDays;
+    return looksLikePreset ? "rolling" : "custom";
   }
 
   private isUniqueConstraintError(error: unknown): error is { code: "P2002" } {
@@ -1619,6 +1955,16 @@ export class SchedulerService {
         };
       });
       const dateRange = this.optionalDateRange(value.dateFrom, value.dateTo);
+      if (
+        value.dateRangeMode !== undefined &&
+        value.dateRangeMode !== "rolling" &&
+        value.dateRangeMode !== "custom"
+      ) {
+        throw new BadRequestException("Mode rentang tanggal scheduler tidak valid");
+      }
+      if (value.dateRangeMode === "custom" && !dateRange) {
+        throw new BadRequestException("Rentang tanggal custom wajib diisi");
+      }
       const normalizedTasks = dateRange
         ? tasks.map((task) => {
             const from = this.parseDateOnly(dateRange.from, "Tanggal mulai");
@@ -1677,6 +2023,9 @@ export class SchedulerService {
         ...(recommendationSourceUrl ? { recommendationSourceUrl } : {}),
         lookbackDays:
           value.lookbackDays === 7 || value.lookbackDays === 14 ? value.lookbackDays : 30,
+        ...(value.dateRangeMode === "rolling" || value.dateRangeMode === "custom"
+          ? { dateRangeMode: value.dateRangeMode }
+          : {}),
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
         // Schedule Report selalu menyelesaikan komentar untuk platform sosial
         // sebelum analisis. News tetap dianalisis dari isi artikelnya.
@@ -1788,9 +2137,7 @@ export class SchedulerService {
     if (inclusiveDays > 30) {
       throw new BadRequestException("Rentang tanggal scheduler maksimal 30 hari");
     }
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
-    if (to.getTime() > today.getTime()) {
+    if (rawTo > jakartaCalendarDate()) {
       throw new BadRequestException("Tanggal selesai tidak boleh melewati hari ini");
     }
     return { from: rawFrom, to: rawTo };

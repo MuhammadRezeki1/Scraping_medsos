@@ -566,6 +566,89 @@ describe("engine result normalizer", () => {
     expect(normalized.result.articles.map((article) => article.article_id)).toEqual(["kompas"]);
   });
 
+  it("keeps official BEMUI News when Google RSS exposes only the publisher label", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "kontan-bemui",
+              title:
+                "BEM UI Demo di Bundaran HI, Bawa 8 Tuntutan dan Pertanyakan Makna Kemerdekaan",
+              source: "Kontan TV",
+              publish_date: "2026-08-18T12:15:02",
+              url: "https://news.google.com/rss/articles/kontan-bemui?oc=5",
+            },
+            {
+              article_id: "unofficial-bemui",
+              title: "BEM UI Gelar Demo di Bundaran HI",
+              source: "Portal Tidak Dikenal",
+              publish_date: "2026-08-18T11:00:00",
+              url: "https://news.google.com/rss/articles/unknown?oc=5",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "BEMUI",
+          date_from: "2026-08-14",
+          date_to: "2026-08-20",
+          relevance_mode: "broad",
+          media_only: true,
+          official_media_domains: ["kontan.co.id"],
+          max_articles: 10,
+        },
+      },
+    ) as { records: number; result: { articles: Array<{ article_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.articles.map((article) => article.article_id)).toEqual([
+      "kontan-bemui",
+    ]);
+  });
+
+  it("maps official Google News publisher-family labels to configured media domains", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            { article_id: "detik", title: "Prabowo di 20detik", source: "20detik" },
+            { article_id: "kompas", title: "Prabowo di Kompas TV", source: "Kompas.tv" },
+            { article_id: "cnn", title: "Prabowo di CNN", source: "CNN Indonesia" },
+            {
+              article_id: "sindo",
+              title: "Prabowo di SINDOnews",
+              source: "SINDOnews Nasional",
+            },
+            { article_id: "unknown", title: "Prabowo di portal lain", source: "Portal Lain" },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Prabowo",
+          relevance_mode: "broad",
+          media_only: true,
+          official_media_domains: ["detik.com", "kompas.com", "cnnindonesia.com", "sindonews.com"],
+          max_articles: 8,
+        },
+      },
+    ) as { records: number; result: { articles: Array<{ article_id: string }> } };
+
+    expect(normalized.records).toBe(4);
+    expect(normalized.result.articles.map((article) => article.article_id).sort()).toEqual([
+      "cnn",
+      "detik",
+      "kompas",
+      "sindo",
+    ]);
+  });
+
   it("keeps dated official News that repeatedly uses an issue acronym", () => {
     const normalized = normalizeEngineResult(
       {
@@ -914,7 +997,7 @@ describe("engine result normalizer", () => {
       "discussion",
       "likes",
     ]);
-    expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v3");
+    expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v4");
   });
 
   it("keeps relevant zero-engagement posts as discovery evidence and ranks freshness first", () => {
@@ -1219,8 +1302,39 @@ describe("engine result normalizer", () => {
     expect(ranked.map((item) => item.tweet_id)).toEqual(["exact", "alias-a", "alias-b", "alias-c"]);
     expect(ranked.find((item) => item.tweet_id === "alias-a")).toMatchObject({
       entity_match_accepted: true,
-      ranking_strategy: "twitter_general_search_v3",
+      ranking_strategy: "twitter_general_search_v4",
     });
+  });
+
+  it("rejects fresh zero-interaction Twitter noise that matches only an actor mention", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          tweet_id: "mention-only-noise",
+          platform: "twitter",
+          text: "Tolong tindak akun ini sekarang @prabowo",
+          authorUsername: "noise",
+          view_count: 1,
+          like_count: 0,
+          reply_count: 0,
+          created_at: new Date().toISOString(),
+        },
+        {
+          tweet_id: "representative",
+          platform: "twitter",
+          text: "Prabowo memimpin rapat kabinet membahas program pemerintah",
+          authorUsername: "reporter",
+          view_count: 20,
+          like_count: 0,
+          reply_count: 0,
+          created_at: new Date().toISOString(),
+        },
+      ],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.map((item) => item.tweet_id)).toEqual(["representative"]);
   });
 
   it("filters and ranks broad News by validated entity, official source, quality, and canonical URL", () => {

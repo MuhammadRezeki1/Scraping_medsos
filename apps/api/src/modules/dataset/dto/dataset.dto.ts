@@ -114,6 +114,11 @@ export class UpdateDatasetKeywordDto {
   @Min(1)
   @Max(5)
   priority?: number;
+
+  @ApiPropertyOptional({ enum: ["strict", "broad"] })
+  @IsOptional()
+  @IsIn(["strict", "broad"])
+  relevanceMode?: "strict" | "broad";
 }
 
 export class CreateDatasetKeywordDto {
@@ -133,6 +138,13 @@ export class CreateDatasetKeywordDto {
   @Min(1)
   @Max(5)
   priority?: number;
+
+  @ApiProperty({
+    enum: ["strict", "broad"],
+    description: "strict = media resmi, broad = posting publik umum",
+  })
+  @IsIn(["strict", "broad"])
+  relevanceMode!: "strict" | "broad";
 }
 
 export class CreateDatasetAnalysisDto {

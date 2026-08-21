@@ -52,9 +52,73 @@ function normalizeDailyReport(report: SchedulerDailyReport): SchedulerDailyRepor
 
 function normalizeMission<T extends Record<string, unknown> | null | undefined>(mission: T) {
   if (!mission) return null;
+  const platforms = Array.isArray(mission.platforms)
+    ? mission.platforms.map((value) => {
+        const platform =
+          value && typeof value === "object" && !Array.isArray(value)
+            ? (value as Record<string, unknown>)
+            : {};
+        const records = Number.isFinite(Number(platform.records))
+          ? Math.max(0, Math.trunc(Number(platform.records)))
+          : 0;
+        const target =
+          Number.isFinite(Number(platform.target)) && Number(platform.target) > 0
+            ? Math.max(1, Math.trunc(Number(platform.target)))
+            : Math.max(1, records);
+        const comments =
+          platform.comments &&
+          typeof platform.comments === "object" &&
+          !Array.isArray(platform.comments)
+            ? (platform.comments as Record<string, unknown>)
+            : {};
+        const commentTotal = Number.isFinite(Number(comments.total))
+          ? Math.max(0, Math.trunc(Number(comments.total)))
+          : 0;
+        const commentCompleted = Number.isFinite(Number(comments.completed))
+          ? Math.min(commentTotal, Math.max(0, Math.trunc(Number(comments.completed))))
+          : 0;
+        const status = typeof platform.status === "string" ? platform.status : "queued";
+        const stage =
+          platform.stage === "collection" ||
+          platform.stage === "comments" ||
+          platform.stage === "completed"
+            ? platform.stage
+            : status === "completed"
+              ? "completed"
+              : "collection";
+        return {
+          ...platform,
+          status,
+          searchStatus: typeof platform.searchStatus === "string" ? platform.searchStatus : status,
+          stage,
+          records,
+          target,
+          remaining: Number.isFinite(Number(platform.remaining))
+            ? Math.max(0, Math.trunc(Number(platform.remaining)))
+            : Math.max(0, target - records),
+          etaSeconds: Number.isFinite(Number(platform.etaSeconds))
+            ? Math.max(0, Math.trunc(Number(platform.etaSeconds)))
+            : 0,
+          estimatedCompletionAt:
+            typeof platform.estimatedCompletionAt === "string"
+              ? platform.estimatedCompletionAt
+              : null,
+          postThroughputPerMinute: Number.isFinite(Number(platform.postThroughputPerMinute))
+            ? Math.max(0, Number(platform.postThroughputPerMinute))
+            : null,
+          comments: {
+            completed: commentCompleted,
+            total: commentTotal,
+            limitPerPost: Number.isFinite(Number(comments.limitPerPost))
+              ? Math.max(0, Math.trunc(Number(comments.limitPerPost)))
+              : 0,
+          },
+        };
+      })
+    : [];
   return {
     ...mission,
-    platforms: Array.isArray(mission.platforms) ? mission.platforms : [],
+    platforms,
     timeline: Array.isArray(mission.timeline) ? mission.timeline : [],
     datasets: mission.datasets && typeof mission.datasets === "object" ? mission.datasets : {},
   };

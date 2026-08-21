@@ -76,6 +76,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const [keywordPageSize, setKeywordPageSize] = useState(20);
   const [newKeyword, setNewKeyword] = useState("");
   const [newKeywordTopicId, setNewKeywordTopicId] = useState("");
+  const [newKeywordRelevanceMode, setNewKeywordRelevanceMode] = useState<"strict" | "broad">(
+    "broad",
+  );
   const [pendingDeleteKeyword, setPendingDeleteKeyword] = useState<{
     id: string;
     keyword: string;
@@ -181,11 +184,13 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       datasetService.createKeyword({
         keyword: newKeyword.trim(),
         masterTopicId: newKeywordTopicId,
+        relevanceMode: newKeywordRelevanceMode,
         priority: 5,
       }),
     onSuccess: () => {
       setNewKeyword("");
       setNewKeywordTopicId("");
+      setNewKeywordRelevanceMode("broad");
       void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] });
     },
   });
@@ -696,7 +701,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                 <Plus className="h-4 w-4 text-primary" />
                 <p className="text-xs font-semibold uppercase">Tambah keyword prioritas</p>
               </div>
-              <div className="grid gap-2 md:grid-cols-[1fr_260px_auto]">
+              <div className="grid gap-2 md:grid-cols-[1fr_260px_180px_auto]">
                 <Input
                   value={newKeyword}
                   onChange={(event) => setNewKeyword(event.target.value)}
@@ -714,6 +719,17 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       {topic.category} / {topic.name}
                     </option>
                   ))}
+                </select>
+                <select
+                  value={newKeywordRelevanceMode}
+                  onChange={(event) =>
+                    setNewKeywordRelevanceMode(event.target.value === "strict" ? "strict" : "broad")
+                  }
+                  aria-label="Filter sumber keyword"
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="broad">Umum</option>
+                  <option value="strict">Media Resmi</option>
                 </select>
                 <Button
                   onClick={() => createKeyword.mutate()}

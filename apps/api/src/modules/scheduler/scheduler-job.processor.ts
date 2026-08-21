@@ -82,6 +82,7 @@ export interface SchedulerQueueMessage {
     query?: string;
     queries?: string[];
     lookbackDays?: 7 | 14 | 30;
+    dateRangeMode?: "rolling" | "custom";
     dateFrom?: string;
     dateTo?: string;
     context?: string;
@@ -150,6 +151,15 @@ export class SchedulerJobProcessor {
         currentPlatform: null,
         currentTask: "Menyiapkan mission",
         worker: null,
+        commentPlan: {
+          enabled:
+            message.configuration.type === "engine_actor_group" &&
+            message.configuration.includeTopComments === true,
+          limits:
+            message.configuration.type === "engine_actor_group"
+              ? (message.configuration.commentLimits ?? {})
+              : {},
+        },
         updatedAt: new Date().toISOString(),
       },
       Object.fromEntries(
@@ -271,9 +281,7 @@ export class SchedulerJobProcessor {
               return totals;
             }, {})
           : jobCounts;
-      const configuredTarget =
-        Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))) *
-        Math.max(1, this.queries(message, jobs).length);
+      const configuredTarget = this.missionValidationTargetPerPlatform(message);
       const validation = this.reliability
         ? await this.reliability.validateAndRecord(
             message.workspaceId,
@@ -501,15 +509,17 @@ export class SchedulerJobProcessor {
             .map((task) => task.platform),
         ),
       ];
-      const queryHasCachedSources = requiredPlatforms.every((platform) => {
-        const concrete = preloadedSources.some(
+      const queryHasTargetCoverage = requiredPlatforms.every((platform) => {
+        const concrete = preloadedSources.filter(
           (source) =>
             String(source.platform ?? "") === platform &&
             this.sourceMatchesScheduledQuery(source, query),
-        );
-        return concrete || (queryOrder.length === 1 && (preloadedCounts[platform] ?? 0) > 0);
+        ).length;
+        const available =
+          concrete > 0 ? concrete : queryOrder.length === 1 ? (preloadedCounts[platform] ?? 0) : 0;
+        return available >= this.scheduledQueryTarget(message, platform, query, queryOrder.length);
       });
-      const reuseCachedQuery = message.reuseLatestDataset === true && queryHasCachedSources;
+      const reuseCachedQuery = message.reuseLatestDataset === true && queryHasTargetCoverage;
       if (!reuseCachedQuery) refreshedQueries.add(query);
       for (const platform of platformOrder) {
         const platformJobs: SchedulerManagedJob[] = [];
@@ -539,8 +549,8 @@ export class SchedulerJobProcessor {
             : queryOrder.length === 1
               ? (preloadedCounts[platform] ?? 0)
               : 0;
-        const reuseCachedPlatform = message.reuseLatestDataset === true && availableForQuery > 0;
-        if (matchingTasks.length > 0 && (reuseCachedPlatform || availableForQuery >= target)) {
+        const hasTargetCoverage = availableForQuery >= target;
+        if (matchingTasks.length > 0 && hasTargetCoverage) {
           const completedPlatforms =
             message.reuseLatestDataset === true
               ? platformOrder.indexOf(platform) + 1
@@ -559,9 +569,10 @@ export class SchedulerJobProcessor {
               Math.max(5, Math.round((completedPlatforms / platformOrder.length) * 90)),
             ),
             currentPlatform: platform,
-            currentTask: reuseCachedPlatform
-              ? `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai snapshot terbaru Dataset Center (${availableForQuery} posting)`
-              : `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
+            currentTask:
+              message.reuseLatestDataset === true
+                ? `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai snapshot terbaru Dataset Center (${availableForQuery} posting)`
+                : `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
             worker: "Dataset Center",
             datasets: preloadedCounts,
             updatedAt: new Date().toISOString(),
@@ -616,52 +627,72 @@ export class SchedulerJobProcessor {
         1,
         Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
       );
-      const stored = await this.datasetSourcesForSchedule(message, queryOrder);
-      const counts = stored.reduce<Record<string, number>>((totals, source) => {
-        const platform = String(source.platform ?? "unknown");
-        totals[platform] = (totals[platform] ?? 0) + 1;
-        return totals;
-      }, {});
-      const additions = redistributeAdaptiveTarget(
-        counts,
-        configuredTarget,
-        await this.reliability.currentHealth(message.workspaceId),
-      );
-      for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
-        const addition = additions[platform] ?? 0;
-        if (addition <= 0) continue;
-        const sourceTask = tasks.find((task) => task.platform === platform);
-        if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
-        const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
-        const recoveryTask = {
-          ...sourceTask,
-          params: {
-            ...sourceTask.params,
-            ...(sourceTask.params.max_posts === undefined
-              ? {}
-              : { max_posts: currentLimit + addition }),
-            ...(sourceTask.params.max_articles === undefined
-              ? {}
-              : { max_articles: currentLimit + addition }),
-            ...(sourceTask.params.limit === undefined ? {} : { limit: currentLimit + addition }),
-            asre_adaptive_recovery: true,
-            asre_compensation_target: addition,
-          },
-        };
-        const recovery = await this.executeTask(message, recoveryTask, existingJobs);
-        jobs.push(recovery);
-        if (
-          recovery.status === "completed" &&
-          recovery.records > 0 &&
-          this.isReportPlatform(recovery.platform)
-        ) {
-          pendingCommentSearchReferences.push({
-            platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
-            registryJobId: recovery.registryJobId,
-            query: recovery.query,
-            kind: "search",
-          });
+      const logicalQuery = queryOrder[0]!;
+      let stored = await this.datasetSourcesForSchedule(message, queryOrder);
+      const maximumRecoveryRounds = 3;
+
+      for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
+        const counts = stored.reduce<Record<string, number>>((totals, source) => {
+          const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
+          totals[platform] = (totals[platform] ?? 0) + 1;
+          return totals;
+        }, {});
+        const additions = redistributeAdaptiveTarget(
+          counts,
+          configuredTarget,
+          await this.reliability.currentHealth(message.workspaceId),
+        );
+        let dispatched = false;
+        for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+          const addition = additions[platform] ?? 0;
+          if (addition <= 0) continue;
+          const sourceTask = tasks.find((task) => task.platform === platform);
+          if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
+          const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
+          const recoveryLimit = this.adaptiveRecoveryRequestLimit(
+            platform,
+            currentLimit,
+            addition,
+            recoveryRound,
+          );
+          const platformSources = stored.filter(
+            (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+          );
+          const recoveryParams = this.withRecoverySourceCoverage(
+            platform,
+            this.withEquivalentRecoveryQuery(sourceTask.params, logicalQuery, platformSources),
+            recoveryRound,
+          );
+          const recoveryTask = {
+            ...sourceTask,
+            params: {
+              ...recoveryParams,
+              ...(recoveryParams.max_posts === undefined ? {} : { max_posts: recoveryLimit }),
+              ...(recoveryParams.max_articles === undefined ? {} : { max_articles: recoveryLimit }),
+              ...(recoveryParams.limit === undefined ? {} : { limit: recoveryLimit }),
+              asre_adaptive_recovery: true,
+              asre_compensation_target: addition,
+              asre_recovery_round: recoveryRound,
+            },
+          };
+          const recovery = await this.executeTask(message, recoveryTask, existingJobs);
+          dispatched = true;
+          jobs.push(recovery);
+          if (
+            recovery.status === "completed" &&
+            recovery.records > 0 &&
+            this.isReportPlatform(recovery.platform)
+          ) {
+            pendingCommentSearchReferences.push({
+              platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
+              registryJobId: recovery.registryJobId,
+              query: recovery.query,
+              kind: "search",
+            });
+          }
         }
+        if (!dispatched) break;
+        stored = await this.datasetSourcesForSchedule(message, queryOrder);
       }
     }
 
@@ -755,11 +786,32 @@ export class SchedulerJobProcessor {
   ): SchedulerActorTask[] {
     if (message.configuration.type !== "engine_actor_group") return tasks;
 
-    const lookbackDays = 7;
+    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
+      ? Number(message.configuration.lookbackDays)
+      : 7;
+    const configuredFrom = message.configuration.dateFrom;
+    const configuredTo = message.configuration.dateTo;
+    const hasConfiguredWindow = Boolean(
+      configuredFrom &&
+      configuredTo &&
+      /^\d{4}-\d{2}-\d{2}$/.test(configuredFrom) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(configuredTo),
+    );
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
-    const dateTo = nowWib.toISOString().slice(0, 10);
+    const fallbackTo = nowWib.toISOString().slice(0, 10);
     nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
-    const dateFrom = nowWib.toISOString().slice(0, 10);
+    const dateFrom = hasConfiguredWindow ? configuredFrom! : nowWib.toISOString().slice(0, 10);
+    const dateTo = hasConfiguredWindow ? configuredTo! : fallbackTo;
+    const windowDays = hasConfiguredWindow
+      ? Math.max(
+          1,
+          Math.round(
+            (new Date(`${dateTo}T00:00:00.000Z`).getTime() -
+              new Date(`${dateFrom}T00:00:00.000Z`).getTime()) /
+              86_400_000,
+          ) + 1,
+        )
+      : lookbackDays;
     const twitterUntil = new Date(`${dateTo}T00:00:00.000Z`);
     twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
 
@@ -769,8 +821,8 @@ export class SchedulerJobProcessor {
         ...task.params,
         date_from: dateFrom,
         date_to: dateTo,
-        lookback_days: lookbackDays,
-        days: lookbackDays,
+        lookback_days: windowDays,
+        days: windowDays,
         ...(task.platform === "twitter"
           ? { since: dateFrom, until: twitterUntil.toISOString().slice(0, 10) }
           : {}),
@@ -1200,6 +1252,23 @@ export class SchedulerJobProcessor {
       if (Number.isInteger(value) && value > 0) return value;
     }
     return null;
+  }
+
+  private adaptiveRecoveryRequestLimit(
+    platform: SourcePlatform,
+    currentLimit: number,
+    addition: number,
+    round: number,
+  ): number {
+    // Search providers return a raw candidate pool. The Core quality mapper
+    // subsequently removes replies, quotes, duplicates, off-topic records and
+    // non-official News publishers. Recovery therefore has to over-fetch raw
+    // candidates while limitSourcesForSchedule still caps the final sample at
+    // the exact target requested by the user.
+    const candidateMultiplier = platform === "twitter" ? 10 : platform === "news" ? 3 : 2;
+    const safeRound = Math.max(1, Math.trunc(round));
+    const requested = currentLimit + addition * candidateMultiplier * safeRound;
+    return Math.min(500, Math.max(currentLimit + addition, requested));
   }
 
   private matchesTask(
@@ -1951,28 +2020,10 @@ export class SchedulerJobProcessor {
         postedAt.getTime() <= to.getTime()
       );
     });
-    return this.limitScheduledTikTokCommentSources(eligible);
-  }
-
-  private limitScheduledTikTokCommentSources(
-    sources: Array<Record<string, unknown>>,
-  ): Array<Record<string, unknown>> {
-    const configured = Number(process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT ?? 5);
-    const limit = Number.isFinite(configured)
-      ? Math.min(40, Math.max(1, Math.trunc(configured)))
-      : 5;
-    const selectedUrls = new Set(
-      sources
-        .filter((source) => String(source.platform ?? "").toLocaleLowerCase() === "tiktok")
-        .sort((left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left))
-        .slice(0, limit)
-        .map((source) => this.normalizedSourceUrl(String(source.url ?? ""))),
-    );
-    return sources.filter(
-      (source) =>
-        String(source.platform ?? "").toLocaleLowerCase() !== "tiktok" ||
-        selectedUrls.has(this.normalizedSourceUrl(String(source.url ?? ""))),
-    );
+    // limitSourcesForSchedule already applies the final per-platform request
+    // cap. Every selected social post must enter comment enrichment; applying
+    // another TikTok-only cap here silently skipped valid final samples.
+    return eligible;
   }
 
   private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {
@@ -2058,6 +2109,10 @@ export class SchedulerJobProcessor {
         ];
       }),
     );
+  }
+
+  private missionValidationTargetPerPlatform(message: SchedulerQueueMessage): number {
+    return Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)));
   }
 
   private scheduledQueryTarget(
@@ -2194,12 +2249,24 @@ export class SchedulerJobProcessor {
     if (!normalizedQuery) return false;
     const sourceText = this.sourceSearchText(source);
     if (!sourceText.trim()) return false;
+    const normalizedSource = normalizeEntityText(sourceText);
+    const compactQuery = normalizedQuery.replace(/\s+/g, "");
+    const compactSource = normalizedSource.replace(/\s+/g, "");
+    // Acronyms are frequently returned with editorial spacing (for example
+    // query "BEMUI" versus caption "BEM UI"). Preserve exact word matching,
+    // but accept the equivalent compact form for meaningful 4+ char queries.
+    if (
+      ` ${normalizedSource} `.includes(` ${normalizedQuery} `) ||
+      (compactQuery.length >= 4 && compactSource.includes(compactQuery))
+    ) {
+      return true;
+    }
     const profile = buildDynamicEntityProfile(query);
     if (profile) {
       return scoreDynamicEntityCandidate(sourceText, profile, this.sourceEngagementScore(source))
         .accepted;
     }
-    return ` ${normalizeEntityText(sourceText)} `.includes(` ${normalizedQuery} `);
+    return false;
   }
 
   private limitSourcesForSchedule(
@@ -2221,21 +2288,12 @@ export class SchedulerJobProcessor {
       (source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
-        const sourceText = this.sourceSearchText(source);
-        const matchedQueries = configuredQueries.filter((query) => {
-          const normalizedQuery = normalizeEntityText(query);
-          // Query attribution is provenance, not proof that the returned post
-          // actually discusses the issue. Always validate the content itself.
-          const profile = buildDynamicEntityProfile(query);
-          if (!profile) {
-            return ` ${normalizeEntityText(sourceText)} `.includes(` ${normalizedQuery} `);
-          }
-          return scoreDynamicEntityCandidate(
-            sourceText,
-            profile,
-            this.sourceEngagementScore(source),
-          ).accepted;
-        });
+        // Query attribution is provenance, not proof that the returned post
+        // actually discusses the issue. Always validate the content itself
+        // with the same matcher used by comment eligibility.
+        const matchedQueries = configuredQueries.filter((query) =>
+          this.sourceMatchesScheduledQuery(source, query),
+        );
         if (matchedQueries.length === 0) return [];
         return [
           {
@@ -2443,8 +2501,8 @@ export class SchedulerJobProcessor {
       const platform =
         typeof item.platform === "string" ? item.platform.toLocaleLowerCase() : "unknown";
       const query = typeof item.query === "string" ? item.query : "";
-      const result = this.jsonRecord(this.jsonRecord(item.result)?.result);
-      const records = this.flattenRecords(result ?? item.result);
+      const resultEnvelope = this.jsonRecord(item.result);
+      const records = this.flattenRecords(resultEnvelope?.result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
         if (
           platform === "twitter" &&
@@ -3123,11 +3181,8 @@ export class SchedulerJobProcessor {
     );
     if (!hasSourceIdentity) {
       for (const key of ["result", "item", "payload", "response"]) {
-        const candidate = this.jsonRecord(record[key]);
-        if (candidate) {
-          const nested = this.flattenRecords(candidate);
-          if (nested.length > 0) return nested;
-        }
+        const nested = this.flattenRecords(record[key]);
+        if (nested.length > 0) return nested;
       }
     }
     return [record];
@@ -3395,11 +3450,94 @@ export class SchedulerJobProcessor {
   }
 
   private queryFromParams(params: Record<string, unknown>): string {
-    for (const key of ["keyword", "hashtag", "target", "url", "username"]) {
+    for (const key of ["schedule_query", "keyword", "hashtag", "target", "url", "username"]) {
       const value = params[key];
       if (typeof value === "string" && value.trim()) return value.trim().replace(/^#+/, "");
     }
     return "scheduled-query";
+  }
+
+  private withEquivalentRecoveryQuery(
+    params: Record<string, unknown>,
+    logicalQuery: string,
+    sources: Array<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    const retrievalQuery = this.equivalentEditorialQuery(logicalQuery, sources);
+    if (retrievalQuery === logicalQuery) return params;
+
+    const updated: Record<string, unknown> = {
+      ...params,
+      schedule_query: logicalQuery,
+      retrieval_query_variant: retrievalQuery,
+    };
+    for (const key of ["keyword", "hashtag", "query", "target"] as const) {
+      if (typeof params[key] === "string" && params[key].trim()) {
+        updated[key] = retrievalQuery;
+        break;
+      }
+    }
+    return updated;
+  }
+
+  private withRecoverySourceCoverage(
+    platform: SourcePlatform,
+    params: Record<string, unknown>,
+    recoveryRound: number,
+  ): Record<string, unknown> {
+    if (platform !== "tiktok" || !Array.isArray(params.official_media_accounts)) return params;
+    const accounts = params.official_media_accounts
+      .map(String)
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .filter((value, index, values) => values.indexOf(value) === index);
+    if (accounts.length <= 4) return params;
+
+    // TikTok's safe official-media collector intentionally probes four account
+    // queries per request. Rotate that window on recovery so every round covers
+    // new publishers instead of repeatedly returning the same duplicate pool.
+    const offset = (Math.max(1, Math.trunc(recoveryRound)) * 4) % accounts.length;
+    return {
+      ...params,
+      official_media_accounts: [...accounts.slice(offset), ...accounts.slice(0, offset)],
+      asre_official_media_offset: offset,
+    };
+  }
+
+  private equivalentEditorialQuery(query: string, sources: Array<Record<string, unknown>>): string {
+    const normalizedQuery = normalizeEntityText(query);
+    const compactQuery = normalizedQuery.replace(/\s+/g, "");
+    if (!compactQuery || normalizedQuery.includes(" ") || compactQuery.length < 4) return query;
+
+    const knownEditorialVariants: Record<string, string[]> = {
+      karhutla: ["kebakaran hutan dan lahan", "kebakaran lahan dan hutan"],
+    };
+    for (const variant of knownEditorialVariants[compactQuery] ?? []) {
+      const normalizedVariant = normalizeEntityText(variant);
+      if (
+        sources.some((source) =>
+          ` ${normalizeEntityText(this.sourceSearchText(source))} `.includes(
+            ` ${normalizedVariant} `,
+          ),
+        )
+      ) {
+        return normalizedVariant;
+      }
+    }
+
+    for (const source of sources) {
+      const words = normalizeEntityText(this.sourceSearchText(source)).split(/\s+/).filter(Boolean);
+      for (let start = 0; start < words.length; start += 1) {
+        let compactCandidate = "";
+        for (let end = start; end < Math.min(words.length, start + 4); end += 1) {
+          compactCandidate += words[end];
+          if (!compactQuery.startsWith(compactCandidate)) break;
+          if (end > start && compactCandidate === compactQuery) {
+            return words.slice(start, end + 1).join(" ");
+          }
+        }
+      }
+    }
+    return query;
   }
 
   private jsonRecord(value: unknown): Record<string, unknown> | null {

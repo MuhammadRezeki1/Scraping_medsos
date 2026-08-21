@@ -131,6 +131,38 @@ describe("ThumbnailCacheService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("recovers and stores an expired Instagram thumbnail through oEmbed", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ thumbnail_url: "https://scontent.cdninstagram.com/fresh.jpg" }),
+      )
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("fresh-instagram-image"), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const resolved = await service.persistForPost(
+      "instagram",
+      null,
+      "https://www.instagram.com/p/example/",
+    );
+
+    expect(resolved).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.jpg$/);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        origin: "https://www.instagram.com",
+        pathname: "/api/v1/oembed/",
+      }),
+      expect.objectContaining({ redirect: "error" }),
+    );
+  });
+
   it("recovers a missing Twitter thumbnail from stored metadata", async () => {
     const fetchMock = jest.fn().mockResolvedValue(
       new Response(Buffer.from("twitter-image"), {
@@ -161,5 +193,54 @@ describe("ThumbnailCacheService", () => {
       service.resolveForPost("twitter", null, "https://x.com/omega/status/2", null),
     ).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not forward an expired but syntactically valid remote URL", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValue(
+        new Response("expired", { status: 403, headers: { "content-type": "text/plain" } }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    await expect(
+      service.resolveForPost(
+        "twitter",
+        "https://pbs.twimg.com/media/expired.jpg",
+        "https://x.com/omega/status/3",
+        null,
+      ),
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores a thumbnail from durable database bytes after the filesystem cache is gone", async () => {
+    let stored: Record<string, unknown> | null = null;
+    const prisma = {
+      thumbnailAsset: {
+        findUnique: jest.fn(async () => stored),
+        upsert: jest.fn(async ({ create }: { create: Record<string, unknown> }) => {
+          stored = create;
+          return create;
+        }),
+      },
+    };
+    global.fetch = jest.fn().mockResolvedValue(
+      new Response(Buffer.from("durable-image"), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      }),
+    );
+    const service = new ThumbnailCacheService(prisma as never);
+    const publicUrl = await service.persist("https://pbs.twimg.com/media/durable.jpg");
+    const filename = publicUrl!.split("/").at(-1)!;
+    await rm(directory, { recursive: true, force: true });
+
+    const recovered = await service.read(filename);
+
+    expect(recovered?.body.toString("utf8")).toBe("durable-image");
+    expect(recovered?.contentType).toBe("image/jpeg");
+    expect(prisma.thumbnailAsset.upsert).toHaveBeenCalledTimes(1);
   });
 });

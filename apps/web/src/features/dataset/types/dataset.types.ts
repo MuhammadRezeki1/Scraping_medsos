@@ -95,6 +95,7 @@ export interface DatasetKeyword {
   id: string;
   masterTopicId: string;
   keyword: string;
+  relevanceMode: "strict" | "broad" | null;
   priority: number;
   status: string;
   active: boolean;

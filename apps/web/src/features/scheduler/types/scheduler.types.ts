@@ -34,6 +34,7 @@ export interface EngineActorGroupSchedulerConfiguration {
   query: string;
   queries: string[];
   lookbackDays: 7 | 14 | 30;
+  dateRangeMode?: "rolling" | "custom";
   dateFrom: string;
   dateTo: string;
   context?: string;
@@ -53,6 +54,14 @@ export interface EngineActorGroupSchedulerConfiguration {
 
 export type SchedulerConfiguration =
   EngineActorSchedulerConfiguration | EngineActorGroupSchedulerConfiguration;
+
+export interface SchedulerDataFilter {
+  mode: "official" | "general";
+  label: "Media Resmi" | "Umum";
+  platforms: Partial<
+    Record<SourcePlatform, { mode: "official" | "general"; label: "Media Resmi" | "Umum" }>
+  >;
+}
 
 export interface SchedulerDatasetPreviewItem {
   datasetPostId: string;
@@ -99,6 +108,7 @@ export interface SchedulerItem {
   nextRunAt: string | null;
   lastRunAt: string | null;
   configuration: SchedulerConfiguration | null;
+  dataFilter?: SchedulerDataFilter | null;
   investigation: { id: string; title: string };
   _count: { executions: number; queueItems: number };
   createdAt?: string;
@@ -110,7 +120,19 @@ export interface SchedulerItem {
 export interface SchedulerMissionPlatform {
   platform: string;
   status: "queued" | "waiting" | "running" | "completed" | "retry" | "failed";
+  searchStatus: "queued" | "waiting" | "running" | "completed" | "retry" | "failed";
+  stage: "collection" | "comments" | "completed";
   records: number;
+  target: number;
+  remaining: number;
+  etaSeconds: number;
+  estimatedCompletionAt: string | null;
+  postThroughputPerMinute: number | null;
+  comments: {
+    completed: number;
+    total: number;
+    limitPerPost: number;
+  };
   startedAt: string | null;
   finishedAt: string | null;
 }

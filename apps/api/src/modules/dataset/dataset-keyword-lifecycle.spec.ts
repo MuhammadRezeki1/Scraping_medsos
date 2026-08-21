@@ -1,3 +1,4 @@
+import { ConflictException } from "@nestjs/common";
 import { DatasetKeywordStatus } from "@prisma/client";
 import { DatasetService } from "./dataset.service";
 
@@ -8,6 +9,7 @@ describe("DatasetService keyword lifecycle", () => {
     masterTopicId: "topic-1",
     keyword: "Demo Mahasiswa",
     normalizedKeyword: "demo mahasiswa",
+    relevanceMode: "broad",
     priority: 5,
     status: DatasetKeywordStatus.RUNNING,
     active: true,
@@ -198,5 +200,111 @@ describe("DatasetService keyword lifecycle", () => {
     expect(runKeyword).toHaveBeenCalledWith("workspace-1", "user-1", keyword.id, {
       forceNewCycle: true,
     });
+  });
+
+  it("rejects a source-filter change while a collector job is active", async () => {
+    const prisma = {
+      datasetKeyword: {
+        findFirst: jest.fn().mockResolvedValueOnce(keyword).mockResolvedValueOnce(null),
+      },
+      engineJob: {
+        findFirst: jest.fn().mockResolvedValue({ id: "collector-job" }),
+      },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+
+    await expect(
+      service.updateKeyword("workspace-1", keyword.id, { relevanceMode: "strict" }, "user-1"),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.engineJob.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: "workspace-1",
+          input: { path: ["params", "dataset_keyword_id"], equals: keyword.id },
+        }),
+      }),
+    );
+  });
+
+  it("uses the keyword source filter when no scheduler configuration matches", async () => {
+    const prisma = {
+      scheduler: { findMany: jest.fn().mockResolvedValue([]) },
+      datasetAnalysis: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+    const internals = service as unknown as {
+      operationalKeywordCollectionSpec(
+        workspaceId: string,
+        normalizedKeyword: string,
+        relevanceMode: string | null,
+      ): Promise<{ relevanceMode: "strict" | "broad"; targetPerPlatform: number }>;
+    };
+
+    await expect(
+      internals.operationalKeywordCollectionSpec("workspace-1", "pertamina", "strict"),
+    ).resolves.toMatchObject({ relevanceMode: "strict", targetPerPlatform: 50 });
+  });
+
+  it("lets a matching scheduler override the stored Dataset Center filter", async () => {
+    const prisma = {
+      scheduler: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            name: "Pertamina",
+            configuration: {
+              queries: ["Pertamina"],
+              relevanceMode: "strict",
+              targetPerPlatform: 10,
+              lookbackDays: 7,
+            },
+          },
+        ]),
+      },
+      datasetAnalysis: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+    const internals = service as unknown as {
+      operationalKeywordCollectionSpec(
+        workspaceId: string,
+        normalizedKeyword: string,
+        relevanceMode: string | null,
+      ): Promise<{
+        relevanceMode: "strict" | "broad";
+        targetPerPlatform: number;
+        lookbackDays: number;
+      }>;
+    };
+
+    await expect(
+      internals.operationalKeywordCollectionSpec("workspace-1", "pertamina", "broad"),
+    ).resolves.toEqual({ relevanceMode: "strict", targetPerPlatform: 10, lookbackDays: 7 });
+  });
+
+  it("isolates keyword-cycle progress by the effective source filter", async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const prisma = { engineJob: { findMany } };
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+    const internals = service as unknown as {
+      keywordCycleState(
+        workspaceId: string,
+        keywordId: string,
+        cycleDay: string,
+        relevanceMode: "strict" | "broad",
+      ): Promise<unknown>;
+    };
+
+    await internals.keywordCycleState("workspace-1", keyword.id, "2026-08-21T16", "strict");
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            { input: { path: ["params", "dataset_keyword_id"], equals: keyword.id } },
+            { input: { path: ["params", "dataset_cycle_day"], equals: "2026-08-21T16" } },
+            { input: { path: ["params", "relevance_mode"], equals: "strict" } },
+          ]),
+        }),
+      }),
+    );
   });
 });

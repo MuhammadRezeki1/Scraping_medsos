@@ -1,12 +1,12 @@
 from importlib.metadata import PackageNotFoundError, version
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 
 from app.api.v1.public.actors import router as public_actor_router
 from app.api.v1.public.jobs import router as public_job_router
 from app.core.database import database_health, execute, initialize_runtime_database
 from app.jobs.job_runner import TwitterJobRunner
-from app.routers.session import account_pool_summary
+from app.routers.session import _read, _status
 from app.routers.session import router as session_router
 from app.routers.twitter import router as twitter_router
 
@@ -77,15 +77,18 @@ async def root():
 
 
 @app.get("/health")
-async def health():
+async def health(response: Response):
     dependency = twscrape_runtime()
-    try:
-        account_pool = await account_pool_summary()
-        account_pool_error = None
-    except Exception as exc:
-        account_pool = {"total": 0, "active": 0, "logged_in": 0}
-        account_pool_error = type(exc).__name__
+    session = (await _status(_read()))["data"]
+    account_pool = {
+        "total": session["account_pool_total"],
+        "active": session["account_pool_active"],
+        "logged_in": session["account_pool_logged_in"],
+    }
+    account_pool_error = session["account_pool_error"]
     scraper_ready = account_pool["active"] > 0 and dependency["compatible"] is True
+    if not scraper_ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
         "success": True,
         "status": "healthy" if scraper_ready else "degraded",

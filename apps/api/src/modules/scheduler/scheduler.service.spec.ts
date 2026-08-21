@@ -8,6 +8,99 @@ import {
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("validates the end-date boundary using the WIB calendar day", () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-20T18:30:00.000Z"));
+    try {
+      const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+      const validate = (
+        service as unknown as {
+          optionalDateRange(from: unknown, to: unknown): { from: string; to: string } | null;
+        }
+      ).optionalDateRange.bind(service);
+
+      expect(validate("2026-08-15", "2026-08-21")).toEqual({
+        from: "2026-08-15",
+        to: "2026-08-21",
+      });
+      expect(() => validate("2026-08-15", "2026-08-22")).toThrow(
+        "Tanggal selesai tidak boleh melewati hari ini",
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("preserves custom scheduler dates and rolls only an explicit rolling window", () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-21T03:00:00.000Z"));
+    try {
+      const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+      const resolve = (
+        service as unknown as {
+          resolveExecutionDateConfiguration(
+            configuration: Record<string, unknown>,
+            createdAt?: Date,
+          ): {
+            dateRangeMode: "rolling" | "custom";
+            dateFrom: string;
+            dateTo: string;
+            lookbackDays: number;
+            tasks: Array<{ params: Record<string, unknown> }>;
+          };
+        }
+      ).resolveExecutionDateConfiguration.bind(service);
+      const task = {
+        type: "engine_actor",
+        platform: "news",
+        actor: "keyword_search",
+        mode: "async",
+        params: {
+          keyword: "prabowo",
+          max_articles: 10,
+          date_from: "2026-08-01",
+          date_to: "2026-08-07",
+        },
+        timezone: "Asia/Jakarta",
+      };
+      const base = {
+        type: "engine_actor_group",
+        query: "prabowo",
+        queries: ["prabowo"],
+        lookbackDays: 7,
+        dateFrom: "2026-08-01",
+        dateTo: "2026-08-07",
+        tasks: [task],
+        timezone: "Asia/Jakarta",
+        targetPerPlatform: 10,
+      };
+
+      const legacyCustom = resolve(base, new Date("2026-08-10T03:00:00.000Z"));
+      expect(legacyCustom).toMatchObject({
+        dateRangeMode: "custom",
+        dateFrom: "2026-08-01",
+        dateTo: "2026-08-07",
+      });
+      expect(legacyCustom.tasks[0]?.params).toMatchObject({
+        date_from: "2026-08-01",
+        date_to: "2026-08-07",
+      });
+
+      const rolling = resolve({ ...base, dateRangeMode: "rolling", lookbackDays: 14 });
+      expect(rolling).toMatchObject({
+        dateRangeMode: "rolling",
+        lookbackDays: 14,
+        dateFrom: "2026-08-08",
+        dateTo: "2026-08-21",
+      });
+      expect(rolling.tasks[0]?.params).toMatchObject({
+        date_from: "2026-08-08",
+        date_to: "2026-08-21",
+        lookback_days: 14,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("replaces raw provider timeout HTML with an informative status", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const message = (
@@ -309,7 +402,7 @@ describe("SchedulerService", () => {
     const detail = await service.detail("workspace-1", "scheduler-tni");
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const expectedTo = nowWib.toISOString().slice(0, 10);
-    nowWib.setUTCDate(nowWib.getUTCDate() - 6);
+    nowWib.setUTCDate(nowWib.getUTCDate() - 29);
     const expectedFrom = nowWib.toISOString().slice(0, 10);
 
     expect(repository.datasetPreviewForSchedule).toHaveBeenCalledWith("workspace-1", {
@@ -321,9 +414,16 @@ describe("SchedulerService", () => {
       relevanceMode: "strict",
     });
     expect(detail.configuration).toMatchObject({
-      lookbackDays: 7,
+      lookbackDays: 30,
       dateFrom: expectedFrom,
       dateTo: expectedTo,
+    });
+    expect(detail.dataFilter).toEqual({
+      mode: "official",
+      label: "Media Resmi",
+      platforms: {
+        tiktok: { mode: "official", label: "Media Resmi" },
+      },
     });
     expect(detail.datasetPreview).toMatchObject({
       source: "dataset_center",
@@ -332,6 +432,59 @@ describe("SchedulerService", () => {
       counts: { tiktok: 1 },
       queryCounts: { TNI: { tiktok: 1 } },
       items: [expect.objectContaining({ datasetPostId: "post-tni-1" })],
+    });
+  });
+
+  it("maps broad social collection and official News filters into the detail API", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({
+        id: "scheduler-filter",
+        createdAt: new Date("2026-08-20T00:00:00.000Z"),
+        configuration: {
+          type: "engine_actor_group",
+          query: "Karhutla",
+          queries: ["Karhutla"],
+          relevanceMode: "broad",
+          lookbackDays: 7,
+          targetPerPlatform: 10,
+          timezone: "Asia/Jakarta",
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "tiktok",
+              actor: "keyword_search",
+              mode: "async",
+              params: { keyword: "Karhutla", media_only: false },
+              timezone: "Asia/Jakarta",
+            },
+            {
+              type: "engine_actor",
+              platform: "news",
+              actor: "keyword_search",
+              mode: "async",
+              params: { keyword: "Karhutla", media_only: true },
+              timezone: "Asia/Jakarta",
+            },
+          ],
+        },
+      })),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.detail("workspace-1", "scheduler-filter");
+
+    expect(detail.dataFilter).toEqual({
+      mode: "general",
+      label: "Umum",
+      platforms: {
+        tiktok: { mode: "general", label: "Umum" },
+        news: { mode: "official", label: "Media Resmi" },
+      },
     });
   });
 
@@ -925,6 +1078,61 @@ describe("SchedulerService", () => {
     expect(detail.mission.worker).not.toBe("AI Report Worker");
   });
 
+  it("includes planned per-platform comment work in ETA before comment jobs are created", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const now = new Date();
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          etaSeconds: number;
+          platforms: Array<{
+            platform: string;
+            records: number;
+            target: number;
+            stage: string;
+            etaSeconds: number;
+            comments: { completed: number; total: number; limitPerPost: number };
+          }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-planned-comments",
+      status: JobStatus.RUNNING,
+      startedAt: now,
+      finishedAt: null,
+      createdAt: now,
+      plannedTargets: { instagram: 10, tiktok: 10, twitter: 10, news: 10 },
+      progressState: {
+        progress: 5,
+        datasets: { instagram: 10, tiktok: 8, twitter: 10, news: 10 },
+        commentPlan: {
+          enabled: true,
+          limits: { instagram: 100, tiktok: 100, twitter: 100 },
+        },
+      },
+      engineJobs: [],
+    });
+
+    expect(mission.platforms).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          platform: "instagram",
+          records: 10,
+          target: 10,
+          stage: "comments",
+          comments: { completed: 0, total: 10, limitPerPost: 100 },
+        }),
+        expect.objectContaining({
+          platform: "tiktok",
+          records: 8,
+          target: 10,
+          comments: { completed: 0, total: 8, limitPerPost: 100 },
+        }),
+      ]),
+    );
+    expect(mission.etaSeconds).toBeGreaterThanOrEqual(1_200);
+  });
+
   it("estimates comment ETA from parallel platform queues and keeps the progress platform aligned", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const startedAt = new Date("2026-08-10T09:00:00.000Z");
@@ -959,7 +1167,15 @@ describe("SchedulerService", () => {
           etaSeconds: number;
           currentPlatform: string | null;
           currentTask: string;
-          platforms: Array<{ platform: string; status: string }>;
+          platforms: Array<{
+            platform: string;
+            status: string;
+            stage: string;
+            target: number;
+            records: number;
+            etaSeconds: number;
+            comments: { completed: number; total: number };
+          }>;
         };
       }
     ).missionProgress({
@@ -989,9 +1205,113 @@ describe("SchedulerService", () => {
 
     expect(mission.currentPlatform).toBe("tiktok");
     expect(mission.currentTask).toBe("Mengambil komentar TikTok (2/38 selesai)");
-    expect(mission.platforms.every((platform) => platform.status === "completed")).toBe(true);
+    expect(mission.platforms.find((platform) => platform.platform === "tiktok")).toMatchObject({
+      status: "waiting",
+      stage: "comments",
+      records: 38,
+      target: 50,
+      comments: { completed: 2, total: 38 },
+    });
+    expect(
+      mission.platforms.find((platform) => platform.platform === "tiktok")?.etaSeconds,
+    ).toBeGreaterThanOrEqual(4_000);
     expect(mission.etaSeconds).toBeGreaterThanOrEqual(4_000);
-    expect(mission.etaSeconds).toBeLessThanOrEqual(4_500);
+    expect(mission.etaSeconds).toBeLessThanOrEqual(5_000);
+  });
+
+  it("caps mission platform records at the planned target across recovery jobs", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const job = (records: number, suffix: string) => ({
+      status: JobStatus.COMPLETED,
+      input: { actor: "keyword_search", params: { keyword: "BEMUI", max_posts: records } },
+      output: { records },
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "instagram", name: `instagram-${suffix}` },
+    });
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{ platform: string; records: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-recovery",
+      status: JobStatus.RUNNING,
+      startedAt: createdAt,
+      finishedAt: null,
+      createdAt,
+      plannedTargets: { instagram: 10 },
+      progressState: null,
+      engineJobs: [job(10, "initial"), job(10, "recovery")],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({ platform: "instagram", records: 10 }),
+    ]);
+  });
+
+  it("uses validated targets after completion and retains platforms fulfilled from cache", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          datasets: Record<string, number>;
+          etaSeconds: number;
+          platforms: Array<{
+            platform: string;
+            records: number;
+            status: string;
+            stage: string;
+          }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-completed",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: {
+        desired: { instagram: 10, tiktok: 10, twitter: 10, news: 10 },
+        actual: { instagram: 6, tiktok: 10, twitter: 10, news: 1 },
+      },
+      progressState: { datasets: { instagram: 14, tiktok: 19, news: 2 } },
+      engineJobs: [],
+    });
+
+    expect(mission.datasets).toEqual({ instagram: 6, tiktok: 10, twitter: 10, news: 1 });
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({
+        platform: "instagram",
+        records: 6,
+        status: "completed",
+        stage: "completed",
+      }),
+      expect.objectContaining({
+        platform: "tiktok",
+        records: 10,
+        status: "completed",
+        stage: "completed",
+      }),
+      expect.objectContaining({
+        platform: "twitter",
+        records: 10,
+        status: "completed",
+        stage: "completed",
+      }),
+      expect.objectContaining({
+        platform: "news",
+        records: 1,
+        status: "completed",
+        stage: "completed",
+      }),
+    ]);
+    expect(mission.etaSeconds).toBe(0);
   });
 
   it("caps scheduler execution detail records to the configured per-query limit", async () => {

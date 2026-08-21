@@ -57,6 +57,7 @@ import type {
   SchedulerConfiguration,
   SchedulerExecutionDetail,
   SchedulerItem,
+  SchedulerMissionPlatform,
 } from "../types/scheduler.types";
 import { copyText } from "../../report/utils/executive-brief";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
@@ -81,10 +82,10 @@ const PAGE_SIZE = 8;
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
-const SCHEDULER_DRAFT_VERSION = 1;
+const SCHEDULER_DRAFT_VERSION = 2;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
-  "Tanggal selesai yang dipilih sudah masuk hari ini menurut WIB, tetapi server masih menghitung batas hari berdasarkan UTC. Pada pukul 00.00-06.59 WIB, UTC masih tanggal kemarin sehingga tanggal hari ini dapat ditolak. Pilih tanggal kemarin atau coba lagi setelah 07.00 WIB.";
+  "Tanggal selesai berada setelah hari ini menurut kalender WIB. Pilih hari ini atau tanggal sebelumnya.";
 
 interface SchedulerFormDraft {
   version: number;
@@ -102,6 +103,7 @@ interface SchedulerFormDraft {
   selectedPlatforms: SourcePlatform[];
   maxItems: number;
   lookbackDays: LookbackDays;
+  dateRangeMode: DateRangeMode;
   dateFrom: string;
   dateTo: string;
   includeTopComments: boolean;
@@ -139,6 +141,7 @@ function missionTaskLabel(task: string): string {
 }
 
 type LookbackDays = 7 | 14 | 30;
+type DateRangeMode = "rolling" | "custom";
 type SocialPlatform = "instagram" | "tiktok" | "twitter";
 type CommentSelectionStrategy =
   "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
@@ -367,18 +370,15 @@ function socialRecommendationQueries(recommendation: SearchTermRecommendation) {
   return queries;
 }
 
-function dateInputValue(value: Date) {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function jakartaCalendarDate(value = new Date()) {
+  return new Date(value.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 function presetDateWindow(lookbackDays: LookbackDays) {
-  const to = new Date();
-  const from = new Date(to);
-  from.setDate(from.getDate() - (lookbackDays - 1));
-  return { from: dateInputValue(from), to: dateInputValue(to) };
+  const to = jakartaCalendarDate();
+  const from = new Date(`${to}T00:00:00.000Z`);
+  from.setUTCDate(from.getUTCDate() - (lookbackDays - 1));
+  return { from: from.toISOString().slice(0, 10), to };
 }
 
 function dateWindow(dateFrom: string, dateTo: string) {
@@ -562,6 +562,7 @@ function buildGroupConfiguration(
   queries: string[],
   maxItems: number,
   lookbackDays: LookbackDays,
+  dateRangeMode: DateRangeMode,
   dateFrom: string,
   dateTo: string,
   context: string,
@@ -586,6 +587,7 @@ function buildGroupConfiguration(
     query: queries.join(", "),
     queries,
     lookbackDays,
+    dateRangeMode,
     dateFrom,
     dateTo,
     context: context.trim(),
@@ -660,6 +662,14 @@ function missionEta(seconds: number) {
   return `${Math.ceil(seconds / 60)} menit`;
 }
 
+function missionPlatformStage(platform: SchedulerMissionPlatform) {
+  if (platform.stage === "comments" && platform.comments.total > 0) {
+    return `komentar ${platform.comments.completed}/${platform.comments.total}`;
+  }
+  if (platform.stage === "collection") return "scraping posting";
+  return "selesai";
+}
+
 export function SchedulerView() {
   const router = useRouter();
   const { activeWorkspaceId } = useWorkspaceStore();
@@ -706,6 +716,7 @@ export function SchedulerView() {
   ]);
   const [maxItems, setMaxItems] = useState(20);
   const [lookbackDays, setLookbackDays] = useState<LookbackDays>(30);
+  const [dateRangeMode, setDateRangeMode] = useState<DateRangeMode>("rolling");
   const initialDateWindow = useMemo(() => presetDateWindow(30), []);
   const [dateFrom, setDateFrom] = useState(initialDateWindow.from);
   const [dateTo, setDateTo] = useState(initialDateWindow.to);
@@ -790,6 +801,7 @@ export function SchedulerView() {
           ? (Number(draft.lookbackDays) as LookbackDays)
           : 30;
         setLookbackDays(restoredLookback);
+        setDateRangeMode(draft.dateRangeMode === "custom" ? "custom" : "rolling");
         const fallbackWindow = presetDateWindow(restoredLookback);
         setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
         setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
@@ -840,6 +852,7 @@ export function SchedulerView() {
       selectedPlatforms,
       maxItems,
       lookbackDays,
+      dateRangeMode,
       dateFrom,
       dateTo,
       includeTopComments,
@@ -866,6 +879,7 @@ export function SchedulerView() {
     selectedPlatforms,
     maxItems,
     lookbackDays,
+    dateRangeMode,
     dateFrom,
     dateTo,
     includeTopComments,
@@ -945,6 +959,7 @@ export function SchedulerView() {
     setSelectedPlatforms(["instagram", "tiktok", "twitter", "news"]);
     setMaxItems(20);
     setLookbackDays(30);
+    setDateRangeMode("rolling");
     const nextWindow = presetDateWindow(30);
     setDateFrom(nextWindow.from);
     setDateTo(nextWindow.to);
@@ -1000,6 +1015,10 @@ export function SchedulerView() {
       ),
     );
     setLookbackDays(configuration.lookbackDays);
+    setDateRangeMode(
+      configuration.dateRangeMode ??
+        (configuration.dateTo < jakartaCalendarDate() ? "custom" : "rolling"),
+    );
     setDateFrom(configuration.dateFrom);
     setDateTo(configuration.dateTo);
     setIncludeTopComments(configuration.includeTopComments === true);
@@ -1034,7 +1053,7 @@ export function SchedulerView() {
     ) {
       return;
     }
-    if (!dateFrom || !dateTo || dateFrom > dateTo || dateTo > dateInputValue(new Date())) return;
+    if (!dateFrom || !dateTo || dateFrom > dateTo || dateTo > jakartaCalendarDate()) return;
     if (triggerType === "CRON" && scheduleTimes.length === 0) return;
     const cronExpression =
       triggerType === "CRON"
@@ -1053,6 +1072,7 @@ export function SchedulerView() {
         normalizedQueries,
         maxItems,
         lookbackDays,
+        dateRangeMode,
         dateFrom,
         dateTo,
         analysisContext,
@@ -1096,7 +1116,7 @@ export function SchedulerView() {
       Boolean(dateFrom) &&
       Boolean(dateTo) &&
       dateFrom <= dateTo &&
-      dateTo <= dateInputValue(new Date()),
+      dateTo <= jakartaCalendarDate(),
     ) &&
     (relevanceMode !== "strict" || selectedOfficialMedia.length > 0) &&
     (triggerType !== "CRON" || scheduleTimes.length > 0);
@@ -1665,6 +1685,7 @@ export function SchedulerView() {
                         onClick={() => {
                           const nextWindow = presetDateWindow(item.days);
                           setLookbackDays(item.days);
+                          setDateRangeMode("rolling");
                           setDateFrom(nextWindow.from);
                           setDateTo(nextWindow.to);
                         }}
@@ -1683,8 +1704,9 @@ export function SchedulerView() {
                     <SchedulerDateRangePicker
                       from={dateFrom}
                       to={dateTo}
-                      max={dateInputValue(new Date())}
+                      max={jakartaCalendarDate()}
                       onApply={(range) => {
+                        setDateRangeMode("custom");
                         setDateFrom(range.from);
                         setDateTo(range.to);
                         const selectedDays = dateWindow(range.from, range.to).days;
@@ -2029,8 +2051,25 @@ export function SchedulerView() {
                         {mission.currentPlatform ?? "-"} · {missionTaskLabel(mission.currentTask)}
                       </td>
                       <td className="p-2">{mission.worker ?? "Waiting"}</td>
-                      <td className="p-2">{mission.progress}%</td>
-                      <td className="p-2">{missionEta(mission.etaSeconds)}</td>
+                      <td className="p-2">
+                        <p>{mission.progress}%</p>
+                      </td>
+                      <td className="p-2 align-top">
+                        <p className="font-semibold">Total {missionEta(mission.etaSeconds)}</p>
+                        <div className="mt-1 space-y-0.5 text-[10px] text-muted-foreground">
+                          {mission.platforms.map((platform) => (
+                            <p key={platform.platform} className="whitespace-nowrap">
+                              {platformLabel(platform.platform)} {platform.records}/
+                              {platform.target}
+                              {" · "}
+                              {missionPlatformStage(platform)}
+                              {platform.etaSeconds > 0
+                                ? ` · ${missionEta(platform.etaSeconds)}`
+                                : ""}
+                            </p>
+                          ))}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -2144,7 +2183,10 @@ export function SchedulerView() {
                                   : platform.status === "running"
                                     ? "↻"
                                     : "○"}{" "}
-                                {platform.records}
+                                {platform.records}/{platform.target}
+                                {platform.etaSeconds > 0
+                                  ? ` · ${missionEta(platform.etaSeconds)}`
+                                  : ""}
                               </Badge>
                             ))}
                           </div>
@@ -2382,7 +2424,7 @@ export function SchedulerDetail({
   return (
     <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
       <div>
-        <div className="grid gap-3 font-mono text-xs md:grid-cols-5">
+        <div className="grid gap-3 font-mono text-xs md:grid-cols-3 xl:grid-cols-5">
           <div>
             <p className="text-muted-foreground">Cron Expression</p>
             <p className="mt-1 font-bold text-foreground">{item.cronExpression ?? "-"}</p>
@@ -2405,7 +2447,9 @@ export function SchedulerDetail({
             <p className="text-muted-foreground">Rentang Waktu</p>
             <p className="mt-1 font-bold text-foreground">
               {configuration.type === "engine_actor_group"
-                ? `${configuration.lookbackDays} hari terakhir`
+                ? configuration.dateRangeMode === "custom"
+                  ? `${configuration.dateFrom} – ${configuration.dateTo}`
+                  : `${configuration.lookbackDays} hari terakhir`
                 : "Parameter actor"}
             </p>
           </div>
@@ -3066,8 +3110,17 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <div key={platform.platform} className="rounded-md border border-border p-3 text-xs">
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
-              {platform.status} · {platform.records} data
+              {platform.status} · {platform.records}/{platform.target} posting
             </p>
+            <p className="mt-1 text-muted-foreground">
+              {missionPlatformStage(platform)}
+              {platform.etaSeconds > 0 ? ` · ETA ${missionEta(platform.etaSeconds)}` : ""}
+            </p>
+            {platform.postThroughputPerMinute !== null ? (
+              <p className="mt-1 text-muted-foreground">
+                Throughput {platform.postThroughputPerMinute} posting/menit
+              </p>
+            ) : null}
           </div>
         ))}
       </div>

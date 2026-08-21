@@ -1,4 +1,5 @@
 import {
+  StreamableFile,
   type CallHandler,
   type ExecutionContext,
   Injectable,
@@ -8,6 +9,9 @@ import { map, type Observable } from "rxjs";
 
 function serialize(value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
+  if (value instanceof StreamableFile || Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return value;
+  }
   if (Array.isArray(value)) return value.map(serialize);
   if (value instanceof Date) return value;
   if (value && typeof value === "object") {

@@ -53,6 +53,14 @@ function PostThumbnailState({
     }
   }, [platform, sourceUrl]);
 
+  const handleImageError = useCallback(() => {
+    if (platform === "tiktok") {
+      void recoverTikTokThumbnail();
+      return;
+    }
+    setImageUrl(null);
+  }, [platform, recoverTikTokThumbnail]);
+
   useEffect(() => {
     if (!imageUrl && platform === "tiktok" && sourceUrl && !oembedTried.current) {
       void recoverTikTokThumbnail();
@@ -70,7 +78,7 @@ function PostThumbnailState({
           unoptimized
           referrerPolicy="no-referrer"
           className="absolute inset-0 h-full w-full object-cover"
-          onError={() => void recoverTikTokThumbnail()}
+          onError={handleImageError}
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground">

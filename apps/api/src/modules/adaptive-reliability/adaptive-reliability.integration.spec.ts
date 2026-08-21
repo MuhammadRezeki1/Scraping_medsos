@@ -64,7 +64,7 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
     expect(classifyScrapingFailure("HTTP 429 too many requests").code).toBe("RATE_LIMIT");
   });
 
-  it("Adaptive Target redistributes missing total to healthy platforms", () => {
+  it("Adaptive Target retries only the platform that is below its own target", () => {
     const additions = redistributeAdaptiveTarget(
       { instagram: 2, tiktok: 5, twitter: 5, news: 5 },
       5,
@@ -74,7 +74,7 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
       ],
     );
     expect(Object.values(additions).reduce((sum, value) => sum + value, 0)).toBe(3);
-    expect((additions.news ?? 0) + (additions.twitter ?? 0)).toBeGreaterThan(0);
+    expect(additions).toEqual({ instagram: 3 });
   });
 
   it("Validation audits an empty platform without treating a qualified shortfall as failure", () => {

@@ -10,7 +10,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import sys
+import time
 import traceback
 from typing import Any, Dict, Optional
 
@@ -23,6 +25,7 @@ sys.path.insert(0, ENGINE_DIR)
 
 _scraper: Optional[Any] = None
 _session_ready = False
+_last_job_finished = 0.0
 
 
 def _log(message: str) -> None:
@@ -116,7 +119,22 @@ def _park_browser(scraper: Any) -> None:
         _log("browser_parked")
 
 
+def _pace_comment_jobs() -> None:
+    if _last_job_finished <= 0:
+        return
+    minimum = max(0.0, float(os.getenv("TIKTOK_MIN_GAP_SECONDS", "8")))
+    inter_min = max(0.0, float(os.getenv("TIKTOK_COMMENT_INTER_POST_MIN", "3")))
+    inter_max = max(inter_min, float(os.getenv("TIKTOK_COMMENT_INTER_POST_MAX", "5")))
+    target_gap = max(minimum, random.uniform(inter_min, inter_max))
+    remaining = target_gap - (time.monotonic() - _last_job_finished)
+    if remaining > 0:
+        _log(f"inter_post_pacing={remaining:.1f}s")
+        time.sleep(remaining)
+
+
 def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
+    global _last_job_finished
+    _pace_comment_jobs()
     scraper, reused = _get_healthy_scraper()
     _log(f"job start; session_reused={str(reused).lower()}")
     result = scraper.scrape_all_checkpointed(
@@ -137,6 +155,7 @@ def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
         f"batches={result.get('batches', 0)}"
     )
     _park_browser(scraper)
+    _last_job_finished = time.monotonic()
     return result
 
 

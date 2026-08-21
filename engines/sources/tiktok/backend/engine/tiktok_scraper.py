@@ -81,7 +81,7 @@ class TikTokScraperV58(TikTokCheckpointMixin):
         self.playwright = None
 
         self._last_scrape_time: float = 0.0
-        self._min_gap_seconds: int = 60
+        self._min_gap_seconds = max(0, int(os.getenv("TIKTOK_MIN_GAP_SECONDS", "60")))
         self._block_images_enabled: bool = False
 
         self._warmup_done: bool = False

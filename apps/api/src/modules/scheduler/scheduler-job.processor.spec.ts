@@ -223,7 +223,7 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.filter((source) => source.platform === "news").length).toBeLessThanOrEqual(5);
   });
 
-  it("returns four deduplicated posts split across prabowo and gibran", async () => {
+  it("returns ten deduplicated posts split 5/5 across prabowo and gibran", async () => {
     const makePost = (keyword: string, index: number) => ({
       id: `${keyword}-instagram-${index}`,
       platform: "instagram",
@@ -271,14 +271,14 @@ describe("SchedulerJobProcessor", () => {
         type: "engine_actor_group",
         query: "prabowo, Gibran Rakabuming",
         queries: ["prabowo", "Gibran Rakabuming"],
-        targetPerPlatform: 4,
+        targetPerPlatform: 10,
         tasks: [
           ...["prabowo", "Gibran Rakabuming"].map((keyword) => ({
             type: "engine_actor" as const,
             platform: "instagram" as const,
             actor: "keyword_search",
             mode: "async" as const,
-            params: { keyword, schedule_query: keyword, max_posts: 2 },
+            params: { keyword, schedule_query: keyword, max_posts: 5 },
           })),
         ],
       },
@@ -289,10 +289,29 @@ describe("SchedulerJobProcessor", () => {
       "Gibran Rakabuming",
     ]);
 
-    expect(sources).toHaveLength(4);
-    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(2);
-    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(2);
-    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 4 });
+    expect(sources).toHaveLength(10);
+    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(5);
+    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(5);
+    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 10 });
+  });
+
+  it("validates a multi-keyword mission against the platform target only once", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      missionValidationTargetPerPlatform(value: SchedulerQueueMessage): number;
+    };
+
+    expect(
+      internals.missionValidationTargetPerPlatform({
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          queries: ["prabowo", "gibran"],
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      }),
+    ).toBe(10);
   });
 
   it("caps report sources to the platform target and canonicalizes X search operators", () => {
@@ -453,7 +472,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("reuses every available platform snapshot without keyword search after the first run", async () => {
+  it("reuses every complete platform snapshot without keyword search after the first run", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -491,14 +510,16 @@ describe("SchedulerJobProcessor", () => {
         },
       },
       [],
-      { instagram: 26, tiktok: 37, twitter: 31, news: 3 },
-      platforms.map((platform, index) => ({
-        platform,
-        query: "Demo Mahasiswa",
-        matchedQueries: ["Demo Mahasiswa"],
-        caption: `Demo Mahasiswa ${platform}`,
-        url: `https://example.com/${platform}/${index}`,
-      })),
+      { instagram: 50, tiktok: 50, twitter: 50, news: 50 },
+      platforms.flatMap((platform) =>
+        Array.from({ length: 50 }, (_, index) => ({
+          platform,
+          query: "Demo Mahasiswa",
+          matchedQueries: ["Demo Mahasiswa"],
+          caption: `Demo Mahasiswa ${platform}`,
+          url: `https://example.com/${platform}/${index}`,
+        })),
+      ),
     );
 
     expect(result.jobs).toEqual([]);
@@ -513,7 +534,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("reuses cache per platform and still searches platforms whose snapshot is empty", async () => {
+  it("searches every platform whose snapshot is below the requested target", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -573,13 +594,19 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(executeTask).toHaveBeenCalledTimes(3);
+    expect(executeTask).toHaveBeenCalledTimes(4);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
+      "instagram",
       "tiktok",
       "twitter",
       "news",
     ]);
-    expect(result.jobs.map((job) => job.platform)).toEqual(["tiktok", "twitter", "news"]);
+    expect(result.jobs.map((job) => job.platform)).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
   });
 
   it("selects comment targets only from schedule platforms, query, date range, and exclusions", () => {
@@ -653,42 +680,22 @@ describe("SchedulerJobProcessor", () => {
     ]);
   });
 
-  it("limits scheduled TikTok comment enrichment to the highest-engagement posts", () => {
-    const configuredLimit = process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT;
-    process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT = "3";
-    try {
-      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
-      const selected = (
-        processor as unknown as {
-          limitScheduledTikTokCommentSources(
-            sources: Array<Record<string, unknown>>,
-          ): Array<Record<string, unknown>>;
-        }
-      ).limitScheduledTikTokCommentSources([
-        ...Array.from({ length: 7 }, (_, index) => ({
-          platform: "tiktok",
-          url: `https://www.tiktok.com/@omega/video/${index + 1}`,
-          likesCount: index + 1,
-        })),
-        {
-          platform: "instagram",
-          url: "https://www.instagram.com/p/always-kept/",
-          likesCount: 1,
-        },
-      ]);
+  it("treats an editorially spaced acronym as the scheduled query for comment coverage", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const matches = (
+      processor as unknown as {
+        sourceMatchesScheduledQuery(source: Record<string, unknown>, query: string): boolean;
+      }
+    ).sourceMatchesScheduledQuery(
+      {
+        platform: "tiktok",
+        caption: "Momen negosiasi mahasiswa BEM UI dengan pihak kepolisian di Bundaran HI.",
+        url: "https://www.tiktok.com/@jawaposofficial/video/7675558368827804936",
+      },
+      "BEMUI",
+    );
 
-      expect(
-        selected.filter((source) => source.platform === "tiktok").map((source) => source.url),
-      ).toEqual([
-        "https://www.tiktok.com/@omega/video/5",
-        "https://www.tiktok.com/@omega/video/6",
-        "https://www.tiktok.com/@omega/video/7",
-      ]);
-      expect(selected.some((source) => source.platform === "instagram")).toBe(true);
-    } finally {
-      if (configuredLimit === undefined) delete process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT;
-      else process.env.SCHEDULER_TIKTOK_COMMENT_POST_LIMIT = configuredLimit;
-    }
+    expect(matches).toBe(true);
   });
 
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
@@ -992,6 +999,46 @@ describe("SchedulerJobProcessor", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("keeps a custom source window unchanged until the engine task", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const customMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        dateRangeMode: "custom",
+        lookbackDays: 14,
+        dateFrom: "2026-08-01",
+        dateTo: "2026-08-09",
+        tasks: [],
+      },
+    };
+    const tasks = (
+      processor as unknown as {
+        withDynamicDateWindow(
+          value: SchedulerQueueMessage,
+          input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
+        ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
+      }
+    ).withDynamicDateWindow(customMessage, [
+      {
+        type: "engine_actor",
+        platform: "twitter",
+        actor: "twitter_search_tweets",
+        mode: "async",
+        params: { keyword: "prabowo" },
+      },
+    ]);
+
+    expect(tasks[0]?.params).toMatchObject({
+      date_from: "2026-08-01",
+      date_to: "2026-08-09",
+      lookback_days: 9,
+      days: 9,
+      since: "2026-08-01",
+      until: "2026-08-10",
+    });
   });
 
   it("caps the configured per-post retrieval budget at 200 for each social platform", () => {
@@ -1955,6 +2002,144 @@ describe("SchedulerJobProcessor", () => {
         likesCount: 42,
       }),
     ]);
+  });
+
+  it("extracts every Instagram post from the normalized array result envelope", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const extractor = processor as unknown as {
+      extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+    };
+    const posts = Array.from({ length: 14 }, (_, index) => ({
+      url: `https://www.instagram.com/p/bemui-${index}/`,
+      username: `media-${index}`,
+      caption: `BEM UI menyampaikan aspirasi publik ${index}`,
+    }));
+
+    const sources = extractor.extractSources([
+      {
+        platform: "instagram",
+        query: "BEMUI",
+        kind: "search",
+        result: {
+          result: [{ item: { posts } }],
+        },
+      },
+    ]);
+
+    expect(sources).toHaveLength(14);
+    expect(sources.map((source) => source.url)).toEqual(posts.map((post) => post.url));
+  });
+
+  it("uses a proven editorial acronym variant for recovery without changing the logical query", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withEquivalentRecoveryQuery(
+        params: Record<string, unknown>,
+        query: string,
+        sources: Array<Record<string, unknown>>,
+      ): Record<string, unknown>;
+      queryFromParams(params: Record<string, unknown>): string;
+    };
+
+    const params = internals.withEquivalentRecoveryQuery(
+      {
+        keyword: "BEMUI",
+        max_articles: 10,
+        date_from: "2026-08-15",
+        date_to: "2026-08-21",
+        official_media_domains: ["kontan.co.id", "kompas.com"],
+      },
+      "BEMUI",
+      [
+        {
+          platform: "news",
+          title: "BEM UI Demo di Bundaran HI dan Membawa Delapan Tuntutan",
+          url: "https://www.kontan.co.id/news/bem-ui-demo",
+        },
+      ],
+    );
+
+    expect(params).toEqual(
+      expect.objectContaining({
+        keyword: "bem ui",
+        schedule_query: "BEMUI",
+        retrieval_query_variant: "bem ui",
+        date_from: "2026-08-15",
+        date_to: "2026-08-21",
+        official_media_domains: ["kontan.co.id", "kompas.com"],
+      }),
+    );
+    expect(internals.queryFromParams(params)).toBe("BEMUI");
+
+    const karhutlaParams = internals.withEquivalentRecoveryQuery(
+      { keyword: "Karhutla", max_posts: 10 },
+      "Karhutla",
+      [
+        {
+          platform: "tiktok",
+          caption: "Petugas memadamkan kebakaran hutan dan lahan di Kalimantan.",
+        },
+      ],
+    );
+    expect(karhutlaParams).toMatchObject({
+      keyword: "kebakaran hutan dan lahan",
+      schedule_query: "Karhutla",
+      retrieval_query_variant: "kebakaran hutan dan lahan",
+    });
+  });
+
+  it("rotates official TikTok media accounts across recovery rounds", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const rotate = (
+      processor as unknown as {
+        withRecoverySourceCoverage(
+          platform: "tiktok",
+          params: Record<string, unknown>,
+          round: number,
+        ): Record<string, unknown>;
+      }
+    ).withRecoverySourceCoverage.bind(processor);
+    const accounts = Array.from({ length: 12 }, (_, index) => `media-${index + 1}`);
+
+    expect(rotate("tiktok", { official_media_accounts: accounts }, 1)).toMatchObject({
+      asre_official_media_offset: 4,
+      official_media_accounts: [
+        "media-5",
+        "media-6",
+        "media-7",
+        "media-8",
+        "media-9",
+        "media-10",
+        "media-11",
+        "media-12",
+        "media-1",
+        "media-2",
+        "media-3",
+        "media-4",
+      ],
+    });
+    expect(rotate("tiktok", { official_media_accounts: accounts }, 2)).toMatchObject({
+      asre_official_media_offset: 8,
+      official_media_accounts: expect.arrayContaining(["media-1", "media-9"]),
+    });
+  });
+
+  it("over-fetches recovery candidates but keeps every request inside engine limits", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const recoveryLimit = (
+      processor as unknown as {
+        adaptiveRecoveryRequestLimit(
+          platform: "twitter" | "news",
+          currentLimit: number,
+          addition: number,
+          round: number,
+        ): number;
+      }
+    ).adaptiveRecoveryRequestLimit.bind(processor);
+
+    expect(recoveryLimit("twitter", 8, 7, 1)).toBe(78);
+    expect(recoveryLimit("news", 8, 4, 1)).toBe(20);
+    expect(recoveryLimit("twitter", 50, 50, 3)).toBe(500);
   });
 
   it("keeps non-media Twitter accounts in broad mode but not strict mode", () => {

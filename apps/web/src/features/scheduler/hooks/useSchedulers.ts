@@ -10,6 +10,8 @@ import type {
 
 const ACTIVE_POLL_MS = 2_000;
 const SCHEDULED_POLL_MAX_MS = 30_000;
+const ACTIVE_EXECUTION_LIST_POLL_MS = 5_000;
+const ACTIVE_SCHEDULER_DETAIL_POLL_MS = 30_000;
 
 function activeStatus(value: unknown) {
   return ["CREATED", "QUEUED", "RUNNING", "RETRYING"].includes(String(value ?? "").toUpperCase());
@@ -57,7 +59,11 @@ export function useScheduler(workspaceId: string | null, schedulerId: string) {
     queryKey: ["workspace", workspaceId, "schedulers", schedulerId],
     queryFn: () => schedulerService.detail(schedulerId),
     enabled: Boolean(workspaceId && schedulerId),
-    refetchInterval: (query) => schedulerRefetchInterval(query.state.data),
+    // The execution widgets below own the realtime 2-second stream. Scheduler
+    // detail includes a ranked Dataset Center preview and is intentionally
+    // refreshed less often so one open page cannot saturate API/DB resources.
+    refetchInterval: (query) =>
+      activeStatus(query.state.data?.status) ? ACTIVE_SCHEDULER_DETAIL_POLL_MS : false,
     refetchIntervalInBackground: true,
   });
 }
@@ -67,7 +73,12 @@ export function useSchedulerExecutions(workspaceId: string | null, schedulerId: 
     queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions"],
     queryFn: () => schedulerService.executions(schedulerId),
     enabled: Boolean(workspaceId && schedulerId),
-    refetchInterval: 2_000,
+    refetchInterval: (query) => {
+      const executions = query.state.data ?? [];
+      return executions.some((execution) => activeStatus(execution.status))
+        ? ACTIVE_EXECUTION_LIST_POLL_MS
+        : false;
+    },
     refetchIntervalInBackground: true,
   });
 }

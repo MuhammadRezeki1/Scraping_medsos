@@ -9,6 +9,7 @@ SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
 
 from app.main import twscrape_runtime  # noqa: E402
+from app.modules.twitter.actors.registry import get_actor  # noqa: E402
 from app.services.twitter_service import TwitterService  # noqa: E402
 
 
@@ -46,6 +47,13 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(twscrape_runtime()["compatible"])
         with patch("app.main.version", return_value="0.20.0"):
             self.assertTrue(twscrape_runtime()["compatible"])
+
+    def test_public_actor_contract_exposes_supported_date_window(self) -> None:
+        actor = get_actor("twitter_search_tweets")
+
+        self.assertIsNotNone(actor)
+        self.assertEqual(actor.input_schema["since"]["format"], "date")
+        self.assertEqual(actor.input_schema["until"]["format"], "date")
 
     async def test_retries_without_language_operator_when_first_page_is_empty(
         self,

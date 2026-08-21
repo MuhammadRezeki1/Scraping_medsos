@@ -8,7 +8,7 @@ import {
 } from "./dynamic-entity-matcher";
 import { resolveEvidenceQuery } from "./evidence-query-resolution";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 13;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 16;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -33,6 +33,7 @@ const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "idx_channel",
 ]);
 const PRIORITY_MEDIA_SOURCE_ALIASES = new Map<string, string>([
+  ["20detik", "detikcom"],
   ["detik", "detikcom"],
   ["detikcom", "detikcom"],
   ["detikfinance", "detikcom"],
@@ -40,7 +41,9 @@ const PRIORITY_MEDIA_SOURCE_ALIASES = new Map<string, string>([
   ["detiknews", "detikcom"],
   ["kompas", "kompascom"],
   ["kompascom", "kompascom"],
+  ["kompastv", "kompascom"],
   ["cnnindonesia", "cnnindonesia"],
+  ["cnnindonesiacom", "cnnindonesia"],
   ["tempo", "tempodotco"],
   ["tempoco", "tempodotco"],
   ["tempodotco", "tempodotco"],
@@ -62,6 +65,7 @@ const PRIORITY_MEDIA_SOURCE_ALIASES = new Map<string, string>([
   ["bisnisindonesia", "bisniscom"],
   ["bisniscom", "bisniscom"],
   ["kontan", "kontannews"],
+  ["kontantv", "kontannews"],
   ["kontannews", "kontannews"],
   ["kontancoid", "kontannews"],
   ["republika", "republikaonline"],
@@ -71,6 +75,7 @@ const PRIORITY_MEDIA_SOURCE_ALIASES = new Map<string, string>([
   ["beritasatucom", "beritasatu"],
   ["sindonews", "sindonews"],
   ["sindonewscom", "sindonews"],
+  ["sindonewsnasional", "sindonews"],
   ["idxchannel", "idx_channel"],
   ["idxchannelcom", "idx_channel"],
 ]);
@@ -1014,6 +1019,21 @@ function directFieldText(value: JsonRecord, keys: string[], depth = 0): string {
   return normalizeSearchText(fragments.join(" "));
 }
 
+function directFieldRawText(value: JsonRecord, keys: string[], depth = 0): string {
+  const fragments: string[] = [];
+  for (const key of keys) {
+    const candidate = value[key];
+    if (typeof candidate === "string") fragments.push(candidate);
+    else if (Array.isArray(candidate)) fragments.push(collectText(candidate));
+  }
+  if (depth < 3) {
+    for (const key of ["raw", "post", "video", "tweet", "item", "data", "card", "noteTweet"]) {
+      if (isRecord(value[key])) fragments.push(directFieldRawText(value[key], keys, depth + 1));
+    }
+  }
+  return fragments.join(" ");
+}
+
 function orderedPhraseMatch(text: string, tokens: string[]): boolean {
   if (tokens.length < 2) return false;
   let cursor = 0;
@@ -1427,7 +1447,11 @@ function platformRankingScores(
     final_score: rounded(finalScore),
     intelligence_score: rounded(finalScore),
     ranking_strategy:
-      platform === "instagram" ? "instagram_general_search_v4" : `${platform}_general_search_v3`,
+      platform === "instagram"
+        ? "instagram_general_search_v4"
+        : platform === "twitter"
+          ? "twitter_general_search_v4"
+          : `${platform}_general_search_v3`,
   };
 }
 
@@ -1623,7 +1647,11 @@ function classifySocialCandidateCohort(
       intelligence_score: Math.round(finalScore * 100) / 100,
       selection_reason: selectionReason,
       ranking_strategy:
-        platform === "instagram" ? "instagram_general_search_v4" : `${platform}_general_search_v3`,
+        platform === "instagram"
+          ? "instagram_general_search_v4"
+          : platform === "twitter"
+            ? "twitter_general_search_v4"
+            : `${platform}_general_search_v3`,
     };
   });
 }
@@ -1655,7 +1683,37 @@ function primaryRelevanceThreshold(entityPhrase: string): number {
 }
 
 function passesGeneralRelevance(item: JsonRecord, entityPhrase: string): boolean {
-  return Number(item.relevance_score ?? 0) >= primaryRelevanceThreshold(entityPhrase);
+  if (Number(item.relevance_score ?? 0) < primaryRelevanceThreshold(entityPhrase)) return false;
+  const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
+  if (platform !== "twitter") return true;
+
+  const phrase = normalizeSearchText(entityPhrase.replace(/^[#@]/, ""));
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  const primaryText = directFieldRawText(item, [
+    "caption",
+    "description",
+    "text",
+    "full_text",
+    "rawContent",
+    "content",
+    "conversation_context",
+    "conversationContext",
+    "thread_context",
+    "threadContext",
+  ]);
+  const bodyWithoutTags = normalizeSearchText(
+    primaryText.replace(/https?:\/\/\S+/gi, " ").replace(/(?:^|\s)[#@][\p{L}\p{N}_]+/gu, " "),
+  );
+  const primaryEvidence =
+    !phrase ||
+    bodyWithoutTags.includes(phrase) ||
+    compactSearchText(bodyWithoutTags).includes(compactSearchText(phrase)) ||
+    tokenCoverage(bodyWithoutTags, tokens) === 1;
+  if (primaryEvidence) return true;
+
+  // Mention/hashtag-only evidence is representative only after real public
+  // interaction. A view alone must not promote fresh abuse/noise into a sample.
+  return platformEvidence(item, "twitter").interactionValue > 0;
 }
 
 function generalPreferenceValue(item: JsonRecord, preference: GeneralSortPreference): number {
@@ -1787,6 +1845,31 @@ function matchesSelectedOfficialSource(value: JsonRecord, allowed: Set<string>):
   if (username && allowed.has(username)) return true;
   for (const source of [value, value.raw, value.article]) {
     if (!isRecord(source)) continue;
+    // News RSS feeds commonly keep the canonical article behind a
+    // news.google.com redirect and expose the real publisher only in these
+    // fields. Match that publisher evidence against the configured official
+    // domains/aliases before inspecting the URL.
+    for (const key of ["source", "publisher", "source_name", "publication", "author_name"]) {
+      const candidate = source[key];
+      if (typeof candidate !== "string" || !candidate.trim()) continue;
+      const normalized = candidate
+        .trim()
+        .toLowerCase()
+        .replace(/^@|^www\./g, "");
+      const compact = normalized.replace(/[^a-z0-9]/g, "");
+      const alias = PRIORITY_MEDIA_SOURCE_ALIASES.get(compact);
+      if (allowed.has(normalized) || allowed.has(compact) || (alias && allowed.has(alias))) {
+        return true;
+      }
+      if (
+        [...allowed].some(
+          (entry) =>
+            entry.includes(".") && (normalized === entry || normalized.endsWith(`.${entry}`)),
+        )
+      ) {
+        return true;
+      }
+    }
     for (const key of ["url", "permalink", "source_url", "link"]) {
       const candidate = source[key];
       if (typeof candidate !== "string") continue;

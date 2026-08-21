@@ -1509,6 +1509,7 @@ model DatasetKeyword {
   masterTopicId     String
   keyword           String
   normalizedKeyword String
+  relevanceMode     String?
   priority          Int                  @default(3)
   status            DatasetKeywordStatus @default(WAITING)
   active            Boolean              @default(true)
@@ -1591,6 +1592,21 @@ model DatasetPost {
   @@index([workspaceId, contentHash])
   @@index([workspaceId, normalizedUrl])
   @@index([duplicateOfId])
+}
+
+/// Durable copies of short-lived social-media thumbnails. The public URL keeps
+/// using a content hash, while the bytes survive API container replacement.
+model ThumbnailAsset {
+  hash      String   @id
+  extension String
+  mimeType  String
+  sizeBytes Int
+  content   Bytes
+  sourceUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
 }
 
 model PlatformHealth {
