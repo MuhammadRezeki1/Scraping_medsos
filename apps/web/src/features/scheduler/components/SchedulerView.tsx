@@ -79,6 +79,8 @@ import {
   saveSchedulerExecutivePdf,
 } from "../utils/scheduler-report-export";
 const PAGE_SIZE = 8;
+const REPORT_PAGE_SIZE = 5;
+const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
@@ -687,6 +689,8 @@ export function SchedulerView() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [page, setPage] = useState(1);
+  const [reportPage, setReportPage] = useState(1);
+  const [reportPageSize, setReportPageSize] = useState(REPORT_PAGE_SIZE);
   const [confirmation, setConfirmation] = useState<SchedulerConfirmation | null>(null);
 
   // UX Redesign v4.0: Default is Dashboard View (form hidden by default)
@@ -929,6 +933,16 @@ export function SchedulerView() {
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const reportItems = useMemo(
+    () => allItems.filter((item) => Boolean(item.activeMission)),
+    [allItems],
+  );
+  const reportPages = Math.max(1, Math.ceil(reportItems.length / reportPageSize));
+  const normalizedReportPage = Math.min(reportPage, reportPages);
+  const visibleReportItems = reportItems.slice(
+    (normalizedReportPage - 1) * reportPageSize,
+    normalizedReportPage * reportPageSize,
+  );
 
   if (!activeWorkspaceId || query.isLoading) return <LoadingState />;
   if (query.isError) {
@@ -1976,7 +1990,8 @@ export function SchedulerView() {
           <div className="flex flex-wrap gap-2">
             {(["running", "queued", "completed", "retry", "failed"] as const).map((status) => (
               <Badge key={status} variant="outline">
-                {status} {allItems.filter((item) => item.activeMission?.status === status).length}
+                {status}{" "}
+                {reportItems.filter((item) => item.activeMission?.status === status).length}
               </Badge>
             ))}
           </div>
@@ -1995,9 +2010,14 @@ export function SchedulerView() {
               </tr>
             </thead>
             <tbody>
-              {allItems
-                .filter((item) => item.activeMission)
-                .map((item) => {
+              {visibleReportItems.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                    Belum ada laporan eksekusi scheduler.
+                  </td>
+                </tr>
+              ) : (
+                visibleReportItems.map((item) => {
                   const mission = item.activeMission!;
                   return (
                     <tr key={mission.id} className="border-b border-border/60">
@@ -2036,9 +2056,26 @@ export function SchedulerView() {
                       </td>
                     </tr>
                   );
-                })}
+                })
+              )}
             </tbody>
           </table>
+        </div>
+        <div className="border-t border-border pt-4">
+          <Pagination
+            page={normalizedReportPage}
+            totalPages={reportPages}
+            onPageChange={setReportPage}
+            label="Pagination Schedule Report"
+            totalItems={reportItems.length}
+            itemLabel="laporan"
+            pageSize={reportPageSize}
+            pageSizeOptions={REPORT_PAGE_SIZE_OPTIONS}
+            onPageSizeChange={(nextPageSize) => {
+              setReportPageSize(nextPageSize);
+              setReportPage(1);
+            }}
+          />
         </div>
       </section>
 
