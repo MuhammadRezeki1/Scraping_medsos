@@ -210,6 +210,8 @@ describe("SchedulerJobProcessor", () => {
       asre_adaptive_recovery: true,
       asre_candidate_pool_round: 3,
     });
+    expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: 0 });
+    expect(twitterCalls[2]?.[0]).toMatchObject({ maxRetries: 0 });
   });
 
   it("probes one Twitter expansion then stops when a healthy initial buffer has diminishing returns", async () => {
@@ -1367,6 +1369,82 @@ describe("SchedulerJobProcessor", () => {
     expect(result).toMatchObject({
       records: 1,
     });
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
+  it("accepts a resumed partial result without dispatching or entering retry backoff", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn(),
+      status: jest.fn(),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: Array<Record<string, unknown>>,
+      ): Promise<{ records: number; status: string }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const task = {
+      type: "engine_actor" as const,
+      platform: "twitter" as const,
+      actor: "twitter_search_tweets",
+      mode: "async" as const,
+      params: {
+        keyword: "BEM UI",
+        limit: 50,
+        asre_requested_output: 10,
+        relevance_mode: "broad",
+      },
+    };
+    const schedulerTaskKey = (
+      processor as unknown as {
+        schedulerTaskKey(value: typeof task): string;
+      }
+    ).schedulerTaskKey(task);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      },
+      task,
+      [
+        {
+          id: "twitter-registry-partial",
+          externalJobId: "twitter-job-partial",
+          status: JobStatus.COMPLETED,
+          input: {
+            actor: "twitter_search_tweets",
+            schedulerTaskKey,
+            params: task.params,
+          },
+          output: {
+            items: Array.from({ length: 4 }, (_, index) => ({
+              id: `tweet-${index}`,
+              text: `BEM UI membahas kebijakan publik ${index}`,
+            })),
+          },
+          errorMessage: null,
+          engine: { platform: "twitter" },
+        },
+      ],
+    );
+
+    expect(result).toMatchObject({ status: "completed", records: 4 });
+    expect(engines.crawl).not.toHaveBeenCalled();
+    expect(engines.status).not.toHaveBeenCalled();
     expect(internals.delay).not.toHaveBeenCalled();
   });
 

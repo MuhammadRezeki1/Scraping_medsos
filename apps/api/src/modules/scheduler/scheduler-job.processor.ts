@@ -878,7 +878,17 @@ export class SchedulerJobProcessor {
                 asre_candidate_pool_round: recoveryRound + 1,
               },
             };
-            const recovery = await this.executeTask(message, recoveryTask, existingJobs);
+            // Candidate expansion is best-effort quality improvement. It must not
+            // inherit the mission transport retry/backoff policy: the initial
+            // search may already have returned a valid partial set, and waiting
+            // 30/120/300 seconds cannot manufacture additional qualified posts.
+            // A failed/empty expansion therefore completes this round once and
+            // the scheduler continues with the valid sources already collected.
+            const recovery = await this.executeTask(
+              { ...message, maxRetries: 0 },
+              recoveryTask,
+              existingJobs,
+            );
             dispatched = true;
             jobs.push(recovery);
             if (
@@ -1205,27 +1215,14 @@ export class SchedulerJobProcessor {
     const retryDelaySeconds = Number.isFinite(message.retryDelaySeconds)
       ? Math.max(1, message.retryDelaySeconds)
       : 30;
-    let previousInsufficientRecords =
-      matchingJobs
-        .filter((job) => job.status === JobStatus.COMPLETED)
-        .map((job) => engineResultRecords(normalizeEngineResult(job.output, job.input)))
-        .at(-2) ?? null;
     if (latest?.status === "completed" && latest.matchStatus === "NO_MATCH") return latest;
-    if (latest?.status === "completed" && latest.records >= minimumTarget) return latest;
+    // targetPerPlatform is an upper bound and coverage goal, not a minimum
+    // success contract. A resumed job with fewer qualified records is still a
+    // successful exhaustive result and must follow the same terminal rule as a
+    // job completed in this process. Retrying it only repeats the same search
+    // and can leave the mission in backoff even though usable data already exists.
+    if (latest?.status === "completed" && latest.records > 0) return latest;
     if (latest?.status === "completed") {
-      if (latest.records > 0 && previousInsufficientRecords === latest.records) {
-        return this.lastCachedFallback(
-          message,
-          task,
-          {
-            ...latest,
-            status: "failed",
-            errorMessage: `Cakupan tidak bertambah setelah retry (${latest.records}/${minimumTarget} posting)`,
-          },
-          minimumTarget,
-        );
-      }
-      previousInsufficientRecords = latest.records;
       latest = {
         ...latest,
         status: "failed",
@@ -1373,18 +1370,6 @@ export class SchedulerJobProcessor {
             latest.errorMessage ??
             `Target belum terpenuhi (${latest.records}/${minimumTarget} posting)`,
         };
-        if (latest.records > 0 && previousInsufficientRecords === latest.records) {
-          return this.lastCachedFallback(
-            message,
-            task,
-            {
-              ...insufficient,
-              errorMessage: `Cakupan tidak bertambah setelah retry (${latest.records}/${minimumTarget} posting)`,
-            },
-            minimumTarget,
-          );
-        }
-        previousInsufficientRecords = latest.records;
         if (
           latest.errorMessage &&
           (completedFailure
