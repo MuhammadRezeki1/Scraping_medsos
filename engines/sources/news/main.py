@@ -58,13 +58,6 @@ class KeywordSearchRequest(BaseModel):
     fetch_full_text: bool = False
 
 
-class IssueSearchRequest(BaseModel):
-    issue: str
-    max_articles: int = Field(default=300, ge=1, le=500)
-    use_playwright: bool = False
-    fetch_full_text: bool = False
-
-
 class DorkSearchRequest(BaseModel):
     dork: str
     max_articles: int = Field(default=100, ge=1, le=200)
@@ -213,13 +206,6 @@ def search_keyword(body: KeywordSearchRequest):
     if not body.keyword.strip():
         fail("Keyword kosong")
     return _start_job("keyword", body.keyword.strip(), body.model_dump())
-
-
-@app.post("/api/news/search/issue")
-def search_issue(body: IssueSearchRequest):
-    if not body.issue.strip():
-        fail("Issue kosong")
-    return _start_job("issue", body.issue.strip(), body.model_dump())
 
 
 @app.post("/api/news/search/dork")

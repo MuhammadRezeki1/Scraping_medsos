@@ -46,12 +46,6 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
         select: { id: true },
       });
       for (const workspace of workspaces) {
-        const advancedCommentSequences = await this.datasets.advancePendingIssueCommentSequences(
-          workspace.id,
-        );
-        if (advancedCommentSequences > 0) {
-          this.logger.log(`Advanced ${advancedCommentSequences} Search Issue comment sequence(s)`);
-        }
         const recovered = await this.datasets.recoverStaleKeywordStatuses(workspace.id);
         if (recovered > 0) {
           this.logger.warn(`Recovered ${recovered} stale dataset keyword status(es)`);
@@ -100,14 +94,6 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
           continue;
         }
         try {
-          const issueCommentsStarted = await this.datasets.startNextReadyIssueCommentSequence(
-            workspace.id,
-            membership.userId,
-          );
-          if (issueCommentsStarted) {
-            this.logger.log("Started automatic Search Issue comment sequence");
-            continue;
-          }
           const keywordJob = await this.datasets.runNextKeyword(workspace.id, membership.userId);
           if (keywordJob) {
             this.logger.log(

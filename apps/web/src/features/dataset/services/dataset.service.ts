@@ -3,7 +3,6 @@ import type {
   DatasetAnalysis,
   DatasetComment,
   DatasetKeywordPage,
-  DatasetIssue,
   DatasetOverview,
   DatasetPost,
   DatasetPostAnalysis,
@@ -24,7 +23,7 @@ export interface DatasetPostFilters {
   limit?: number;
 }
 
-interface DatasetReanalysisJob {
+interface DatasetAsyncJob {
   id: string;
   status: "PROCESSING" | "COMPLETED" | "FAILED";
   startedAt: string;
@@ -33,7 +32,7 @@ interface DatasetReanalysisJob {
   analysis?: DatasetAnalysis;
 }
 
-interface DatasetAnalysisStepJob extends DatasetReanalysisJob {
+interface DatasetAnalysisStepJob extends DatasetAsyncJob {
   step: "summary" | "entity" | "sentiment" | "trend" | "network" | "final";
 }
 
@@ -157,33 +156,6 @@ export const datasetService = {
       "Analisis belum selesai setelah 12 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi terbaru.",
     );
   },
-  reanalyzeIntelligence: async (id: string): Promise<DatasetAnalysis> => {
-    const ticket = await api.post<DatasetReanalysisJob, DatasetReanalysisJob>(
-      `/dataset/analyses/${encodeURIComponent(id)}/reanalysis-jobs`,
-      undefined,
-      { timeout: 30_000 },
-    );
-    const deadline = Date.now() + 12 * 60_000;
-    while (Date.now() < deadline) {
-      const status = await api.get<DatasetReanalysisJob, DatasetReanalysisJob>(
-        `/dataset/analyses/${encodeURIComponent(id)}/reanalysis-jobs/${encodeURIComponent(ticket.id)}`,
-        { timeout: 30_000 },
-      );
-      if (status.status === "FAILED") {
-        throw new Error(
-          status.errorMessage ||
-            "Analisis ulang AI gagal. Versi Search Issue sebelumnya tetap dipertahankan.",
-        );
-      }
-      if (status.status === "COMPLETED") {
-        return status.analysis ?? datasetService.analysis(id);
-      }
-      await wait(2_000);
-    }
-    throw new Error(
-      "Analisis ulang Search Issue belum selesai setelah 12 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi terbaru.",
-    );
-  },
   scrapeComments: (id: string, postIds?: string[]): Promise<{ queued: number }> =>
     api.post(
       `/dataset/analyses/${encodeURIComponent(id)}/comments`,
@@ -196,28 +168,4 @@ export const datasetService = {
     api.post(`/dataset/analyses/${encodeURIComponent(id)}/whatsapp`, undefined, {
       timeout: 120_000,
     }),
-  issues: (
-    params: { page?: number; limit?: number } = {},
-  ): Promise<{
-    items: DatasetAnalysis[];
-    total: number;
-    page: number;
-    limit: number;
-    totalPages: number;
-  }> => api.get("/dataset/issues", { params }),
-  createIssue: (
-    keyword: string,
-    filters: Pick<DatasetPostFilters, "platform" | "from" | "to" | "range" | "sortBy"> & {
-      targetPosts?: number;
-      relevanceMode?: "strict" | "broad";
-      officialSources?: string[];
-    } = {},
-  ): Promise<DatasetIssue> =>
-    api.post("/dataset/issues", { keyword, ...filters }, { timeout: 120_000 }),
-  issue: (id: string): Promise<DatasetIssue> =>
-    api.get(`/dataset/issues/${encodeURIComponent(id)}`),
-  refreshIssue: (id: string): Promise<DatasetIssue> =>
-    api.post(`/dataset/issues/${encodeURIComponent(id)}/refresh`),
-  removeIssue: (id: string): Promise<{ id: string; deleted: boolean; cancelledJobs: number }> =>
-    api.delete(`/dataset/issues/${encodeURIComponent(id)}`),
 };

@@ -136,7 +136,7 @@ export const DAILY_PRIORITY_KEYWORDS = [
 ] as const;
 
 // These active operational keywords receive the first background turns each day.
-// Their engine messages still remain below Search Issue and Schedule Report.
+// Their engine messages still remain below interactive work and Schedule Report.
 export const AUTOMATIC_FOCUS_KEYWORDS = ["bahlil", "tni", "prabowo subianto"] as const;
 
 export const DAILY_PRIORITY_TOPICS = new Set(

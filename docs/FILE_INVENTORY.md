@@ -115,15 +115,10 @@ Inventaris ini mencatat 1026 file repository-owned. Dependency, build output, ca
 | `apps/api/src/modules/dashboard/dashboard.module.ts` | Wiring dependency NestJS untuk modul dashboard.module. |
 | `apps/api/src/modules/dashboard/dashboard.repository.ts` | Akses dan query persistence untuk dashboard.repository. |
 | `apps/api/src/modules/dashboard/dashboard.service.ts` | Logika aplikasi/domain untuk dashboard.service. |
-| `apps/api/src/modules/dataset/dataset-analysis-pipeline.spec.ts` | Test otomatis untuk dataset analysis pipeline.spec. |
 | `apps/api/src/modules/dataset/dataset-collector-priority.spec.ts` | Test otomatis untuk dataset collector priority.spec. |
 | `apps/api/src/modules/dataset/dataset-collector.service.ts` | Logika aplikasi/domain untuk dataset collector.service. |
-| `apps/api/src/modules/dataset/dataset-issue-lifecycle.spec.ts` | Test otomatis untuk dataset issue lifecycle.spec. |
-| `apps/api/src/modules/dataset/dataset-issue-relevance.spec.ts` | Test otomatis untuk dataset issue relevance.spec. |
-| `apps/api/src/modules/dataset/dataset-issue-relevance.ts` | Modul TypeScript untuk dataset issue relevance. |
 | `apps/api/src/modules/dataset/dataset-keyword-progress.spec.ts` | Test otomatis untuk dataset keyword progress.spec. |
 | `apps/api/src/modules/dataset/dataset-keyword-progress.ts` | Modul TypeScript untuk dataset keyword progress. |
-| `apps/api/src/modules/dataset/dataset-news-dispatch.spec.ts` | Test otomatis untuk dataset news dispatch.spec. |
 | `apps/api/src/modules/dataset/dataset-post-deduplication.spec.ts` | Test otomatis untuk dataset post deduplication.spec. |
 | `apps/api/src/modules/dataset/dataset-post-deduplication.ts` | Modul TypeScript untuk dataset post deduplication. |
 | `apps/api/src/modules/dataset/dataset-thumbnail-mapper.spec.ts` | Test otomatis untuk dataset thumbnail mapper.spec. |
@@ -277,8 +272,6 @@ Inventaris ini mencatat 1026 file repository-owned. Dependency, build output, ca
 | `apps/web/src/app/(dashboard)/investigations/loading.tsx` | Komponen React untuk loading. |
 | `apps/web/src/app/(dashboard)/investigations/page.tsx` | Entry halaman Next.js untuk route /(dashboard)/investigations. |
 | `apps/web/src/app/(dashboard)/ipoleksosbudhankam/page.tsx` | Entry halaman Next.js untuk route /(dashboard)/ipoleksosbudhankam. |
-| `apps/web/src/app/(dashboard)/issue-monitoring/[id]/page.tsx` | Entry halaman Next.js untuk route /(dashboard)/issue-monitoring/[id]. |
-| `apps/web/src/app/(dashboard)/issue-monitoring/page.tsx` | Entry halaman Next.js untuk route /(dashboard)/issue-monitoring. |
 | `apps/web/src/app/(dashboard)/layout.tsx` | Layout Next.js untuk segmen route /(dashboard). |
 | `apps/web/src/app/(dashboard)/monitoring/error.tsx` | Komponen React untuk error. |
 | `apps/web/src/app/(dashboard)/monitoring/loading.tsx` | Komponen React untuk loading. |

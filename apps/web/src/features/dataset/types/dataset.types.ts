@@ -145,22 +145,6 @@ export interface DatasetAnalysis {
   updatedAt: string;
 }
 
-export interface DatasetIssue extends DatasetAnalysis {
-  posts: DatasetPost[];
-  sourceJobs: Array<{
-    id: string;
-    platform: DatasetPlatform;
-    status: string;
-    errorMessage: string | null;
-  }>;
-  commentJobs: Array<{
-    id: string;
-    platform: DatasetPlatform;
-    status: string;
-    errorMessage: string | null;
-  }>;
-}
-
 export interface DatasetPostAnalysis extends DatasetAnalysis {
   commentJobs: Array<{ id: string; status: string; errorMessage: string | null }>;
   history: DatasetAnalysis[];

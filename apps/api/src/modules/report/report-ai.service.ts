@@ -880,7 +880,7 @@ export class ReportAiService {
   }
 
   private reportTimeoutMs(): number {
-    // Report prompts include posts, ranked comments, and (for Search Issue)
+    // Report prompts include posts, ranked comments, and (for scoped analysis)
     // the completed pro/contra result. 9Router can legitimately need more
     // than 30 seconds for this payload even though its lightweight health
     // check succeeds, so use the existing upper safety bound by default.

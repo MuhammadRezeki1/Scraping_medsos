@@ -1,7 +1,4 @@
-import axios, {
-  type AxiosError,
-  type InternalAxiosRequestConfig,
-} from "axios";
+import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { useAuthStore } from "../features/auth/stores/auth.store";
 import type { AuthSession } from "../features/auth/types/auth.types";
 import { useWorkspaceStore } from "../stores/workspace.store";
@@ -20,7 +17,6 @@ const defaultApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_API_TIMEOUT_MS", 30_000);
 const longApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_LONG_API_TIMEOUT_MS", 240_000);
 const longRunningApiPaths = [
   "/ai-routing",
-  "/issue-monitoring",
   "/reports",
   "/analysis",
   "/pro-kontra",
@@ -76,8 +72,8 @@ api.interceptors.response.use(
   async (error: AxiosError<{ message?: string }>) => {
     const request = error.config as RetryableRequest | undefined;
     const session = useAuthStore.getState().session;
-    const isAuthRequest = request?.url?.includes("/auth/login") ||
-      request?.url?.includes("/auth/refresh");
+    const isAuthRequest =
+      request?.url?.includes("/auth/login") || request?.url?.includes("/auth/refresh");
 
     if (
       error.response?.status === 401 &&
@@ -114,9 +110,7 @@ api.interceptors.response.use(
     }
 
     const message =
-      error.response?.data?.message ??
-      error.message ??
-      "An unexpected error occurred.";
+      error.response?.data?.message ?? error.message ?? "An unexpected error occurred.";
     return Promise.reject(new Error(message));
   },
 );

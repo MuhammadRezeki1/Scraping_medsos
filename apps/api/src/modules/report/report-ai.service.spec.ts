@@ -1231,13 +1231,13 @@ describe("ReportAiService", () => {
     ).toBe(210);
   });
 
-  it("keeps Search Issue fallback terms grounded in the requested topic", async () => {
+  it("keeps scoped-analysis fallback terms grounded in the requested topic", async () => {
     delete process.env.AI_API_KEY;
 
     const result = await new ReportAiService().recommendSearchTerms({
       url: "sios://issue/MBG",
       title: "Makanan Bergizi Gratis",
-      description: "Search Issue Indonesia: Makanan Bergizi Gratis",
+      description: "Analisis isu Indonesia: Makanan Bergizi Gratis",
       content: "Pantau program pemerintah Makanan Bergizi Gratis dan singkatan MBG.",
     });
     const positiveTerms = JSON.stringify({
@@ -1289,7 +1289,7 @@ describe("ReportAiService", () => {
     const result = await new ReportAiService().recommendSearchTerms({
       url: "sios://issue/MBG",
       title: "Makanan Bergizi Gratis",
-      description: "Search Issue Indonesia: Makanan Bergizi Gratis",
+      description: "Analisis isu Indonesia: Makanan Bergizi Gratis",
       content: "Pantau program pemerintah Makanan Bergizi Gratis dan singkatan MBG.",
     });
     const positiveTerms = JSON.stringify({

@@ -51,7 +51,7 @@ describe("DatasetService keyword lifecycle", () => {
             engine: { platform: "instagram" },
           },
           {
-            id: "issue-job",
+            id: "keyword-job",
             input: {
               params: {
                 dataset_keyword_id: keyword.id,

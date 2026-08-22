@@ -442,9 +442,7 @@ export function RoleReportView({
         <EmptyState
           icon={<FileText className="h-10 w-10 text-muted-foreground" />}
           title="Belum ada laporan"
-          description={
-            "Laporan final akan tampil setelah pipeline Schedule Report atau Search Issue selesai."
-          }
+          description={"Laporan final akan tampil setelah pipeline Schedule Report selesai."}
           {...(canCreateReport
             ? {
                 actionLabel: "Buat Laporan Baru",

@@ -854,7 +854,7 @@ describe("SchedulerService", () => {
     );
   });
 
-  it("preserves configured scheduler priority while reserving priority five for Search Issue", async () => {
+  it("preserves configured scheduler priority while reserving priority five for interactive work", async () => {
     const scheduler = {
       id: "scheduler-low",
       workspaceId: "workspace-1",

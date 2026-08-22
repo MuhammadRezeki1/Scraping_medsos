@@ -121,7 +121,7 @@ describe("EngineJobProcessor", () => {
         startedAt: null,
         input: {
           actor: "keyword_search",
-          params: { keyword: "bjorka", issue_priority: true },
+          params: { keyword: "bjorka", priority_keyword: true },
         },
       })),
       updateJob: jest.fn(async () => undefined),
@@ -158,7 +158,7 @@ describe("EngineJobProcessor", () => {
           request: {
             actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
             mode: "async",
-            params: { keyword: "bjorka", issue_priority: true },
+            params: { keyword: "bjorka", priority_keyword: true },
           },
         }),
       ),

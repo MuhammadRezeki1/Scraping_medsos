@@ -8,7 +8,7 @@ describe("DatasetService collector priority scope", () => {
     expect(automaticCollectorPriority(0)).toBe(1);
   });
 
-  it("restricts automatic collection to Search Issue and Schedule Report keywords", async () => {
+  it("restricts automatic collection to Schedule Report keywords", async () => {
     const operational = [
       {
         id: "keyword-luhut",
@@ -34,13 +34,6 @@ describe("DatasetService collector priority scope", () => {
         upsert: jest.fn().mockResolvedValue({}),
       },
       datasetKeyword: { findMany },
-      datasetAnalysis: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([
-            { datasetFilter: { kind: "issue", issueKeyword: "Luhut Binsar Panjaitan" } },
-          ]),
-      },
       scheduler: {
         findMany: jest
           .fn()
@@ -51,12 +44,9 @@ describe("DatasetService collector priority scope", () => {
 
     await service.runNextKeyword("workspace-1", "user-1");
 
-    expect(findMany.mock.calls[0]?.[0]?.where.normalizedKeyword.in).toEqual([
-      "tni",
-      "luhut binsar panjaitan",
-    ]);
+    expect(findMany.mock.calls[0]?.[0]?.where.normalizedKeyword.in).toEqual(["tni"]);
     const where = findMany.mock.calls[1]?.[0]?.where;
-    expect(where.id.in).toEqual(["keyword-tni", "keyword-luhut"]);
+    expect(where.id.in).toEqual(["keyword-tni"]);
     expect(where.status.in).toEqual(["WAITING", "RETRY", "COMPLETED"]);
     expect(where.AND[0].OR).toEqual([
       { nextCrawlAt: null },

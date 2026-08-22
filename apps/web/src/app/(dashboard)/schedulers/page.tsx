@@ -11,7 +11,7 @@ export default function SchedulersPage() {
     <PermissionGuard module="schedulers">
       <PageHeader
         title="Scheduled Collection"
-        description={`Pemantauan issue otomatis lintas platform, analisis AI, dan riwayat eksekusi untuk ${activeWorkspace?.name ?? "workspace"}`}
+        description={`Pemantauan topik otomatis lintas platform, analisis AI, dan riwayat eksekusi untuk ${activeWorkspace?.name ?? "workspace"}`}
       />
       <SchedulerView />
     </PermissionGuard>

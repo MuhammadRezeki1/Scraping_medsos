@@ -327,7 +327,7 @@ function requestedRequiredTermGroups(input: unknown): string[][] {
 
 function requestedSearchText(input: unknown): string {
   if (!isRecord(input) || !isRecord(input.params)) return "";
-  for (const key of ["issue_query", "schedule_query", "keyword", "query", "hashtag", "search"]) {
+  for (const key of ["schedule_query", "keyword", "query", "hashtag", "search"]) {
     const value = input.params[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }

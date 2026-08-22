@@ -21,7 +21,6 @@ import {
   Music2,
   Newspaper,
   Palette,
-  Radar,
   Search,
   Shield,
   TreePine,
@@ -117,19 +116,6 @@ export default function IpoleksosbudhankamPage() {
       }),
     enabled: Boolean(workspaceId),
   });
-  const openIssueMonitoring = () => {
-    const params = new URLSearchParams({
-      keyword: search.trim() || category,
-      range: range === "custom" ? "30d" : range,
-      sortBy: sortBy.join(","),
-    });
-    if (platform) params.set("platform", platform);
-    if (range === "custom") {
-      params.set("from", localDateTime(fromDate, fromTime));
-      params.set("to", localDateTime(toDate, toTime));
-    }
-    router.push(`/issue-monitoring?${params.toString()}`);
-  };
   const periodAnalysis = useMutation({
     mutationFn: () =>
       datasetService.createAnalysis({
@@ -149,7 +135,7 @@ export default function IpoleksosbudhankamPage() {
             : { range }),
         },
       }),
-    onSuccess: (analysis) => router.push(`/issue-monitoring/${analysis.id}`),
+    onSuccess: (analysis) => router.push(`/analysis-workflow/${analysis.id}`),
   });
 
   const topicCount = (categoryName: string) =>
@@ -295,7 +281,7 @@ export default function IpoleksosbudhankamPage() {
             />
           </div>
 
-          <div className="grid gap-3 md:grid-cols-[1fr_auto_auto]">
+          <div className="grid gap-3 md:grid-cols-[1fr_auto]">
             <label className="relative">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
@@ -304,14 +290,10 @@ export default function IpoleksosbudhankamPage() {
                   setSearch(event.target.value);
                   setPage(1);
                 }}
-                placeholder={`Cari issue dalam bidang ${category}`}
+                placeholder={`Cari topik dalam bidang ${category}`}
                 className="pl-9"
               />
             </label>
-            <Button onClick={openIssueMonitoring}>
-              <Radar className="mr-2 h-4 w-4" />
-              Ke Search Issue
-            </Button>
             <Button
               variant="outline"
               disabled={!posts.data?.total || periodAnalysis.isPending}

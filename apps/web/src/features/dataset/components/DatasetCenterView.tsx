@@ -5,7 +5,6 @@ import {
   BrainCircuit,
   BookmarkCheck,
   Bot,
-  CalendarDays,
   CheckCircle2,
   Clock3,
   Database,
@@ -212,18 +211,6 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     mutationFn: datasetService.deleteKeyword,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
   });
-  const openIssueMonitoring = () => {
-    const params = new URLSearchParams();
-    if (search.trim()) params.set("keyword", search.trim());
-    if (platform) params.set("platform", platform);
-    params.set("range", range === "custom" ? "30d" : range);
-    if (range === "custom") {
-      params.set("from", localDateTime(fromDate, fromTime));
-      params.set("to", localDateTime(toDate, toTime));
-    }
-    if (sortBy.length > 0) params.set("sortBy", sortBy.join(","));
-    router.push(`/issue-monitoring?${params.toString()}`);
-  };
   const periodAnalysis = useMutation({
     mutationFn: () =>
       datasetService.createAnalysis({
@@ -244,7 +231,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
             : { range }),
         },
       }),
-    onSuccess: (analysis) => router.push(`/issue-monitoring/${analysis.id}`),
+    onSuccess: (analysis) => router.push(`/analysis-workflow/${analysis.id}`),
   });
 
   const toggleSort = (metric: "likes" | "comments" | "views" | "shares") => {
@@ -533,10 +520,6 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               >
                 <RefreshCw className="h-4 w-4" />
               </Button>
-              <Button onClick={openIssueMonitoring}>
-                <CalendarDays className="mr-2 h-4 w-4" />
-                Ke Search Issue
-              </Button>
               <Button
                 variant="outline"
                 disabled={!posts.data?.total || periodAnalysis.isPending}
@@ -645,12 +628,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
             <div>
-              <p className="text-sm font-semibold">
-                Keyword prioritas Schedule Report dan Search Issue
-              </p>
+              <p className="text-sm font-semibold">Keyword prioritas Schedule Report</p>
               <p className="text-xs text-muted-foreground">
                 Tanpa batas jumlah; urutan keyword lama tetap didahulukan dan keyword baru dari
-                Schedule Report atau Search Issue otomatis ditambahkan ke antrean.
+                Schedule Report otomatis ditambahkan ke antrean.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

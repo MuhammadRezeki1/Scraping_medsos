@@ -29,7 +29,7 @@ const PLATFORM_ORDER: readonly GatePlatform[] = [
  * platform's own rate limiter keep working.  This gate is the final arbiter:
  * highest job priority runs first, then the stable platform order, then FIFO.
  * It prevents two scraper engines from doing work at the same time even when
- * their messages originate from different schedules or Search Issue runs.
+ * their messages originate from different scheduled or interactive runs.
  */
 @Injectable()
 export class EngineExecutionGateService implements OnModuleDestroy {
@@ -112,11 +112,14 @@ export class EngineExecutionGateService implements OnModuleDestroy {
     const token = randomUUID();
     await this.acquireLease(token);
     let leaseLost = false;
-    const renewal = setInterval(() => {
-      void this.renewLease(token).then((renewed) => {
-        if (!renewed) leaseLost = true;
-      });
-    }, Math.max(2_000, Math.floor(this.lockTtlMs / 3)));
+    const renewal = setInterval(
+      () => {
+        void this.renewLease(token).then((renewed) => {
+          if (!renewed) leaseLost = true;
+        });
+      },
+      Math.max(2_000, Math.floor(this.lockTtlMs / 3)),
+    );
     renewal.unref();
 
     try {

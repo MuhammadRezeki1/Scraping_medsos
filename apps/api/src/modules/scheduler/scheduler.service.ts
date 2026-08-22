@@ -410,7 +410,7 @@ export class SchedulerService {
           ? await priorExecutionCheck.call(this.repository, workspaceId, id)
           : false;
       // Respect the scheduler priority selected by the user, while reserving
-      // engine priority 5 for Search Issue. Previously every schedule was forced
+      // engine priority 5 for interactive operator runs. Previously every schedule was forced
       // to HIGH, so RabbitMQ could not order two due schedules by configuration.
       const missionPriority = this.scheduleQueuePriority(scheduler.priority);
       const correlationId = `mission-${randomUUID()}`;

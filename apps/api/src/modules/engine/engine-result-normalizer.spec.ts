@@ -514,7 +514,7 @@ describe("engine result normalizer", () => {
         actor: "keyword_search",
         params: {
           keyword: '"MBG" OR "Makanan Bergizi Gratis"',
-          issue_query: "MBG",
+          schedule_query: "MBG",
           preserve_unfiltered: true,
           media_only: true,
           official_media_domains: ["detik.com"],
@@ -1384,7 +1384,7 @@ describe("engine result normalizer", () => {
         actor: "keyword_search",
         params: {
           keyword: '"mayor teddy" OR "seskab teddy"',
-          issue_query: "Mayor Teddy",
+          schedule_query: "Mayor Teddy",
           relevance_mode: "broad",
           media_only: true,
           max_articles: 20,

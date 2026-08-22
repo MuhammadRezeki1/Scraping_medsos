@@ -506,7 +506,7 @@ def _inside_time_window(post: Dict, date_from: Optional[str], date_to: Optional[
     timestamp = _timestamp(post)
     if not timestamp:
         return False
-    # Scheduler and Search Issue date inputs are interpreted in the workspace's
+    # Scheduler and scoped-analysis date inputs are interpreted in the workspace's
     # operational timezone, so posts near midnight must be filtered in WIB too.
     posted = datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Jakarta")).date()
     try:

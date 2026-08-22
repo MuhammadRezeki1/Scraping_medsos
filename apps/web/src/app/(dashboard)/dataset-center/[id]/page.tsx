@@ -27,7 +27,6 @@ import { useWorkspaceStore } from "../../../../stores/workspace.store";
 export default function DatasetPostDetailPage() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
-  const issueId = searchParams.get("issueId");
   const source = searchParams.get("source");
   const fromIpoleksosbudhankam = source === "ipoleksosbudhankam";
   const router = useRouter();
@@ -53,21 +52,13 @@ export default function DatasetPostDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard", workspaceId] }),
       ]);
-      router.push(backHref({ issueId, fromIpoleksosbudhankam }));
+      router.push(backHref(fromIpoleksosbudhankam));
     },
   });
   const item = post.data;
-  const backUrl = backHref({ issueId, fromIpoleksosbudhankam });
+  const backUrl = backHref(fromIpoleksosbudhankam);
   return (
-    <PermissionGuard
-      module={
-        issueId
-          ? "issue-monitoring"
-          : fromIpoleksosbudhankam
-            ? "ipoleksosbudhankam"
-            : "dataset-center"
-      }
-    >
+    <PermissionGuard module={fromIpoleksosbudhankam ? "ipoleksosbudhankam" : "dataset-center"}>
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex items-center gap-3">
@@ -252,7 +243,7 @@ export default function DatasetPostDetailPage() {
               open={deleteDialogOpen}
               tone="destructive"
               title="Hapus posting dari dataset?"
-              description={`Posting ${item.authorDisplayName || item.authorUsername || item.platform} ini akan dihapus dari tampilan Dataset Center, Search Issue, Topik Isu, dan dashboard. Snapshot serta komentar tetap tersimpan untuk audit internal.`}
+              description={`Posting ${item.authorDisplayName || item.authorUsername || item.platform} ini akan dihapus dari tampilan Dataset Center, Topik Isu, dan dashboard. Snapshot serta komentar tetap tersimpan untuk audit internal.`}
               confirmLabel="Ya, hapus"
               cancelLabel="Batal"
               loading={deletePost.isPending}
@@ -266,14 +257,7 @@ export default function DatasetPostDetailPage() {
   );
 }
 
-function backHref({
-  issueId,
-  fromIpoleksosbudhankam,
-}: {
-  issueId: string | null;
-  fromIpoleksosbudhankam: boolean;
-}) {
-  if (issueId) return `/issue-monitoring/${encodeURIComponent(issueId)}`;
+function backHref(fromIpoleksosbudhankam: boolean) {
   if (fromIpoleksosbudhankam) return "/ipoleksosbudhankam";
   return "/dataset-center";
 }

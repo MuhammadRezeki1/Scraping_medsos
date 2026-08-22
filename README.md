@@ -2,7 +2,7 @@
 
 O.M.E.G.A (Open-source Media Extraction & Graph Analytics) adalah platform intelligence untuk mengelola pengumpulan data media sosial, mengorkestrasi engine eksternal, menyimpan hasil ke database, lalu mengubah hasil itu menjadi monitoring, intelligence graph, dan analisis AI.
 
-O.M.E.G.A bukan scraper tunggal. O.M.E.G.A adalah lapisan kontrol yang mengatur beberapa engine independen, antrean pekerjaan, normalisasi hasil, Dataset Center, Schedule Report, Search Issue, dan Trending Topics melalui satu dashboard operasional.
+O.M.E.G.A bukan scraper tunggal. O.M.E.G.A adalah lapisan kontrol yang mengatur beberapa engine independen, antrean pekerjaan, normalisasi hasil, Dataset Center, Schedule Report, Analysis Workflow, dan Trending Topics melalui satu dashboard operasional.
 
 ## Gambaran Singkat
 
@@ -24,7 +24,7 @@ Alur kerjanya seperti ini:
 - AI summary untuk merangkum hasil temuan.
 - Dataset Center untuk posting, snapshot, komentar, dan keyword.
 - Intelligence Graph per posting, per keyword, dan gabungan dataset.
-- Search Issue dan Trending Topics lintas platform.
+- Analysis Workflow dan Trending Topics lintas platform.
 - Manajemen session/credential untuk engine yang butuh login.
 - Orkestrasi engine lintas platform.
 - Dukungan deployment lokal maupun VPS.

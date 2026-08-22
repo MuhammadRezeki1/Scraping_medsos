@@ -103,7 +103,7 @@ def _update_state(job_id: str, **kwargs):
 # ── Public API ───────────────────────────────────────────────────────────────
 
 def create_job(
-    mode: str,        # "keyword" | "issue" | "dork" | "trending"
+    mode: str,        # "keyword" | "dork" | "trending"
     query: str,
     config: dict,
 ) -> str:
@@ -237,8 +237,6 @@ def _run_worker(job_id: str, mode: str, query: str, config: dict):
 
         if mode == "keyword":
             result = scraper.search_keyword(query, max_articles, fetch_full_text=fetch_full_text)
-        elif mode == "issue":
-            result = scraper.search_issue(query, max_articles, fetch_full_text=fetch_full_text)
         elif mode == "dork":
             result = scraper.search_dork(
                 query,

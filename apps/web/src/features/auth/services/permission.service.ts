@@ -12,7 +12,6 @@ export type ModuleName =
   | "ipoleksosbudhankam"
   | "dataset-center"
   | "analysis-workflow"
-  | "issue-monitoring"
   | "monitoring"
   | "alerts"
   | "workspaces"
@@ -70,7 +69,6 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
     },
   },
   Administrator: {
-    "issue-monitoring": { accessLevel: "none", canAccess: false, allowedActions: [] },
     dashboard: {
       accessLevel: "manage",
       canAccess: true,
@@ -260,7 +258,6 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
     settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
   },
   Analyst: {
-    "issue-monitoring": { accessLevel: "none", canAccess: false, allowedActions: [] },
     dashboard: {
       accessLevel: "analyze",
       canAccess: true,
@@ -367,7 +364,6 @@ const MODULE_PERMISSIONS: Record<ModuleName, string[]> = {
   "system-workload": ["system.manage"],
   "dataset-center": ["monitoring.read", "system.monitor"],
   "analysis-workflow": ["monitoring.read", "report.view", "report.create"],
-  "issue-monitoring": ["monitoring.read", "report.view", "report.create"],
   settings: ["settings.full", "settings.personal", "settings.organization.view", "profile.view"],
 };
 
@@ -377,9 +373,7 @@ class PermissionService {
       return { accessLevel: "none", canAccess: false, allowedActions: [] };
     }
     const alias =
-      module === "dataset-center" || module === "analysis-workflow" || module === "issue-monitoring"
-        ? "monitoring"
-        : module;
+      module === "dataset-center" || module === "analysis-workflow" ? "monitoring" : module;
     return (
       ROLE_FEATURE_MATRIX[role]?.[module] ??
       ROLE_FEATURE_MATRIX[role]?.[alias] ?? {
@@ -396,9 +390,7 @@ class PermissionService {
     profilePermissions?: string[],
   ): boolean {
     const alias =
-      module === "dataset-center" || module === "analysis-workflow" || module === "issue-monitoring"
-        ? "monitoring"
-        : module;
+      module === "dataset-center" || module === "analysis-workflow" ? "monitoring" : module;
     const configuredPermission = role
       ? (ROLE_FEATURE_MATRIX[role]?.[module] ?? ROLE_FEATURE_MATRIX[role]?.[alias])
       : undefined;

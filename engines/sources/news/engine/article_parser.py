@@ -1,7 +1,7 @@
 """
 news_scraper.py
 ===============
-News Scraper V1 — scraping berita by keyword / issue dari berbagai sumber.
+News Scraper V1 — scraping berita berdasarkan keyword dari berbagai sumber.
 Sekarang mendukung FULL TEXT extraction menggunakan ArticleParser.
 """
 
@@ -484,19 +484,6 @@ class NewsScraperV1:
             self._playwright_scraper = GoogleNewsPlaywright()
         return self._playwright_scraper
 
-    def _expand_issue(self, issue: str) -> List[str]:
-        issue = issue.strip()
-        expansions = [issue, f"{issue} terbaru", f"{issue} hari ini", f"berita {issue}", f"{issue} update"]
-        issue_lower = issue.lower()
-        if any(w in issue_lower for w in ["harga", "ekonomi", "bbm", "inflasi"]):
-            expansions += [f"{issue} dampak", f"{issue} solusi"]
-        elif any(w in issue_lower for w in ["pemilu", "pilkada", "politik", "presiden"]):
-            expansions += [f"{issue} hasil", f"{issue} quick count"]
-        elif any(w in issue_lower for w in ["bencana", "gempa", "banjir", "tsunami"]):
-            expansions += [f"{issue} korban", f"{issue} penanganan"]
-        elif any(w in issue_lower for w in ["covid", "virus", "penyakit"]):
-            expansions += [f"{issue} kasus", f"{issue} vaksin"]
-        return list(dict.fromkeys(expansions))
 
     def _fetch_all_sources(self, query: str, max_per_source: int = 100) -> Dict[str, List[Dict]]:
         results = {}
@@ -569,60 +556,6 @@ class NewsScraperV1:
             result["error"] = str(e)
         return result
 
-    def search_issue(self, issue: str, max_articles: int = 300, fetch_full_text: Optional[bool] = None) -> Dict:
-        fetch_ft = self.fetch_full_text if fetch_full_text is None else fetch_full_text
-        result = {
-            "mode": "issue", "query": issue, "sub_queries": [], "scraped_at": datetime.now().isoformat(),
-            "total_fetched": 0, "sources_used": [], "articles": [], "success": False, "error": None
-        }
-        iss = issue.strip()
-        if not iss:
-            result["error"] = "Issue kosong"
-            return result
-        print(Fore.CYAN + "\n" + "="*70)
-        print(Fore.CYAN + f"📰 SEARCH ISSUE: '{iss}'  (max={max_articles})")
-        print(Fore.CYAN + "="*70)
-        try:
-            sub_queries = self._expand_issue(iss)
-            result["sub_queries"] = sub_queries
-            seen = set()
-            all_arts = []
-            all_sources = set()
-            max_per_sub = max(50, max_articles // len(sub_queries))
-            for idx, sq in enumerate(sub_queries, 1):
-                if len(all_arts) >= max_articles:
-                    break
-                raw_map = self._fetch_all_sources(sq, max_per_sub)
-                all_sources.update(s for s, r in raw_map.items() if r)
-                sub_arts = self._merge_and_dedup(raw_map, sq)
-                added = 0
-                for a in sub_arts:
-                    aid = a["article_id"]
-                    if aid in seen:
-                        continue
-                    seen.add(aid)
-                    a["sub_query"] = sq
-                    all_arts.append(a)
-                    added += 1
-                    if len(all_arts) >= max_articles:
-                        break
-                print(Fore.CYAN + f"   [{idx}] +{added} artikel (total: {len(all_arts)})")
-                if idx < len(sub_queries):
-                    time.sleep(random.uniform(1.5, 3.0))
-            all_arts.sort(key=lambda x: x["publish_ts"] if x["publish_ts"] > 0 else -1, reverse=True)
-            for i, a in enumerate(all_arts, 1):
-                a["rank"] = i
-            if fetch_ft:
-                all_arts = batch_extract_full_text(all_arts, max_articles=max_articles)
-            result.update({
-                "total_fetched": len(all_arts), "sources_used": list(all_sources),
-                "articles": all_arts, "success": True
-            })
-            print(Fore.GREEN + f"\n✅ Issue '{iss}': {len(all_arts)} artikel unik")
-        except Exception as e:
-            traceback.print_exc()
-            result["error"] = str(e)
-        return result
 
     def get_trending(self, region: str = DEFAULT_REGION) -> Dict:
         result = {
@@ -650,15 +583,14 @@ class NewsScraperV1:
 
     def run(self):
         print(Fore.CYAN + "\n" + "="*70)
-        print(Fore.CYAN + "  NEWS SCRAPER V1 — Search by Keyword / Issue (Dengan Full Text)")
+        print(Fore.CYAN + "  NEWS SCRAPER V1 — Search by Keyword (Dengan Full Text)")
         print(Fore.CYAN + "="*70)
         while True:
             print(Fore.CYAN + "\n📋 MENU")
             print("  1. Search by Keyword")
-            print("  2. Search by Issue (expand otomatis)")
-            print("  3. Trending News")
-            print("  4. Exit")
-            choice = input(Fore.WHITE + "\nPilih [1-4]: ").strip()
+            print("  2. Trending News")
+            print("  3. Exit")
+            choice = input(Fore.WHITE + "\nPilih [1-3]: ").strip()
             if choice == "1":
                 kw = input("\n🔑 Keyword: ").strip()
                 if not kw:
@@ -670,20 +602,10 @@ class NewsScraperV1:
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                 self.save(result, f"news_keyword_{ts}.json")
             elif choice == "2":
-                iss = input("\n📰 Issue/Topik: ").strip()
-                if not iss:
-                    continue
-                mx = int(input("Max artikel [300]: ").strip() or "300")
-                ft_input = input("Fetch full text? [Y/n]: ").strip().lower()
-                ft = ft_input != "n"
-                result = self.search_issue(iss, mx, fetch_full_text=ft)
-                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                self.save(result, f"news_issue_{ts}.json")
-            elif choice == "3":
                 result = self.get_trending()
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                 self.save(result, f"news_trending_{ts}.json")
-            elif choice == "4":
+            elif choice == "3":
                 print(Fore.CYAN + "\n👋 Bye!")
                 break
             else:

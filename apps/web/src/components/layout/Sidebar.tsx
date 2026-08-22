@@ -41,7 +41,6 @@ interface NavItem {
     | "Dashboard"
     | "Collect"
     | "Listen"
-    | "Search Issue"
     | "Trends"
     | "Sentiment"
     | "Narrative"
@@ -58,7 +57,6 @@ export const NAV_GROUPS = [
   "Dashboard",
   "Collect",
   "Listen",
-  "Search Issue",
   "Trends",
   "Sentiment",
   "Narrative",
@@ -126,29 +124,6 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Gauge,
     module: "adaptive-reliability",
     group: "Listen",
-    hidden: true,
-  },
-  {
-    label: "Search Issue",
-    href: "/issue-monitoring",
-    icon: Radar,
-    module: "issue-monitoring",
-    group: "Search Issue",
-  },
-  {
-    label: "Watchlist",
-    href: "/schedulers?view=watchlist",
-    icon: Radar,
-    module: "schedulers",
-    group: "Search Issue",
-    hidden: true,
-  },
-  {
-    label: "Timeline",
-    href: "/issue-monitoring?view=timeline",
-    icon: CalendarClock,
-    module: "issue-monitoring",
-    group: "Search Issue",
     hidden: true,
   },
   ...([["Topik Isu", "trending-topics"]] as Array<[string, string]>).map(([label, view]) => ({
@@ -300,10 +275,7 @@ export function Sidebar() {
     // Analysts need direct access to each collected platform, while Dataset
     // Center remains an administrative surface.
     if (role === "Analyst" && item.href === "/dataset-center") return false;
-    if (
-      (role === "Administrator" || role === "Analyst") &&
-      (item.href === "/reports" || item.href === "/issue-monitoring")
-    ) {
+    if ((role === "Administrator" || role === "Analyst") && item.href === "/reports") {
       return false;
     }
     return true;

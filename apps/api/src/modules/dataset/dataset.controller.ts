@@ -6,7 +6,6 @@ import { RequirePermissions } from "../../common/decorators/permissions.decorato
 import type { AuthenticatedUser } from "../../common/types/request-context";
 import { DatasetService } from "./dataset.service";
 import {
-  CreateDatasetIssueDto,
   CreateDatasetKeywordDto,
   CreateDatasetAnalysisDto,
   DatasetPostsQueryDto,
@@ -191,49 +190,6 @@ export class DatasetController {
     return this.service.analyses(workspaceId);
   }
 
-  @Get("issues")
-  issues(
-    @CurrentWorkspace() workspaceId: string,
-    @Query("page") page?: string,
-    @Query("limit") limit?: string,
-  ) {
-    return this.service.issues(workspaceId, {
-      ...(page ? { page: Number(page) } : {}),
-      ...(limit ? { limit: Number(limit) } : {}),
-    });
-  }
-
-  @Post("issues")
-  @RequirePermissions("investigation.create", "system.manage")
-  createIssue(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() input: CreateDatasetIssueDto,
-  ) {
-    return this.service.createIssue(workspaceId, user.id, input);
-  }
-
-  @Get("issues/:id")
-  issue(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
-    return this.service.issue(workspaceId, id);
-  }
-
-  @Post("issues/:id/refresh")
-  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
-  refreshIssue(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
-    return this.service.refreshIssue(workspaceId, id);
-  }
-
-  @Delete("issues/:id")
-  @RequirePermissions("investigation.delete", "system.manage")
-  removeIssue(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Param("id") id: string,
-  ) {
-    return this.service.removeIssue(workspaceId, user.id, id);
-  }
-
   @Post("analyses")
   @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
   createAnalysis(
@@ -276,27 +232,6 @@ export class DatasetController {
     @Param("jobId") jobId: string,
   ) {
     return this.service.analysisStepJobStatus(workspaceId, id, jobId);
-  }
-
-  @Post("analyses/:id/reanalyze")
-  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
-  reanalyzeIssueIntelligence(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
-    return this.service.reanalyzeIssueIntelligence(workspaceId, id);
-  }
-
-  @Post("analyses/:id/reanalysis-jobs")
-  @RequirePermissions("report.generate", "investigation.analyze", "system.manage")
-  startIssueReanalysis(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
-    return this.service.startIssueReanalysis(workspaceId, id);
-  }
-
-  @Get("analyses/:id/reanalysis-jobs/:jobId")
-  issueReanalysisStatus(
-    @CurrentWorkspace() workspaceId: string,
-    @Param("id") id: string,
-    @Param("jobId") jobId: string,
-  ) {
-    return this.service.issueReanalysisStatus(workspaceId, id, jobId);
   }
 
   @Post("analyses/:id/comments")

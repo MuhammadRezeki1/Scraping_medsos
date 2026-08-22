@@ -1,7 +1,7 @@
 """
 news_scraper.py
 ===============
-News Scraper V2 — scraping berita by keyword / issue / dork dari berbagai sumber.
+News Scraper V2 — scraping berita by keyword / dork dari berbagai sumber.
 
 Sumber yang di-support:
   1. Google News RSS           (paling reliable, no login needed)
@@ -1658,12 +1658,11 @@ def batch_extract_full_text(
 
 class NewsScraperV2:
     """
-    News Scraper V2 — search by keyword / issue / dork.
+    News Scraper V2 — search by keyword / dork.
 
     Cara pakai:
         scraper = NewsScraperV2()
         result  = scraper.search_keyword("kenaikan harga BBM")
-        result  = scraper.search_issue("pemilu")
         result  = scraper.search_dork('site:instagram.com "@91lived" "bola"')
     """
 
@@ -1693,20 +1692,6 @@ class NewsScraperV2:
             self._playwright_scraper = GoogleNewsPlaywright()
         return self._playwright_scraper
 
-    @staticmethod
-    def _expand_issue(issue: str) -> List[str]:
-        issue = issue.strip()
-        expansions = [issue, f"{issue} terbaru", f"{issue} hari ini", f"berita {issue}", f"{issue} update"]
-        issue_lower = issue.lower()
-        if any(w in issue_lower for w in ["harga", "ekonomi", "bbm", "inflasi"]):
-            expansions += [f"{issue} dampak", f"{issue} solusi"]
-        elif any(w in issue_lower for w in ["pemilu", "pilkada", "politik", "presiden"]):
-            expansions += [f"{issue} hasil", f"{issue} quick count"]
-        elif any(w in issue_lower for w in ["bencana", "gempa", "banjir", "tsunami"]):
-            expansions += [f"{issue} korban", f"{issue} penanganan"]
-        elif any(w in issue_lower for w in ["covid", "virus", "penyakit", "wabah"]):
-            expansions += [f"{issue} kasus", f"{issue} vaksin"]
-        return list(dict.fromkeys(expansions))
 
     def _fetch_all_sources(self, query: str, max_per_source: int = 100) -> Dict[str, List[Dict]]:
         results_map = {}
@@ -1782,63 +1767,6 @@ class NewsScraperV2:
             result["error"] = str(e)
         return result
 
-    # ── PUBLIC: search_issue ──────────────────────────────────────────────
-    def search_issue(self, issue: str, max_articles: int = 300, fetch_full_text: Optional[bool] = None) -> Dict:
-        fetch_ft = self.fetch_full_text if fetch_full_text is None else fetch_full_text
-        result: Dict = {
-            "mode": "issue", "query": issue, "sub_queries": [],
-            "scraped_at": datetime.now().isoformat(),
-            "total_fetched": 0, "sources_used": [],
-            "articles": [], "success": False, "error": None,
-        }
-        iss = issue.strip()
-        if not iss:
-            result["error"] = "Issue kosong"
-            return result
-        print(Fore.CYAN + "\n" + "="*70)
-        print(Fore.CYAN + f"📰 SEARCH ISSUE: '{iss}'  (max={max_articles})")
-        print(Fore.CYAN + "="*70)
-        try:
-            sub_queries = self._expand_issue(iss)
-            result["sub_queries"] = sub_queries
-            seen        = set()
-            all_arts    = []
-            all_sources = set()
-            max_per_sub = max(50, max_articles // len(sub_queries))
-            for idx, sq in enumerate(sub_queries, 1):
-                if len(all_arts) >= max_articles:
-                    break
-                raw_map  = self._fetch_all_sources(sq, max_per_sub)
-                sub_arts = self._merge_and_dedup(raw_map, sq)
-                all_sources.update(s for s, r in raw_map.items() if r)
-                added = 0
-                for a in sub_arts:
-                    aid = a["article_id"]
-                    if aid in seen: continue
-                    seen.add(aid)
-                    a["sub_query"] = sq
-                    all_arts.append(a)
-                    added += 1
-                    if len(all_arts) >= max_articles: break
-                print(Fore.CYAN + f"   [{idx}] +{added} artikel (total: {len(all_arts)})")
-                if idx < len(sub_queries):
-                    time.sleep(random.uniform(1.5, 3.0))
-            all_arts.sort(key=lambda x: x["publish_ts"] if x["publish_ts"] > 0 else -1, reverse=True)
-            for i, a in enumerate(all_arts, 1):
-                a["rank"] = i
-            if fetch_ft:
-                all_arts = batch_extract_full_text(all_arts)
-            result.update({
-                "total_fetched": len(all_arts),
-                "sources_used":  list(all_sources),
-                "articles":      all_arts,
-                "success":       True,
-            })
-            print(Fore.GREEN + f"\n✅ Issue '{iss}': {len(all_arts)} artikel unik")
-        except Exception as e:
-            traceback.print_exc()
-            result["error"] = str(e)
-        return result
 
     # ── PUBLIC: search_dork ───────────────────────────────────────────────
     def search_dork(
@@ -2248,16 +2176,15 @@ class NewsScraperV2:
 
     def run(self):
         print(Fore.CYAN + "\n" + "="*70)
-        print(Fore.CYAN + "  NEWS SCRAPER V2 — Keyword / Issue / Dork / Archive")
+        print(Fore.CYAN + "  NEWS SCRAPER V2 — Keyword / Dork / Archive")
         print(Fore.CYAN + "="*70)
         while True:
             print(Fore.CYAN + "\n📋 MENU")
             print("  1. Search by Keyword")
-            print("  2. Search by Issue (expand otomatis)")
-            print("  3. Google Dork (site:, \"quoted\", @username, dll)")
-            print("  4. Trending News")
-            print("  5. Exit")
-            choice = input(Fore.WHITE + "\nPilih [1-5]: ").strip()
+            print("  2. Google Dork (site:, \"quoted\", @username, dll)")
+            print("  3. Trending News")
+            print("  4. Exit")
+            choice = input(Fore.WHITE + "\nPilih [1-4]: ").strip()
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             if choice == "1":
                 kw = input("\n🔑 Keyword: ").strip()
@@ -2266,12 +2193,6 @@ class NewsScraperV2:
                 result = self.search_keyword(kw, mx)
                 self.save(result, f"news_keyword_{ts}.json")
             elif choice == "2":
-                iss = input("\n📰 Issue/Topik: ").strip()
-                if not iss: continue
-                mx = int(input("Max artikel [300]: ").strip() or "300")
-                result = self.search_issue(iss, mx)
-                self.save(result, f"news_issue_{ts}.json")
-            elif choice == "3":
                 print(Fore.CYAN + "\nContoh dork:")
                 print('  site:instagram.com "@username" "keyword"')
                 print('  site:tiktok.com "@username" "keyword"')
@@ -2282,10 +2203,10 @@ class NewsScraperV2:
                 mx = int(input("Max hasil [100]: ").strip() or "100")
                 result = self.search_dork(dork, mx)
                 self.save(result, f"news_dork_{ts}.json")
-            elif choice == "4":
+            elif choice == "3":
                 result = self.get_trending()
                 self.save(result, f"news_trending_{ts}.json")
-            elif choice == "5":
+            elif choice == "4":
                 print(Fore.CYAN + "\n👋 Bye!")
                 break
             else:
