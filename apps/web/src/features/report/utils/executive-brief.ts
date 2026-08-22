@@ -13,13 +13,7 @@ export interface ExecutiveBriefInput {
   sourceCount?: number;
   newsCount?: number;
   commentCount?: number;
-  positiveCount?: number;
-  negativeCount?: number;
-  neutralCount?: number;
   sentiment?: string;
-  positivePercent?: number;
-  negativePercent?: number;
-  neutralPercent?: number;
   attentionStatus?: string;
   reportUrl?: string;
   topics?: string[];
@@ -85,8 +79,7 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     "*TEMUAN UTAMA*",
     ...findings.map((item, index) => `${index + 1}. ${item}`),
     "",
-    "*SENTIMEN DAN FRAMING*",
-    sentimentLine(input),
+    "*FRAMING UTAMA*",
     framingLine(input),
     "",
     "*TINDAKAN PRIORITAS*",
@@ -143,12 +136,6 @@ function validCount(value: number | undefined): number | null {
   return Number.isInteger(value) && Number(value) >= 0 ? Number(value) : null;
 }
 
-function validPercent(value: number | undefined): number | null {
-  return Number.isFinite(value) && Number(value) >= 0 && Number(value) <= 100
-    ? Math.round(Number(value) * 10) / 10
-    : null;
-}
-
 function coverageLine(
   socialCount: number | null,
   newsCount: number | null,
@@ -159,27 +146,6 @@ function coverageLine(
   if (newsCount !== null) parts.push(`${formatNumber(newsCount)} artikel berita`);
   if (commentCount !== null) parts.push(`${formatNumber(commentCount)} komentar`);
   return parts.length > 0 ? parts.join(" | ") : "Cakupan tersedia pada laporan lengkap";
-}
-
-function sentimentLine(input: ExecutiveBriefInput): string {
-  const positiveCount = validCount(input.positiveCount);
-  const negativeCount = validCount(input.negativeCount);
-  const neutralCount = validCount(input.neutralCount);
-  const total = (positiveCount ?? 0) + (negativeCount ?? 0) + (neutralCount ?? 0);
-  if (total > 0 && positiveCount !== null && negativeCount !== null && neutralCount !== null) {
-    return `Kontra/kritis ${formatNumber(negativeCount)} (${formatPercent(negativeCount, total)}) | Pro/mendukung ${formatNumber(positiveCount)} (${formatPercent(positiveCount, total)}) | Netral ${formatNumber(neutralCount)} (${formatPercent(neutralCount, total)}).`;
-  }
-
-  const negative = validPercent(input.negativePercent);
-  const positive = validPercent(input.positivePercent);
-  const neutral = validPercent(input.neutralPercent);
-  if (negative !== null && positive !== null && neutral !== null) {
-    return `Kontra/kritis ${negative}% | Pro/mendukung ${positive}% | Netral ${neutral}%.`;
-  }
-  if (isExtractiveFallbackSentiment(input.sentiment)) {
-    return "Komposisi sentimen belum tersedia secara memadai.";
-  }
-  return sanitizeExecutiveLanguage(input.sentiment ?? "") || "Komposisi sentimen belum tersedia.";
 }
 
 function framingLine(input: ExecutiveBriefInput): string {
@@ -272,11 +238,6 @@ function firstCompleteSentence(value: string): string {
   return sentences(value).find((item) => item.length >= 30) ?? "";
 }
 
-function isExtractiveFallbackSentiment(value: string | undefined): boolean {
-  const normalized = value?.trim().toLocaleLowerCase("id-ID") ?? "";
-  return normalized.includes("ekstraktif") || normalized === "campuran/netral";
-}
-
 function safeReportUrl(value: string | undefined): string | null {
   if (!value) return null;
   try {
@@ -289,10 +250,6 @@ function safeReportUrl(value: string | undefined): string | null {
 
 function formatNumber(value: number): string {
   return new Intl.NumberFormat("id-ID").format(value);
-}
-
-function formatPercent(value: number, total: number): string {
-  return `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 }).format((value / total) * 100)}%`;
 }
 
 function collapseBlankLines(lines: string[]): string[] {

@@ -1338,14 +1338,33 @@ export class SchedulerService {
           : order;
     const collectionByPlatform = configuredPlatforms.map((platform) => {
       const jobs = searchJobs.filter((job) => job.engine.platform === platform);
-      const engineRecords = jobs.reduce(
-        (sum, job) => sum + engineResultRecords(normalizeEngineResult(job.output, job.input)),
-        0,
-      );
+      const recordsByQuery = new Map<string, number>();
+      for (const job of jobs) {
+        const input = this.jsonRecord(job.input);
+        const params = this.jsonRecord(input?.params);
+        const query = [
+          params?.schedule_query,
+          params?.keyword,
+          params?.hashtag,
+          params?.query,
+          params?.target,
+        ]
+          .find((value) => typeof value === "string" && value.trim())
+          ?.toString()
+          .trim()
+          .replace(/^#+/, "")
+          .toLocaleLowerCase("id-ID");
+        const key = query || `job:${job.engine.name}`;
+        const records = engineResultRecords(normalizeEngineResult(job.output, job.input));
+        recordsByQuery.set(key, Math.max(recordsByQuery.get(key) ?? 0, records));
+      }
+      // Recovery jobs for the same keyword expand candidates and must not be
+      // summed. Distinct keyword jobs are additive coverage slots.
+      const engineRecords = [...recordsByQuery.values()].reduce((sum, records) => sum + records, 0);
       const datasetRecords = Number(persistedDatasets?.[platform] ?? 0);
       const validatedRecords = Number(actualTargets?.[platform]);
       const observedRecords = Number.isFinite(validatedRecords)
-        ? Math.max(0, Math.trunc(validatedRecords))
+        ? Math.max(engineRecords, Math.max(0, Math.trunc(validatedRecords)))
         : Math.max(
             engineRecords,
             Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,

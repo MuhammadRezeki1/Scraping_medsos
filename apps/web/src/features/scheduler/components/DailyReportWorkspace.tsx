@@ -91,11 +91,25 @@ export function DailyReportWorkspace({
       })),
     ];
   }, [report?.queries]);
-  const range = useMemo(() => periodRange(period), [period]);
-  const subjectSources = useMemo(
-    () => sources.filter((source) => sourceMatchesSubject(source, subject)),
-    [sources, subject],
+  const configuredSubjectKeys = useMemo(
+    () => subjects.filter(({ key }) => key !== "all").map(({ key }) => key),
+    [subjects],
   );
+  const range = useMemo(() => periodRange(period), [period]);
+  const subjectSources = useMemo(() => {
+    if (subject !== "all" || configuredSubjectKeys.length <= 1) {
+      return sources
+        .filter((source) => sourceMatchesSubject(source, subject))
+        .map((source) => ({ ...source, coverageSubject: subject }));
+    }
+    // "Semua Keyword" is additive keyword coverage, not a unique-URL count.
+    // A post matching two keywords is represented once in each keyword slot.
+    return configuredSubjectKeys.flatMap((key) =>
+      sources
+        .filter((source) => sourceMatchesSubject(source, key))
+        .map((source) => ({ ...source, coverageSubject: key })),
+    );
+  }, [configuredSubjectKeys, sources, subject]);
   const counts = useMemo(
     () =>
       Object.fromEntries(
@@ -113,10 +127,17 @@ export function DailyReportWorkspace({
       Object.fromEntries(
         subjects.map(({ key }) => [
           key,
-          sources.filter((source) => sourceMatchesSubject(source, key)).length,
+          key === "all"
+            ? configuredSubjectKeys.reduce(
+                (total, subjectKey) =>
+                  total +
+                  sources.filter((source) => sourceMatchesSubject(source, subjectKey)).length,
+                0,
+              )
+            : sources.filter((source) => sourceMatchesSubject(source, key)).length,
         ]),
       ),
-    [sources, subjects],
+    [configuredSubjectKeys, sources, subjects],
   );
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -232,6 +253,10 @@ export function DailyReportWorkspace({
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
               Jumlah platform dan card postingan ikut berubah sesuai keyword yang dipilih.
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Semua Keyword menjumlahkan alokasi tiap keyword; satu posting yang cocok ke beberapa
+              keyword dihitung pada setiap alokasinya.
             </p>
           </div>
           <div
@@ -400,7 +425,10 @@ export function DailyReportWorkspace({
       {pageItems.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           {pageItems.map((source) => (
-            <DailySourceCard key={`${source.platform}-${source.url}`} source={source} />
+            <DailySourceCard
+              key={`${source.coverageSubject}-${source.platform}-${source.url}`}
+              source={source}
+            />
           ))}
         </div>
       ) : (

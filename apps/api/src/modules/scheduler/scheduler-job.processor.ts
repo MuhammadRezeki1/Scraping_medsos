@@ -190,11 +190,7 @@ export class SchedulerJobProcessor {
     const preloadedSources = this.prisma
       ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(() => [])
       : [];
-    const preloadedCounts = preloadedSources.reduce<Record<string, number>>((totals, source) => {
-      const platform = String(source.platform ?? "unknown");
-      totals[platform] = (totals[platform] ?? 0) + 1;
-      return totals;
-    }, {});
+    const preloadedCounts = this.keywordPlatformCoverage(message, preloadedSources);
     await this.updateMissionProgress(message.workspaceId, message.executionId, {
       progress: preloadedSources.length > 0 ? 5 : 1,
       currentPlatform: null,
@@ -275,11 +271,7 @@ export class SchedulerJobProcessor {
       }
       const counts =
         reconciledSources.length > 0
-          ? reconciledSources.reduce<Record<string, number>>((totals, source) => {
-              const platform = String(source.platform ?? "unknown");
-              totals[platform] = (totals[platform] ?? 0) + 1;
-              return totals;
-            }, {})
+          ? this.keywordPlatformCoverage(message, reconciledSources)
           : jobCounts;
       const configuredTarget = this.missionValidationTargetPerPlatform(message);
       const validation = this.reliability
@@ -2153,6 +2145,33 @@ export class SchedulerJobProcessor {
       Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
     );
     return targetPerKeyword * Math.max(1, this.queries(message, []).length);
+  }
+
+  private keywordPlatformCoverage(
+    message: SchedulerQueueMessage,
+    sources: Array<Record<string, unknown>>,
+  ): Record<string, number> {
+    const queries = this.queries(message, []);
+    return sources.reduce<Record<string, number>>((totals, source) => {
+      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+      if (!this.isReportPlatform(platform)) return totals;
+
+      const attributedQueries = queries.filter((query) => {
+        const normalizedQuery = normalizeEntityText(query);
+        const matchedQueries = Array.isArray(source.matchedQueries)
+          ? source.matchedQueries.map((candidate) => normalizeEntityText(String(candidate)))
+          : [];
+        return (
+          matchedQueries.includes(normalizedQuery) ||
+          (matchedQueries.length === 0 && this.sourceMatchesScheduledQuery(source, query))
+        );
+      });
+      // Coverage is a keyword allocation metric. A deduplicated URL that is
+      // valid for two configured keywords fills one slot for each keyword.
+      // The report source collection itself remains URL-deduplicated.
+      totals[platform] = (totals[platform] ?? 0) + attributedQueries.length;
+      return totals;
+    }, {});
   }
 
   private scheduledQueryTarget(

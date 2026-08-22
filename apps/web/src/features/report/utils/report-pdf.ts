@@ -122,10 +122,7 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const publicResponse = semanticUnique(
     [
       commentCoverageStatement(availableComments, postsWithComments, report.sources.length),
-      sentimentBreakdownStatement(report.proContra),
-      ...(isExtractiveFallbackSentiment(report.sentiment)
-        ? []
-        : executiveParagraphs(report.sentiment, 3, 220)),
+      framingStatement(report),
       ...editorialCandidates(report.controversialCommentInsights, 3),
     ],
     [],
@@ -227,6 +224,15 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   return document.toBlob();
 }
 
+function framingStatement(report: ExecutivePdfInput): string {
+  const framing = executiveParagraphs(
+    firstAvailable(report.impactAssessment, report.situationOverview),
+    1,
+    100,
+  )[0];
+  return framing ? `Framing utama: ${framing}` : "";
+}
+
 function commentCoverageStatement(
   availableComments: number,
   postsWithComments: number,
@@ -242,25 +248,6 @@ function commentCoverageStatement(
     return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan. Sebagian postingan tidak menyediakan komentar sehingga interpretasi tetap bersifat terbatas.`;
   }
   return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan untuk mendukung pembacaan respons publik.`;
-}
-
-function sentimentBreakdownStatement(breakdown: ExecutivePdfInput["proContra"]): string {
-  if (!breakdown) return "";
-  const pro = validNonNegativeInteger(breakdown.proCount);
-  const kontra = validNonNegativeInteger(breakdown.kontraCount);
-  const neutral = validNonNegativeInteger(breakdown.neutralCount);
-  if (pro === null || kontra === null || neutral === null) return "";
-  const total = pro + kontra + neutral;
-  if (total === 0) return "";
-  return `Dari ${total} komentar yang dianalisis, ${kontra} komentar (${percentage(kontra, total)}) bersikap kontra atau kritis, ${pro} komentar (${percentage(pro, total)}) bersikap pro atau mendukung, dan ${neutral} komentar (${percentage(neutral, total)}) bersifat netral.`;
-}
-
-function validNonNegativeInteger(value: number): number | null {
-  return Number.isInteger(value) && value >= 0 ? value : null;
-}
-
-function percentage(value: number, total: number): string {
-  return `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 }).format((value / total) * 100)} persen`;
 }
 
 function hasSectionContent(section: ReportSection) {
@@ -686,11 +673,6 @@ function limitWords(value: string, maximum: number) {
     .slice(0, maximum)
     .join(" ")
     .replace(/[.;,:]+$/g, "")}...`;
-}
-
-function isExtractiveFallbackSentiment(value: string | undefined): boolean {
-  const normalized = value?.trim().toLocaleLowerCase("id-ID") ?? "";
-  return normalized.includes("ekstraktif") || normalized === "campuran/netral";
 }
 
 function safeFilename(value: string) {

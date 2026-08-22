@@ -1468,6 +1468,47 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("adds distinct keyword job coverage when validated URLs overlap", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const job = (query: string) => ({
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "keyword_search",
+        params: { schedule_query: query, keyword: query, max_posts: 10 },
+      },
+      output: { records: 10 },
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "instagram", name: "instagram-engine" },
+    });
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{ platform: string; records: number; target: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-overlap",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: {
+        desired: { instagram: 20 },
+        actual: { instagram: 15 },
+      },
+      progressState: { datasets: { instagram: 15 } },
+      engineJobs: [job("Prabowo"), job("Gibran")],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({ platform: "instagram", records: 20, target: 20 }),
+    ]);
+  });
+
   it("uses validated targets after completion and retains platforms fulfilled from cache", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-20T10:00:00.000Z");

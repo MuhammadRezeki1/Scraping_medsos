@@ -40,10 +40,6 @@ export function buildSchedulerWhatsAppBrief(
     sourceCount: report.sources.length,
     newsCount,
     commentCount,
-    positiveCount,
-    negativeCount,
-    neutralCount,
-    sentiment: report.sentiment,
     topics: report.issues,
     reportUrl: `${input.origin}/schedulers/${encodeURIComponent(
       input.schedulerId,

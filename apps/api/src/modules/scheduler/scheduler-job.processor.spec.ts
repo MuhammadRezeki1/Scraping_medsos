@@ -424,6 +424,60 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
+  it("counts shared URLs once per matched keyword for platform coverage", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+      keywordPlatformCoverage(
+        value: SchedulerQueueMessage,
+        sources: Array<Record<string, unknown>>,
+      ): Record<string, number>;
+    };
+    const queries = ["prabowo", "gibran"];
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries,
+        targetPerPlatform: 10,
+        tasks: [],
+      },
+    };
+    const sources = [
+      ...Array.from({ length: 9 }, (_, index) => ({
+        platform: "instagram",
+        caption: `Prabowo posting ${index}`,
+        url: `https://instagram.com/p/prabowo-${index}`,
+      })),
+      ...Array.from({ length: 9 }, (_, index) => ({
+        platform: "instagram",
+        caption: `Gibran posting ${index}`,
+        url: `https://instagram.com/p/gibran-${index}`,
+      })),
+      {
+        platform: "instagram",
+        caption: "Prabowo dan Gibran menghadiri agenda bersama",
+        url: "https://instagram.com/p/shared",
+      },
+    ];
+
+    const limited = internals.limitSourcesForSchedule(value, queries, sources);
+    const coverage = internals.keywordPlatformCoverage(value, limited);
+
+    expect(limited).toHaveLength(19);
+    expect(
+      limited.filter((source) => (source.matchedQueries as string[]).includes("prabowo")),
+    ).toHaveLength(10);
+    expect(
+      limited.filter((source) => (source.matchedQueries as string[]).includes("gibran")),
+    ).toHaveLength(10);
+    expect(coverage).toEqual({ instagram: 20 });
+  });
+
   it("rejects a source whose crawler label matches but content is unrelated", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
