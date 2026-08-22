@@ -26,14 +26,9 @@ export default function DashboardPage() {
     <div className="space-y-6">
       <PageHeader
         title={`Dashboard Sektor: ${activeWorkspace.name}`}
-        description={`Pengguna: ${user?.name || "Operator"} (${role}) - Workspace Scope ID: ${activeWorkspace.id}`}
+        description={`Pengguna: ${user?.name || "Analyst"} (${role}) - Workspace Scope ID: ${activeWorkspace.id}`}
         action={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleRefresh}
-            className="gap-2 text-xs"
-          >
+          <Button variant="outline" size="sm" onClick={handleRefresh} className="gap-2 text-xs">
             <RefreshCw className="h-3.5 w-3.5" />
             Segarkan Data
           </Button>

@@ -6,6 +6,7 @@ import {
   IsEmail,
   IsObject,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   MaxLength,
@@ -13,6 +14,7 @@ import {
   Min,
   Max,
 } from "class-validator";
+import { ACTIVE_USER_ROLES } from "../../../common/constants/user-roles";
 
 export class CreateUserDto {
   @ApiProperty()
@@ -30,8 +32,8 @@ export class CreateUserDto {
   @MinLength(8)
   password!: string;
 
-  @ApiProperty()
-  @IsString()
+  @ApiProperty({ enum: ACTIVE_USER_ROLES })
+  @IsIn(ACTIVE_USER_ROLES)
   role!: string;
 
   @ApiPropertyOptional()

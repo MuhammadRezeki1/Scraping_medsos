@@ -39,7 +39,7 @@ export function UserManagementPanel({
     formState: { errors },
   } = useForm<UserFormValues>({
     resolver: zodResolver(userSchema),
-    defaultValues: { role: "Viewer" },
+    defaultValues: { role: "Analyst" },
   });
 
   return (
@@ -77,11 +77,8 @@ export function UserManagementPanel({
               className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               {...register("role")}
             >
-              <option value="Owner">Owner</option>
               <option value="Administrator">Administrator</option>
-              <option value="Operator">Operator</option>
               <option value="Analyst">Analyst</option>
-              <option value="Viewer">Viewer</option>
             </select>
           </div>
           <div className="flex items-end">

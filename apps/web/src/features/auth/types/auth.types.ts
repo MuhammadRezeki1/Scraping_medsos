@@ -1,4 +1,4 @@
-export type UserRole = "Owner" | "Administrator" | "Operator" | "Analyst" | "Viewer";
+export type UserRole = "Administrator" | "Analyst";
 
 export interface UserPermission {
   id: string;

@@ -1,7 +1,4 @@
-import {
-  type ExecutionContext,
-  ForbiddenException,
-} from "@nestjs/common";
+import { type ExecutionContext, ForbiddenException } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
 import { PermissionGuard } from "./permission.guard";
 import { WorkspaceGuard } from "./workspace.guard";
@@ -47,14 +44,14 @@ describe("workspace and permission guards", () => {
       query: {},
       body: {},
       user: {
-        role: "Viewer",
+        role: "Analyst",
         workspaceIds: ["workspace-a", "workspace-b"],
         defaultWorkspaceId: "workspace-a",
         permissions: ["investigation.view.completed"],
         memberships: [
           {
             workspaceId: "workspace-b",
-            role: "Operator",
+            role: "Analyst",
             permissions: ["investigation.execute"],
           },
         ],
@@ -62,7 +59,7 @@ describe("workspace and permission guards", () => {
     };
 
     expect(new WorkspaceGuard(reflector).canActivate(contextFor(request))).toBe(true);
-    expect(request.user.role).toBe("Operator");
+    expect(request.user.role).toBe("Analyst");
     expect(request.user.permissions).toEqual(["investigation.execute"]);
   });
 

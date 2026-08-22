@@ -13,6 +13,9 @@ import type {
 } from "./dto/settings.dto";
 import { SettingsRepository } from "./settings.repository";
 
+const PROTECTED_ROLE_NAMES = new Set(["administrator", "analyst"]);
+const RETIRED_ROLE_NAMES = new Set(["owner", "operator", "viewer"]);
+
 @Injectable()
 export class SettingsService {
   constructor(
@@ -71,10 +74,10 @@ export class SettingsService {
 
     const roleName = user.workspaces[0]?.role.name;
     if (
-      (roleName === "Owner" || roleName === "Administrator") &&
+      roleName === "Administrator" &&
       (await this.repository.countWorkspaceManagers(workspaceId)) <= 1
     ) {
-      throw new ConflictException("Workspace harus memiliki minimal satu Owner atau Administrator");
+      throw new ConflictException("Workspace harus memiliki minimal satu Administrator");
     }
 
     const deleted = await this.repository.deleteUserFromWorkspace(workspaceId, id);
@@ -87,25 +90,35 @@ export class SettingsService {
   }
 
   async createRole(workspaceId: string, actorId: string, input: CreateRoleDto) {
-    const role = await this.repository.createRole(input);
+    const roleName = this.allowedRoleName(input.name);
+    const role = await this.repository.createRole({ ...input, name: roleName });
     await this.record(workspaceId, actorId, "role.create", "role", role.id);
     return role;
   }
 
   async updateRole(workspaceId: string, actorId: string, id: string, input: UpdateRoleDto) {
-    const role = await this.repository.updateRole(id, input);
+    const existing = await this.repository.findRole(id);
+    if (!existing) throw new NotFoundException("Role tidak ditemukan");
+    if (PROTECTED_ROLE_NAMES.has(existing.name.toLowerCase())) {
+      throw new ConflictException("Role sistem Administrator dan Analyst tidak dapat diubah");
+    }
+    const role = await this.repository.updateRole(id, {
+      ...input,
+      ...(input.name ? { name: this.allowedRoleName(input.name) } : {}),
+    });
     await this.record(workspaceId, actorId, "role.update", "role", id);
     return role;
   }
 
   async deleteRole(workspaceId: string, actorId: string, id: string) {
-    try {
-      const role = await this.repository.deleteRole(id);
-      await this.record(workspaceId, actorId, "role.delete", "role", id);
-      return role;
-    } catch {
-      throw new ConflictException("Role is assigned and cannot be deleted");
+    const existing = await this.repository.findRole(id);
+    if (!existing) throw new NotFoundException("Role tidak ditemukan");
+    if (PROTECTED_ROLE_NAMES.has(existing.name.toLowerCase())) {
+      throw new ConflictException("Role sistem Administrator dan Analyst tidak dapat dihapus");
     }
+    const role = await this.repository.deleteRoleAndReassign(id, "Analyst");
+    await this.record(workspaceId, actorId, "role.delete", "role", id);
+    return role;
   }
 
   listPermissions() {
@@ -170,5 +183,16 @@ export class SettingsService {
       resource,
       ...(resourceId ? { resourceId } : {}),
     });
+  }
+
+  private allowedRoleName(value: string): string {
+    const name = value.replace(/\s+/g, " ").trim();
+    if (RETIRED_ROLE_NAMES.has(name.toLowerCase())) {
+      throw new ConflictException("Role Owner, Operator, dan Viewer sudah tidak digunakan");
+    }
+    if (PROTECTED_ROLE_NAMES.has(name.toLowerCase())) {
+      throw new ConflictException("Role sistem Administrator dan Analyst sudah tersedia");
+    }
+    return name;
   }
 }

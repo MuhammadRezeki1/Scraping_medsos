@@ -9,5 +9,5 @@ export interface RoleItem {
   name: string;
   description: string | null;
   permissions: Array<{ permission: PermissionItem }>;
-  _count: { users: number };
+  _count: { users: number; memberships: number };
 }

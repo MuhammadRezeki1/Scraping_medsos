@@ -23,22 +23,20 @@ export function useAccessControlActions(workspaceId: string) {
     });
   return {
     createRole: useMutation({
-      mutationFn: (name: string) =>
-        accessControlService.createRole(workspaceId, name),
+      mutationFn: (name: string) => accessControlService.createRole(workspaceId, name),
       onSuccess: invalidate,
     }),
     createPermission: useMutation({
-      mutationFn: (name: string) =>
-        accessControlService.createPermission(workspaceId, name),
+      mutationFn: (name: string) => accessControlService.createPermission(workspaceId, name),
       onSuccess: invalidate,
     }),
     updatePermissions: useMutation({
       mutationFn: (input: { roleId: string; permissions: string[] }) =>
-        accessControlService.updateRolePermissions(
-          workspaceId,
-          input.roleId,
-          input.permissions,
-        ),
+        accessControlService.updateRolePermissions(workspaceId, input.roleId, input.permissions),
+      onSuccess: invalidate,
+    }),
+    deleteRole: useMutation({
+      mutationFn: (roleId: string) => accessControlService.deleteRole(workspaceId, roleId),
       onSuccess: invalidate,
     }),
   };

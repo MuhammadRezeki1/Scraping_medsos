@@ -1,11 +1,6 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from "@nestjs/swagger";
-import {
-  IsEmail,
-  IsOptional,
-  IsString,
-  MaxLength,
-  MinLength,
-} from "class-validator";
+import { IsEmail, IsIn, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
+import { ACTIVE_USER_ROLES } from "../../../common/constants/user-roles";
 
 export class CreateWorkspaceDto {
   @ApiProperty()
@@ -39,7 +34,7 @@ export class InviteWorkspaceMemberDto {
   @IsEmail()
   email!: string;
 
-  @ApiProperty()
-  @IsString()
+  @ApiProperty({ enum: ACTIVE_USER_ROLES })
+  @IsIn(ACTIVE_USER_ROLES)
   role!: string;
 }

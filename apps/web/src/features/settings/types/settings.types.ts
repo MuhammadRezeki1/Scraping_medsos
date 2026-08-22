@@ -18,7 +18,7 @@ export interface CreateUserInput {
   name: string;
   email: string;
   password: string;
-  role: "Owner" | "Administrator" | "Operator" | "Analyst" | "Viewer";
+  role: "Administrator" | "Analyst";
 }
 
 export interface AiRouteProfile {

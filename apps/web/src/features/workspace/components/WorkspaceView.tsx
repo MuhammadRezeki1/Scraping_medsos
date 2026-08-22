@@ -11,10 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui
 import { Input } from "../../../components/ui/input";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
-import {
-  useWorkspaceActions,
-  useWorkspaceRegistry,
-} from "../hooks/useWorkspaces";
+import { useWorkspaceActions, useWorkspaceRegistry } from "../hooks/useWorkspaces";
 import type { CreateWorkspaceInput } from "../types/workspace.types";
 
 export function WorkspaceView() {
@@ -31,14 +28,12 @@ export function WorkspaceView() {
     organization: "",
     plan: "Enterprise",
   });
-  const [invite, setInvite] = useState({ email: "", role: "Viewer" });
+  const [invite, setInvite] = useState({ email: "", role: "Analyst" });
 
   const filtered = useMemo(
     () =>
       (workspaces.data ?? []).filter((workspace) =>
-        `${workspace.name} ${workspace.organization}`
-          .toLowerCase()
-          .includes(search.toLowerCase()),
+        `${workspace.name} ${workspace.organization}`.toLowerCase().includes(search.toLowerCase()),
       ),
     [search, workspaces.data],
   );
@@ -58,10 +53,19 @@ export function WorkspaceView() {
       <div className="flex flex-col gap-2 border-b border-border pb-4 sm:flex-row">
         <div className="relative max-w-md flex-1">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cari workspace" className="pl-9" />
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Cari workspace"
+            className="pl-9"
+          />
         </div>
         {can("workspace.manage") && (
-          <Button size="sm" className="gap-2 sm:ml-auto" onClick={() => setShowCreate((value) => !value)}>
+          <Button
+            size="sm"
+            className="gap-2 sm:ml-auto"
+            onClick={() => setShowCreate((value) => !value)}
+          >
             <Plus className="h-4 w-4" />
             Workspace
           </Button>
@@ -70,11 +74,35 @@ export function WorkspaceView() {
 
       {showCreate && (
         <div className="grid gap-2 border-b border-border pb-4 md:grid-cols-4">
-          <Input value={createInput.id} onChange={(event) => setCreateInput({ ...createInput, id: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "") })} placeholder="workspace-id" />
-          <Input value={createInput.name} onChange={(event) => setCreateInput({ ...createInput, name: event.target.value })} placeholder="Workspace name" />
-          <Input value={createInput.organization} onChange={(event) => setCreateInput({ ...createInput, organization: event.target.value })} placeholder="Organization" />
+          <Input
+            value={createInput.id}
+            onChange={(event) =>
+              setCreateInput({
+                ...createInput,
+                id: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""),
+              })
+            }
+            placeholder="workspace-id"
+          />
+          <Input
+            value={createInput.name}
+            onChange={(event) => setCreateInput({ ...createInput, name: event.target.value })}
+            placeholder="Workspace name"
+          />
+          <Input
+            value={createInput.organization}
+            onChange={(event) =>
+              setCreateInput({ ...createInput, organization: event.target.value })
+            }
+            placeholder="Organization"
+          />
           <Button
-            disabled={!createInput.id || !createInput.name || !createInput.organization || actions.create.isPending}
+            disabled={
+              !createInput.id ||
+              !createInput.name ||
+              !createInput.organization ||
+              actions.create.isPending
+            }
             onClick={() =>
               actions.create.mutate(createInput, {
                 onSuccess: (workspace) => {
@@ -90,7 +118,11 @@ export function WorkspaceView() {
       )}
 
       {filtered.length === 0 ? (
-        <EmptyState icon={<Building2 className="h-10 w-10 text-muted-foreground" />} title="Workspace tidak ditemukan" description="Tidak ada workspace assignment yang sesuai pencarian." />
+        <EmptyState
+          icon={<Building2 className="h-10 w-10 text-muted-foreground" />}
+          title="Workspace tidak ditemukan"
+          description="Tidak ada workspace assignment yang sesuai pencarian."
+        />
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {filtered.map((workspace) => (
@@ -99,14 +131,27 @@ export function WorkspaceView() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold">{workspace.name}</p>
-                    <p className="text-xs text-muted-foreground">{workspace.organization} · {workspace.id}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {workspace.organization} · {workspace.id}
+                    </p>
                   </div>
-                  <Badge variant={workspace.status === "ACTIVE" ? "success" : "warning"}>{workspace.status}</Badge>
+                  <Badge variant={workspace.status === "ACTIVE" ? "success" : "warning"}>
+                    {workspace.status}
+                  </Badge>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-xs">
-                  <div><p className="font-semibold">{workspace._count.users}</p><p className="text-muted-foreground">Members</p></div>
-                  <div><p className="font-semibold">{workspace._count.investigations}</p><p className="text-muted-foreground">Cases</p></div>
-                  <div><p className="font-semibold">{workspace._count.engines}</p><p className="text-muted-foreground">Engines</p></div>
+                  <div>
+                    <p className="font-semibold">{workspace._count.users}</p>
+                    <p className="text-muted-foreground">Members</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold">{workspace._count.investigations}</p>
+                    <p className="text-muted-foreground">Cases</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold">{workspace._count.engines}</p>
+                    <p className="text-muted-foreground">Engines</p>
+                  </div>
                 </div>
               </CardContent>
             </Card>
@@ -116,9 +161,16 @@ export function WorkspaceView() {
 
       <Card>
         <CardHeader className="flex-row items-center justify-between">
-          <CardTitle className="flex items-center gap-2 text-sm"><Users className="h-4 w-4" /> Active Workspace Members</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Users className="h-4 w-4" /> Active Workspace Members
+          </CardTitle>
           {can("workspace.member.manage") && (
-            <Button size="sm" variant="outline" className="gap-2" onClick={() => setShowInvite((value) => !value)}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-2"
+              onClick={() => setShowInvite((value) => !value)}
+            >
               <UserPlus className="h-4 w-4" />
               Add member
             </Button>
@@ -127,18 +179,39 @@ export function WorkspaceView() {
         <CardContent className="space-y-2">
           {showInvite && (
             <div className="grid gap-2 border-b border-border pb-3 sm:grid-cols-[1fr_160px_auto]">
-              <Input type="email" value={invite.email} onChange={(event) => setInvite({ ...invite, email: event.target.value })} placeholder="user@sios.local" />
-              <select value={invite.role} onChange={(event) => setInvite({ ...invite, role: event.target.value })} className="h-9 rounded-md border border-input bg-background px-3 text-xs">
-                <option>Administrator</option><option>Operator</option><option>Analyst</option><option>Viewer</option>
+              <Input
+                type="email"
+                value={invite.email}
+                onChange={(event) => setInvite({ ...invite, email: event.target.value })}
+                placeholder="user@sios.local"
+              />
+              <select
+                value={invite.role}
+                onChange={(event) => setInvite({ ...invite, role: event.target.value })}
+                className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+              >
+                <option>Administrator</option>
+                <option>Analyst</option>
               </select>
-              <Button onClick={() => actions.invite.mutate(invite, { onSuccess: () => setShowInvite(false) })}>Tambahkan</Button>
+              <Button
+                onClick={() =>
+                  actions.invite.mutate(invite, { onSuccess: () => setShowInvite(false) })
+                }
+              >
+                Tambahkan
+              </Button>
             </div>
           )}
           {(members.data ?? []).map((membership) => (
-            <div key={membership.userId} className="grid gap-2 border-b border-border py-3 text-xs last:border-0 sm:grid-cols-[1fr_220px_140px]">
+            <div
+              key={membership.userId}
+              className="grid gap-2 border-b border-border py-3 text-xs last:border-0 sm:grid-cols-[1fr_220px_140px]"
+            >
               <p className="font-semibold">{membership.user.name}</p>
               <p className="text-muted-foreground">{membership.user.email}</p>
-              <Badge variant="outline" className="w-fit">{membership.role.name}</Badge>
+              <Badge variant="outline" className="w-fit">
+                {membership.role.name}
+              </Badge>
             </div>
           ))}
         </CardContent>

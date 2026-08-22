@@ -43,31 +43,6 @@ export interface RoleModulePermission {
 }
 
 const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModulePermission>>> = {
-  Owner: {
-    dashboard: {
-      accessLevel: "view",
-      canAccess: true,
-      allowedActions: ["dashboard.view", "report.executive.view", "system.health.view"],
-    },
-    investigations: {
-      accessLevel: "view",
-      canAccess: true,
-      allowedActions: ["investigation.view", "investigation.summary.view"],
-    },
-    runtime: { accessLevel: "view", canAccess: true, allowedActions: ["runtime.view"] },
-    browser: { accessLevel: "view", canAccess: true, allowedActions: ["browser.view"] },
-    engines: { accessLevel: "view", canAccess: true, allowedActions: ["engine.view"] },
-    reports: {
-      accessLevel: "view",
-      canAccess: true,
-      allowedActions: ["report.view", "report.export"],
-    },
-    settings: {
-      accessLevel: "limited",
-      canAccess: true,
-      allowedActions: ["settings.organization.view"],
-    },
-  },
   Administrator: {
     dashboard: {
       accessLevel: "manage",
@@ -194,69 +169,6 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
       ],
     },
   },
-  Operator: {
-    dashboard: {
-      accessLevel: "execute",
-      canAccess: true,
-      allowedActions: ["dashboard.view", "operational.control"],
-    },
-    investigations: {
-      accessLevel: "execute",
-      canAccess: true,
-      allowedActions: [
-        "investigation.view",
-        "investigation.create",
-        "investigation.edit",
-        "investigation.run",
-        "investigation.pause",
-        "investigation.stop",
-      ],
-    },
-    runtime: {
-      accessLevel: "monitor",
-      canAccess: true,
-      allowedActions: ["runtime.view", "runtime.restart.own"],
-    },
-    browser: {
-      accessLevel: "use",
-      canAccess: true,
-      allowedActions: ["browser.view", "browser.session.create", "browser.use"],
-    },
-    engines: {
-      accessLevel: "use",
-      canAccess: true,
-      allowedActions: ["engine.view", "engine.execute", "engine.select", "engine.result.read"],
-    },
-    reports: {
-      accessLevel: "draft",
-      canAccess: true,
-      allowedActions: ["report.view", "report.draft.create"],
-    },
-    schedulers: {
-      accessLevel: "execute",
-      canAccess: true,
-      allowedActions: [
-        "scheduler.read",
-        "scheduler.create",
-        "scheduler.update",
-        "scheduler.delete",
-        "scheduler.run",
-        "scheduler.pause",
-        "scheduler.resume",
-      ],
-    },
-    ipoleksosbudhankam: {
-      accessLevel: "execute",
-      canAccess: true,
-      allowedActions: ["monitoring.read", "scheduler.read", "report.export"],
-    },
-    monitoring: {
-      accessLevel: "monitor",
-      canAccess: true,
-      allowedActions: ["monitoring.read"],
-    },
-    settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
-  },
   Analyst: {
     dashboard: {
       accessLevel: "analyze",
@@ -319,24 +231,6 @@ const ROLE_FEATURE_MATRIX: Record<UserRole, Partial<Record<ModuleName, RoleModul
       allowedActions: ["monitoring.read"],
     },
     settings: { accessLevel: "personal", canAccess: true, allowedActions: ["settings.personal"] },
-  },
-  Viewer: {
-    dashboard: { accessLevel: "view", canAccess: true, allowedActions: ["dashboard.view"] },
-    investigations: {
-      accessLevel: "view",
-      canAccess: true,
-      allowedActions: ["investigation.view.completed"],
-    },
-    runtime: { accessLevel: "none", canAccess: false, allowedActions: [] },
-    browser: { accessLevel: "none", canAccess: false, allowedActions: [] },
-    engines: { accessLevel: "none", canAccess: false, allowedActions: [] },
-    reports: { accessLevel: "view", canAccess: true, allowedActions: ["report.view.approved"] },
-    monitoring: {
-      accessLevel: "view",
-      canAccess: true,
-      allowedActions: ["monitoring.read"],
-    },
-    settings: { accessLevel: "profile", canAccess: true, allowedActions: ["profile.view"] },
   },
 };
 

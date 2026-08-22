@@ -64,16 +64,6 @@ const sharedReadPermissions = [
 ];
 
 const rolePermissions = {
-  Owner: [
-    ...sharedReadPermissions,
-    "investigation.summary.view",
-    "report.export",
-    "report.executive.view",
-    "system.health.view",
-    "settings.organization.view",
-    "audit.read",
-    "audit.view",
-  ],
   Administrator: [
     ...sharedReadPermissions,
     "workspace.manage",
@@ -149,42 +139,6 @@ const rolePermissions = {
     "audit.read",
     "audit.view",
   ],
-  Operator: [
-    ...sharedReadPermissions,
-    "operational.control",
-    "investigation.create",
-    "investigation.update",
-    "investigation.edit",
-    "investigation.start",
-    "investigation.run",
-    "investigation.pause",
-    "investigation.resume",
-    "investigation.cancel",
-    "investigation.stop",
-    "evidence.read",
-    "timeline.read",
-    "runtime.restart.own",
-    "browser.lease",
-    "browser.release",
-    "browser.use",
-    "browser.restart",
-    "browser.session.create",
-    "engine.execute",
-    "engine.select",
-    "engine.result.read",
-    "report.create",
-    "report.generate",
-    "report.draft.create",
-    "scheduler.create",
-    "scheduler.update",
-    "scheduler.delete",
-    "scheduler.run",
-    "scheduler.pause",
-    "scheduler.resume",
-    "alert.acknowledge",
-    "alert.resolve",
-    "settings.personal",
-  ],
   Analyst: [
     "dashboard.view",
     "analysis.workspace",
@@ -229,16 +183,6 @@ const rolePermissions = {
     "settings.personal",
     "profile.view",
   ],
-  Viewer: [
-    "dashboard.view",
-    "investigation.read.completed",
-    "investigation.view.completed",
-    "report.read.approved",
-    "report.view.approved",
-    "monitoring.read",
-    "workspace.read",
-    "profile.view",
-  ],
 };
 
 const workspaces = [
@@ -270,7 +214,7 @@ const users = [
   },
 ];
 
-const retiredUserRoleNames = ["Owner", "Operator", "Viewer"];
+const retiredRoleNames = ["Owner", "Operator", "Viewer"];
 
 const engines = [
   ["twitter", "Twitter/X Engine", "http://127.0.0.1:8001", "/health", true],
@@ -616,26 +560,27 @@ async function seedWorkspacesAndUsers() {
     });
   }
 
-  const retiredUsers = await prisma.user.findMany({
-    where: { role: { name: { in: retiredUserRoleNames } } },
-    select: { id: true },
-  });
-  const retiredUserIds = retiredUsers.map(({ id }) => id);
-  if (retiredUserIds.length === 0) return;
-
-  const retiredAt = new Date();
-  await prisma.$transaction([
-    prisma.refreshToken.deleteMany({ where: { userId: { in: retiredUserIds } } }),
-    prisma.userSession.deleteMany({ where: { userId: { in: retiredUserIds } } }),
-    prisma.passwordResetToken.deleteMany({ where: { userId: { in: retiredUserIds } } }),
-    prisma.apiKey.updateMany({
-      where: { userId: { in: retiredUserIds } },
-      data: { isActive: false, revokedAt: retiredAt },
+  const [analystRole, retiredRoles] = await Promise.all([
+    prisma.role.findUniqueOrThrow({ where: { name: "Analyst" } }),
+    prisma.role.findMany({
+      where: { name: { in: retiredRoleNames, mode: "insensitive" } },
+      select: { id: true },
     }),
-    prisma.userWorkspace.deleteMany({ where: { userId: { in: retiredUserIds } } }),
+  ]);
+  const retiredRoleIds = retiredRoles.map(({ id }) => id);
+  if (retiredRoleIds.length === 0) return;
+
+  await prisma.$transaction([
+    prisma.userWorkspace.updateMany({
+      where: { roleId: { in: retiredRoleIds } },
+      data: { roleId: analystRole.id },
+    }),
     prisma.user.updateMany({
-      where: { id: { in: retiredUserIds } },
-      data: { active: false, deletedAt: retiredAt },
+      where: { roleId: { in: retiredRoleIds } },
+      data: { roleId: analystRole.id },
+    }),
+    prisma.role.deleteMany({
+      where: { id: { in: retiredRoleIds } },
     }),
   ]);
 }

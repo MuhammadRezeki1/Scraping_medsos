@@ -211,10 +211,10 @@ export function Header() {
               <div className="absolute right-0 mt-2 w-56 rounded-lg border border-border bg-card p-1 shadow-lg z-50 animate-fadeIn">
                 <div className="px-3 py-2 border-b border-border">
                   <p className="text-xs font-semibold text-foreground truncate">
-                    {user?.name || "Operator Agent"}
+                    {user?.name || "Analyst"}
                   </p>
                   <p className="text-[10px] text-primary font-mono font-medium truncate">
-                    Role: {role || "Operator"}
+                    Role: {role || "Analyst"}
                   </p>
                   <p className="text-[10px] text-muted-foreground truncate">
                     {user?.email || "operator@sios.local"}

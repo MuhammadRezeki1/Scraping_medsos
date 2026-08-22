@@ -48,7 +48,7 @@ export class SettingsRepository {
       where: {
         workspaceId,
         user: { active: true, deletedAt: null },
-        role: { name: { in: ["Owner", "Administrator"] } },
+        role: { name: "Administrator" },
       },
     });
   }
@@ -145,11 +145,23 @@ export class SettingsRepository {
 
   listRoles() {
     return this.prisma.role.findMany({
+      where: {
+        NOT: {
+          name: { in: ["Owner", "Operator", "Viewer"], mode: "insensitive" },
+        },
+      },
       include: {
         permissions: { include: { permission: true } },
-        _count: { select: { users: true } },
+        _count: { select: { users: true, memberships: true } },
       },
       orderBy: { name: "asc" },
+    });
+  }
+
+  findRole(id: string) {
+    return this.prisma.role.findUnique({
+      where: { id },
+      include: { _count: { select: { users: true, memberships: true } } },
     });
   }
 
@@ -161,8 +173,32 @@ export class SettingsRepository {
     return this.prisma.role.update({ where: { id }, data });
   }
 
-  deleteRole(id: string) {
-    return this.prisma.role.delete({ where: { id } });
+  deleteRoleAndReassign(id: string, fallbackRoleName: string) {
+    return this.prisma.$transaction(async (transaction) => {
+      const [role, fallbackRole] = await Promise.all([
+        transaction.role.findUniqueOrThrow({ where: { id } }),
+        transaction.role.findUniqueOrThrow({ where: { name: fallbackRoleName } }),
+      ]);
+      const [users, memberships] = await Promise.all([
+        transaction.user.updateMany({
+          where: { roleId: id },
+          data: { roleId: fallbackRole.id },
+        }),
+        transaction.userWorkspace.updateMany({
+          where: { roleId: id },
+          data: { roleId: fallbackRole.id },
+        }),
+      ]);
+      await transaction.role.delete({ where: { id } });
+      return {
+        id: role.id,
+        name: role.name,
+        deleted: true,
+        reassignedUsers: users.count,
+        reassignedMemberships: memberships.count,
+        fallbackRole: fallbackRole.name,
+      };
+    });
   }
 
   listPermissions() {
