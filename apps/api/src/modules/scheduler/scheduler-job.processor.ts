@@ -733,7 +733,12 @@ export class SchedulerJobProcessor {
           if (await this.isExecutionCancelled(message)) {
             return { jobs, commentReferences };
           }
-          const job = await this.executeTask(message, task, existingJobs);
+          // When Dataset Center already provides usable coverage, the live
+          // request is only a best-effort refresh for the remaining slots. One
+          // dispatch is enough: retry backoff must not hold an otherwise usable
+          // 9/10 (or any other partial) mission in RUNNING state for minutes.
+          const taskMessage = availableForQuery > 0 ? { ...message, maxRetries: 0 } : message;
+          const job = await this.executeTask(taskMessage, task, existingJobs);
           jobs.push(job);
           platformJobs.push(job);
         }
@@ -1221,13 +1226,8 @@ export class SchedulerJobProcessor {
     // successful exhaustive result and must follow the same terminal rule as a
     // job completed in this process. Retrying it only repeats the same search
     // and can leave the mission in backoff even though usable data already exists.
-    if (latest?.status === "completed" && latest.records > 0) return latest;
-    if (latest?.status === "completed") {
-      latest = {
-        ...latest,
-        status: "failed",
-        errorMessage: `Target belum terpenuhi (${latest.records}/${minimumTarget} posting)`,
-      };
+    if (latest && this.isAcceptedTerminalResult(latest)) {
+      return { ...latest, status: "completed" };
     }
     const latestClassification = this.reliability?.classify(latest?.errorMessage);
     if (
@@ -1342,7 +1342,8 @@ export class SchedulerJobProcessor {
       // source failed. If an exhaustive engine run returns fewer real matches,
       // accept them immediately and let mission validation describe the partial
       // coverage. Retrying an identical successful search only blocks the queue.
-      if (latest.status === "completed" && latest.records > 0) {
+      if (this.isAcceptedTerminalResult(latest)) {
+        const completedPartial = { ...latest, status: "completed" };
         await this.reliability
           ?.trace({
             workspaceId: message.workspaceId,
@@ -1353,36 +1354,22 @@ export class SchedulerJobProcessor {
             platform: task.platform,
             layer: RetrievalLayer.OFFICIAL_ENDPOINT,
             retryCount: attempt,
-            event: latest.records >= minimumTarget ? "TASK_COMPLETED" : "TASK_PARTIAL_COMPLETED",
+            event:
+              completedPartial.records >= minimumTarget
+                ? "TASK_COMPLETED"
+                : completedPartial.records > 0
+                  ? "TASK_PARTIAL_COMPLETED"
+                  : "TASK_COMPLETED_EMPTY",
             status: "completed",
             confidenceScore: this.reliability.confidence(RetrievalLayer.OFFICIAL_ENDPOINT),
-            detail: { records: latest.records, target: minimumTarget },
+            detail: {
+              records: completedPartial.records,
+              target: minimumTarget,
+              sourceStatus: latest.status,
+            },
           })
           .catch(() => undefined);
-        return latest;
-      }
-      if (latest.status === "completed") {
-        const completedFailure = this.reliability?.classify(latest.errorMessage);
-        const insufficient = {
-          ...latest,
-          status: "failed",
-          errorMessage:
-            latest.errorMessage ??
-            `Target belum terpenuhi (${latest.records}/${minimumTarget} posting)`,
-        };
-        if (
-          latest.errorMessage &&
-          (completedFailure
-            ? !completedFailure.retryable || completedFailure.platformOffline
-            : !this.isRetryable(latest.errorMessage))
-        ) {
-          return this.lastCachedFallback(message, task, insufficient, minimumTarget);
-        }
-        if (attempt === maxRetries) {
-          return this.lastCachedFallback(message, task, insufficient, minimumTarget);
-        }
-        latest = insufficient;
-        continue;
+        return completedPartial;
       }
       const classification = this.reliability?.classify(latest.errorMessage);
       await this.reliability
@@ -1420,6 +1407,14 @@ export class SchedulerJobProcessor {
     }
     const selected = new Set((message.configuration.tasks ?? []).map((task) => task.platform));
     return order.filter((platform) => selected.has(platform));
+  }
+
+  private isAcceptedTerminalResult(job: SchedulerManagedJob): boolean {
+    return (
+      job.status === "completed" ||
+      job.status === "partial_success" ||
+      (job.status === "failed" && job.records > 0)
+    );
   }
 
   private async updateMissionProgress(
@@ -1711,6 +1706,7 @@ export class SchedulerJobProcessor {
     let state = await this.engines.status(message.workspaceId, platform, registryJobId);
     while (
       state.status !== "completed" &&
+      state.status !== "partial_success" &&
       state.status !== "failed" &&
       state.status !== "cancelled"
     ) {

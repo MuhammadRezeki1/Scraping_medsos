@@ -1172,6 +1172,7 @@ describe("SchedulerJobProcessor", () => {
       "twitter",
       "news",
     ]);
+    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([0, 1, 1, 1]);
     expect(result.jobs.map((job) => job.platform)).toEqual([
       "instagram",
       "tiktok",
@@ -1320,6 +1321,57 @@ describe("SchedulerJobProcessor", () => {
     expect(internals.delay).not.toHaveBeenCalled();
   });
 
+  it("does not retry a completed empty source merely to force the configured target", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn(async () => ({ jobId: "twitter-empty-job" })),
+      status: jest.fn(async () => ({
+        jobId: "twitter-empty-job",
+        registryJobId: "twitter-empty-registry",
+        platform: "twitter",
+        status: "completed",
+        records: 0,
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: [],
+      ): Promise<{ records: number; status: string }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      },
+      {
+        type: "engine_actor",
+        platform: "twitter",
+        actor: "twitter_search_tweets",
+        mode: "async",
+        params: { keyword: "BEM UI", limit: 50, asre_requested_output: 10 },
+      },
+      [],
+    );
+
+    expect(result).toMatchObject({ status: "completed", records: 0 });
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(engines.status).toHaveBeenCalledTimes(1);
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
   it("accepts valid partial coverage without blocking the queue with a retry", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -1369,6 +1421,109 @@ describe("SchedulerJobProcessor", () => {
     expect(result).toMatchObject({
       records: 1,
     });
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
+  it("accepts records returned with a failed terminal status instead of retrying them", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn(async () => ({ jobId: "twitter-job-with-records" })),
+      status: jest.fn(async () => ({
+        jobId: "twitter-job-with-records",
+        registryJobId: "twitter-registry-with-records",
+        platform: "twitter",
+        status: "failed",
+        records: 9,
+        errorMessage: "temporary upstream timeout after partial response",
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: [],
+      ): Promise<{ records: number; status: string; errorMessage?: string | null }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      },
+      {
+        type: "engine_actor",
+        platform: "twitter",
+        actor: "twitter_search_tweets",
+        mode: "async",
+        params: { keyword: "BEM UI", limit: 50, asre_requested_output: 10 },
+      },
+      [],
+    );
+
+    expect(result).toMatchObject({ status: "completed", records: 9 });
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(engines.status).toHaveBeenCalledTimes(1);
+    expect(internals.delay).not.toHaveBeenCalled();
+  });
+
+  it("treats partial_success as terminal and does not keep polling or retrying", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = {
+      crawl: jest.fn(async () => ({ jobId: "twitter-partial-job" })),
+      status: jest.fn(async () => ({
+        jobId: "twitter-partial-job",
+        registryJobId: "twitter-partial-registry",
+        platform: "twitter",
+        status: "partial_success",
+        records: 9,
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      executeTask(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        existing: [],
+      ): Promise<{ records: number; status: string }>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    const result = await internals.executeTask(
+      {
+        ...message,
+        maxRetries: 3,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      },
+      {
+        type: "engine_actor",
+        platform: "twitter",
+        actor: "twitter_search_tweets",
+        mode: "async",
+        params: { keyword: "BEM UI", limit: 50, asre_requested_output: 10 },
+      },
+      [],
+    );
+
+    expect(result).toMatchObject({ status: "completed", records: 9 });
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(engines.status).toHaveBeenCalledTimes(1);
     expect(internals.delay).not.toHaveBeenCalled();
   });
 
