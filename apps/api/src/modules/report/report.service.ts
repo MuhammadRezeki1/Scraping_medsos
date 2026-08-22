@@ -417,6 +417,7 @@ export class ReportService {
           .map((target) => ({
             ...target,
             maxComments: commentBudget,
+            expectedComments: Math.max(0, Math.trunc(target.commentCount)),
           }));
       },
     );
@@ -490,6 +491,9 @@ export class ReportService {
             maxComments: Number.isFinite(configuredBudget)
               ? Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(configuredBudget)))
               : defaultBudget,
+            expectedComments: Number.isFinite(Number(source.commentsCount))
+              ? Math.max(0, Math.trunc(Number(source.commentsCount)))
+              : 0,
           },
         ];
       })
@@ -512,6 +516,7 @@ export class ReportService {
       url: string;
       query: string;
       maxComments: number;
+      expectedComments?: number;
       datasetPostId?: string;
     }>,
     context?: CommentEnrichmentContext,
@@ -531,7 +536,12 @@ export class ReportService {
             actor,
             mode: "async",
             params: {
-              ...this.commentParameters(target.platform, target.url, target.maxComments),
+              ...this.commentParameters(
+                target.platform,
+                target.url,
+                target.maxComments,
+                target.expectedComments,
+              ),
               ...(target.datasetPostId ? { dataset_post_id: target.datasetPostId } : {}),
             },
             priority: context?.priority ?? 5,
@@ -1779,6 +1789,7 @@ export class ReportService {
     platform: "instagram" | "tiktok" | "twitter",
     url: string,
     maxComments: number,
+    expectedComments = 0,
   ): Record<string, unknown> {
     if (platform === "instagram") {
       const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
@@ -1788,6 +1799,7 @@ export class ReportService {
         adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
+        ...(expectedComments > 0 ? { expected_comment_count: Math.trunc(expectedComments) } : {}),
       };
     }
     if (platform === "tiktok") {

@@ -462,6 +462,7 @@ describe("ReportService scraping", () => {
           url: "https://www.instagram.com/p/ExamplePost/",
           query: "Demo Mahasiswa",
           likesCount: 50,
+          commentsCount: 436,
         },
       ],
     });
@@ -475,6 +476,7 @@ describe("ReportService scraping", () => {
         params: expect.objectContaining({
           post_url: "https://www.instagram.com/p/ExamplePost/",
           max_comments: 100,
+          expected_comment_count: 436,
         }),
       }),
       expect.any(Object),

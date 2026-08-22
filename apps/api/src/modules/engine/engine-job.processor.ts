@@ -319,7 +319,12 @@ export class EngineJobProcessor {
 
   private maximumTerminalRetries(message: EngineQueueMessage): number {
     if (!/comment|repl(?:y|ies)/i.test(message.request.actor)) return 0;
-    const configured = Number(process.env.ENGINE_COMMENT_TERMINAL_RETRIES ?? 1);
+    // Instagram can transiently return an empty/partial comment endpoint after
+    // several scheduled posts share one authenticated session. Give this actor
+    // two redispatches (three total attempts) while retaining one retry for the
+    // other social engines. No deployment environment change is required.
+    const defaultRetries = message.platform === "instagram" ? 2 : 1;
+    const configured = Number(process.env.ENGINE_COMMENT_TERMINAL_RETRIES ?? defaultRetries);
     return Number.isFinite(configured) ? Math.max(0, Math.min(Math.trunc(configured), 2)) : 1;
   }
 

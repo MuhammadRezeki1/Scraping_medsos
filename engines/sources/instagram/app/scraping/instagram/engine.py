@@ -311,6 +311,13 @@ class InstagramScrapingEngine:
                             )
                         if isinstance(result, dict) and result.get("success") is False:
                             raise RuntimeError(str(result.get("error") or "Instagram comment scraper failed"))
+                        expected_comments = self._bounded_int(
+                            params.get("expected_comment_count"),
+                            default=0,
+                            minimum=0,
+                            maximum=2_147_483_647,
+                        )
+                        self._validate_comment_coverage(result, expected_comments)
                         self._session_last_used_at = time.monotonic()
                         self._session_jobs += 1
                         self._session_state = "logged_in"
@@ -465,6 +472,34 @@ class InstagramScrapingEngine:
         except (TypeError, ValueError):
             value = default
         return max(minimum, min(value, maximum))
+
+    @staticmethod
+    def _validate_comment_coverage(result: Any, expected_comments: int = 0) -> None:
+        """Reject a false-success response when a post is known to have comments.
+
+        The adaptive scraper returns only its ranked, quality-checked candidates.
+        A completed scheduler job therefore needs up to ten candidates whenever
+        the search result or post metadata says that at least ten comments exist.
+        Raising the standard transient message lets the API redispatch the actor
+        with a fresh browser/session instead of publishing an empty report card.
+        """
+        if not isinstance(result, dict):
+            raise RuntimeError("Instagram comment endpoint returned an invalid payload")
+        comments = result.get("comments") or result.get("items") or result.get("latestComments")
+        returned = len(comments) if isinstance(comments, list) else 0
+        declared_raw = result.get("declared_comment_count")
+        try:
+            declared = max(0, int(declared_raw or 0))
+        except (TypeError, ValueError):
+            declared = 0
+        known_total = max(0, expected_comments, declared)
+        required = min(10, known_total)
+        if required > 0 and returned < required:
+            raise RuntimeError(
+                "Endpoint komentar Instagram hanya mengembalikan "
+                f"{returned}/{required} kandidat Top 10 sementara posting memiliki "
+                f"{known_total} komentar; hasil parsial tidak diterima"
+            )
 
     def _bounded_float(
         self,

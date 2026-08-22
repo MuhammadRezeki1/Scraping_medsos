@@ -673,6 +673,10 @@ class CheckpointMixin:
             "latestComments": formatted,
             "comments_count": len(formatted),
             "commentsCount": len(formatted),
+            # Keep the post-level metric separate from the number of ranked
+            # candidates returned by this actor. The API uses it to reject a
+            # false-success empty response and safely redispatch the job.
+            "declared_comment_count": int(meta.get("comment_count", 0) or 0),
             "replies_count": total_replies,
             "video_views": meta.get("video_views", 0),
             "play_count": meta.get("play_count", 0),
