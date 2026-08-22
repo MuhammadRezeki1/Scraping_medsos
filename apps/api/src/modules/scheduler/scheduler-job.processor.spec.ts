@@ -1043,6 +1043,72 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
+  it("does not scrape any platform when matching Dataset Center coverage already exists below target", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const engines = { crawl: jest.fn() };
+    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+        datasetCounts: Record<string, number>,
+        datasetSources: Array<Record<string, unknown>>,
+      ): Promise<{ jobs: unknown[] }>;
+    };
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+    const sources = platforms.flatMap((platform) =>
+      Array.from({ length: platform === "twitter" ? 9 : 10 }, (_, index) => ({
+        platform,
+        query: "BEM UI",
+        matchedQueries: ["BEM UI"],
+        caption: `BEM UI ${platform} ${index}`,
+        url: `https://example.com/${platform}/${index}`,
+      })),
+    );
+
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        reuseLatestDataset: false,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          query: "BEM UI",
+          queries: ["BEM UI"],
+          targetPerPlatform: 10,
+          tasks: platforms.map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: {
+              keyword: "BEM UI",
+              ...(platform === "news" ? { max_articles: 10 } : { max_posts: 10 }),
+            },
+          })),
+        },
+      },
+      [],
+      { instagram: 10, tiktok: 10, twitter: 9, news: 10 },
+      sources,
+    );
+
+    expect(result.jobs).toEqual([]);
+    expect(engines.crawl).not.toHaveBeenCalled();
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
+        currentPlatform: "twitter",
+        currentTask: expect.stringContaining("9/10; tanpa scrape ulang"),
+      }),
+      undefined,
+    );
+  });
+
   it("reuses every complete platform snapshot without keyword search after the first run", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
@@ -1099,13 +1165,13 @@ describe("SchedulerJobProcessor", () => {
       "workspace-1",
       "execution-1",
       expect.objectContaining({
-        currentTask: expect.stringContaining("snapshot terbaru Dataset Center"),
+        currentTask: expect.stringContaining("tanpa scrape ulang"),
       }),
       undefined,
     );
   });
 
-  it("searches every platform whose snapshot is below the requested target", async () => {
+  it("reuses partial Dataset Center coverage and searches only platforms with no data", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -1165,20 +1231,14 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(executeTask).toHaveBeenCalledTimes(4);
+    expect(executeTask).toHaveBeenCalledTimes(3);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
-      "instagram",
       "tiktok",
       "twitter",
       "news",
     ]);
-    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([0, 1, 1, 1]);
-    expect(result.jobs.map((job) => job.platform)).toEqual([
-      "instagram",
-      "tiktok",
-      "twitter",
-      "news",
-    ]);
+    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([1, 1, 1]);
+    expect(result.jobs.map((job) => job.platform)).toEqual(["tiktok", "twitter", "news"]);
   });
 
   it("selects comment targets only from schedule platforms, query, date range, and exclusions", () => {

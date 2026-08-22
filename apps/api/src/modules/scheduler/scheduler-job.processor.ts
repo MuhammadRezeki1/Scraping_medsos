@@ -647,17 +647,20 @@ export class SchedulerJobProcessor {
             .map((task) => task.platform),
         ),
       ];
-      const queryHasTargetCoverage = requiredPlatforms.every((platform) => {
-        const concrete = preloadedSources.filter(
-          (source) =>
-            String(source.platform ?? "") === platform &&
-            this.sourceMatchesScheduledQuery(source, query),
-        ).length;
-        const available =
-          concrete > 0 ? concrete : queryOrder.length === 1 ? (preloadedCounts[platform] ?? 0) : 0;
-        return available >= this.scheduledQueryTarget(message, platform, query, queryOrder.length);
-      });
-      const reuseCachedQuery = message.reuseLatestDataset === true && queryHasTargetCoverage;
+      const queryHasReusableCoverage = requiredPlatforms.every(
+        (platform) =>
+          this.preloadedCoverageForQuery(
+            preloadedSources,
+            preloadedCounts,
+            platform,
+            query,
+            queryOrder.length,
+          ) > 0,
+      );
+      // A matching Dataset Center row is authoritative cached coverage. The
+      // requested target caps the result; it is not a reason to scrape again.
+      // Only a keyword/platform with no matching row may start an engine.
+      const reuseCachedQuery = queryHasReusableCoverage;
       if (!reuseCachedQuery) refreshedQueries.add(query);
       for (const platform of platformOrder) {
         const platformJobs: SchedulerManagedJob[] = [];
@@ -681,25 +684,27 @@ export class SchedulerJobProcessor {
         );
         // Compatibility fallback for isolated processor tests that only pass
         // aggregate counts. Runtime always passes the concrete source list.
-        const availableForQuery =
-          querySources.length > 0
-            ? querySources.length
-            : queryOrder.length === 1
-              ? (preloadedCounts[platform] ?? 0)
-              : 0;
-        const hasTargetCoverage = availableForQuery >= target;
-        if (matchingTasks.length > 0 && hasTargetCoverage) {
+        const availableForQuery = this.preloadedCoverageForQuery(
+          preloadedSources,
+          preloadedCounts,
+          platform,
+          query,
+          queryOrder.length,
+        );
+        const hasReusableCoverage = availableForQuery > 0;
+        if (matchingTasks.length > 0 && hasReusableCoverage) {
           const completedPlatforms =
             message.reuseLatestDataset === true
               ? platformOrder.indexOf(platform) + 1
               : platformOrder.filter(
                   (candidate) =>
-                    preloadedSources.filter(
-                      (source) =>
-                        String(source.platform ?? "") === candidate &&
-                        this.sourceMatchesScheduledQuery(source, query),
-                    ).length >= target ||
-                    (queryOrder.length === 1 && (preloadedCounts[candidate] ?? 0) >= target),
+                    this.preloadedCoverageForQuery(
+                      preloadedSources,
+                      preloadedCounts,
+                      candidate,
+                      query,
+                      queryOrder.length,
+                    ) > 0,
                 ).length;
           await this.updateMissionProgress(message.workspaceId, message.executionId, {
             progress: Math.min(
@@ -707,10 +712,7 @@ export class SchedulerJobProcessor {
               Math.max(5, Math.round((completedPlatforms / platformOrder.length) * 90)),
             ),
             currentPlatform: platform,
-            currentTask:
-              message.reuseLatestDataset === true
-                ? `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai snapshot terbaru Dataset Center (${availableForQuery} posting)`
-                : `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} dipenuhi dari Dataset Center (${availableForQuery}/${target})`,
+            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai Dataset Center (${availableForQuery}/${target}; tanpa scrape ulang)`,
             worker: "Dataset Center",
             datasets: preloadedCounts,
             updatedAt: new Date().toISOString(),
@@ -733,12 +735,7 @@ export class SchedulerJobProcessor {
           if (await this.isExecutionCancelled(message)) {
             return { jobs, commentReferences };
           }
-          // When Dataset Center already provides usable coverage, the live
-          // request is only a best-effort refresh for the remaining slots. One
-          // dispatch is enough: retry backoff must not hold an otherwise usable
-          // 9/10 (or any other partial) mission in RUNNING state for minutes.
-          const taskMessage = availableForQuery > 0 ? { ...message, maxRetries: 0 } : message;
-          const job = await this.executeTask(taskMessage, task, existingJobs);
+          const job = await this.executeTask(message, task, existingJobs);
           jobs.push(job);
           platformJobs.push(job);
         }
@@ -842,6 +839,17 @@ export class SchedulerJobProcessor {
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
+            if (
+              this.preloadedCoverageForQuery(
+                preloadedSources,
+                preloadedCounts,
+                platform,
+                logicalQuery,
+                queryOrder.length,
+              ) > 0
+            ) {
+              continue;
+            }
             const sourceTask = tasks.find(
               (task) =>
                 task.platform === platform &&
@@ -2526,6 +2534,24 @@ export class SchedulerJobProcessor {
       1,
       Math.min(50, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))),
     );
+  }
+
+  private preloadedCoverageForQuery(
+    sources: Array<Record<string, unknown>>,
+    counts: Record<string, number>,
+    platform: string,
+    query: string,
+    queryCount: number,
+  ): number {
+    const concrete = sources.filter(
+      (source) =>
+        String(source.platform ?? "") === platform &&
+        this.sourceMatchesScheduledQuery(source, query),
+    ).length;
+    if (concrete > 0) return concrete;
+    if (queryCount !== 1) return 0;
+    const aggregate = Number(counts[platform] ?? 0);
+    return Number.isFinite(aggregate) ? Math.max(0, Math.trunc(aggregate)) : 0;
   }
 
   private commentEnrichmentTimeout(references: ScrapingJobReferenceDto[]): number {
