@@ -82,7 +82,7 @@ describe("dataset keyword progress", () => {
     expect(datasetCyclePlatformCursor(13, 1)).toBe(13);
   });
 
-  it("finishes a daily cycle after every platform was fetched even when some have no match", () => {
+  it("does not finish a cycle merely because every platform returned once", () => {
     expect(
       isKeywordCycleComplete([
         { platform: "instagram", output: { records: 3 } },
@@ -90,6 +90,17 @@ describe("dataset keyword progress", () => {
         { platform: "twitter", output: { records: 1 } },
         { platform: "news", output: { records: 0 } },
       ]),
+    ).toBe(false);
+  });
+
+  it("finishes a cycle only after every engine supplies its full quota", () => {
+    expect(
+      isKeywordCycleComplete(
+        ["instagram", "tiktok", "twitter", "news"].map((platform) => ({
+          platform,
+          output: { records: DATASET_KEYWORD_TARGET_PER_PLATFORM },
+        })),
+      ),
     ).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import {
   SchedulerStatus,
   SchedulerTriggerType,
 } from "@prisma/client";
+import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
@@ -396,7 +397,52 @@ describe("SchedulerService", () => {
       keyword: "gibran",
       relevance_mode: "broad",
       media_only: true,
-      official_media_domains: ["detik.com", "kompas.com"],
+      official_media_source_ids: OFFICIAL_MEDIA_SOURCES.map((source) => source.id),
+      official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
+    });
+  });
+
+  it("enforces every verified publisher for strict schedules at the API boundary", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const configuration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          relevanceMode?: string;
+          officialSources?: string[];
+          commentSelectionStrategy?: string;
+          tasks: Array<{ platform: string; params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration({
+      type: "engine_actor_group",
+      relevanceMode: "strict",
+      officialSources: ["detik"],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "gibran",
+            max_posts: 10,
+            official_media_accounts: ["detikcom"],
+          },
+        },
+      ],
+    });
+
+    expect(configuration.relevanceMode).toBe("strict");
+    expect(configuration.officialSources).toEqual(
+      OFFICIAL_MEDIA_SOURCES.map((source) => source.id),
+    );
+    expect(configuration.commentSelectionStrategy).toBe("top_engagement");
+    expect(configuration.tasks[0]?.params).toMatchObject({
+      relevance_mode: "strict",
+      media_only: true,
+      official_media_source_ids: OFFICIAL_MEDIA_SOURCES.map((source) => source.id),
+      official_media_accounts: OFFICIAL_MEDIA_SOURCES.map((source) => source.instagram),
+      official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
     });
   });
 

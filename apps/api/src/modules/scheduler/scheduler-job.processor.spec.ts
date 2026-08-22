@@ -420,6 +420,63 @@ describe("SchedulerJobProcessor", () => {
     ]);
   });
 
+  it("keeps the highest total engagement across views, comments, likes, and shares", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries: ["prabowo"],
+        targetPerPlatform: 2,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "instagram",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "prabowo", max_posts: 2 },
+          },
+        ],
+      },
+    };
+    const limited = internals.limitSourcesForSchedule(
+      value,
+      ["prabowo"],
+      [
+        {
+          platform: "instagram",
+          caption: "Prabowo dengan views tertinggi",
+          url: "https://instagram.com/p/views",
+          viewsCount: 10_000,
+        },
+        {
+          platform: "instagram",
+          caption: "Prabowo dengan komentar tertinggi",
+          url: "https://instagram.com/p/comments",
+          commentsCount: 5_000,
+        },
+        {
+          platform: "instagram",
+          caption: "Prabowo dengan likes rendah",
+          url: "https://instagram.com/p/likes",
+          likesCount: 100,
+        },
+      ],
+    );
+
+    expect(limited.map((source) => source.url)).toEqual([
+      "https://instagram.com/p/views",
+      "https://instagram.com/p/comments",
+    ]);
+  });
+
   it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),

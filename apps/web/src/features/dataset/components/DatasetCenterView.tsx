@@ -87,6 +87,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     id: string;
     keyword: string;
     masterTopicId: string;
+    relevanceMode: "strict" | "broad";
     priority: number;
   } | null>(null);
   const [sortBy, setSortBy] = useState<Array<"likes" | "comments" | "views" | "shares">>(["likes"]);
@@ -199,6 +200,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       datasetService.updateKeyword(value.id, {
         keyword: value.keyword.trim(),
         masterTopicId: value.masterTopicId,
+        relevanceMode: value.relevanceMode,
         priority: value.priority,
       }),
     onSuccess: () => {
@@ -760,7 +762,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           {editingKeyword && (
             <div className="rounded-md border border-primary/40 bg-primary/5 p-3">
               <p className="mb-2 text-xs font-semibold uppercase text-primary">Edit keyword</p>
-              <div className="grid gap-2 md:grid-cols-[1fr_240px_100px_auto]">
+              <div className="grid gap-2 md:grid-cols-[1fr_220px_160px_90px_auto]">
                 <Input
                   value={editingKeyword.keyword}
                   onChange={(event) =>
@@ -780,6 +782,20 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       {topic.category} / {topic.name}
                     </option>
                   ))}
+                </select>
+                <select
+                  value={editingKeyword.relevanceMode}
+                  onChange={(event) =>
+                    setEditingKeyword({
+                      ...editingKeyword,
+                      relevanceMode: event.target.value === "strict" ? "strict" : "broad",
+                    })
+                  }
+                  aria-label="Edit filter sumber keyword"
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="broad">Umum</option>
+                  <option value="strict">Media Resmi</option>
                 </select>
                 <select
                   value={editingKeyword.priority}
@@ -829,9 +845,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
             </p>
           </div>
           <div className="overflow-x-auto rounded-md border border-border">
-            <div className="min-w-[1050px]">
-              <div className="grid grid-cols-[1fr_140px_320px_80px_110px_150px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
+            <div className="min-w-[1160px]">
+              <div className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_150px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
                 <span>Keyword / Master Topic</span>
+                <span>Filter</span>
                 <span>Status</span>
                 <span>Progres Platform</span>
                 <span>Total</span>
@@ -841,7 +858,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               {(keywords.data?.items ?? []).map((keyword) => (
                 <div
                   key={keyword.id}
-                  className="grid grid-cols-[1fr_140px_320px_80px_110px_150px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
+                  className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_150px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
                 >
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{keyword.keyword}</p>
@@ -849,6 +866,12 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       {keyword.masterTopic.category} / {keyword.masterTopic.name}
                     </p>
                   </div>
+                  <span
+                    className={`w-fit rounded-full border px-2 py-1 text-[10px] font-semibold uppercase ${keywordSourceFilterMeta(keyword.relevanceMode).className}`}
+                    title={keywordSourceFilterMeta(keyword.relevanceMode).description}
+                  >
+                    {keywordSourceFilterMeta(keyword.relevanceMode).label}
+                  </span>
                   <span
                     className={`font-mono text-[11px] ${keywordStatusMeta(keyword.status).className}`}
                   >
@@ -931,6 +954,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                               id: keyword.id,
                               keyword: keyword.keyword,
                               masterTopicId: keyword.masterTopicId,
+                              relevanceMode:
+                                keyword.relevanceMode === "strict" ? "strict" : "broad",
                               priority: keyword.priority,
                             })
                           }
@@ -1009,6 +1034,25 @@ function keywordStatusMeta(
   if (status === "PAUSED") return { label: "DIJEDA", className: "text-muted-foreground" };
   if (status === "CANCELLED") return { label: "DIBATALKAN", className: "text-red-400" };
   return { label: "ANTREAN", className: "text-amber-300" };
+}
+
+function keywordSourceFilterMeta(mode: "strict" | "broad"): {
+  label: string;
+  description: string;
+  className: string;
+} {
+  if (mode === "strict") {
+    return {
+      label: "Media Resmi",
+      description: "Hanya mengambil posting dari seluruh sumber media resmi terverifikasi.",
+      className: "border-primary/40 bg-primary/10 text-primary",
+    };
+  }
+  return {
+    label: "Umum",
+    description: "Mengambil posting publik umum yang relevan dengan keyword.",
+    className: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+  };
 }
 
 function Metric({

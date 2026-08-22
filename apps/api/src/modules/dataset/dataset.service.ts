@@ -391,6 +391,13 @@ export class DatasetService {
       items.map((item) => item.id),
     );
     const latestCycleByKeyword = new Map<string, { cycle: string; relevanceMode: string | null }>();
+    const configuredModeByKeyword = new Map(
+      items.flatMap((item) =>
+        item.relevanceMode === "strict" || item.relevanceMode === "broad"
+          ? [[item.id, item.relevanceMode] as const]
+          : [],
+      ),
+    );
     for (const job of jobs) {
       const keywordId = datasetKeywordId(job.input);
       if (!keywordId || latestCycleByKeyword.has(keywordId)) continue;
@@ -414,6 +421,8 @@ export class DatasetService {
         params.relevance_mode === "strict" || params.relevance_mode === "broad"
           ? params.relevance_mode
           : null;
+      const configuredMode = configuredModeByKeyword.get(keywordId);
+      if (configuredMode && relevanceMode !== configuredMode) return false;
       return latest?.cycle === cycle && latest.relevanceMode === relevanceMode;
     });
     const progressByKeyword = this.progressByKeyword(latestCycleJobs);
@@ -460,6 +469,12 @@ export class DatasetService {
                     : item.status;
         return {
           ...item,
+          relevanceMode:
+            item.relevanceMode === "strict" || item.relevanceMode === "broad"
+              ? item.relevanceMode
+              : latestCycleByKeyword.get(item.id)?.relevanceMode === "strict"
+                ? "strict"
+                : "broad",
           status,
           activeJob,
           resultCount: keywordProgressTotal(platformProgress),
@@ -1640,6 +1655,37 @@ export class DatasetService {
       const item = pinnedById.get(id);
       return item ? [item] : [];
     });
+    const requestedModeByKeyword = new Map<string, "strict" | "broad">();
+    for (const scheduler of schedulers) {
+      const configuration = this.record(scheduler.configuration);
+      const queries = Array.isArray(configuration.queries)
+        ? configuration.queries.filter((value): value is string => typeof value === "string")
+        : [];
+      const values =
+        queries.length > 0
+          ? queries
+          : [typeof configuration.query === "string" ? configuration.query : scheduler.name];
+      for (const value of values.flatMap((query) => query.split(","))) {
+        const normalizedKeyword = value.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+        if (normalizedKeyword) {
+          requestedModeByKeyword.set(
+            normalizedKeyword,
+            configuration.relevanceMode === "strict" ? "strict" : "broad",
+          );
+        }
+      }
+    }
+    for (const issue of issues) {
+      const filter = this.record(issue.datasetFilter);
+      if (typeof filter.issueKeyword !== "string") continue;
+      const normalizedKeyword = filter.issueKeyword.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+      if (normalizedKeyword && !requestedModeByKeyword.has(normalizedKeyword)) {
+        requestedModeByKeyword.set(
+          normalizedKeyword,
+          filter.relevanceMode === "strict" ? "strict" : "broad",
+        );
+      }
+    }
     const requested = [
       // Prisma/SQL does not preserve the order of an `id IN (...)` query. Rebuild
       // the persisted order explicitly so older keywords always stay ahead of
@@ -1679,11 +1725,15 @@ export class DatasetService {
     for (const keyword of requested) {
       const normalizedKeyword = keyword.toLocaleLowerCase();
       const current = byNormalized.get(normalizedKeyword);
+      const requestedMode = requestedModeByKeyword.get(normalizedKeyword) ?? "broad";
       if (current) {
-        if (!current.deletedAt && current.priority < 5) {
+        if (!current.deletedAt && (current.priority < 5 || current.relevanceMode === null)) {
           const updated = await this.prisma.datasetKeyword.update({
             where: { id: current.id },
-            data: { priority: 5 },
+            data: {
+              ...(current.priority < 5 ? { priority: 5 } : {}),
+              ...(current.relevanceMode === null ? { relevanceMode: requestedMode } : {}),
+            },
             include: { masterTopic: { select: { name: true } } },
           });
           byNormalized.set(normalizedKeyword, updated);
@@ -1697,6 +1747,7 @@ export class DatasetService {
           masterTopicId: topic.id,
           keyword,
           normalizedKeyword,
+          relevanceMode: requestedMode,
           priority: 5,
           status: DatasetKeywordStatus.WAITING,
           active: true,
@@ -1839,7 +1890,12 @@ export class DatasetService {
         Number.isFinite(target) && target > 0 ? Math.min(100, Math.trunc(target)) : 5,
       lookbackDays:
         Number.isFinite(lookback) && lookback > 0 ? Math.min(30, Math.trunc(lookback)) : 7,
-      relevanceMode: configuration.relevanceMode === "strict" ? "strict" : "broad",
+      relevanceMode:
+        keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad"
+          ? keywordRelevanceMode
+          : configuration.relevanceMode === "strict"
+            ? "strict"
+            : "broad",
     };
   }
 

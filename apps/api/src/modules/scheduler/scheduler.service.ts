@@ -24,6 +24,7 @@ import {
   normalizeRelevanceMode,
 } from "../engine/engine-search-query";
 import { EngineService, jakartaCalendarDate } from "../engine/engine.service";
+import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
 import { ReportService } from "../report/report.service";
 import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
@@ -87,6 +88,8 @@ const ACTIVE_SCHEDULER_PLATFORMS = new Set<SourcePlatform>([
   "tiktok",
   "news",
 ]);
+const ALL_OFFICIAL_MEDIA_IDS = OFFICIAL_MEDIA_SOURCES.map((source) => source.id);
+const ALL_OFFICIAL_MEDIA_DOMAINS = OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain);
 
 @Injectable()
 export class SchedulerService {
@@ -2022,10 +2025,12 @@ export class SchedulerService {
             ),
           ].slice(0, 32)
         : [];
+      const knownOfficialSources = new Set(ALL_OFFICIAL_MEDIA_IDS);
       if (
         value.officialSources !== undefined &&
         (!Array.isArray(value.officialSources) ||
-          officialSources.length !== value.officialSources.length)
+          officialSources.length !== value.officialSources.length ||
+          officialSources.some((source) => !knownOfficialSources.has(source)))
       ) {
         throw new BadRequestException("Daftar sumber media resmi tidak valid");
       }
@@ -2054,9 +2059,21 @@ export class SchedulerService {
           ]) {
             delete params[key];
           }
-        } else if (officialNews) {
-          delete params.official_media_accounts;
-          delete params.official_media_account;
+        } else {
+          params.official_media_source_ids = [...ALL_OFFICIAL_MEDIA_IDS];
+          params.official_media_domains = [...ALL_OFFICIAL_MEDIA_DOMAINS];
+          if (officialNews) {
+            delete params.official_media_accounts;
+            delete params.official_media_account;
+          } else {
+            params.official_media_accounts = OFFICIAL_MEDIA_SOURCES.map((source) =>
+              normalized.platform === "instagram"
+                ? source.instagram
+                : normalized.platform === "tiktok"
+                  ? source.tiktok
+                  : source.twitter,
+            );
+          }
         }
         for (const key of ["max_posts", "max_articles", "limit"] as const) {
           const requested = Number(params[key]);
@@ -2115,7 +2132,7 @@ export class SchedulerService {
           ? { searchType: value.searchType }
           : {}),
         relevanceMode,
-        ...(relevanceMode === "strict" && officialSources.length > 0 ? { officialSources } : {}),
+        ...(relevanceMode === "strict" ? { officialSources: [...ALL_OFFICIAL_MEDIA_IDS] } : {}),
         ...(typeof value.query === "string" && value.query.trim()
           ? { query: value.query.trim() }
           : {}),

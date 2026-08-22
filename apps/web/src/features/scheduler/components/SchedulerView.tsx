@@ -414,14 +414,16 @@ function taskForPlatform(
   const priority = 3;
   const timezone = "Asia/Jakarta";
   const window = dateWindow(dateFrom, dateTo);
+  const effectiveOfficialMediaIds =
+    relevanceMode === "strict" ? [...ALL_OFFICIAL_MEDIA_IDS] : officialMediaIds;
   const selectedMedia =
     platform === "news" && relevanceMode === "broad"
       ? OFFICIAL_MEDIA_OPTIONS
-      : OFFICIAL_MEDIA_OPTIONS.filter((source) => officialMediaIds.includes(source.id));
+      : OFFICIAL_MEDIA_OPTIONS.filter((source) => effectiveOfficialMediaIds.includes(source.id));
   const officialMediaParams =
     relevanceMode === "strict" || platform === "news"
       ? {
-          official_media_source_ids: officialMediaIds,
+          official_media_source_ids: effectiveOfficialMediaIds,
           official_media_accounts: selectedMedia.map((source) =>
             platform === "twitter"
               ? source.twitter
@@ -581,9 +583,7 @@ function buildGroupConfiguration(
     type: "engine_actor_group",
     searchType,
     relevanceMode,
-    ...(relevanceMode === "strict" && officialMediaIds.length > 0
-      ? { officialSources: officialMediaIds }
-      : {}),
+    ...(relevanceMode === "strict" ? { officialSources: [...ALL_OFFICIAL_MEDIA_IDS] } : {}),
     query: queries.join(", "),
     queries,
     lookbackDays,
@@ -617,7 +617,7 @@ function buildGroupConfiguration(
           dateTo,
           excludedTerms,
           relevanceMode,
-          officialMediaIds,
+          relevanceMode === "strict" ? [...ALL_OFFICIAL_MEDIA_IDS] : officialMediaIds,
         ),
       );
     }),
@@ -1118,7 +1118,6 @@ export function SchedulerView() {
       dateFrom <= dateTo &&
       dateTo <= jakartaCalendarDate(),
     ) &&
-    (relevanceMode !== "strict" || selectedOfficialMedia.length > 0) &&
     (triggerType !== "CRON" || scheduleTimes.length > 0);
 
   const confirmationContent = schedulerConfirmationContent(confirmation);
@@ -1380,7 +1379,7 @@ export function SchedulerView() {
                   }
                   className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 >
-                  <option value="strict">Media Resmi — pilih sumber terverifikasi</option>
+                  <option value="strict">Media Resmi — seluruh sumber terverifikasi</option>
                   <option value="broad">Umum — akun publik tanpa penguncian media resmi</option>
                 </select>
                 <p className="font-sans text-[11px] text-muted-foreground">
@@ -1391,59 +1390,24 @@ export function SchedulerView() {
 
               {relevanceMode === "strict" ? (
                 <div className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4 md:col-span-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="font-mono text-xs font-bold uppercase text-foreground">
-                        Pilih Media Resmi
-                      </p>
-                      <p className="mt-1 text-[11px] text-muted-foreground">
-                        Hanya postingan dari sumber yang dicentang yang disimpan.
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setSelectedOfficialMedia(
-                          selectedOfficialMedia.length === ALL_OFFICIAL_MEDIA_IDS.length
-                            ? []
-                            : [...ALL_OFFICIAL_MEDIA_IDS],
-                        )
-                      }
-                    >
-                      {selectedOfficialMedia.length === ALL_OFFICIAL_MEDIA_IDS.length
-                        ? "Kosongkan"
-                        : "Pilih Semua"}
-                    </Button>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <p className="font-mono text-xs font-bold uppercase text-foreground">
+                    Seluruh Media Resmi Aktif
+                  </p>
+                  <p className="text-[11px] leading-5 text-muted-foreground">
+                    Schedule akan mencari ke seluruh {OFFICIAL_MEDIA_OPTIONS.length} sumber
+                    terverifikasi, lalu menampilkan posting relevan dengan total views, komentar,
+                    likes, dan shares tertinggi.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
                     {OFFICIAL_MEDIA_OPTIONS.map((source) => (
-                      <label
+                      <span
                         key={source.id}
-                        className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground"
+                        className="rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-foreground"
                       >
-                        <input
-                          type="checkbox"
-                          checked={selectedOfficialMedia.includes(source.id)}
-                          onChange={() =>
-                            setSelectedOfficialMedia((current) =>
-                              current.includes(source.id)
-                                ? current.filter((id) => id !== source.id)
-                                : [...current, source.id],
-                            )
-                          }
-                          className="h-4 w-4 accent-primary"
-                        />
-                        <span>{source.name}</span>
-                      </label>
+                        {source.name}
+                      </span>
                     ))}
                   </div>
-                  {selectedOfficialMedia.length === 0 ? (
-                    <p className="text-[11px] font-semibold text-destructive">
-                      Pilih minimal satu media resmi.
-                    </p>
-                  ) : null}
                 </div>
               ) : null}
 

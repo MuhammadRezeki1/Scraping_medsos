@@ -245,7 +245,7 @@ describe("DatasetService keyword lifecycle", () => {
     ).resolves.toMatchObject({ relevanceMode: "strict", targetPerPlatform: 50 });
   });
 
-  it("lets a matching scheduler override the stored Dataset Center filter", async () => {
+  it("keeps the stored keyword filter authoritative when a scheduler also matches", async () => {
     const prisma = {
       scheduler: {
         findMany: jest.fn().mockResolvedValue([
@@ -277,7 +277,7 @@ describe("DatasetService keyword lifecycle", () => {
 
     await expect(
       internals.operationalKeywordCollectionSpec("workspace-1", "pertamina", "broad"),
-    ).resolves.toEqual({ relevanceMode: "strict", targetPerPlatform: 10, lookbackDays: 7 });
+    ).resolves.toEqual({ relevanceMode: "broad", targetPerPlatform: 10, lookbackDays: 7 });
   });
 
   it("isolates keyword-cycle progress by the effective source filter", async () => {

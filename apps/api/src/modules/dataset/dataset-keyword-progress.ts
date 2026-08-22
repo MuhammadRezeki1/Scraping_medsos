@@ -81,10 +81,7 @@ export function isKeywordProgressComplete(progress: DatasetKeywordPlatformProgre
 }
 
 export function isKeywordCycleComplete(jobs: KeywordJobResult[]): boolean {
-  const completedPlatforms = new Set(
-    jobs.filter((job) => isDatasetKeywordPlatform(job.platform)).map((job) => job.platform),
-  );
-  return DATASET_KEYWORD_PLATFORMS.every((platform) => completedPlatforms.has(platform));
+  return isKeywordProgressComplete(datasetKeywordProgress(jobs));
 }
 
 export function nextIncompleteKeywordPlatform(
