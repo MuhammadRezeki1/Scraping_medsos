@@ -31,7 +31,7 @@ describe("SchedulerService", () => {
           commentCount: 20n,
           viewCount: 1_000n,
           shareCount: 5n,
-          keyword: { keyword: "Demo Mahasiswa" },
+          keyword: { keyword: "Keyword Dataset Lama" },
           masterTopic: { name: "Politik" },
           comments: [],
         },
@@ -70,7 +70,13 @@ describe("SchedulerService", () => {
       ],
     });
 
-    expect(report.sources[0]).toEqual(expect.objectContaining({ imageUrl: cachedUrl }));
+    expect(report.sources[0]).toEqual(
+      expect.objectContaining({
+        imageUrl: cachedUrl,
+        query: "Demo Mahasiswa",
+        matchedQueries: ["Demo Mahasiswa"],
+      }),
+    );
     expect(thumbnails.resolveForPost).toHaveBeenCalledWith(
       "instagram",
       "https://scontent.cdninstagram.com/expired.jpg",
@@ -258,7 +264,7 @@ describe("SchedulerService", () => {
     });
 
     expect(fourPostConfiguration.targetPerPlatform).toBe(4);
-    expect(fourPostConfiguration.tasks.map((task) => task.params.max_posts)).toEqual([2, 2]);
+    expect(fourPostConfiguration.tasks.map((task) => task.params.max_posts)).toEqual([4, 4]);
   });
 
   it("rejects invalid schedule slots and comment limits at the API boundary", () => {

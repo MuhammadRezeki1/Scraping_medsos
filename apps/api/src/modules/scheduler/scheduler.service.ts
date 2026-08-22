@@ -983,11 +983,28 @@ export class SchedulerService {
               });
           }
         }
-        const storedKeyword = post.keyword?.keyword ? [post.keyword.keyword] : [];
-        const matchedQueries = [
-          ...(Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String) : []),
-          ...storedKeyword,
-        ].filter((value, index, values) => {
+        const reportMatchedQueries = Array.isArray(source.matchedQueries)
+          ? source.matchedQueries
+              .map(String)
+              .map((value) => value.trim())
+              .filter(Boolean)
+          : [];
+        const reportQuery =
+          typeof source.query === "string"
+            ? source.query
+                .split(",")
+                .map((value) => value.trim())
+                .filter(Boolean)
+            : [];
+        const attributedQueries =
+          reportMatchedQueries.length > 0
+            ? reportMatchedQueries
+            : reportQuery.length > 0
+              ? reportQuery
+              : post.keyword?.keyword
+                ? [post.keyword.keyword]
+                : [];
+        const matchedQueries = [...attributedQueries].filter((value, index, values) => {
           const normalized = value.trim().toLocaleLowerCase("id-ID");
           return (
             normalized &&
@@ -2015,6 +2032,11 @@ export class SchedulerService {
       const excludedTerms = this.excludedTerms(value.excludedTerms);
       const platformQueries = this.platformQueries(value.platformQueries);
       const relevanceMode = normalizeRelevanceMode(value.relevanceMode);
+      const requestedTarget = Number(value.targetPerPlatform);
+      const explicitTargetPerKeyword =
+        Number.isFinite(requestedTarget) && requestedTarget > 0
+          ? Math.min(50, Math.max(1, Math.trunc(requestedTarget)))
+          : null;
       const officialSources = Array.isArray(value.officialSources)
         ? [
             ...new Set(
@@ -2078,7 +2100,9 @@ export class SchedulerService {
         for (const key of ["max_posts", "max_articles", "limit"] as const) {
           const requested = Number(params[key]);
           if (Number.isFinite(requested) && requested > 0) {
-            params[key] = Math.min(maximumTarget, Math.max(minimumTarget, Math.trunc(requested)));
+            params[key] =
+              explicitTargetPerKeyword ??
+              Math.min(maximumTarget, Math.max(minimumTarget, Math.trunc(requested)));
           }
         }
         return {
@@ -2174,21 +2198,19 @@ export class SchedulerService {
             : "top_engagement",
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
         tasks: normalizedTasks,
-        targetPerPlatform: Math.min(
-          50,
-          Math.max(
-            1,
-            Number.isFinite(Number(value.targetPerPlatform)) && Number(value.targetPerPlatform) > 0
-              ? Math.trunc(Number(value.targetPerPlatform))
-              : normalizedTasks.reduce((largest, task) => {
-                  const params = task.params as Record<string, unknown>;
-                  const target = Number(
-                    params.max_posts ?? params.max_articles ?? params.limit ?? 1,
-                  );
-                  return Number.isFinite(target) ? Math.max(largest, Math.trunc(target)) : largest;
-                }, 1),
+        targetPerPlatform:
+          explicitTargetPerKeyword ??
+          Math.min(
+            50,
+            Math.max(
+              1,
+              normalizedTasks.reduce((largest, task) => {
+                const params = task.params as Record<string, unknown>;
+                const target = Number(params.max_posts ?? params.max_articles ?? params.limit ?? 1);
+                return Number.isFinite(target) ? Math.max(largest, Math.trunc(target)) : largest;
+              }, 1),
+            ),
           ),
-        ),
         timezone,
       };
     }

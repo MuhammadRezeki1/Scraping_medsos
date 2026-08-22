@@ -608,13 +608,12 @@ function buildGroupConfiguration(
       const platformTarget = clampSchedulerPostLimit(maxItems);
       const platformTerms =
         platformQueries?.[platform as keyof SearchTermRecommendation["platformQueries"]] ?? queries;
-      const taskTarget = Math.max(1, Math.ceil(platformTarget / platformTerms.length));
       return platformTerms.map((query: string) =>
         taskForPlatform(
           platform,
           searchType,
           query,
-          taskTarget,
+          platformTarget,
           dateFrom,
           dateTo,
           excludedTerms,
@@ -1624,7 +1623,7 @@ export function SchedulerView() {
                     htmlFor="scheduler-limit"
                     className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block"
                   >
-                    Jumlah Postingan per Platform
+                    Jumlah Postingan per Keyword / Platform
                   </Label>
                   <Input
                     id="scheduler-limit"
@@ -1640,8 +1639,8 @@ export function SchedulerView() {
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Top 1-50 postingan total per platform setelah filter, deduplikasi, dan ranking
-                    kandidat.
+                    Top 1-50 postingan untuk setiap keyword pada setiap platform setelah filter,
+                    deduplikasi, dan ranking kandidat.
                   </p>
                 </div>
 
@@ -1880,7 +1879,8 @@ export function SchedulerView() {
                     </strong>
                   </p>
                   <p>
-                    Maks Postingan/Eksekusi: <strong className="text-foreground">{maxItems}</strong>
+                    Maks Postingan/Keyword/Platform:{" "}
+                    <strong className="text-foreground">{maxItems}</strong>
                   </p>
                   <p>
                     Output Analisis:{" "}

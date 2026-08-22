@@ -223,7 +223,7 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.filter((source) => source.platform === "news").length).toBeLessThanOrEqual(5);
   });
 
-  it("returns ten deduplicated posts split 5/5 across prabowo and gibran", async () => {
+  it("keeps the full per-keyword target for every platform", async () => {
     const makePost = (keyword: string, index: number) => ({
       id: `${keyword}-instagram-${index}`,
       platform: "instagram",
@@ -245,7 +245,7 @@ describe("SchedulerJobProcessor", () => {
         findMany: jest.fn(
           async (args: { where?: { OR?: Array<{ text?: { contains?: string } }> } }) => {
             const keyword = String(args.where?.OR?.[0]?.text?.contains ?? "");
-            return Array.from({ length: 7 }, (_, index) => makePost(keyword, index));
+            return Array.from({ length: 12 }, (_, index) => makePost(keyword, index));
           },
         ),
       },
@@ -289,13 +289,13 @@ describe("SchedulerJobProcessor", () => {
       "Gibran Rakabuming",
     ]);
 
-    expect(sources).toHaveLength(10);
-    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(5);
-    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(5);
-    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 10 });
+    expect(sources).toHaveLength(20);
+    expect(sources.filter((source) => source.query === "prabowo")).toHaveLength(10);
+    expect(sources.filter((source) => source.query === "Gibran Rakabuming")).toHaveLength(10);
+    expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 20 });
   });
 
-  it("validates a multi-keyword mission against the platform target only once", () => {
+  it("validates the platform target once for every configured keyword", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       missionValidationTargetPerPlatform(value: SchedulerQueueMessage): number;
@@ -311,10 +311,10 @@ describe("SchedulerJobProcessor", () => {
           tasks: [],
         },
       }),
-    ).toBe(10);
+    ).toBe(20);
   });
 
-  it("caps report sources to the platform target and canonicalizes X search operators", () => {
+  it("caps report sources per keyword and canonicalizes X search operators", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       limitSourcesForSchedule(
@@ -365,14 +365,63 @@ describe("SchedulerJobProcessor", () => {
       sources,
     );
 
-    expect(limited).toHaveLength(4);
+    expect(limited).toHaveLength(8);
     expect(
       limited.filter((source) => (source.matchedQueries as string[]).includes("prabowo")),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
     expect(
       limited.filter((source) => (source.matchedQueries as string[]).includes("Gibran Rakabuming")),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
     expect(limited.some((source) => String(source.query).includes("-filter:"))).toBe(false);
+  });
+
+  it("returns 40 posts for each of two keywords at a target of 10", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const queries = ["prabowo", "gibran"];
+    const platforms = ["instagram", "tiktok", "twitter", "news"];
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries,
+        targetPerPlatform: 10,
+        tasks: [],
+      },
+    };
+    const sources = queries.flatMap((keyword) =>
+      platforms.flatMap((platform) =>
+        Array.from({ length: 12 }, (_, index) => ({
+          platform,
+          caption: keyword + " posting " + index,
+          url: "https://example.com/" + platform + "/" + keyword + "/" + index,
+          likesCount: 100 - index,
+        })),
+      ),
+    );
+
+    const limited = internals.limitSourcesForSchedule(value, queries, sources);
+
+    expect(limited).toHaveLength(80);
+    for (const keyword of queries) {
+      expect(
+        limited.filter((source) => (source.matchedQueries as string[]).includes(keyword)),
+      ).toHaveLength(40);
+      for (const platform of platforms) {
+        expect(
+          limited.filter(
+            (source) =>
+              source.platform === platform && (source.matchedQueries as string[]).includes(keyword),
+          ),
+        ).toHaveLength(10);
+      }
+    }
   });
 
   it("rejects a source whose crawler label matches but content is unrelated", () => {

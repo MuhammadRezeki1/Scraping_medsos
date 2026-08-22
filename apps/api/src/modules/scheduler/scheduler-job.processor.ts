@@ -620,79 +620,90 @@ export class SchedulerJobProcessor {
     if (
       this.reliability &&
       message.configuration.type === "engine_actor_group" &&
-      queryOrder.length === 1 &&
-      refreshedQueries.has(queryOrder[0]!)
+      refreshedQueries.size > 0
     ) {
       const configuredTarget = Math.max(
         1,
         Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
       );
-      const logicalQuery = queryOrder[0]!;
       let stored = await this.datasetSourcesForSchedule(message, queryOrder);
       const maximumRecoveryRounds = 3;
 
-      for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
-        const counts = stored.reduce<Record<string, number>>((totals, source) => {
-          const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
-          totals[platform] = (totals[platform] ?? 0) + 1;
-          return totals;
-        }, {});
-        const additions = redistributeAdaptiveTarget(
-          counts,
-          configuredTarget,
-          await this.reliability.currentHealth(message.workspaceId),
-        );
-        let dispatched = false;
-        for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
-          const addition = additions[platform] ?? 0;
-          if (addition <= 0) continue;
-          const sourceTask = tasks.find((task) => task.platform === platform);
-          if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
-          const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
-          const recoveryLimit = this.adaptiveRecoveryRequestLimit(
-            platform,
-            currentLimit,
-            addition,
-            recoveryRound,
+      for (const logicalQuery of queryOrder) {
+        if (!refreshedQueries.has(logicalQuery)) continue;
+        for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
+          const querySources = stored.filter((source) =>
+            this.sourceMatchesScheduledQuery(source, logicalQuery),
           );
-          const platformSources = stored.filter(
-            (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+          const counts = querySources.reduce<Record<string, number>>((totals, source) => {
+            const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
+            totals[platform] = (totals[platform] ?? 0) + 1;
+            return totals;
+          }, {});
+          const additions = redistributeAdaptiveTarget(
+            counts,
+            configuredTarget,
+            await this.reliability.currentHealth(message.workspaceId),
           );
-          const recoveryParams = this.withRecoverySourceCoverage(
-            platform,
-            this.withEquivalentRecoveryQuery(sourceTask.params, logicalQuery, platformSources),
-            recoveryRound,
-          );
-          const recoveryTask = {
-            ...sourceTask,
-            params: {
-              ...recoveryParams,
-              ...(recoveryParams.max_posts === undefined ? {} : { max_posts: recoveryLimit }),
-              ...(recoveryParams.max_articles === undefined ? {} : { max_articles: recoveryLimit }),
-              ...(recoveryParams.limit === undefined ? {} : { limit: recoveryLimit }),
-              asre_adaptive_recovery: true,
-              asre_compensation_target: addition,
-              asre_recovery_round: recoveryRound,
-            },
-          };
-          const recovery = await this.executeTask(message, recoveryTask, existingJobs);
-          dispatched = true;
-          jobs.push(recovery);
-          if (
-            recovery.status === "completed" &&
-            recovery.records > 0 &&
-            this.isReportPlatform(recovery.platform)
-          ) {
-            pendingCommentSearchReferences.push({
-              platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
-              registryJobId: recovery.registryJobId,
-              query: recovery.query,
-              kind: "search",
-            });
+          let dispatched = false;
+          for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+            const addition = additions[platform] ?? 0;
+            if (addition <= 0) continue;
+            const sourceTask = tasks.find(
+              (task) =>
+                task.platform === platform &&
+                normalizeEntityText(this.queryFromParams(task.params)) ===
+                  normalizeEntityText(logicalQuery),
+            );
+            if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
+            const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
+            const recoveryLimit = this.adaptiveRecoveryRequestLimit(
+              platform,
+              currentLimit,
+              addition,
+              recoveryRound,
+            );
+            const platformSources = querySources.filter(
+              (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+            );
+            const recoveryParams = this.withRecoverySourceCoverage(
+              platform,
+              this.withEquivalentRecoveryQuery(sourceTask.params, logicalQuery, platformSources),
+              recoveryRound,
+            );
+            const recoveryTask = {
+              ...sourceTask,
+              params: {
+                ...recoveryParams,
+                ...(recoveryParams.max_posts === undefined ? {} : { max_posts: recoveryLimit }),
+                ...(recoveryParams.max_articles === undefined
+                  ? {}
+                  : { max_articles: recoveryLimit }),
+                ...(recoveryParams.limit === undefined ? {} : { limit: recoveryLimit }),
+                asre_adaptive_recovery: true,
+                asre_compensation_target: addition,
+                asre_recovery_round: recoveryRound,
+              },
+            };
+            const recovery = await this.executeTask(message, recoveryTask, existingJobs);
+            dispatched = true;
+            jobs.push(recovery);
+            if (
+              recovery.status === "completed" &&
+              recovery.records > 0 &&
+              this.isReportPlatform(recovery.platform)
+            ) {
+              pendingCommentSearchReferences.push({
+                platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
+                registryJobId: recovery.registryJobId,
+                query: recovery.query,
+                kind: "search",
+              });
+            }
           }
+          if (!dispatched) break;
+          stored = await this.datasetSourcesForSchedule(message, queryOrder);
         }
-        if (!dispatched) break;
-        stored = await this.datasetSourcesForSchedule(message, queryOrder);
       }
     }
 
@@ -2107,6 +2118,7 @@ export class SchedulerJobProcessor {
     message: SchedulerQueueMessage,
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
     const configuredTarget = Math.trunc(Number(message.configuration.targetPerPlatform ?? 0));
+    const configuredQueryCount = Math.max(1, this.queries(message, []).length);
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const tasks = (message.configuration.tasks ?? []).filter(
@@ -2121,7 +2133,14 @@ export class SchedulerJobProcessor {
         return [
           [
             platform,
-            Math.min(400, Math.max(1, configuredTarget > 0 ? configuredTarget : taskTarget)),
+            Math.min(
+              COMMENT_CANDIDATE_LIMIT,
+              Math.max(
+                1,
+                taskTarget,
+                configuredTarget > 0 ? configuredTarget * configuredQueryCount : 0,
+              ),
+            ),
           ],
         ];
       }),
@@ -2129,37 +2148,22 @@ export class SchedulerJobProcessor {
   }
 
   private missionValidationTargetPerPlatform(message: SchedulerQueueMessage): number {
-    return Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)));
+    const targetPerKeyword = Math.max(
+      1,
+      Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
+    );
+    return targetPerKeyword * Math.max(1, this.queries(message, []).length);
   }
 
   private scheduledQueryTarget(
     message: SchedulerQueueMessage,
-    platform: string,
-    query: string,
-    queryCount: number,
+    _platform: string,
+    _query: string,
+    _queryCount: number,
   ): number {
-    const totalTarget = Math.max(
+    return Math.max(
       1,
-      Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
-    );
-    const normalizedQuery = normalizeEntityText(query);
-    const configured = (message.configuration.tasks ?? [])
-      .filter((task) => {
-        if (task.platform !== platform) return false;
-        const taskQuery = String(
-          task.params.schedule_query ??
-            task.params.keyword ??
-            task.params.hashtag ??
-            task.params.query ??
-            task.params.target ??
-            "",
-        );
-        return normalizeEntityText(taskQuery) === normalizedQuery;
-      })
-      .reduce((total, task) => total + Math.max(1, this.requestedResultLimit(task.params) ?? 1), 0);
-    return Math.min(
-      totalTarget,
-      configured > 0 ? configured : Math.max(1, Math.ceil(totalTarget / Math.max(1, queryCount))),
+      Math.min(50, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))),
     );
   }
 
@@ -2293,10 +2297,6 @@ export class SchedulerJobProcessor {
   ): Array<Record<string, unknown>> {
     const configuredQueries = queries.map((query) => query.trim()).filter(Boolean);
     if (configuredQueries.length === 0) return [];
-    const target = Math.max(
-      1,
-      Math.min(400, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))),
-    );
     const configuredPlatforms = new Set<string>([
       ...this.configuredPlatforms(message),
       ...sources.map((source) => String(source.platform ?? "").toLocaleLowerCase()).filter(Boolean),
@@ -2349,10 +2349,6 @@ export class SchedulerJobProcessor {
         for (const source of candidates) {
           const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
           const current = selected.get(key);
-          const platformCount = [...selected.values()].filter(
-            (candidate) => candidate.platform === platform,
-          ).length;
-          if (!current && platformCount >= target) continue;
           const matchedQueries = this.mergeMatchedQueries(
             Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
             [query],
@@ -2363,25 +2359,6 @@ export class SchedulerJobProcessor {
             query: matchedQueries.join(", "),
             matchedQueries,
           });
-        }
-      }
-      const selectedCount = [...selected.values()].filter(
-        (candidate) => candidate.platform === platform,
-      ).length;
-      if (selectedCount < target) {
-        const remaining = canonicalized
-          .filter((source) => source.platform === platform)
-          .sort(
-            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
-          );
-        for (const source of remaining) {
-          const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
-          if (selected.has(key)) continue;
-          selected.set(key, source);
-          const platformTotal = [...selected.values()].filter(
-            (candidate) => candidate.platform === platform,
-          ).length;
-          if (platformTotal >= target) break;
         }
       }
     }
@@ -2722,7 +2699,7 @@ export class SchedulerJobProcessor {
     const from = new Date(`${dateFrom}T00:00:00.000+07:00`);
     const to = new Date(`${dateTo}T23:59:59.999+07:00`);
 
-    const maximumPerPlatform = Math.max(
+    const maximumPerKeywordPerPlatform = Math.max(
       1,
       Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
     );
@@ -2742,8 +2719,7 @@ export class SchedulerJobProcessor {
             { externalId: "asc" },
           ] satisfies Prisma.DatasetCommentOrderByWithRelationInput[]);
     const selected = new Map<string, Record<string, unknown>>();
-    const selectedPerPlatform = new Map<string, number>();
-    for (const [searchIndex, searchTerm] of searchTerms.entries()) {
+    for (const searchTerm of searchTerms) {
       const entityProfile = buildDynamicEntityProfile(searchTerm);
       const discoveryTerms = [
         searchTerm,
@@ -2811,7 +2787,7 @@ export class SchedulerJobProcessor {
                   { viewCount: "desc" },
                   { postedAt: "desc" },
                 ],
-                take: Math.min(160, maximumPerPlatform * 8),
+                take: Math.min(160, maximumPerKeywordPerPlatform * 8),
               })
             : [];
         for (const candidate of exactCandidates) {
@@ -2819,7 +2795,7 @@ export class SchedulerJobProcessor {
         }
         if (
           [...candidatesById.values()].filter((candidate) => candidate.platform === platform)
-            .length >= maximumPerPlatform
+            .length >= maximumPerKeywordPerPlatform
         ) {
           continue;
         }
@@ -2852,7 +2828,7 @@ export class SchedulerJobProcessor {
             { viewCount: "desc" },
             { postedAt: "desc" },
           ],
-          take: Math.min(320, maximumPerPlatform * 16),
+          take: Math.min(320, maximumPerKeywordPerPlatform * 16),
         });
         for (const candidate of expandedCandidates) {
           if (candidate.platform === platform && !candidatesById.has(candidate.id)) {
@@ -2881,7 +2857,7 @@ export class SchedulerJobProcessor {
               const ranked = rankGeneralSearchCandidates(
                 sourceAcceptedCandidates,
                 searchTerm,
-                maximumPerPlatform,
+                maximumPerKeywordPerPlatform,
               );
               this.logger.debug(
                 JSON.stringify({
@@ -2928,23 +2904,15 @@ export class SchedulerJobProcessor {
         }
         const key = `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`;
         const current = selected.get(key);
-        if (!current) {
-          const currentCount = perPlatform.get(post.platform) ?? 0;
-          const selectedCount = selectedPerPlatform.get(post.platform) ?? 0;
-          const configuredQueryTarget = this.scheduledQueryTarget(
-            message,
-            post.platform,
-            searchTerm,
-            searchTerms.length,
-          );
-          const queryTarget =
-            searchIndex === searchTerms.length - 1
-              ? Math.max(configuredQueryTarget, maximumPerPlatform - selectedCount)
-              : configuredQueryTarget;
-          if (currentCount >= queryTarget || selectedCount >= maximumPerPlatform) continue;
-          perPlatform.set(post.platform, currentCount + 1);
-          selectedPerPlatform.set(post.platform, selectedCount + 1);
-        }
+        const currentCount = perPlatform.get(post.platform) ?? 0;
+        const queryTarget = this.scheduledQueryTarget(
+          message,
+          post.platform,
+          searchTerm,
+          searchTerms.length,
+        );
+        if (currentCount >= queryTarget) continue;
+        perPlatform.set(post.platform, currentCount + 1);
         const matchedQueries = this.mergeMatchedQueries(
           Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
           [searchTerm],

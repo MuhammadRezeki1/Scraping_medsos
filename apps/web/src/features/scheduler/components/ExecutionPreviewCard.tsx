@@ -42,10 +42,10 @@ export function ExecutionPreviewCard({
     .filter(Boolean).length;
 
   const estimatedJobsPerRun = queryCount * selectedPlatforms.length;
-  const estimatedPostsPerRun = selectedPlatforms.length * maxItems;
+  const estimatedPostsPerRun = queryCount * selectedPlatforms.length * maxItems;
   const estimatedCommentsPerRun = selectedPlatforms.reduce(
     (total, platform) =>
-      total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0) * maxItems),
+      total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0) * maxItems * queryCount),
     0,
   );
 
