@@ -5,7 +5,7 @@ import {
   engineResultMatchStatus,
   engineResultRecords,
   normalizeEngineResult,
-  rankGeneralSearchCandidates,
+  rankGeneralSearchCandidatesWithDiagnostics,
 } from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
 import {
@@ -13,6 +13,7 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
+import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import {
   FINAL_TOP_COMMENT_LIMIT,
@@ -26,6 +27,148 @@ import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-pla
 import { SchedulerRepository } from "./scheduler.repository";
 
 const COMMENT_CANDIDATE_LIMIT = 200;
+const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
+const TWITTER_GENERAL_INITIAL_POOL = 50;
+const TWITTER_GENERAL_EXPANSION_BATCH = 50;
+const TWITTER_GENERAL_MAX_POOL = 200;
+const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
+const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
+
+export function twitterGeneralCandidatePoolLimit(round: number): number {
+  const safeRound = Math.max(1, Math.trunc(Number(round) || 1));
+  return Math.min(
+    TWITTER_GENERAL_MAX_POOL,
+    TWITTER_GENERAL_INITIAL_POOL + (safeRound - 1) * TWITTER_GENERAL_EXPANSION_BATCH,
+  );
+}
+
+export function twitterGeneralQualityBufferTarget(target: number): number {
+  const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+  return Math.min(50, Math.max(requested, Math.ceil(requested * 1.5)));
+}
+
+export interface TwitterGeneralExpansionDecisionInput {
+  requested: number;
+  preferredCandidateCount: number;
+  engagementABCount: number;
+  currentCutoffScore: number | null;
+  bestNewCandidateScore: number | null;
+  currentPool: number;
+}
+
+export function twitterGeneralExpansionDecision(input: TwitterGeneralExpansionDecisionInput): {
+  shouldStop: boolean;
+  forceContinue: boolean;
+  reason:
+    | "maximum_pool_reached"
+    | "diminishing_returns"
+    | "material_improvement_found"
+    | "insufficient_engagement_coverage"
+    | "insufficient_quality_candidates";
+  qualityBufferReached: boolean;
+  engagementCoverageReached: boolean;
+  materialImprovement: boolean;
+} {
+  const requested = Math.max(1, Math.min(50, Math.trunc(Number(input.requested) || 1)));
+  const qualityBufferReached =
+    input.preferredCandidateCount >= twitterGeneralQualityBufferTarget(requested);
+  const engagementCoverageReached =
+    input.engagementABCount >=
+    Math.max(1, Math.ceil(requested * TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO));
+  const materialImprovement =
+    input.currentCutoffScore !== null &&
+    input.bestNewCandidateScore !== null &&
+    input.bestNewCandidateScore >=
+      input.currentCutoffScore + TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE;
+  if (input.currentPool >= TWITTER_GENERAL_MAX_POOL) {
+    return {
+      shouldStop: true,
+      forceContinue: false,
+      reason: "maximum_pool_reached",
+      qualityBufferReached,
+      engagementCoverageReached,
+      materialImprovement,
+    };
+  }
+  if (materialImprovement) {
+    return {
+      shouldStop: false,
+      forceContinue: true,
+      reason: "material_improvement_found",
+      qualityBufferReached,
+      engagementCoverageReached,
+      materialImprovement,
+    };
+  }
+  if (!qualityBufferReached) {
+    return {
+      shouldStop: false,
+      forceContinue: true,
+      reason: "insufficient_quality_candidates",
+      qualityBufferReached,
+      engagementCoverageReached,
+      materialImprovement,
+    };
+  }
+  if (!engagementCoverageReached) {
+    return {
+      shouldStop: false,
+      forceContinue: true,
+      reason: "insufficient_engagement_coverage",
+      qualityBufferReached,
+      engagementCoverageReached,
+      materialImprovement,
+    };
+  }
+  return {
+    shouldStop: true,
+    forceContinue: false,
+    reason: "diminishing_returns",
+    qualityBufferReached,
+    engagementCoverageReached,
+    materialImprovement,
+  };
+}
+
+export function adaptiveGeneralCandidatePoolLimit(
+  target: number,
+  platform: SourcePlatform,
+  params: Record<string, unknown> = {},
+): number {
+  const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+  let baseline =
+    requested <= 5
+      ? Math.max(20, requested * 4)
+      : requested <= 10
+        ? Math.max(40, requested * 5)
+        : requested <= 20
+          ? Math.max(60, requested * 5)
+          : Math.max(100, requested * 4);
+  const query = String(
+    params.schedule_query ??
+      params.keyword ??
+      params.hashtag ??
+      params.query ??
+      params.target ??
+      "",
+  )
+    .trim()
+    .replace(/^#+/, "");
+  const queryTokens = normalizeEntityText(query).split(/\s+/).filter(Boolean).length;
+  const dateRangeDays = Number(params.lookback_days ?? params.days);
+  const availableMetrics = Array.isArray(params.available_metrics)
+    ? params.available_metrics.map(String).filter(Boolean)
+    : [];
+  const complexityFactor = queryTokens >= 4 ? 1.2 : queryTokens >= 2 ? 1.1 : 1;
+  const scarcityFactor = Number.isFinite(dateRangeDays) && dateRangeDays <= 3 ? 1.2 : 1;
+  const platformFactor = platform === "twitter" && requested <= 5 ? 1.1 : 1;
+  const metricAvailabilityFactor =
+    availableMetrics.length > 0 && availableMetrics.length < 2 ? 1.1 : 1;
+  baseline = Math.round(
+    baseline * complexityFactor * scarcityFactor * platformFactor * metricAvailabilityFactor,
+  );
+  return Math.min(GENERAL_CANDIDATE_SAFE_LIMIT, Math.max(requested, baseline));
+}
 
 interface SchedulerManagedJob {
   jobId: string;
@@ -451,9 +594,12 @@ export class SchedulerJobProcessor {
     // Scheduler keywords are authoritative user input. A phrase separated by
     // spaces remains one query; only comma-separated entries created by the
     // scheduler form become separate queries. Do not auto-expand variants.
-    const tasks = this.withDynamicDateWindow(
+    const tasks = this.withGeneralCandidatePool(
       message,
-      this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+      this.withDynamicDateWindow(
+        message,
+        this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+      ),
     );
 
     if (tasks.length === 0) {
@@ -623,20 +769,70 @@ export class SchedulerJobProcessor {
 
       for (const logicalQuery of queryOrder) {
         if (!refreshedQueries.has(logicalQuery)) continue;
+        let forceTwitterExpansion = false;
+        let twitterExpansionComplete = false;
         for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
           const querySources = stored.filter((source) =>
-            this.sourceMatchesScheduledQuery(source, logicalQuery),
+            this.sourceAttributedToQuery(source, logicalQuery),
           );
           const counts = querySources.reduce<Record<string, number>>((totals, source) => {
             const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
             totals[platform] = (totals[platform] ?? 0) + 1;
             return totals;
           }, {});
+          if (message.configuration.relevanceMode === "broad") {
+            counts.twitter = this.qualifiedTwitterCoverage(
+              querySources,
+              logicalQuery,
+              configuredTarget,
+            );
+          }
           const additions = redistributeAdaptiveTarget(
             counts,
             configuredTarget,
             await this.reliability.currentHealth(message.workspaceId),
           );
+          if (
+            message.configuration.relevanceMode === "broad" &&
+            tasks.some(
+              (task) =>
+                task.platform === "twitter" &&
+                normalizeEntityText(this.queryFromParams(task.params)) ===
+                  normalizeEntityText(logicalQuery),
+            )
+          ) {
+            const twitterRanking = rankGeneralSearchCandidatesWithDiagnostics(
+              querySources.filter(
+                (source) => String(source.platform ?? "").toLocaleLowerCase() === "twitter",
+              ),
+              logicalQuery,
+              configuredTarget,
+            );
+            const usefulBufferTarget = twitterGeneralQualityBufferTarget(configuredTarget);
+            const engagementCoverageTarget = Math.max(
+              1,
+              Math.ceil(configuredTarget * TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO),
+            );
+            const engagementABCount =
+              twitterRanking.diagnostics.engagementACount +
+              twitterRanking.diagnostics.engagementBCount;
+            const needsExploratoryBatch = recoveryRound === 1;
+            if (
+              !twitterExpansionComplete &&
+              (needsExploratoryBatch ||
+                forceTwitterExpansion ||
+                (counts.twitter ?? 0) < usefulBufferTarget ||
+                engagementABCount < engagementCoverageTarget)
+            ) {
+              additions.twitter = Math.max(
+                additions.twitter ?? 0,
+                1,
+                usefulBufferTarget - (counts.twitter ?? 0),
+              );
+            } else if (twitterExpansionComplete) {
+              additions.twitter = 0;
+            }
+          }
           let dispatched = false;
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
@@ -649,12 +845,15 @@ export class SchedulerJobProcessor {
             );
             if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
             const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
-            const recoveryLimit = this.adaptiveRecoveryRequestLimit(
-              platform,
-              currentLimit,
-              addition,
-              recoveryRound,
-            );
+            const recoveryLimit =
+              message.configuration.relevanceMode === "broad" && platform === "twitter"
+                ? twitterGeneralCandidatePoolLimit(recoveryRound + 1)
+                : this.adaptiveRecoveryRequestLimit(
+                    platform,
+                    currentLimit,
+                    addition,
+                    recoveryRound,
+                  );
             const platformSources = querySources.filter(
               (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
             );
@@ -675,6 +874,8 @@ export class SchedulerJobProcessor {
                 asre_adaptive_recovery: true,
                 asre_compensation_target: addition,
                 asre_recovery_round: recoveryRound,
+                asre_candidate_pool_limit: recoveryLimit,
+                asre_candidate_pool_round: recoveryRound + 1,
               },
             };
             const recovery = await this.executeTask(message, recoveryTask, existingJobs);
@@ -695,6 +896,111 @@ export class SchedulerJobProcessor {
           }
           if (!dispatched) break;
           stored = await this.datasetSourcesForSchedule(message, queryOrder);
+          const expandedQuerySources = stored.filter((source) =>
+            this.sourceAttributedToQuery(source, logicalQuery),
+          );
+          const expandedCounts = expandedQuerySources.reduce<Record<string, number>>(
+            (totals, source) => {
+              const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
+              totals[platform] = (totals[platform] ?? 0) + 1;
+              return totals;
+            },
+            {},
+          );
+          if (message.configuration.relevanceMode === "broad") {
+            expandedCounts.twitter = this.qualifiedTwitterCoverage(
+              expandedQuerySources,
+              logicalQuery,
+              configuredTarget,
+            );
+          }
+          let twitterExpansionDecision:
+            ReturnType<typeof twitterGeneralExpansionDecision> | undefined;
+          if (
+            message.configuration.relevanceMode === "broad" &&
+            tasks.some(
+              (task) =>
+                task.platform === "twitter" &&
+                normalizeEntityText(this.queryFromParams(task.params)) ===
+                  normalizeEntityText(logicalQuery),
+            )
+          ) {
+            const currentTwitterSources = querySources.filter(
+              (source) => String(source.platform ?? "").toLocaleLowerCase() === "twitter",
+            );
+            const expandedTwitterSources = expandedQuerySources.filter(
+              (source) => String(source.platform ?? "").toLocaleLowerCase() === "twitter",
+            );
+            const previousIdentities = new Set(
+              currentTwitterSources.map((source) =>
+                this.normalizedSourceUrl(String(source.url ?? source.sourceUrl ?? "")),
+              ),
+            );
+            const newTwitterSources = expandedTwitterSources.filter(
+              (source) =>
+                !previousIdentities.has(
+                  this.normalizedSourceUrl(String(source.url ?? source.sourceUrl ?? "")),
+                ),
+            );
+            const currentRanking = rankGeneralSearchCandidatesWithDiagnostics(
+              currentTwitterSources,
+              logicalQuery,
+              configuredTarget,
+            );
+            const expandedRanking = rankGeneralSearchCandidatesWithDiagnostics(
+              expandedTwitterSources,
+              logicalQuery,
+              configuredTarget,
+            );
+            const newRanking = rankGeneralSearchCandidatesWithDiagnostics(
+              newTwitterSources,
+              logicalQuery,
+              configuredTarget,
+            );
+            twitterExpansionDecision = twitterGeneralExpansionDecision({
+              requested: configuredTarget,
+              preferredCandidateCount: expandedRanking.diagnostics.preferredCandidateCount,
+              engagementABCount:
+                expandedRanking.diagnostics.engagementACount +
+                expandedRanking.diagnostics.engagementBCount,
+              currentCutoffScore: currentRanking.diagnostics.currentCutoffScore,
+              bestNewCandidateScore: newRanking.diagnostics.bestCandidateScore,
+              currentPool: twitterGeneralCandidatePoolLimit(recoveryRound + 1),
+            });
+            forceTwitterExpansion = twitterExpansionDecision.forceContinue;
+            twitterExpansionComplete = twitterExpansionDecision.shouldStop;
+          }
+          for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+            if (!tasks.some((task) => task.platform === platform)) continue;
+            this.logger.debug(
+              JSON.stringify({
+                event: "scheduler_general_candidate_expansion",
+                executionId: message.executionId,
+                platform,
+                keyword: logicalQuery,
+                requested: configuredTarget,
+                candidate_pool: counts[platform] ?? 0,
+                expanded_pool: expandedCounts[platform] ?? 0,
+                final_selected: Math.min(configuredTarget, expandedCounts[platform] ?? 0),
+                expansion_rounds: recoveryRound + 1,
+                ...(platform === "twitter" && message.configuration.relevanceMode === "broad"
+                  ? {
+                      expansion_stop_reason:
+                        twitterExpansionDecision?.reason ??
+                        (expandedQuerySources.length <= querySources.length
+                          ? "no_new_unique_candidates"
+                          : "continue_expansion"),
+                      quality_buffer_reached:
+                        twitterExpansionDecision?.qualityBufferReached ?? false,
+                      engagement_coverage_reached:
+                        twitterExpansionDecision?.engagementCoverageReached ?? false,
+                      material_improvement: twitterExpansionDecision?.materialImprovement ?? false,
+                    }
+                  : {}),
+              }),
+            );
+          }
+          if (expandedQuerySources.length <= querySources.length) break;
         }
       }
     }
@@ -737,6 +1043,48 @@ export class SchedulerJobProcessor {
         delete params.official_domains;
       }
 
+      return { ...task, params };
+    });
+  }
+
+  private withGeneralCandidatePool(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): SchedulerActorTask[] {
+    if (message.configuration.relevanceMode !== "broad") return tasks;
+    const configuredTarget = Math.max(
+      1,
+      Math.min(50, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)) || 1),
+    );
+    return tasks.map((task) => {
+      if (task.platform !== "instagram" && task.platform !== "twitter") return task;
+      const target = Math.max(
+        1,
+        Math.min(
+          50,
+          Math.trunc(
+            Number(message.configuration.targetPerPlatform) ||
+              this.requestedResultLimit(task.params) ||
+              configuredTarget,
+          ),
+        ),
+      );
+      const candidatePoolLimit = adaptiveGeneralCandidatePoolLimit(
+        target,
+        task.platform,
+        task.params,
+      );
+      const boundedCandidatePoolLimit =
+        task.platform === "twitter" ? twitterGeneralCandidatePoolLimit(1) : candidatePoolLimit;
+      const params: Record<string, unknown> = {
+        ...task.params,
+        asre_requested_output: target,
+        asre_initial_pool_size: boundedCandidatePoolLimit,
+        asre_candidate_pool_limit: boundedCandidatePoolLimit,
+        asre_candidate_pool_round: 1,
+      };
+      if (task.platform === "instagram") params.max_posts = boundedCandidatePoolLimit;
+      else params.limit = boundedCandidatePoolLimit;
       return { ...task, params };
     });
   }
@@ -1255,6 +1603,19 @@ export class SchedulerJobProcessor {
       if (Number.isInteger(value) && value > 0) return value;
     }
     return null;
+  }
+
+  private qualifiedTwitterCoverage(
+    sources: Array<Record<string, unknown>>,
+    query: string,
+    target: number,
+  ): number {
+    const twitterSources = sources.filter(
+      (source) => String(source.platform ?? "").toLocaleLowerCase() === "twitter",
+    );
+    if (twitterSources.length === 0) return 0;
+    return rankGeneralSearchCandidatesWithDiagnostics(twitterSources, query, target).diagnostics
+      .preferredCandidateCount;
   }
 
   private adaptiveRecoveryRequestLimit(
@@ -2030,7 +2391,7 @@ export class SchedulerJobProcessor {
     const eligible = this.limitSourcesForSchedule(message, queries, sources).filter((source) => {
       const platform = String(source.platform ?? "").toLocaleLowerCase();
       if (!enabledPlatforms.has(platform)) return false;
-      if (!queries.some((query) => this.sourceMatchesScheduledQuery(source, query))) return false;
+      if (!queries.some((query) => this.sourceAttributedToQuery(source, query))) return false;
       const sourceText = ` ${normalizeEntityText(this.sourceSearchText(source))} `;
       if (excludedTerms.some((term) => sourceText.includes(` ${term} `))) return false;
       const postedAt = new Date(String(source.postedAt ?? ""));
@@ -2309,6 +2670,16 @@ export class SchedulerJobProcessor {
     return false;
   }
 
+  private sourceAttributedToQuery(source: Record<string, unknown>, query: string): boolean {
+    const normalizedQuery = normalizeEntityText(query);
+    const matchedQueries = Array.isArray(source.matchedQueries)
+      ? source.matchedQueries.map((candidate) => normalizeEntityText(String(candidate)))
+      : [];
+    return (
+      matchedQueries.includes(normalizedQuery) || this.sourceMatchesScheduledQuery(source, query)
+    );
+  }
+
   private limitSourcesForSchedule(
     message: SchedulerQueueMessage,
     queries: string[],
@@ -2330,7 +2701,13 @@ export class SchedulerJobProcessor {
         const matchedQueries = configuredQueries.filter((query) =>
           this.sourceMatchesScheduledQuery(source, query),
         );
-        if (matchedQueries.length === 0) return [];
+        const broadSocial =
+          message.configuration.relevanceMode === "broad" &&
+          (platform === "instagram" || platform === "twitter");
+        // Broad social candidates must reach the cohort resolver. An
+        // exact-original-query prefilter here used to discard evidence-backed
+        // aliases before final ranking could evaluate them.
+        if (matchedQueries.length === 0 && !broadSocial) return [];
         return [
           {
             ...source,
@@ -2351,20 +2728,86 @@ export class SchedulerJobProcessor {
           query,
           configuredQueries.length,
         );
-        const candidates = canonicalized
-          .filter(
-            (source) =>
-              source.platform === platform &&
-              Array.isArray(source.matchedQueries) &&
-              source.matchedQueries.some(
-                (candidate) =>
-                  normalizeEntityText(String(candidate)) === normalizeEntityText(query),
+        const broadSocial =
+          message.configuration.relevanceMode === "broad" &&
+          (platform === "instagram" || platform === "twitter");
+        const platformCandidates = canonicalized.filter(
+          (source) =>
+            source.platform === platform &&
+            (broadSocial ||
+              (Array.isArray(source.matchedQueries) &&
+                source.matchedQueries.some(
+                  (candidate) =>
+                    normalizeEntityText(String(candidate)) === normalizeEntityText(query),
+                ))),
+        );
+        let candidates: Array<Record<string, unknown>>;
+        if (
+          message.configuration.relevanceMode === "broad" &&
+          (platform === "instagram" || platform === "twitter")
+        ) {
+          const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+            platformCandidates,
+            query,
+            queryTarget,
+          );
+          const sourceByUrl = new Map(
+            platformCandidates.map((source) => [
+              this.normalizedSourceUrl(String(source.url ?? "")),
+              source,
+            ]),
+          );
+          candidates = ranked.items.flatMap((source) => {
+            const original = sourceByUrl.get(this.normalizedSourceUrl(String(source.url ?? "")));
+            return original ? [original] : [];
+          });
+          this.logger.debug(
+            JSON.stringify({
+              event: "scheduler_general_final_selection",
+              executionId: message.executionId,
+              platform,
+              keyword: query,
+              requested: queryTarget,
+              candidate_pool: adaptiveGeneralCandidatePoolLimit(
+                queryTarget,
+                platform as SourcePlatform,
               ),
-          )
-          .sort(
-            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
-          )
-          .slice(0, queryTarget);
+              expanded_pool: ranked.diagnostics.expandedPoolSize,
+              relevance_pass: ranked.diagnostics.relevancePassCount,
+              quality_pass: ranked.diagnostics.qualityPassCount,
+              tier_a: ranked.diagnostics.tierACount,
+              tier_b: ranked.diagnostics.tierBCount,
+              tier_c: ranked.diagnostics.tierCCount,
+              tier_d: ranked.diagnostics.tierDCount,
+              quality_a: ranked.diagnostics.qualityACount,
+              quality_b: ranked.diagnostics.qualityBCount,
+              quality_c: ranked.diagnostics.qualityCCount,
+              quality_d: ranked.diagnostics.qualityDCount,
+              engagement_a: ranked.diagnostics.engagementACount,
+              engagement_b: ranked.diagnostics.engagementBCount,
+              engagement_c: ranked.diagnostics.engagementCCount,
+              engagement_d: ranked.diagnostics.engagementDCount,
+              engagement_z: ranked.diagnostics.engagementZCount,
+              engagement_unknown: ranked.diagnostics.engagementUnknownCount,
+              small_sample_mode: ranked.diagnostics.smallSampleMode,
+              engagement_coverage: ranked.diagnostics.engagementCoverage,
+              current_cutoff_score: ranked.diagnostics.currentCutoffScore,
+              best_candidate_score: ranked.diagnostics.bestCandidateScore,
+              duplicate_removed: ranked.diagnostics.rejectedDuplicateCount,
+              zero_engagement_removed_from_display:
+                ranked.diagnostics.zeroEngagementRemovedFromDisplayCount,
+              final_selected: ranked.diagnostics.finalSelectedCount,
+              expansion_rounds: ranked.diagnostics.expansionRounds,
+              ...ranked.diagnostics,
+            }),
+          );
+        } else {
+          candidates = platformCandidates
+            .sort(
+              (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
+            )
+            .slice(0, queryTarget);
+        }
         for (const source of candidates) {
           const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
           const current = selected.get(key);
@@ -2873,7 +3316,7 @@ export class SchedulerJobProcessor {
                 platform === "news"
                   ? platformCandidates.filter((candidate) => candidate.official !== false)
                   : platformCandidates;
-              const ranked = rankGeneralSearchCandidates(
+              const ranking = rankGeneralSearchCandidatesWithDiagnostics(
                 sourceAcceptedCandidates,
                 searchTerm,
                 maximumPerKeywordPerPlatform,
@@ -2885,13 +3328,38 @@ export class SchedulerJobProcessor {
                   platform,
                   keyword: searchTerm,
                   candidateCount: platformCandidates.length,
-                  relevanceAccepted: ranked.length,
-                  qualityAccepted: ranked.length,
+                  requested: maximumPerKeywordPerPlatform,
+                  candidate_pool: platformCandidates.length,
+                  expanded_pool: ranking.diagnostics.expandedPoolSize,
+                  relevance_pass: ranking.diagnostics.relevancePassCount,
+                  quality_pass: ranking.diagnostics.qualityPassCount,
+                  tier_a: ranking.diagnostics.tierACount,
+                  tier_b: ranking.diagnostics.tierBCount,
+                  tier_c: ranking.diagnostics.tierCCount,
+                  tier_d: ranking.diagnostics.tierDCount,
+                  quality_a: ranking.diagnostics.qualityACount,
+                  quality_b: ranking.diagnostics.qualityBCount,
+                  quality_c: ranking.diagnostics.qualityCCount,
+                  quality_d: ranking.diagnostics.qualityDCount,
+                  engagement_a: ranking.diagnostics.engagementACount,
+                  engagement_b: ranking.diagnostics.engagementBCount,
+                  engagement_c: ranking.diagnostics.engagementCCount,
+                  engagement_d: ranking.diagnostics.engagementDCount,
+                  engagement_z: ranking.diagnostics.engagementZCount,
+                  engagement_unknown: ranking.diagnostics.engagementUnknownCount,
+                  small_sample_mode: ranking.diagnostics.smallSampleMode,
+                  engagement_coverage: ranking.diagnostics.engagementCoverage,
+                  current_cutoff_score: ranking.diagnostics.currentCutoffScore,
+                  best_candidate_score: ranking.diagnostics.bestCandidateScore,
+                  duplicate_removed: ranking.diagnostics.rejectedDuplicateCount,
+                  zero_engagement_removed_from_display:
+                    ranking.diagnostics.zeroEngagementRemovedFromDisplayCount,
                   sourceAccepted: platform === "news" ? sourceAcceptedCandidates.length : undefined,
-                  finalReturned: ranked.length,
+                  final_selected: ranking.diagnostics.finalSelectedCount,
+                  expansion_rounds: ranking.diagnostics.expansionRounds,
                 }),
               );
-              return ranked;
+              return ranking.items;
             })
           : rankingCandidates;
       const perPlatform = new Map<string, number>();
@@ -3509,39 +3977,38 @@ export class SchedulerJobProcessor {
 
   private equivalentEditorialQuery(query: string, sources: Array<Record<string, unknown>>): string {
     const normalizedQuery = normalizeEntityText(query);
+    if (!normalizedQuery || sources.length === 0) return query;
     const compactQuery = normalizedQuery.replace(/\s+/g, "");
-    if (!compactQuery || normalizedQuery.includes(" ") || compactQuery.length < 4) return query;
-
-    const knownEditorialVariants: Record<string, string[]> = {
-      karhutla: ["kebakaran hutan dan lahan", "kebakaran lahan dan hutan"],
-    };
-    for (const variant of knownEditorialVariants[compactQuery] ?? []) {
-      const normalizedVariant = normalizeEntityText(variant);
-      if (
-        sources.some((source) =>
-          ` ${normalizeEntityText(this.sourceSearchText(source))} `.includes(
-            ` ${normalizedVariant} `,
-          ),
-        )
-      ) {
-        return normalizedVariant;
-      }
-    }
-
-    for (const source of sources) {
-      const words = normalizeEntityText(this.sourceSearchText(source)).split(/\s+/).filter(Boolean);
-      for (let start = 0; start < words.length; start += 1) {
-        let compactCandidate = "";
-        for (let end = start; end < Math.min(words.length, start + 4); end += 1) {
-          compactCandidate += words[end];
-          if (!compactQuery.startsWith(compactCandidate)) break;
-          if (end > start && compactCandidate === compactQuery) {
-            return words.slice(start, end + 1).join(" ");
+    if (compactQuery.length >= 4) {
+      for (const source of sources) {
+        const words = normalizeEntityText(this.sourceSearchText(source))
+          .split(/\s+/)
+          .filter(Boolean);
+        for (let start = 0; start < words.length; start += 1) {
+          let compactCandidate = "";
+          for (let end = start; end < Math.min(words.length, start + 4); end += 1) {
+            compactCandidate += words[end];
+            if (!compactQuery.startsWith(compactCandidate)) break;
+            if (end > start && compactCandidate === compactQuery) {
+              return words.slice(start, end + 1).join(" ");
+            }
           }
         }
       }
     }
-    return query;
+    const resolution = resolveEvidenceQuery(query, sources);
+    const evidenceBacked = [
+      ...resolution.activeVariants,
+      ...resolution.candidates
+        .filter(
+          (candidate) =>
+            candidate.state === "resolved" &&
+            candidate.supportCount >= 3 &&
+            candidate.distinctAuthors >= 3,
+        )
+        .map((candidate) => candidate.value),
+    ].find((variant) => normalizeEntityText(variant) !== normalizedQuery);
+    return evidenceBacked || query;
   }
 
   private jsonRecord(value: unknown): Record<string, unknown> | null {

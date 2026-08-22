@@ -53,8 +53,8 @@ describe("comment selection strategy", () => {
       { id: "empty", text: "" },
       { id: "emoji", text: "🔥🔥🔥" },
       { id: "spam", text: "promo cuan klik https://spam.example" },
-      { author: "publik", text: "Kebijakan ini perlu dievaluasi" },
-      { author: "publik", text: "Kebijakan ini perlu dievaluasi" },
+      { author: "publik", text: "Kebijakan ini perlu dievaluasi", likes: 1 },
+      { author: "publik", text: "Kebijakan ini perlu dievaluasi", likes: 1 },
     ]);
 
     expect(result.validCandidateCount).toBe(1);
@@ -75,6 +75,50 @@ describe("comment selection strategy", () => {
     expect(result.candidateCount).toBe(200);
     expect(result.validCandidateCount).toBe(200);
     expect(result.selected).toHaveLength(10);
+  });
+
+  it("keeps zero-like and unavailable-like comments valid but excludes them from Top Comment", () => {
+    const result = selectComments(
+      [
+        ...Array.from({ length: 90 }, (_, index) => ({
+          id: `positive-${index}`,
+          text: `Komentar positif ${index}`,
+          likes: index + 1,
+        })),
+        ...Array.from({ length: 5 }, (_, index) => ({
+          id: `zero-${index}`,
+          text: `Komentar nol ${index}`,
+          likes: 0,
+        })),
+        ...Array.from({ length: 5 }, (_, index) => ({
+          id: `unknown-${index}`,
+          text: `Komentar tanpa metrik ${index}`,
+          likes: null,
+        })),
+      ],
+      { strategy: "top_engagement", maxCandidates: 100, selectedLimit: 10 },
+    );
+
+    expect(result.validCandidateCount).toBe(100);
+    expect(result.selected).toHaveLength(10);
+    expect(result.selected.every((comment) => comment.likes > 0)).toBe(true);
+    expect(result.selected.map((comment) => comment.likes)).toEqual([
+      90, 89, 88, 87, 86, 85, 84, 83, 82, 81,
+    ]);
+  });
+
+  it("returns no Top Comment when every valid comment has zero likes", () => {
+    const result = selectComments(
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `zero-${index}`,
+        text: `Komentar valid tanpa like ${index}`,
+        likes: 0,
+      })),
+      { strategy: "top_engagement", maxCandidates: 100, selectedLimit: 10 },
+    );
+
+    expect(result.validCandidateCount).toBe(100);
+    expect(result.selected).toHaveLength(0);
   });
 
   it("breaks engagement ties by replies, newest timestamp, then comment id ascending", () => {

@@ -1,5 +1,12 @@
 import { JobStatus } from "@prisma/client";
-import { SchedulerJobProcessor, type SchedulerQueueMessage } from "./scheduler-job.processor";
+import {
+  adaptiveGeneralCandidatePoolLimit,
+  SchedulerJobProcessor,
+  twitterGeneralCandidatePoolLimit,
+  twitterGeneralExpansionDecision,
+  twitterGeneralQualityBufferTarget,
+  type SchedulerQueueMessage,
+} from "./scheduler-job.processor";
 
 const message: SchedulerQueueMessage = {
   schedulerId: "scheduler-1",
@@ -82,6 +89,347 @@ describe("SchedulerJobProcessor", () => {
       media_only: true,
       official_media_domains: ["detik.com"],
     });
+  });
+
+  it("separates the requested output from a bounded adaptive General candidate pool", () => {
+    expect(adaptiveGeneralCandidatePoolLimit(5, "instagram", { keyword: "Prabowo" })).toBe(20);
+    expect(
+      adaptiveGeneralCandidatePoolLimit(10, "instagram", {
+        keyword: "Prabowo",
+        lookback_days: 7,
+      }),
+    ).toBe(50);
+    expect(
+      adaptiveGeneralCandidatePoolLimit(10, "twitter", {
+        keyword: "Mayor Teddy",
+        lookback_days: 7,
+      }),
+    ).toBe(55);
+    expect(
+      adaptiveGeneralCandidatePoolLimit(50, "twitter", { keyword: "isu publik" }),
+    ).toBeLessThanOrEqual(500);
+    expect([1, 2, 3, 4, 5].map(twitterGeneralCandidatePoolLimit)).toEqual([50, 100, 150, 200, 200]);
+    expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
+  });
+
+  it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reliability = {
+      currentHealth: jest.fn(async () => []),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      reliability as never,
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        jobs: [],
+      ): Promise<{ jobs: Array<Record<string, unknown>> }>;
+      executeTask: jest.Mock;
+      datasetSourcesForSchedule: jest.Mock;
+      enrichScheduledComments: jest.Mock;
+    };
+    internals.executeTask = jest.fn(async (_value, task) => ({
+      jobId: `job-${internals.executeTask.mock.calls.length}`,
+      registryJobId: `registry-${internals.executeTask.mock.calls.length}`,
+      platform: task.platform,
+      actor: task.actor,
+      query: "Prabowo",
+      status: "completed",
+      records: 5,
+    }));
+    const sources = (count: number) => [
+      ...Array.from({ length: count }, (_, index) => ({
+        platform: "twitter",
+        text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
+        url: `https://x.com/source/status/${index}`,
+        authorUsername: `source-${index}`,
+        likesCount: 1_000 - index,
+        commentsCount: 100 - index,
+        viewsCount: 10_000 - index,
+        sharesCount: 50 - index,
+      })),
+      ...Array.from({ length: 10 }, (_, index) => ({
+        platform: "news",
+        text: `Prabowo membahas kebijakan publik dalam berita ${index}`,
+        url: `https://example.com/news/${index}`,
+      })),
+    ];
+    internals.datasetSourcesForSchedule = jest
+      .fn()
+      .mockResolvedValueOnce(sources(5))
+      .mockResolvedValueOnce(sources(16))
+      .mockResolvedValueOnce(sources(16));
+    internals.enrichScheduledComments = jest.fn(async () => []);
+
+    await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          query: "Prabowo",
+          queries: ["Prabowo"],
+          targetPerPlatform: 10,
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "twitter",
+              actor: "twitter_search_tweets",
+              mode: "async",
+              params: { keyword: "Prabowo", limit: 10, lookback_days: 7 },
+            },
+          ],
+        },
+      },
+      [],
+    );
+
+    const twitterCalls = internals.executeTask.mock.calls.filter(
+      (call) => call[1].platform === "twitter",
+    );
+    expect(twitterCalls).toHaveLength(3);
+    expect(twitterCalls[0]?.[1].params).toMatchObject({
+      limit: 50,
+      asre_requested_output: 10,
+      asre_candidate_pool_round: 1,
+    });
+    expect(twitterCalls[1]?.[1].params).toMatchObject({
+      limit: 100,
+      asre_adaptive_recovery: true,
+      asre_candidate_pool_round: 2,
+    });
+    expect(twitterCalls[2]?.[1].params).toMatchObject({
+      limit: 150,
+      asre_adaptive_recovery: true,
+      asre_candidate_pool_round: 3,
+    });
+  });
+
+  it("probes one Twitter expansion then stops when a healthy initial buffer has diminishing returns", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reliability = {
+      currentHealth: jest.fn(async () => []),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      reliability as never,
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        jobs: [],
+      ): Promise<{ jobs: Array<Record<string, unknown>> }>;
+      executeTask: jest.Mock;
+      datasetSourcesForSchedule: jest.Mock;
+      enrichScheduledComments: jest.Mock;
+    };
+    internals.executeTask = jest.fn(async (_value, task) => ({
+      jobId: "job-initial",
+      registryJobId: "registry-initial",
+      platform: task.platform,
+      actor: task.actor,
+      query: "Prabowo",
+      status: "completed",
+      records: 50,
+    }));
+    internals.datasetSourcesForSchedule = jest.fn(async () =>
+      Array.from({ length: 16 }, (_, index) => ({
+        platform: "twitter",
+        text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
+        url: `https://x.com/quality/status/${index}`,
+        authorUsername: `quality-${index}`,
+        likesCount: 1_000 - index,
+        commentsCount: 100 - index,
+        viewsCount: 10_000 - index,
+        sharesCount: 50 - index,
+      })),
+    );
+    internals.enrichScheduledComments = jest.fn(async () => []);
+
+    await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          query: "Prabowo",
+          queries: ["Prabowo"],
+          targetPerPlatform: 10,
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "twitter",
+              actor: "twitter_search_tweets",
+              mode: "async",
+              params: { keyword: "Prabowo", limit: 10, lookback_days: 7 },
+            },
+          ],
+        },
+      },
+      [],
+    );
+
+    const twitterCalls = internals.executeTask.mock.calls.filter(
+      (call) => call[1].platform === "twitter",
+    );
+    expect(twitterCalls).toHaveLength(2);
+    expect(twitterCalls[0]?.[1].params.limit).toBe(50);
+    expect(twitterCalls[1]?.[1].params.limit).toBe(100);
+  });
+
+  it("continues expansion for material improvement and stops for diminishing returns", () => {
+    expect(
+      twitterGeneralExpansionDecision({
+        requested: 10,
+        preferredCandidateCount: 15,
+        engagementABCount: 7,
+        currentCutoffScore: 74,
+        bestNewCandidateScore: 91,
+        currentPool: 100,
+      }),
+    ).toMatchObject({
+      shouldStop: false,
+      forceContinue: true,
+      reason: "material_improvement_found",
+    });
+    expect(
+      twitterGeneralExpansionDecision({
+        requested: 10,
+        preferredCandidateCount: 15,
+        engagementABCount: 7,
+        currentCutoffScore: 74,
+        bestNewCandidateScore: 75,
+        currentPool: 100,
+      }),
+    ).toMatchObject({
+      shouldStop: true,
+      forceContinue: false,
+      reason: "diminishing_returns",
+    });
+    expect(
+      twitterGeneralExpansionDecision({
+        requested: 10,
+        preferredCandidateCount: 15,
+        engagementABCount: 3,
+        currentCutoffScore: 74,
+        bestNewCandidateScore: 75,
+        currentPool: 100,
+      }),
+    ).toMatchObject({
+      shouldStop: false,
+      forceContinue: true,
+      reason: "insufficient_engagement_coverage",
+    });
+  });
+
+  it("stops Twitter expansion at 200 and returns only six qualified posts without filler", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reliability = {
+      currentHealth: jest.fn(async () => []),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      reliability as never,
+    );
+    const qualified = Array.from({ length: 6 }, (_, index) => ({
+      platform: "twitter",
+      text: `Prabowo membahas kebijakan publik substantif nomor ${index}`,
+      url: `https://x.com/qualified/status/${index}`,
+      authorUsername: `qualified-${index}`,
+      likesCount: 100 - index,
+      commentsCount: 10 - index,
+      viewsCount: 1_000 - index,
+      sharesCount: 5,
+    }));
+    const pool = (size: number) => [
+      ...qualified,
+      ...Array.from({ length: size - qualified.length }, (_, index) => ({
+        platform: "twitter",
+        text: "Prabowo",
+        url: `https://x.com/low-value/status/${size}-${index}`,
+        authorUsername: `low-value-${size}-${index}`,
+        likesCount: 0,
+        commentsCount: 0,
+        viewsCount: 1,
+        sharesCount: 0,
+      })),
+    ];
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        jobs: [],
+      ): Promise<{ jobs: Array<Record<string, unknown>> }>;
+      executeTask: jest.Mock;
+      datasetSourcesForSchedule: jest.Mock;
+      enrichScheduledComments: jest.Mock;
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    internals.executeTask = jest.fn(async (_value, task) => ({
+      jobId: `job-${internals.executeTask.mock.calls.length}`,
+      registryJobId: `registry-${internals.executeTask.mock.calls.length}`,
+      platform: task.platform,
+      actor: task.actor,
+      query: "Prabowo",
+      status: "completed",
+      records: 6,
+    }));
+    internals.datasetSourcesForSchedule = jest
+      .fn()
+      .mockResolvedValueOnce(pool(50))
+      .mockResolvedValueOnce(pool(100))
+      .mockResolvedValueOnce(pool(150))
+      .mockResolvedValueOnce(pool(200));
+    internals.enrichScheduledComments = jest.fn(async () => []);
+    const twitterMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "broad",
+        query: "Prabowo",
+        queries: ["Prabowo"],
+        targetPerPlatform: 10,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "twitter",
+            actor: "twitter_search_tweets",
+            mode: "async",
+            params: { keyword: "Prabowo", limit: 10, lookback_days: 7 },
+          },
+        ],
+      },
+    };
+
+    await internals.executeEngineJobs(twitterMessage, []);
+
+    const twitterCalls = internals.executeTask.mock.calls.filter(
+      (call) => call[1].platform === "twitter",
+    );
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([50, 100, 150, 200]);
+    expect(internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(200))).toHaveLength(
+      6,
+    );
   });
 
   it("caps Dataset Center sources to the configured posting target per platform", async () => {
@@ -578,6 +926,67 @@ describe("SchedulerJobProcessor", () => {
       "https://instagram.com/p/views",
       "https://instagram.com/p/comments",
     ]);
+  });
+
+  it("applies broad Instagram ranking after merged schedule sources without changing source shape", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "broad",
+        queries: ["gibran"],
+        targetPerPlatform: 2,
+        tasks: [],
+      },
+    };
+    const limited = internals.limitSourcesForSchedule(
+      value,
+      ["gibran"],
+      [
+        {
+          platform: "instagram",
+          author: "source-a",
+          caption: "Gibran membahas program pemerintah",
+          url: "https://instagram.com/p/high",
+          likesCount: 20_000,
+          commentsCount: 2_000,
+          viewsCount: 300_000,
+        },
+        {
+          platform: "instagram",
+          author: "source-b",
+          caption: "Gibran menyampaikan kebijakan publik",
+          url: "https://instagram.com/p/medium",
+          likesCount: 10_000,
+          commentsCount: 1_000,
+          viewsCount: 100_000,
+        },
+        {
+          platform: "instagram",
+          author: "source-c",
+          caption: "Gibran menghadiri agenda pemerintahan",
+          url: "https://instagram.com/p/low",
+          likesCount: 10,
+          commentsCount: 1,
+          viewsCount: 100,
+        },
+      ],
+    );
+
+    expect(limited.map((source) => source.url)).toEqual([
+      "https://instagram.com/p/high",
+      "https://instagram.com/p/medium",
+    ]);
+    expect(limited[0]).not.toHaveProperty("selection_score");
+    expect(limited[0]).not.toHaveProperty("ranking_weights");
   });
 
   it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {
@@ -2353,20 +2762,19 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(internals.queryFromParams(params)).toBe("BEMUI");
 
-    const karhutlaParams = internals.withEquivalentRecoveryQuery(
-      { keyword: "Karhutla", max_posts: 10 },
-      "Karhutla",
-      [
-        {
-          platform: "tiktok",
-          caption: "Petugas memadamkan kebakaran hutan dan lahan di Kalimantan.",
-        },
-      ],
+    const resolverParams = internals.withEquivalentRecoveryQuery(
+      { keyword: "Mayor Teddy", max_posts: 10 },
+      "Mayor Teddy",
+      ["media-a", "media-b", "media-c"].map((authorUsername, index) => ({
+        platform: "twitter",
+        authorUsername,
+        text: `Seskab Teddy menjelaskan agenda kabinet ${index}`,
+      })),
     );
-    expect(karhutlaParams).toMatchObject({
-      keyword: "kebakaran hutan dan lahan",
-      schedule_query: "Karhutla",
-      retrieval_query_variant: "kebakaran hutan dan lahan",
+    expect(resolverParams).toMatchObject({
+      keyword: "seskab teddy",
+      schedule_query: "Mayor Teddy",
+      retrieval_query_variant: "seskab teddy",
     });
   });
 

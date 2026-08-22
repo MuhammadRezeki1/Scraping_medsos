@@ -219,8 +219,13 @@ export function selectComments(
       Number(item.creatorReply) * 0.15
     );
   };
+  // Persistence and presentation are separate concerns. The ingestion layer
+  // keeps every valid candidate, while Top Comment display only considers a
+  // verified positive like count. Missing/unavailable likes stay persisted but
+  // are ineligible for display just like an explicit zero.
+  const displayCandidates = candidates.filter((item) => item.likes > 0);
   const ranked = (selectedStrategy: CommentSelectionStrategy) =>
-    [...candidates].sort(
+    [...displayCandidates].sort(
       (left, right) =>
         scoreFor(right, selectedStrategy) - scoreFor(left, selectedStrategy) ||
         right.likes - left.likes ||
@@ -233,7 +238,7 @@ export function selectComments(
   const narrative = ranked("deep_investigation")
     .filter((item) => item.narrative > 0 || item.threadDepth > 0 || item.creatorReply)
     .slice(0, Math.min(5, selectedLimit));
-  const contrarian = [...candidates]
+  const contrarian = [...displayCandidates]
     .filter((item) => item.contrarian > 0)
     .sort((left, right) => right.replyNorm + right.likeNorm - left.replyNorm - left.likeNorm)
     .slice(0, Math.min(5, selectedLimit));

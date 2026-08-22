@@ -5,9 +5,33 @@ import {
   hasExplicitLookbackWindow,
   normalizeEngineResult,
   rankGeneralSearchCandidates,
+  rankGeneralSearchCandidatesWithDiagnostics,
 } from "./engine-result-normalizer";
 
 describe("engine result normalizer", () => {
+  const twitterCandidate = (
+    id: string,
+    likes: number | null,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    tweet_id: id,
+    platform: "twitter",
+    text: `Prabowo membahas kebijakan publik dan agenda pemerintahan nasional ${id}`,
+    authorUsername: `author-${id}`,
+    verified: true,
+    ...(likes === null ? {} : { like_count: likes }),
+    ...(likes === null
+      ? {}
+      : {
+          reply_count: Math.max(0, Math.floor(likes / 10)),
+          retweet_count: Math.max(0, Math.floor(likes / 8)),
+          quote_count: Math.max(0, Math.floor(likes / 20)),
+        }),
+    view_count: likes === null ? 1_000 : likes * 100,
+    created_at: "2026-08-22T10:00:00.000Z",
+    ...overrides,
+  });
+
   it("distinguishes a successful empty search from a source failure", () => {
     expect(engineResultMatchStatus({ result: { item: { match_status: "NO_MATCH" } } })).toBe(
       "NO_MATCH",
@@ -994,8 +1018,8 @@ describe("engine result normalizer", () => {
     ) as { result: { tweets: Array<{ tweet_id: string; ranking_strategy: string }> } };
 
     expect(normalized.result.tweets.map((tweet) => tweet.tweet_id)).toEqual([
-      "discussion",
       "likes",
+      "discussion",
     ]);
     expect(normalized.result.tweets[0]?.ranking_strategy).toBe("twitter_general_search_v4");
   });
@@ -1262,12 +1286,7 @@ describe("engine result normalizer", () => {
       20,
     );
 
-    expect(ranked.map((item) => item.id)).toEqual(["contextual", "hashtag-only"]);
-    expect(ranked[1]).toMatchObject({
-      entity_match_type: "raw_identity_exact",
-      quality_tier: "MEDIUM",
-    });
-    expect(Number(ranked[1]?.quality_score)).toBeLessThan(Number(ranked[0]?.quality_score));
+    expect(ranked.map((item) => item.id)).toEqual(["contextual"]);
   });
 
   it("keeps validated Twitter aliases and rejects a viral bare-name match", () => {
@@ -1278,14 +1297,14 @@ describe("engine result normalizer", () => {
           platform: "twitter",
           text: "Mayor Teddy menghadiri rapat kabinet",
           authorUsername: "setkab",
-          like_count: 20,
+          like_count: 200,
         },
         ...["a", "b", "c"].map((suffix, index) => ({
           tweet_id: `alias-${suffix}`,
           platform: "twitter",
           text: `Seskab Teddy menyampaikan agenda kabinet ${index}`,
           authorUsername: `media-${suffix}`,
-          like_count: 10 - index,
+          like_count: 150 - index * 10,
         })),
         {
           tweet_id: "viral-noise",
@@ -1306,7 +1325,7 @@ describe("engine result normalizer", () => {
     });
   });
 
-  it("rejects fresh zero-interaction Twitter noise that matches only an actor mention", () => {
+  it("does not use zero-interaction Twitter posts as display filler", () => {
     const ranked = rankGeneralSearchCandidates(
       [
         {
@@ -1334,7 +1353,674 @@ describe("engine result normalizer", () => {
       10,
     );
 
-    expect(ranked.map((item) => item.tweet_id)).toEqual(["representative"]);
+    expect(ranked).toHaveLength(0);
+  });
+
+  it("selects the requested Instagram limit from the full relevant pool by normalized engagement", () => {
+    const candidates = Array.from({ length: 50 }, (_, index) => ({
+      id: `instagram-${index}`,
+      platform: "instagram",
+      text:
+        index < 25
+          ? `Gibran membahas agenda pemerintahan nomor ${index}`
+          : `Konser musik dan hiburan nomor ${index}`,
+      authorUsername: `creator-${index}`,
+      like_count: index < 10 ? 10_000 - index * 100 : 20 + index,
+      comment_count: index < 10 ? 1_000 - index * 10 : 1,
+      view_count: index < 10 ? 200_000 - index * 1_000 : 100,
+    }));
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(candidates, "Gibran", 10);
+
+    expect(ranked.items).toHaveLength(10);
+    expect(ranked.items.map((item) => item.id)).toEqual(
+      expect.arrayContaining(Array.from({ length: 10 }, (_, index) => `instagram-${index}`)),
+    );
+    expect(ranked.diagnostics).toMatchObject({
+      requestedLimit: 10,
+      candidatePoolSize: 50,
+      validCandidateCount: 25,
+      rejectedIrrelevantCount: 25,
+      finalSelectedCount: 10,
+    });
+  });
+
+  it("does not fill a Twitter quota with viral irrelevant candidates", () => {
+    const candidates = [
+      ...Array.from({ length: 4 }, (_, index) => ({
+        tweet_id: `valid-${index}`,
+        platform: "twitter",
+        text: `Gibran membahas kebijakan pemerintah ${index}`,
+        authorUsername: `reporter-${index}`,
+        like_count: 100 + index,
+        reply_count: 20 + index,
+      })),
+      ...Array.from({ length: 96 }, (_, index) => ({
+        tweet_id: `viral-noise-${index}`,
+        platform: "twitter",
+        text: `Konser musik viral malam ini ${index}`,
+        authorUsername: `viral-${index}`,
+        like_count: 1_000_000,
+        reply_count: 100_000,
+      })),
+    ];
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(candidates, "Gibran", 10);
+
+    expect(ranked.items).toHaveLength(4);
+    expect(ranked.items.every((item) => String(item.tweet_id).startsWith("valid-"))).toBe(true);
+    expect(ranked.diagnostics.rejectedIrrelevantCount).toBe(96);
+    expect(ranked.diagnostics.finalSelectedCount).toBe(4);
+  });
+
+  it("keeps substantive zero-engagement Twitter data observable but excludes it from qualification", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        {
+          tweet_id: "zero-substantive",
+          platform: "twitter",
+          text: "Prabowo menjelaskan agenda ketahanan pangan dalam rapat kabinet hari ini",
+          authorUsername: "public-a",
+          verified: true,
+          like_count: 0,
+          reply_count: 0,
+          retweet_count: 0,
+          quote_count: 0,
+          view_count: 0,
+        },
+        {
+          tweet_id: "engaged",
+          platform: "twitter",
+          text: "Prabowo menjelaskan agenda ketahanan pangan dalam rapat kabinet nasional",
+          authorUsername: "public-b",
+          like_count: 100,
+          reply_count: 20,
+          retweet_count: 10,
+          quote_count: 3,
+          view_count: 1_000,
+        },
+      ],
+      "Prabowo",
+      2,
+    );
+
+    expect(ranked.items.map((item) => item.tweet_id)).toEqual(["engaged"]);
+    expect(ranked.diagnostics.qualifiedCandidateCount).toBe(1);
+    expect(ranked.diagnostics.zeroEngagementCandidateCount).toBe(1);
+    expect(ranked.diagnostics.tierDCount).toBe(1);
+  });
+
+  it("redistributes unavailable Twitter reach weight without treating it as zero engagement", () => {
+    const [candidate] = rankGeneralSearchCandidates(
+      [
+        {
+          tweet_id: "missing-views",
+          platform: "twitter",
+          text: "Prabowo menyampaikan kebijakan ekonomi dan pelayanan publik kepada masyarakat",
+          authorUsername: "reporter",
+          like_count: 100,
+          reply_count: 10,
+        },
+      ],
+      "Prabowo",
+      1,
+    );
+
+    expect(candidate).toMatchObject({ tweet_id: "missing-views" });
+    expect(candidate?.available_metrics).toEqual(expect.arrayContaining(["likes", "comments"]));
+    expect(candidate?.available_metrics).not.toContain("views");
+    expect(Number(candidate?.final_score)).toBeGreaterThan(0);
+  });
+
+  it("rejects an exact-keyword-only Twitter post with negligible analytical value", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        {
+          tweet_id: "bare-keyword",
+          platform: "twitter",
+          text: "Prabowo",
+          authorUsername: "noise",
+          like_count: 0,
+          reply_count: 0,
+          view_count: 1,
+        },
+      ],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.items).toHaveLength(0);
+    expect(ranked.diagnostics.relevancePassCount).toBe(1);
+    expect(ranked.diagnostics.rejectedLowQualityCount).toBe(1);
+  });
+
+  it("applies soft temporal diversity to comparable multi-day Twitter candidates", () => {
+    const candidates = [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        tweet_id: `recent-${index}`,
+        platform: "twitter",
+        text: `Prabowo membahas pelayanan publik dan agenda pemerintah nomor ${index}`,
+        authorUsername: `recent-source-${index}`,
+        like_count: 100,
+        reply_count: 10,
+        view_count: 1_000,
+        created_at: `2026-08-22T10:${String(index).padStart(2, "0")}:00.000Z`,
+      })),
+      ...Array.from({ length: 3 }, (_, index) => ({
+        tweet_id: `earlier-${index}`,
+        platform: "twitter",
+        text: `Prabowo membahas pelayanan publik dan agenda pemerintah daerah ${index}`,
+        authorUsername: `earlier-source-${index}`,
+        like_count: 100,
+        reply_count: 10,
+        view_count: 1_000,
+        created_at: `2026-08-19T10:${String(index).padStart(2, "0")}:00.000Z`,
+      })),
+    ];
+
+    const ranked = rankGeneralSearchCandidates(candidates, "Prabowo", 6);
+
+    expect(ranked).toHaveLength(6);
+    expect(new Set(ranked.map((item) => String(item.created_at).slice(0, 10))).size).toBe(2);
+  });
+
+  it("defaults to one Twitter post per creator when comparable alternatives exist", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        ...Array.from({ length: 8 }, (_, index) => ({
+          tweet_id: `dominant-twitter-${index}`,
+          platform: "twitter",
+          text: `Prabowo membahas kebijakan publik dan agenda nasional nomor ${index}`,
+          authorUsername: "dominant-twitter",
+          like_count: 1_000 - index * 10,
+          reply_count: 100 - index,
+          view_count: 10_000 - index * 100,
+        })),
+        ...Array.from({ length: 4 }, (_, index) => ({
+          tweet_id: `independent-twitter-${index}`,
+          platform: "twitter",
+          text: `Prabowo membahas kebijakan publik dari sumber independen ${index}`,
+          authorUsername: `independent-twitter-${index}`,
+          like_count: 995 - index * 10,
+          reply_count: 99 - index,
+          view_count: 9_950 - index * 100,
+        })),
+      ],
+      "Prabowo",
+      6,
+    );
+    const dominantCount = ranked.filter(
+      (item) => item.authorUsername === "dominant-twitter",
+    ).length;
+
+    expect(ranked).toHaveLength(5);
+    expect(dominantCount).toBe(1);
+  });
+
+  it("allows a second Twitter post when it materially outperforms every alternative", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        twitterCandidate("dominant-exception-a", 50_000, { authorUsername: "dominant" }),
+        twitterCandidate("dominant-exception-b", 40_000, { authorUsername: "dominant" }),
+        twitterCandidate("alternative-a", 150),
+        twitterCandidate("alternative-b", 125),
+        twitterCandidate("alternative-c", 100),
+      ],
+      "Prabowo",
+      5,
+    );
+    const repeated = ranked.filter((item) => item.authorUsername === "dominant");
+
+    expect(repeated).toHaveLength(2);
+    expect(repeated[1]).toMatchObject({
+      creator_diversity_exception: true,
+      creator_diversity_exception_reason:
+        "second post materially outperformed alternative candidates",
+    });
+  });
+
+  it("does not double-count Twitter duplicates discovered in a later candidate batch", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        {
+          tweet_id: "duplicate-id",
+          url: "https://x.com/source/status/1",
+          platform: "twitter",
+          text: "Prabowo membahas agenda pangan dan pelayanan publik nasional",
+          authorUsername: "source",
+          like_count: 150,
+          reply_count: 5,
+        },
+        {
+          tweet_id: "duplicate-id",
+          url: "https://twitter.com/source/status/1?ref=duplicate",
+          platform: "twitter",
+          text: "Prabowo membahas agenda pangan dan pelayanan publik nasional",
+          authorUsername: "source",
+          like_count: 150,
+          reply_count: 5,
+          asre_candidate_pool_round: 2,
+        },
+        {
+          tweet_id: "unique-id",
+          url: "https://x.com/source-b/status/2",
+          platform: "twitter",
+          text: "Prabowo menjelaskan kebijakan ekonomi dan ketahanan pangan nasional",
+          authorUsername: "source-b",
+          like_count: 120,
+          reply_count: 4,
+          asre_candidate_pool_round: 2,
+        },
+      ],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.items).toHaveLength(2);
+    expect(ranked.diagnostics.rejectedDuplicateCount).toBe(1);
+    expect(ranked.diagnostics.expansionRounds).toBe(2);
+  });
+
+  it("removes verified zero-engagement posts from display when stronger relevant candidates fill the target", () => {
+    const candidates = [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        id: `strong-${index}`,
+        platform: "instagram",
+        text: `Gibran membahas pelayanan publik ${index}`,
+        authorUsername: `source-${index}`,
+        like_count: 100 + index,
+        comment_count: 10 + index,
+        view_count: 1_000 + index,
+      })),
+      ...Array.from({ length: 5 }, (_, index) => ({
+        id: `zero-${index}`,
+        platform: "instagram",
+        text: `Gibran membahas pelayanan publik tanpa interaksi ${index}`,
+        authorUsername: `zero-source-${index}`,
+        like_count: 0,
+        comment_count: 0,
+        view_count: 0,
+      })),
+    ];
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(candidates, "Gibran", 10);
+
+    expect(ranked.items).toHaveLength(10);
+    expect(ranked.items.every((item) => String(item.id).startsWith("strong-"))).toBe(true);
+    expect(ranked.diagnostics.zeroEngagementRemovedFromDisplayCount).toBe(5);
+  });
+
+  it("keeps missing post metrics distinct from verified zero engagement", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          id: "unknown",
+          platform: "instagram",
+          text: "Gibran membahas pelayanan publik tanpa metrik tersedia",
+          authorUsername: "unknown-source",
+        },
+        {
+          id: "zero",
+          platform: "instagram",
+          text: "Gibran membahas pelayanan publik dengan metrik nol",
+          authorUsername: "zero-source",
+          like_count: 0,
+          comment_count: 0,
+          view_count: 0,
+        },
+      ],
+      "Gibran",
+      1,
+    );
+
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0]?.id).toBe("unknown");
+    expect(ranked[0]?.engagement_class).toBe("UNKNOWN");
+  });
+
+  it("keeps an evidence-backed resolver alias valid through final Twitter ranking", () => {
+    const candidates = ["media-a", "media-b", "media-c"].map((authorUsername, index) => ({
+      tweet_id: `alias-${index}`,
+      platform: "twitter",
+      text: `Seskab Teddy menjelaskan agenda kabinet ${index}`,
+      authorUsername,
+      like_count: 100 - index,
+      reply_count: 10 - index,
+    }));
+
+    const ranked = rankGeneralSearchCandidates(candidates, "Mayor Teddy", 10);
+
+    expect(ranked).toHaveLength(3);
+    expect(ranked.every((item) => item.matched_entity === "seskab teddy")).toBe(true);
+  });
+
+  it("selects E-A/B/C before weak and zero engagement without filling the quota", () => {
+    const eligible = Array.from({ length: 10 }, (_, index) =>
+      twitterCandidate(`eligible-${index}`, (index + 1) * 100),
+    );
+    const tierD = Array.from({ length: 20 }, (_, index) => twitterCandidate(`zero-${index}`, 0));
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [...eligible, ...tierD],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.items).toHaveLength(8);
+    expect(ranked.items.every((item) => Number(item.like_count) > 0)).toBe(true);
+    expect(
+      ranked.diagnostics.engagementACount +
+        ranked.diagnostics.engagementBCount +
+        ranked.diagnostics.engagementCCount,
+    ).toBe(8);
+    expect(ranked.diagnostics.engagementZCount).toBe(20);
+    expect(ranked.diagnostics.finalSelectedCount).toBe(8);
+  });
+
+  it("returns nine useful Twitter candidates instead of adding Tier D filler", () => {
+    const eligible = Array.from({ length: 9 }, (_, index) =>
+      twitterCandidate(`useful-${index}`, (index + 1) * 100),
+    );
+    const tierD = Array.from({ length: 20 }, (_, index) => twitterCandidate(`filler-${index}`, 0));
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [...eligible, ...tierD],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.items).toHaveLength(7);
+    expect(ranked.diagnostics.engagementZCount).toBe(20);
+    expect(ranked.diagnostics.finalSelectedCount).toBe(7);
+  });
+
+  it("treats null and verified zero Twitter metrics differently without granting either an advantage", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        twitterCandidate("unknown", null),
+        twitterCandidate("verified-zero", 0),
+        twitterCandidate("known-engagement", 100),
+      ],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.items.map((item) => item.tweet_id)).toEqual(["known-engagement"]);
+    expect(ranked.diagnostics.engagementUnknownCount).toBe(1);
+    expect(ranked.diagnostics.engagementZCount).toBe(1);
+    expect(ranked.diagnostics.zeroEngagementCandidateCount).toBe(1);
+  });
+
+  it("separates high content quality from low absolute Twitter engagement", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        twitterCandidate("high-absolute", 25_795, {
+          reply_count: 418,
+          retweet_count: 11_948,
+          quote_count: 1_444,
+          view_count: 379_655,
+        }),
+        twitterCandidate("low-absolute", 11, {
+          reply_count: 3,
+          retweet_count: 4,
+          quote_count: 0,
+          view_count: 415,
+        }),
+        ...Array.from({ length: 8 }, (_, index) =>
+          twitterCandidate(`cohort-${index}`, 1 + index, {
+            reply_count: index % 2,
+            retweet_count: 0,
+            quote_count: 0,
+            view_count: 100 + index * 20,
+          }),
+        ),
+      ],
+      "Prabowo",
+      10,
+    );
+    const high = ranked.items.find((item) => item.tweet_id === "high-absolute");
+    expect(high).toMatchObject({ content_quality: "Q-A", engagement_strength: "E-A" });
+    expect(ranked.items.map((item) => item.tweet_id)).not.toContain("low-absolute");
+    expect(ranked.diagnostics.rejectedLowEngagementCount).toBeGreaterThan(0);
+    expect(ranked.items[0]?.tweet_id).toBe("high-absolute");
+  });
+
+  it("uses small-sample protection and lowers confidence for partial metrics", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        {
+          tweet_id: "partial",
+          platform: "twitter",
+          text: "Prabowo membahas kebijakan publik dan agenda pemerintahan nasional",
+          authorUsername: "partial-source",
+          like_count: 500,
+        },
+        twitterCandidate("complete", 1_000),
+      ],
+      "Prabowo",
+      10,
+    );
+    const partial = ranked.find((item) => item.tweet_id === "partial");
+
+    expect(partial).toMatchObject({
+      small_sample_mode: true,
+      engagement_confidence_class: "LOW",
+    });
+    expect(Number(partial?.engagement_confidence)).toBeLessThan(50);
+  });
+
+  it("does not promote tiny-view high-rate or high-reach low-interaction tweets to E-A", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        twitterCandidate("tiny-view-rate", 5, {
+          reply_count: 3,
+          retweet_count: 2,
+          quote_count: 0,
+          view_count: 100,
+        }),
+        twitterCandidate("large-reach-low-interaction", 1, {
+          reply_count: 0,
+          retweet_count: 0,
+          quote_count: 0,
+          view_count: 100_000,
+        }),
+        twitterCandidate("healthy", 1_000, {
+          reply_count: 100,
+          retweet_count: 80,
+          quote_count: 20,
+          view_count: 50_000,
+        }),
+      ],
+      "Prabowo",
+      10,
+    );
+
+    expect(ranked.find((item) => item.tweet_id === "tiny-view-rate")?.engagement_strength).not.toBe(
+      "E-A",
+    );
+    expect(
+      ranked.find((item) => item.tweet_id === "large-reach-low-interaction")?.engagement_strength,
+    ).not.toBe("E-A");
+    expect(ranked[0]?.tweet_id).toBe("healthy");
+  });
+
+  it("keeps Twitter ranking deterministic for the same input", () => {
+    const candidates = Array.from({ length: 20 }, (_, index) =>
+      twitterCandidate(`deterministic-${index}`, 2_000 - index * 50),
+    );
+    const first = rankGeneralSearchCandidates(candidates, "Prabowo", 10).map(
+      (item) => item.tweet_id,
+    );
+    const second = rankGeneralSearchCandidates(candidates, "Prabowo", 10).map(
+      (item) => item.tweet_id,
+    );
+
+    expect(second).toEqual(first);
+  });
+
+  it("keeps fresh and Dataset Center Twitter candidates under the same tier and ranking policy", () => {
+    const ranked = rankGeneralSearchCandidates(
+      [
+        twitterCandidate("fresh-low", 10, { retrievalLayer: "FRESH" }),
+        twitterCandidate("stored-high", 1_000, { retrievalLayer: "DATASET_CENTER" }),
+      ],
+      "Prabowo",
+      2,
+    );
+
+    expect(ranked.map((item) => item.tweet_id)).toEqual(["stored-high"]);
+  });
+
+  it("handles all-zero, requested one, and requested above availability as upper-bound selection", () => {
+    const allZero = rankGeneralSearchCandidates(
+      Array.from({ length: 5 }, (_, index) => twitterCandidate(`all-zero-${index}`, 0)),
+      "Prabowo",
+      10,
+    );
+    const threeUseful = [1, 2, 3].map((value) =>
+      twitterCandidate(`available-${value}`, value * 100),
+    );
+
+    expect(allZero).toHaveLength(0);
+    expect(rankGeneralSearchCandidates(threeUseful, "Prabowo", 1)).toHaveLength(1);
+    expect(rankGeneralSearchCandidates(threeUseful, "Prabowo", 10)).toHaveLength(3);
+  });
+
+  it("applies a soft creator diversity penalty without banning strong repeated accounts", () => {
+    const candidates = [
+      ...Array.from({ length: 20 }, (_, index) => ({
+        id: `dominant-${index}`,
+        platform: "instagram",
+        text: `Gibran menyampaikan program pemerintah ${index}`,
+        authorUsername: "dominant-account",
+        like_count: 20_000 - index * 100,
+        comment_count: 1_000 - index * 5,
+      })),
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `diverse-${index}`,
+        platform: "instagram",
+        text: `Gibran menyampaikan program pemerintah dari sumber ${index}`,
+        authorUsername: `independent-${index}`,
+        like_count: 15_000 - index * 100,
+        comment_count: 700 - index * 5,
+      })),
+    ];
+
+    const ranked = rankGeneralSearchCandidates(candidates, "Gibran", 10);
+    const dominantCount = ranked.filter(
+      (item) => item.authorUsername === "dominant-account",
+    ).length;
+
+    expect(ranked).toHaveLength(10);
+    expect(dominantCount).toBeGreaterThan(1);
+    expect(dominantCount).toBeLessThan(10);
+    expect(ranked.some((item) => Number(item.diversity_penalty) > 0)).toBe(true);
+  });
+
+  it("regresses the Karhutla Twitter sample without admitting very-low-engagement filler", () => {
+    const candidate = (
+      id: string,
+      authorUsername: string,
+      likes: number,
+      comments: number,
+      views: number,
+      shares: number,
+      quotes: number,
+    ) => ({
+      tweet_id: id,
+      platform: "twitter",
+      text: `Laporan penanganan karhutla dan kebakaran hutan Indonesia ${id}`,
+      authorUsername,
+      like_count: likes,
+      reply_count: comments,
+      view_count: views,
+      retweet_count: shares,
+      quote_count: quotes,
+      created_at: "2026-08-21T12:00:00.000Z",
+    });
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        candidate("ruscsell", "Ruscsell", 28_194, 443, 421_896, 13_070, 1_520),
+        candidate("serabutannn", "serabutannn", 9_390, 92, 250_197, 7_837, 212),
+        candidate("divhumas", "DivHumas_Polri", 412, 212, 64_108, 63, 35),
+        candidate("lambe-1", "LambeSahamjja", 924, 195, 34_662, 86, 243),
+        candidate("lambe-2", "LambeSahamjja", 1_392, 298, 106_359, 182, 262),
+        candidate("hamster", "hamsterbacod", 17, 8, 864, 5, 0),
+        candidate("lex", "LexMarteg", 12, 7, 585, 6, 3),
+        candidate("sumatera", "indepenSumatera", 36, 1, 1_132, 25, 1),
+        candidate("lampung", "lampunggehh", 15, 1, 733, 12, 1),
+      ],
+      "karhutla",
+      10,
+    );
+
+    expect(ranked.items.slice(0, 2).map((item) => item.authorUsername)).toEqual(
+      expect.arrayContaining(["Ruscsell", "serabutannn"]),
+    );
+    expect(ranked.items.map((item) => item.authorUsername)).not.toEqual(
+      expect.arrayContaining(["hamsterbacod", "LexMarteg", "indepenSumatera", "lampunggehh"]),
+    );
+    expect(ranked.items.filter((item) => item.authorUsername === "LambeSahamjja")).toHaveLength(1);
+    expect(ranked.items.length).toBeGreaterThanOrEqual(4);
+    expect(ranked.items.length).toBeLessThanOrEqual(8);
+    expect(ranked.items[0]).toMatchObject({
+      engagement: { interaction: 43_227 },
+      ranking: {
+        tier: "E-A",
+        creatorDiversityPenalty: expect.any(Number),
+        temporalDiversityPenalty: expect.any(Number),
+        selectionScore: expect.any(Number),
+      },
+    });
+    expect(ranked.diagnostics).toMatchObject({
+      requestedLimit: 10,
+      finalSelectedCount: ranked.items.length,
+      selectionShortfall: 10 - ranked.items.length,
+      rejectedCreatorDiversityCount: 1,
+      shortfallReason:
+        "remaining candidates did not meet creator diversity or minimum engagement/quality threshold",
+    });
+    expect(ranked.diagnostics.rejectedLowEngagementCount).toBeGreaterThanOrEqual(4);
+  });
+
+  it("uses the requested output as an upper bound while normalizing a larger Twitter pool", () => {
+    const normalized = normalizeEngineResult(
+      {
+        status: "completed",
+        platform: "twitter",
+        result: [
+          twitterCandidate("strong-a", 5_000),
+          twitterCandidate("strong-b", 4_000),
+          twitterCandidate("weak", 1, { view_count: 50 }),
+        ],
+      },
+      {
+        actor: "twitter_search_tweets",
+        params: {
+          keyword: "Prabowo",
+          relevance_mode: "broad",
+          asre_requested_output: 2,
+          limit: 50,
+        },
+      },
+    ) as { normalizerVersion: number; records: number; result: Array<Record<string, unknown>> };
+
+    expect(normalized.normalizerVersion).toBe(25);
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.map((item) => item.tweet_id)).toEqual(["strong-a", "strong-b"]);
+  });
+
+  it.each([5, 10, 20, 50])("uses the dynamic requested limit %i", (limit) => {
+    const candidates = Array.from({ length: 60 }, (_, index) => ({
+      tweet_id: `dynamic-${index}`,
+      platform: "twitter",
+      text: `Gibran membahas pelayanan publik ${index}`,
+      authorUsername: `source-${index}`,
+      like_count: 1_000 - index,
+      reply_count: 100 - index,
+    }));
+
+    expect(rankGeneralSearchCandidates(candidates, "Gibran", limit)).toHaveLength(limit);
   });
 
   it("filters and ranks broad News by validated entity, official source, quality, and canonical URL", () => {

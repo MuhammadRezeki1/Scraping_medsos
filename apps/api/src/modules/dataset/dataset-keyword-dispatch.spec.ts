@@ -65,4 +65,77 @@ describe("DatasetService keyword dispatch", () => {
       }),
     );
   });
+
+  it.each([
+    ["instagram", "keyword_search", "max_posts"],
+    ["twitter", "twitter_search_tweets", "limit"],
+  ] as const)(
+    "routes broad automatic %s collection through the ranked candidate pool",
+    async (platform, actor, providerLimitKey) => {
+      const crawl = jest.fn().mockResolvedValue({ jobId: `job-${platform}`, status: "queued" });
+      const keyword = {
+        id: "keyword-general",
+        workspaceId: "workspace-1",
+        masterTopicId: "topic-1",
+        masterTopic: { name: "Lingkungan" },
+        keyword: "Karhutla",
+        normalizedKeyword: "karhutla",
+        relevanceMode: "broad",
+        priority: 5,
+        platformCursor: 0,
+        status: DatasetKeywordStatus.WAITING,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      };
+      const prisma = {
+        datasetKeyword: {
+          findFirst: jest.fn().mockResolvedValue(keyword),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        engineJob: { findFirst: jest.fn().mockResolvedValue(null) },
+      };
+      const service = new DatasetService(
+        prisma as never,
+        { crawl } as never,
+        {} as never,
+        {} as never,
+      ) as DatasetService & Record<string, unknown>;
+      Object.assign(service, {
+        operationalKeywordCollectionSpec: jest.fn().mockResolvedValue({
+          relevanceMode: "broad",
+          targetPerPlatform: 10,
+          lookbackDays: 7,
+        }),
+        keywordCycleKey: jest.fn().mockResolvedValue("2026-08-23T00"),
+        keywordCycleState: jest.fn().mockResolvedValue({
+          progress: { instagram: 0, tiktok: 0, twitter: 0, news: 0 },
+          complete: false,
+          jobCount: 0,
+        }),
+        collectorInvestigation: jest.fn().mockResolvedValue({ id: "investigation-1" }),
+        collectorSearchTerms: jest.fn().mockReturnValue(["karhutla", "lingkungan"]),
+      });
+
+      await service.runKeyword("workspace-1", "user-1", keyword.id, { platform });
+
+      expect(crawl).toHaveBeenCalledWith(
+        "workspace-1",
+        "user-1",
+        platform,
+        expect.objectContaining({
+          actor,
+          params: expect.objectContaining({
+            [providerLimitKey]: 50,
+            asre_requested_output: 10,
+            asre_initial_pool_size: 50,
+            asre_candidate_pool_limit: 50,
+            asre_candidate_pool_round: 1,
+            relevance_mode: "broad",
+            media_only: false,
+          }),
+        }),
+      );
+    },
+  );
 });

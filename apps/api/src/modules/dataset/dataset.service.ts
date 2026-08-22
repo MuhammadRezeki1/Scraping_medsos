@@ -547,6 +547,7 @@ export class DatasetService {
         keyword: true,
         snapshots: { orderBy: { capturedAt: "desc" }, take: 100 },
         comments: {
+          where: { likeCount: { gt: 0 } },
           orderBy: [
             { likeCount: "desc" },
             { replyCount: "desc" },
@@ -1106,6 +1107,13 @@ export class DatasetService {
     try {
       const actor = platform === "twitter" ? "twitter_search_tweets" : "keyword_search";
       const searchTerms = this.collectorSearchTerms(keyword.keyword, keyword.masterTopic.name);
+      const generalSocial =
+        collectionSpec.relevanceMode === "broad" &&
+        (platform === "instagram" || platform === "twitter");
+      const generalCandidatePool = Math.min(
+        200,
+        Math.max(50, collectionSpec.targetPerPlatform * 4),
+      );
       const params: Record<string, unknown> = {
         keyword: keyword.keyword,
         search_scope: "broad",
@@ -1121,6 +1129,14 @@ export class DatasetService {
         dataset_keyword_id: keyword.id,
         master_topic_id: keyword.masterTopicId,
         master_topic: keyword.masterTopic.name,
+        ...(generalSocial
+          ? {
+              asre_requested_output: collectionSpec.targetPerPlatform,
+              asre_initial_pool_size: generalCandidatePool,
+              asre_candidate_pool_limit: generalCandidatePool,
+              asre_candidate_pool_round: Math.ceil(generalCandidatePool / 50),
+            }
+          : {}),
         ...(collectionSpec.relevanceMode === "strict"
           ? platform === "news"
             ? {
@@ -1134,7 +1150,7 @@ export class DatasetService {
       if (platform === "twitter") {
         const phrases = searchTerms.map((value) => `"${value.replace(/"/g, " ").trim()}"`);
         params.keyword = phrases.join(" OR ");
-        params.limit = collectionSpec.targetPerPlatform;
+        params.limit = generalSocial ? generalCandidatePool : collectionSpec.targetPerPlatform;
         params.lang = "id";
         params.product = "Top";
       } else if (platform === "news") {
@@ -1143,7 +1159,7 @@ export class DatasetService {
         params.fetch_full_text = false;
         params.use_playwright = false;
       } else {
-        params.max_posts = collectionSpec.targetPerPlatform;
+        params.max_posts = generalSocial ? generalCandidatePool : collectionSpec.targetPerPlatform;
         // The TikTok bridge otherwise expands 50 requested posts into a 200-item
         // discovery pool. In strict mode every upstream item is already restricted
         // to official accounts, so that 4x expansion only multiplies browser work

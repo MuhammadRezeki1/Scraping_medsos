@@ -8,7 +8,7 @@ import {
 } from "./dynamic-entity-matcher";
 import { resolveEvidenceQuery } from "./evidence-query-resolution";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 16;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 25;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -188,6 +188,7 @@ function looksLikeContent(value: unknown): value is JsonRecord {
 function requestedLimit(input: unknown): number | null {
   if (!isRecord(input) || !isRecord(input.params)) return null;
   for (const key of [
+    "asre_requested_output",
     "max_posts",
     "max_articles",
     "max_comments",
@@ -859,6 +860,12 @@ function commentEngagementScore(value: JsonRecord): number {
 }
 
 function authorUsername(value: JsonRecord): string {
+  for (const key of ["authorUsername", "ownerUsername", "screenName", "username", "author"]) {
+    const candidate = value[key];
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim().toLowerCase().replace(/^@/, "");
+    }
+  }
   for (const source of [value, value.author, value.user, value.owner, value.raw]) {
     if (!isRecord(source)) continue;
     for (const key of ["username", "screen_name", "screenName", "uniqueId", "unique_id"]) {
@@ -1061,11 +1068,38 @@ function logScore(weighted: number): number {
   return Math.max(0, Math.min(100, Math.log10(Math.max(0, weighted) + 1) * 18));
 }
 
+function rounded(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 const SOCIAL_METRIC_KEYS = {
-  views: ["view_count", "views", "play_count", "viewCount", "playCount", "impressions"],
-  likes: ["like_count", "likes", "likes_count", "likeCount", "digg_count", "diggCount"],
-  comments: ["comment_count", "comments_count", "commentCount", "reply_count", "replyCount"],
-  shares: ["share_count", "shareCount", "retweet_count", "retweetCount", "shares"],
+  views: [
+    "view_count",
+    "views",
+    "viewsCount",
+    "play_count",
+    "viewCount",
+    "playCount",
+    "impressions",
+  ],
+  likes: [
+    "like_count",
+    "likes",
+    "likes_count",
+    "likesCount",
+    "likeCount",
+    "digg_count",
+    "diggCount",
+  ],
+  comments: [
+    "comment_count",
+    "comments_count",
+    "commentsCount",
+    "commentCount",
+    "reply_count",
+    "replyCount",
+  ],
+  shares: ["share_count", "sharesCount", "shareCount", "retweet_count", "retweetCount", "shares"],
   quotes: ["quote_count", "quoteCount"],
   saves: [
     "save_count",
@@ -1085,6 +1119,8 @@ const GENERAL_RANKING_WEIGHTS = {
   diversity: 0.05,
 } as const;
 
+const TWITTER_GENERAL_DIAGNOSTIC_INITIAL_POOL = 50;
+
 const INSTAGRAM_GENERAL_RANKING_WEIGHTS = {
   relevance: 0.4,
   engagement: 0.27,
@@ -1100,6 +1136,53 @@ const SAMPLE_QUALITY_PRIORITY: Record<string, number> = {
   WEAK: 2,
   DISCOVERY: 1,
 };
+
+type TwitterContentQuality = "Q-A" | "Q-B" | "Q-C" | "Q-D";
+type TwitterEngagementStrength = "E-A" | "E-B" | "E-C" | "E-D" | "E-Z" | "UNKNOWN";
+
+const TWITTER_CONTENT_QUALITY_PRIORITY: Record<TwitterContentQuality, number> = {
+  "Q-A": 4,
+  "Q-B": 3,
+  "Q-C": 2,
+  "Q-D": 1,
+};
+
+const TWITTER_ENGAGEMENT_STRENGTH_PRIORITY: Record<TwitterEngagementStrength, number> = {
+  "E-A": 6,
+  "E-B": 5,
+  "E-C": 4,
+  "E-D": 3,
+  UNKNOWN: 2,
+  "E-Z": 1,
+};
+
+const TWITTER_ENGAGEMENT_POLICY = {
+  // Relative ranks are unstable below this cohort size, so absolute evidence
+  // receives the dominant weight in small-sample mode.
+  smallSampleMinimum: 10,
+  relativeWeight: 0.35,
+  smallSampleRelativeWeight: 0.15,
+  absoluteWeight: 0.5,
+  smallSampleAbsoluteWeight: 0.7,
+  rateWeight: 0.15,
+  rateSmoothingViews: 1_000,
+  exceptionalPercentile: 80,
+  strongPercentile: 60,
+  moderatePercentile: 25,
+  // These are combined interaction safety floors, not global likes limits.
+  // Adaptive robust floors may raise them when the cohort is stronger.
+  exceptionalInteractionSafetyFloor: 500,
+  strongInteractionSafetyFloor: 100,
+  // A weak cohort dominated by zero/near-zero records must not drag the
+  // adaptive E-C floor low enough to turn 20-60 interactions into quota filler.
+  moderateInteractionSafetyFloor: 100,
+  exceptionalReachSafetyFloor: 1_000,
+  strongReachSafetyFloor: 500,
+  nearZeroInteractionCeiling: 2,
+  nearZeroReachCeiling: 100,
+} as const;
+
+const TWITTER_PRIMARY_ENGAGEMENT = new Set<TwitterEngagementStrength>(["E-A", "E-B", "E-C"]);
 
 type GeneralSortPreference = "likes" | "comments" | "views" | "shares" | "latest";
 
@@ -1156,14 +1239,13 @@ function socialMetrics(
 
 function platformEvidence(value: JsonRecord, platform: string) {
   const metrics = socialMetrics(value, platform);
+  const interactionTotal = metrics.likes + metrics.comments + metrics.shares + metrics.quotes;
   const interactionValue =
     platform === "twitter"
-      ? metrics.likes + metrics.comments * 2 + metrics.shares * 1.5 + metrics.quotes * 2
+      ? interactionTotal
       : platform === "tiktok"
         ? metrics.likes + metrics.comments * 4 + metrics.shares * 5
         : metrics.likes + metrics.comments * 3 + metrics.shares * 4 + metrics.saves * 3;
-  const interactionTotal =
-    metrics.likes + metrics.comments + metrics.shares + metrics.saves + metrics.quotes;
   const interactionRate =
     metrics.available.includes("views") && metrics.views > 0
       ? (interactionTotal / metrics.views) * 100
@@ -1171,6 +1253,7 @@ function platformEvidence(value: JsonRecord, platform: string) {
   return {
     metrics,
     interactionValue,
+    interactionTotal,
     reachValue: metrics.available.includes("views") ? metrics.views : 0,
     interactionRate,
   };
@@ -1180,6 +1263,224 @@ function percentileRank(values: number[], current: number): number | null {
   if (values.length === 0) return null;
   const belowOrEqual = values.filter((value) => value <= current).length;
   return Math.round((belowOrEqual / values.length) * 10000) / 100;
+}
+
+function numericQuantile(values: number[], percentile: number): number {
+  const sorted = values.filter(Number.isFinite).sort((left, right) => left - right);
+  if (sorted.length === 0) return 0;
+  const position = Math.max(0, Math.min(1, percentile)) * (sorted.length - 1);
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  if (lower === upper) return sorted[lower] ?? 0;
+  const fraction = position - lower;
+  return (sorted[lower] ?? 0) * (1 - fraction) + (sorted[upper] ?? 0) * fraction;
+}
+
+function twitterContentQualityClass(score: number): TwitterContentQuality {
+  if (score >= 85) return "Q-A";
+  if (score >= 70) return "Q-B";
+  if (score >= 50) return "Q-C";
+  return "Q-D";
+}
+
+function twitterSampleConfidence(
+  views: number,
+  reachValues: number[],
+  available: boolean,
+): {
+  score: number | null;
+  quality: "VERY_LOW" | "LOW" | "MEDIUM" | "STRONG" | "VERY_STRONG" | "UNKNOWN";
+} {
+  if (!available) return { score: null, quality: "UNKNOWN" };
+  const lowerBound =
+    views < 100 ? 0.1 : views < 500 ? 0.25 : views < 5_000 ? 0.5 : views < 50_000 ? 0.75 : 1;
+  const adaptive =
+    (percentileRank(
+      reachValues.filter((value) => value > 0),
+      views,
+    ) ?? 0) / 100;
+  const score = Math.min(1, lowerBound * 0.75 + adaptive * 0.25);
+  return {
+    score,
+    quality:
+      score >= 0.9
+        ? "VERY_STRONG"
+        : score >= 0.7
+          ? "STRONG"
+          : score >= 0.45
+            ? "MEDIUM"
+            : score >= 0.2
+              ? "LOW"
+              : "VERY_LOW",
+  };
+}
+
+const PLATFORM_ENGAGEMENT_WEIGHTS: Record<
+  "instagram" | "twitter" | "tiktok",
+  Partial<Record<SocialMetricName, number>>
+> = {
+  instagram: { likes: 0.3, comments: 0.28, shares: 0.17, saves: 0.1, views: 0.15 },
+  twitter: { likes: 0.35, comments: 0.3, shares: 0.25, quotes: 0.1 },
+  tiktok: { likes: 0.35, comments: 0.3, shares: 0.35 },
+};
+
+function cohortMetricScore(
+  items: JsonRecord[],
+  item: JsonRecord,
+  platform: string,
+  metric: SocialMetricName,
+): number | null {
+  const currentEvidence = platformEvidence(item, platform);
+  if (!currentEvidence.metrics.available.includes(metric)) return null;
+  const current = currentEvidence.metrics[metric];
+  const values = items.flatMap((candidate) => {
+    const evidence = platformEvidence(candidate, platform);
+    return evidence.metrics.available.includes(metric) ? [evidence.metrics[metric]] : [];
+  });
+  if (values.length === 0 || current <= 0) return 0;
+  const positive = values.filter((value) => value > 0).map((value) => Math.log1p(value));
+  const percentile = percentileRank(positive, Math.log1p(current)) ?? 0;
+  return percentile * 0.7 + logScore(current) * 0.3;
+}
+
+function cohortEngagementScore(
+  items: JsonRecord[],
+  item: JsonRecord,
+  platform: string,
+): { score: number | null; confidence: number; metricScores: JsonRecord } {
+  const platformKey = platform === "instagram" || platform === "twitter" ? platform : "tiktok";
+  const weights = PLATFORM_ENGAGEMENT_WEIGHTS[platformKey];
+  let weightedScore = 0;
+  let availableWeight = 0;
+  const metricScores: JsonRecord = {};
+  for (const [metric, weight] of Object.entries(weights) as Array<[SocialMetricName, number]>) {
+    const score = cohortMetricScore(items, item, platform, metric);
+    metricScores[metric] = score;
+    if (score === null) continue;
+    weightedScore += score * weight;
+    availableWeight += weight;
+  }
+  return {
+    score: availableWeight > 0 ? weightedScore / availableWeight : null,
+    confidence: Math.min(1, availableWeight),
+    metricScores,
+  };
+}
+
+function candidateDateSpanDays(items: JsonRecord[]): number | null {
+  const timestamps = items
+    .map((item) => contentDate(item)?.getTime())
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  if (timestamps.length < 2) return null;
+  return (Math.max(...timestamps) - Math.min(...timestamps)) / 86_400_000;
+}
+
+function dynamicSocialRankingWeights(
+  platform: string,
+  entityPhrase: string,
+  items: JsonRecord[],
+  averageMetricConfidence: number,
+) {
+  const specificKeyword =
+    normalizeSearchText(entityPhrase).split(/\s+/).filter(Boolean).length >= 2;
+  const narrowWindow = (candidateDateSpanDays(items) ?? Number.POSITIVE_INFINITY) <= 3;
+  if (platform === "instagram") {
+    let relevance = specificKeyword ? 0.46 : 0.4;
+    let engagement = specificKeyword ? 0.24 : 0.3;
+    const creator = 0.1;
+    const recency = narrowWindow ? 0.03 : 0.1;
+    let confidence = 0.08;
+    const diversity = 0.05;
+    const metricFactor = 0.55 + averageMetricConfidence * 0.45;
+    const engagementReduction = engagement * (1 - metricFactor);
+    engagement *= metricFactor;
+    relevance += engagementReduction * 0.65;
+    confidence += engagementReduction * 0.35;
+    if (narrowWindow) {
+      const released = 0.1 - recency;
+      relevance += released * 0.45;
+      engagement += released * 0.55;
+    }
+    const total = relevance + engagement + creator + recency + confidence + diversity;
+    return {
+      relevance,
+      engagement,
+      reach: 0,
+      creator,
+      recency,
+      freshness: 0,
+      confidence,
+      diversity,
+      total,
+    };
+  }
+
+  if (platform !== "twitter") {
+    let relevance = specificKeyword ? 0.47 : 0.4;
+    let engagement = specificKeyword ? 0.23 : 0.27;
+    let reach = specificKeyword ? 0.15 : 0.2;
+    const freshness = narrowWindow ? 0.03 : 0.1;
+    const diversity = 0.05;
+    const metricFactor = 0.55 + averageMetricConfidence * 0.45;
+    const metricReduction = (engagement + reach) * (1 - metricFactor);
+    engagement *= metricFactor;
+    reach *= metricFactor;
+    relevance += metricReduction;
+    if (narrowWindow) {
+      const released = 0.1 - freshness;
+      relevance += released * 0.45;
+      engagement += released * 0.55;
+    }
+    const total = relevance + engagement + reach + freshness + diversity;
+    return {
+      relevance,
+      engagement,
+      reach,
+      creator: 0,
+      recency: 0,
+      freshness,
+      confidence: 0,
+      diversity,
+      total,
+    };
+  }
+
+  let relevance = 0.35;
+  let engagement = 0.25;
+  let reach = 0.15;
+  let quality = 0.1;
+  let freshness = narrowWindow ? 0.05 : 0.1;
+  const diversity = 0.05;
+  if (specificKeyword) {
+    relevance += 0.03;
+    engagement -= 0.02;
+    reach -= 0.01;
+  }
+  const metricFactor = 0.65 + averageMetricConfidence * 0.35;
+  const metricReduction = (engagement + reach) * (1 - metricFactor);
+  engagement *= metricFactor;
+  reach *= metricFactor;
+  const stableWeight = relevance + quality + freshness;
+  relevance += metricReduction * (relevance / stableWeight);
+  quality += metricReduction * (quality / stableWeight);
+  freshness += metricReduction * (freshness / stableWeight);
+  if (narrowWindow) {
+    const released = 0.05;
+    relevance += released * 0.5;
+    quality += released * 0.5;
+  }
+  const total = relevance + engagement + reach + quality + freshness + diversity;
+  return {
+    relevance,
+    engagement,
+    reach,
+    creator: 0,
+    recency: 0,
+    freshness,
+    confidence: quality,
+    diversity,
+    total,
+  };
 }
 
 function platformRelevanceScore(value: JsonRecord, platform: string, entityPhrase: string): number {
@@ -1320,6 +1621,62 @@ function socialQualityScore(value: JsonRecord, platform: string): number {
   return Math.max(0, Math.min(100, score));
 }
 
+function twitterContentQuality(value: JsonRecord): {
+  score: number;
+  substantive: boolean;
+} {
+  const rawText = directFieldRawText(value, [
+    "caption",
+    "description",
+    "text",
+    "full_text",
+    "rawContent",
+    "content",
+  ]);
+  const normalizedText = normalizeSearchText(
+    rawText.replace(/https?:\/\/\S+/gi, " ").replace(/(?:^|\s)[#@][\p{L}\p{N}_]+/gu, " "),
+  );
+  const words = normalizedText.split(/\s+/).filter(Boolean);
+  const uniqueRatio = words.length > 0 ? new Set(words).size / words.length : 0;
+  const contentScore =
+    words.length >= 12
+      ? 100
+      : words.length >= 8
+        ? 90
+        : words.length >= 5
+          ? 75
+          : words.length >= 3
+            ? 50
+            : words.length === 2
+              ? 30
+              : words.length === 1
+                ? 10
+                : 0;
+  const baseQuality = socialQualityScore(value, "twitter");
+  const repetitionPenalty = words.length >= 6 && uniqueRatio < 0.45 ? 20 : 0;
+  const score = Math.max(
+    0,
+    Math.min(100, contentScore * 0.75 + baseQuality * 0.25 - repetitionPenalty),
+  );
+  return {
+    score,
+    substantive: words.length >= 5 || (isVerifiedAuthor(value) && words.length >= 3),
+  };
+}
+
+function passesTwitterQualityGate(value: JsonRecord): boolean {
+  const quality = twitterContentQuality(value);
+  return quality.substantive && quality.score >= 50;
+}
+
+function passesTwitterSelectionGate(value: JsonRecord): boolean {
+  return (
+    TWITTER_PRIMARY_ENGAGEMENT.has(
+      String(value.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength,
+    ) && value.content_quality !== "Q-D"
+  );
+}
+
 function platformEngagementScore(value: JsonRecord, platform: string): number {
   return logScore(platformEvidence(value, platform).interactionValue);
 }
@@ -1375,7 +1732,10 @@ function platformRankingScores(
   const engagement = platformEngagementScore(value, platform);
   const reach = logScore(evidence.reachValue);
   const freshness = freshnessScore(value);
-  const quality = socialQualityScore(value, platform);
+  const quality =
+    platform === "twitter"
+      ? twitterContentQuality(value).score
+      : socialQualityScore(value, platform);
   const authorQuality = isVerifiedAuthor(value)
     ? 95
     : Math.min(
@@ -1513,8 +1873,75 @@ function classifySocialCandidateCohort(
   const relevanceThreshold = primaryRelevanceThreshold(entityPhrase);
   const relevant = items.filter((item) => Number(item.relevance_score ?? 0) >= relevanceThreshold);
   const evidenceValues = relevant
-    .filter((item) => platform !== "instagram" || item.engagement_unknown !== true)
+    .filter((item) => platformEvidence(item, platform).metrics.available.length > 0)
     .map((item) => Number(item.evidence_value ?? 0));
+  const cohortEngagement = new Map<
+    JsonRecord,
+    { score: number | null; confidence: number; metricScores: JsonRecord }
+  >();
+  for (const item of relevant) {
+    cohortEngagement.set(item, cohortEngagementScore(relevant, item, platform));
+  }
+  const twitterQualityEligible =
+    platform === "twitter" ? relevant.filter((item) => passesTwitterQualityGate(item)) : [];
+  const twitterInteractionValues = twitterQualityEligible.flatMap((item) => {
+    const interaction = platformEvidence(item, platform).interactionValue;
+    return interaction > 0 ? [interaction] : [];
+  });
+  const twitterReachValues = twitterQualityEligible.flatMap((item) => {
+    const evidence = platformEvidence(item, platform);
+    return evidence.metrics.available.includes("views") && evidence.reachValue > 0
+      ? [evidence.reachValue]
+      : [];
+  });
+  const twitterSmallSampleMode =
+    platform === "twitter" &&
+    twitterQualityEligible.length < TWITTER_ENGAGEMENT_POLICY.smallSampleMinimum;
+  const medianInteraction = numericQuantile(twitterInteractionValues, 0.5);
+  const twitterInteractionFloors = {
+    exceptional: Math.max(
+      TWITTER_ENGAGEMENT_POLICY.exceptionalInteractionSafetyFloor,
+      Math.min(
+        numericQuantile(twitterInteractionValues, 0.75),
+        Math.max(medianInteraction, medianInteraction * 1.5),
+      ),
+    ),
+    strong: Math.max(
+      TWITTER_ENGAGEMENT_POLICY.strongInteractionSafetyFloor,
+      Math.min(numericQuantile(twitterInteractionValues, 0.5), medianInteraction * 0.6),
+    ),
+    moderate: Math.max(
+      TWITTER_ENGAGEMENT_POLICY.moderateInteractionSafetyFloor,
+      Math.min(numericQuantile(twitterInteractionValues, 0.4), medianInteraction * 0.15),
+    ),
+  };
+  const medianReach = numericQuantile(twitterReachValues, 0.5);
+  const twitterRatePriorViews = Math.max(
+    TWITTER_ENGAGEMENT_POLICY.rateSmoothingViews,
+    medianReach * 0.25,
+  );
+  const twitterRatePriorInteraction = Math.max(1, medianInteraction * 0.1);
+  const twitterReachFloors = {
+    exceptional: Math.max(
+      TWITTER_ENGAGEMENT_POLICY.exceptionalReachSafetyFloor,
+      Math.min(numericQuantile(twitterReachValues, 0.75), medianReach * 0.5),
+    ),
+    strong: Math.max(
+      TWITTER_ENGAGEMENT_POLICY.strongReachSafetyFloor,
+      Math.min(numericQuantile(twitterReachValues, 0.5), medianReach * 0.25),
+    ),
+  };
+  const averageMetricConfidence =
+    relevant.length > 0
+      ? [...cohortEngagement.values()].reduce((total, value) => total + value.confidence, 0) /
+        relevant.length
+      : 0;
+  const dynamicWeights = dynamicSocialRankingWeights(
+    platform,
+    entityPhrase,
+    relevant,
+    averageMetricConfidence,
+  );
   const creatorFrequency = new Map<string, number>();
   for (const item of relevant) {
     const creator = authorUsername(item) || `unknown:${contentIdentity(item)}`;
@@ -1525,23 +1952,146 @@ function classifySocialCandidateCohort(
   return items.map((item) => {
     const relevance = Number(item.relevance_score ?? 0);
     const evidence = Number(item.evidence_value ?? 0);
-    const engagementUnknown = platform === "instagram" && item.engagement_unknown === true;
+    const normalizedEngagement = cohortEngagement.get(item) ?? {
+      score: null,
+      confidence: 0,
+      metricScores: {},
+    };
+    const engagementUnknown = normalizedEngagement.score === null;
     const percentile =
       relevance >= relevanceThreshold && !engagementUnknown
-        ? platform === "instagram" && evidenceValues.length < 10
-          ? null
-          : percentileRank(evidenceValues, evidence)
+        ? platform === "twitter"
+          ? percentileRank(
+              twitterInteractionValues,
+              platformEvidence(item, platform).interactionValue,
+            )
+          : platform === "instagram" && evidenceValues.length < 10
+            ? null
+            : percentileRank(evidenceValues, evidence)
         : null;
     const creator = authorUsername(item) || `unknown:${contentIdentity(item)}`;
     const creatorOccurrences = creatorFrequency.get(creator) ?? 1;
     const diversity = Math.max(20, 100 / Math.sqrt(creatorOccurrences));
-    const engagement = Number(item.engagement_score ?? 0);
-    const reach = Number(item.reach_score ?? 0);
+    let engagement = normalizedEngagement.score ?? 50;
+    const reach = cohortMetricScore(relevant, item, platform, "views") ?? 50;
     const freshness = Number(item.freshness_score ?? 0);
     const creatorScore = Number(item.creator_score ?? item.author_quality_score ?? 0);
-    const confidence = Number(item.quality_confidence ?? item.quality_score ?? 0);
-    const creatorPenalty =
-      platform === "instagram" ? Math.min(8, Math.max(0, creatorOccurrences - 3) * 1.5) : 0;
+    const quality = Number(item.quality_score ?? 0);
+    const confidence = quality * 0.7 + normalizedEngagement.confidence * 100 * 0.3;
+    let twitterContentQuality: TwitterContentQuality | undefined;
+    let twitterEngagementStrength: TwitterEngagementStrength | undefined;
+    let twitterInteractionScore: number | undefined;
+    let twitterEngagementConfidence: number | undefined;
+    let twitterEngagementConfidenceClass: "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN" | undefined;
+    let twitterInteraction: number | null | undefined;
+    let twitterEngagementRate: number | null | undefined;
+    let twitterSmoothedEngagementRate: number | null | undefined;
+    let twitterSampleConfidenceScore: number | null | undefined;
+    let twitterSampleQuality:
+      "VERY_LOW" | "LOW" | "MEDIUM" | "STRONG" | "VERY_STRONG" | "UNKNOWN" | undefined;
+    if (platform === "twitter") {
+      const twitterEvidence = platformEvidence(item, platform);
+      const interactionMetricNames: SocialMetricName[] = ["likes", "comments", "shares", "quotes"];
+      const availableInteractionMetrics = interactionMetricNames.filter((metric) =>
+        twitterEvidence.metrics.available.includes(metric),
+      );
+      const interactionCount = availableInteractionMetrics.reduce(
+        (total, metric) => total + twitterEvidence.metrics[metric],
+        0,
+      );
+      twitterInteraction = availableInteractionMetrics.length > 0 ? interactionCount : null;
+      const metricAvailabilityCount = [
+        ...interactionMetricNames,
+        "views" as SocialMetricName,
+      ].filter((metric) => twitterEvidence.metrics.available.includes(metric)).length;
+      twitterEngagementConfidence = metricAvailabilityCount / 5;
+      twitterEngagementConfidenceClass =
+        metricAvailabilityCount === 0
+          ? "UNKNOWN"
+          : metricAvailabilityCount >= 4
+            ? "HIGH"
+            : metricAvailabilityCount >= 2
+              ? "MEDIUM"
+              : "LOW";
+      twitterContentQuality = twitterContentQualityClass(quality);
+      twitterInteractionScore = logScore(twitterEvidence.interactionValue);
+      const viewsAvailable = twitterEvidence.metrics.available.includes("views");
+      const sampleConfidence = twitterSampleConfidence(
+        twitterEvidence.reachValue,
+        twitterReachValues,
+        viewsAvailable,
+      );
+      twitterSampleConfidenceScore = sampleConfidence.score;
+      twitterSampleQuality = sampleConfidence.quality;
+      twitterEngagementRate =
+        viewsAvailable && twitterEvidence.reachValue > 0
+          ? twitterEvidence.interactionValue / twitterEvidence.reachValue
+          : null;
+      twitterSmoothedEngagementRate = viewsAvailable
+        ? (twitterEvidence.interactionValue + twitterRatePriorInteraction) /
+          (twitterEvidence.reachValue + twitterRatePriorViews)
+        : null;
+      const rateScore =
+        twitterSmoothedEngagementRate === null
+          ? 0
+          : logScore(twitterSmoothedEngagementRate * 1_000) * (twitterSampleConfidenceScore ?? 0);
+      const relativeWeight = twitterSmallSampleMode
+        ? TWITTER_ENGAGEMENT_POLICY.smallSampleRelativeWeight
+        : TWITTER_ENGAGEMENT_POLICY.relativeWeight;
+      const absoluteWeight = twitterSmallSampleMode
+        ? TWITTER_ENGAGEMENT_POLICY.smallSampleAbsoluteWeight
+        : TWITTER_ENGAGEMENT_POLICY.absoluteWeight;
+      const availableRateWeight = twitterEvidence.metrics.available.includes("views")
+        ? TWITTER_ENGAGEMENT_POLICY.rateWeight
+        : 0;
+      const combinedWeight = absoluteWeight + relativeWeight + availableRateWeight;
+      engagement =
+        combinedWeight > 0
+          ? (twitterInteractionScore * absoluteWeight +
+              (normalizedEngagement.score ?? 0) * relativeWeight +
+              rateScore * availableRateWeight) /
+            combinedWeight
+          : 0;
+      if (availableInteractionMetrics.length === 0) {
+        twitterEngagementStrength = "UNKNOWN";
+      } else if (
+        interactionCount <= TWITTER_ENGAGEMENT_POLICY.nearZeroInteractionCeiling &&
+        (!twitterEvidence.metrics.available.includes("views") ||
+          twitterEvidence.reachValue <= TWITTER_ENGAGEMENT_POLICY.nearZeroReachCeiling)
+      ) {
+        twitterEngagementStrength = "E-Z";
+      } else if (
+        twitterEvidence.interactionValue >=
+          Math.max(
+            twitterInteractionFloors.exceptional,
+            twitterSmallSampleMode
+              ? TWITTER_ENGAGEMENT_POLICY.exceptionalInteractionSafetyFloor * 2.5
+              : 0,
+          ) &&
+        (percentile ?? 0) >= TWITTER_ENGAGEMENT_POLICY.exceptionalPercentile &&
+        (!twitterEvidence.metrics.available.includes("views") ||
+          twitterEvidence.reachValue >= twitterReachFloors.exceptional ||
+          twitterEvidence.interactionValue >= twitterInteractionFloors.exceptional * 2)
+      ) {
+        twitterEngagementStrength = "E-A";
+      } else if (
+        twitterEvidence.interactionValue >= twitterInteractionFloors.strong &&
+        (percentile ?? 0) >= TWITTER_ENGAGEMENT_POLICY.strongPercentile &&
+        (!twitterEvidence.metrics.available.includes("views") ||
+          twitterEvidence.reachValue >= twitterReachFloors.strong ||
+          twitterEvidence.interactionValue >= twitterInteractionFloors.exceptional)
+      ) {
+        twitterEngagementStrength = "E-B";
+      } else if (
+        twitterEvidence.interactionValue >= twitterInteractionFloors.moderate &&
+        ((percentile ?? 0) >= TWITTER_ENGAGEMENT_POLICY.moderatePercentile ||
+          twitterEvidence.interactionValue >= twitterInteractionFloors.strong)
+      ) {
+        twitterEngagementStrength = "E-C";
+      } else {
+        twitterEngagementStrength = "E-D";
+      }
+    }
     const lowEngagementPenalty =
       platform !== "instagram" || engagementUnknown
         ? 0
@@ -1550,21 +2100,54 @@ function classifySocialCandidateCohort(
           : percentile !== null && percentile <= 20
             ? ((20 - percentile) / 20) * 8
             : 0;
+    const lowQualityPenalty = quality < 70 ? (70 - quality) * 0.8 : 0;
+    const uncertaintyPenalty = platform === "twitter" ? 0 : engagementUnknown ? 8 : 0;
     const finalScore =
       platform === "instagram"
-        ? relevance * INSTAGRAM_GENERAL_RANKING_WEIGHTS.relevance +
-          engagement * INSTAGRAM_GENERAL_RANKING_WEIGHTS.engagement +
-          creatorScore * INSTAGRAM_GENERAL_RANKING_WEIGHTS.creator +
-          freshness * INSTAGRAM_GENERAL_RANKING_WEIGHTS.recency +
-          confidence * INSTAGRAM_GENERAL_RANKING_WEIGHTS.confidence +
-          diversity * INSTAGRAM_GENERAL_RANKING_WEIGHTS.diversity -
-          creatorPenalty -
-          lowEngagementPenalty
-        : relevance * GENERAL_RANKING_WEIGHTS.relevance +
-          engagement * GENERAL_RANKING_WEIGHTS.engagement +
-          reach * GENERAL_RANKING_WEIGHTS.reach +
-          freshness * GENERAL_RANKING_WEIGHTS.freshness +
-          diversity * GENERAL_RANKING_WEIGHTS.diversity;
+        ? (relevance * dynamicWeights.relevance +
+            engagement * dynamicWeights.engagement +
+            creatorScore * dynamicWeights.creator +
+            freshness * dynamicWeights.recency +
+            confidence * dynamicWeights.confidence +
+            diversity * dynamicWeights.diversity) /
+            dynamicWeights.total -
+          lowEngagementPenalty -
+          lowQualityPenalty -
+          uncertaintyPenalty
+        : platform === "twitter"
+          ? (() => {
+              const metrics = platformEvidence(item, platform).metrics;
+              const weightedSignals = [
+                [relevance, dynamicWeights.relevance, true],
+                [engagement, dynamicWeights.engagement, !engagementUnknown],
+                [reach, dynamicWeights.reach, metrics.available.includes("views")],
+                [quality, dynamicWeights.confidence, true],
+                [freshness, dynamicWeights.freshness, contentDate(item) !== null],
+                [diversity, dynamicWeights.diversity, true],
+              ] as const;
+              const availableSignals = weightedSignals.filter(([, , available]) => available);
+              const availableWeight = availableSignals.reduce(
+                (total, [, weight]) => total + weight,
+                0,
+              );
+              const weightedScore = availableSignals.reduce(
+                (total, [signal, weight]) => total + signal * weight,
+                0,
+              );
+              return (
+                (availableWeight > 0 ? weightedScore / availableWeight : 0) - lowQualityPenalty
+              );
+            })()
+          : (relevance * dynamicWeights.relevance +
+              engagement *
+                (0.75 + normalizedEngagement.confidence * 0.25) *
+                dynamicWeights.engagement +
+              reach * dynamicWeights.reach +
+              freshness * dynamicWeights.freshness +
+              diversity * dynamicWeights.diversity) /
+              dynamicWeights.total -
+            lowQualityPenalty -
+            uncertaintyPenalty;
     let sampleQuality = "DISCOVERY";
     let qualityTier: "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN" | undefined;
     if (platform === "instagram") {
@@ -1591,6 +2174,27 @@ function classifySocialCandidateCohort(
             : qualityTier === "LOW"
               ? "WEAK"
               : "DISCOVERY";
+    } else if (platform === "twitter" && relevance >= relevanceThreshold) {
+      if (
+        twitterContentQuality === "Q-D" ||
+        twitterEngagementStrength === "E-Z" ||
+        twitterEngagementStrength === "UNKNOWN"
+      ) {
+        sampleQuality = "DISCOVERY";
+      } else if (
+        twitterEngagementStrength === "E-A" &&
+        (twitterContentQuality === "Q-A" || twitterContentQuality === "Q-B")
+      ) {
+        sampleQuality = "STRONG";
+      } else if (
+        (twitterEngagementStrength === "E-B" &&
+          (twitterContentQuality === "Q-A" || twitterContentQuality === "Q-B")) ||
+        (twitterEngagementStrength === "E-A" && twitterContentQuality === "Q-C")
+      ) {
+        sampleQuality = "QUALIFIED";
+      } else {
+        sampleQuality = "WEAK";
+      }
     } else if (relevance >= relevanceThreshold) {
       if (relevant.length < 10) {
         sampleQuality =
@@ -1620,31 +2224,113 @@ function classifySocialCandidateCohort(
     return {
       ...item,
       engagement_percentile: percentile,
-      engagement_class: engagementUnknown
-        ? "UNKNOWN"
-        : evidence <= 0
-          ? "LOW"
-          : percentile === null
-            ? "UNAVAILABLE"
-            : percentile >= 75
-              ? "HIGH"
-              : percentile >= 25
-                ? "MEDIUM"
-                : "LOW",
+      engagement_score: Math.round(engagement * 100) / 100,
+      ...(platform === "twitter"
+        ? {
+            content_quality: twitterContentQuality,
+            engagement_strength: twitterEngagementStrength,
+            engagement_confidence: Math.round((twitterEngagementConfidence ?? 0) * 10_000) / 100,
+            engagement_confidence_class: twitterEngagementConfidenceClass,
+            interaction_score: Math.round((twitterInteractionScore ?? 0) * 100) / 100,
+            small_sample_mode: twitterSmallSampleMode,
+            engagement_absolute_floors: {
+              interaction_a: Math.round(twitterInteractionFloors.exceptional * 100) / 100,
+              interaction_b: Math.round(twitterInteractionFloors.strong * 100) / 100,
+              interaction_c: Math.round(twitterInteractionFloors.moderate * 100) / 100,
+              reach_a: Math.round(twitterReachFloors.exceptional * 100) / 100,
+              reach_b: Math.round(twitterReachFloors.strong * 100) / 100,
+            },
+            engagement: {
+              interaction: twitterInteraction ?? null,
+              engagementRate:
+                twitterEngagementRate === null || twitterEngagementRate === undefined
+                  ? null
+                  : rounded(twitterEngagementRate),
+              smoothedEngagementRate:
+                twitterSmoothedEngagementRate === null ||
+                twitterSmoothedEngagementRate === undefined
+                  ? null
+                  : rounded(twitterSmoothedEngagementRate),
+              sampleConfidence:
+                twitterSampleConfidenceScore === null || twitterSampleConfidenceScore === undefined
+                  ? null
+                  : rounded(twitterSampleConfidenceScore * 100),
+            },
+          }
+        : {}),
+      reach_score: Math.round(reach * 100) / 100,
+      ...(platform === "twitter"
+        ? {}
+        : {
+            engagement_confidence: Math.round(normalizedEngagement.confidence * 10_000) / 100,
+          }),
+      engagement_metric_scores: normalizedEngagement.metricScores,
+      relevance_class:
+        relevance >= Math.max(85, relevanceThreshold + 10)
+          ? "HIGH"
+          : relevance >= relevanceThreshold
+            ? "MEDIUM"
+            : "LOW",
+      engagement_class:
+        platform === "twitter"
+          ? twitterEngagementStrength === "E-A"
+            ? "HIGH"
+            : twitterEngagementStrength === "E-B" || twitterEngagementStrength === "E-C"
+              ? "MEDIUM"
+              : twitterEngagementStrength === "UNKNOWN"
+                ? "UNKNOWN"
+                : "LOW"
+          : engagementUnknown
+            ? "UNKNOWN"
+            : evidence <= 0
+              ? "LOW"
+              : percentile === null
+                ? "UNAVAILABLE"
+                : percentile >= 75
+                  ? "HIGH"
+                  : percentile >= 25
+                    ? "MEDIUM"
+                    : "LOW",
       sample_quality: sampleQuality,
       ...(qualityTier ? { quality_tier: qualityTier } : {}),
       sample_confidence: sampleConfidence,
       diversity_score: Math.round(diversity * 100) / 100,
+      ranking_weights: Object.fromEntries(
+        Object.entries(dynamicWeights)
+          .filter(([key]) => key !== "total")
+          .map(([key, value]) => [key, Math.round((value / dynamicWeights.total) * 10_000) / 100]),
+      ),
       ...(platform === "instagram"
         ? {
             diversity_adjustment:
-              Math.round(diversity * INSTAGRAM_GENERAL_RANKING_WEIGHTS.diversity * 100) / 100,
-            creator_domination_penalty: creatorPenalty,
+              Math.round(((diversity * dynamicWeights.diversity) / dynamicWeights.total) * 100) /
+              100,
             low_engagement_penalty: Math.round(lowEngagementPenalty * 100) / 100,
           }
         : {}),
+      low_quality_penalty: Math.round(lowQualityPenalty * 100) / 100,
+      metric_uncertainty_penalty: uncertaintyPenalty,
       final_score: Math.round(finalScore * 100) / 100,
       intelligence_score: Math.round(finalScore * 100) / 100,
+      ...(platform === "twitter"
+        ? {
+            ranking: {
+              tier: twitterEngagementStrength,
+              relevanceClass:
+                relevance >= Math.max(85, relevanceThreshold + 10) ? "HIGH" : "MEDIUM",
+              relevanceScore: rounded(relevance),
+              contentQualityScore: rounded(quality),
+              engagementStrengthScore: rounded(engagement),
+              reachScore: rounded(reach),
+              freshnessScore: rounded(freshness),
+              creatorDiversityPenalty: 0,
+              temporalDiversityPenalty: 0,
+              finalScore: rounded(finalScore),
+              selectionScore: rounded(finalScore),
+              sampleQuality: twitterSampleQuality ?? "UNKNOWN",
+            },
+          }
+        : {}),
       selection_reason: selectionReason,
       ranking_strategy:
         platform === "instagram"
@@ -1685,10 +2371,11 @@ function primaryRelevanceThreshold(entityPhrase: string): number {
 function passesGeneralRelevance(item: JsonRecord, entityPhrase: string): boolean {
   if (Number(item.relevance_score ?? 0) < primaryRelevanceThreshold(entityPhrase)) return false;
   const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
-  if (platform !== "twitter") return true;
+  if (platform !== "instagram" && platform !== "twitter") return true;
 
   const phrase = normalizeSearchText(entityPhrase.replace(/^[#@]/, ""));
-  const tokens = phrase.split(/\s+/).filter(Boolean);
+  const resolvedPhrase = normalizeSearchText(String(item.matched_entity ?? ""));
+  const acceptedPhrases = [...new Set([phrase, resolvedPhrase].filter(Boolean))];
   const primaryText = directFieldRawText(item, [
     "caption",
     "description",
@@ -1704,16 +2391,21 @@ function passesGeneralRelevance(item: JsonRecord, entityPhrase: string): boolean
   const bodyWithoutTags = normalizeSearchText(
     primaryText.replace(/https?:\/\/\S+/gi, " ").replace(/(?:^|\s)[#@][\p{L}\p{N}_]+/gu, " "),
   );
-  const primaryEvidence =
-    !phrase ||
-    bodyWithoutTags.includes(phrase) ||
-    compactSearchText(bodyWithoutTags).includes(compactSearchText(phrase)) ||
-    tokenCoverage(bodyWithoutTags, tokens) === 1;
+  const primaryEvidence = acceptedPhrases.some((candidate) => {
+    const tokens = candidate.split(/\s+/).filter(Boolean);
+    return (
+      bodyWithoutTags.includes(candidate) ||
+      compactSearchText(bodyWithoutTags).includes(compactSearchText(candidate)) ||
+      tokenCoverage(bodyWithoutTags, tokens) === 1
+    );
+  });
   if (primaryEvidence) return true;
 
-  // Mention/hashtag-only evidence is representative only after real public
-  // interaction. A view alone must not promote fresh abuse/noise into a sample.
-  return platformEvidence(item, "twitter").interactionValue > 0;
+  // A username, mention, or generic hashtag is discovery evidence, not proof
+  // that the post discusses the entity. Only explicit high semantic context can
+  // rescue a candidate whose primary content does not contain an accepted
+  // resolver phrase.
+  return item.entity_match_accepted === true && Number(item.semantic_context_score ?? 0) >= 80;
 }
 
 function generalPreferenceValue(item: JsonRecord, preference: GeneralSortPreference): number {
@@ -1732,6 +2424,50 @@ function compareGeneralCandidates(
   right: JsonRecord,
   preferences: GeneralSortPreference[] = [],
 ): number {
+  const leftPlatform = String(left.platform ?? "").toLowerCase();
+  const rightPlatform = String(right.platform ?? "").toLowerCase();
+  const relevanceClassPriority: Record<string, number> = { HIGH: 2, MEDIUM: 1 };
+  const relevanceClassDifference =
+    (relevanceClassPriority[String(right.relevance_class ?? "")] ?? 0) -
+    (relevanceClassPriority[String(left.relevance_class ?? "")] ?? 0);
+  if (relevanceClassDifference !== 0) return relevanceClassDifference;
+  if (leftPlatform === "twitter" && rightPlatform === "twitter") {
+    const engagementDifference =
+      (TWITTER_ENGAGEMENT_STRENGTH_PRIORITY[
+        String(right.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength
+      ] ?? 0) -
+      (TWITTER_ENGAGEMENT_STRENGTH_PRIORITY[
+        String(left.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength
+      ] ?? 0);
+    if (engagementDifference !== 0) return engagementDifference;
+    const finalScoreDifference = Number(right.final_score ?? 0) - Number(left.final_score ?? 0);
+    if (finalScoreDifference !== 0) return finalScoreDifference;
+    const engagementScoreDifference =
+      Number(right.engagement_score ?? 0) - Number(left.engagement_score ?? 0);
+    if (engagementScoreDifference !== 0) return engagementScoreDifference;
+    const interactionDifference =
+      platformEvidence(right, "twitter").interactionValue -
+      platformEvidence(left, "twitter").interactionValue;
+    if (interactionDifference !== 0) return interactionDifference;
+    const reachDifference =
+      platformEvidence(right, "twitter").reachValue - platformEvidence(left, "twitter").reachValue;
+    if (reachDifference !== 0) return reachDifference;
+    const contentQualityDifference =
+      (TWITTER_CONTENT_QUALITY_PRIORITY[
+        String(right.content_quality ?? "Q-D") as TwitterContentQuality
+      ] ?? 0) -
+      (TWITTER_CONTENT_QUALITY_PRIORITY[
+        String(left.content_quality ?? "Q-D") as TwitterContentQuality
+      ] ?? 0);
+    if (contentQualityDifference !== 0) return contentQualityDifference;
+    const qualityScoreDifference =
+      Number(right.quality_score ?? 0) - Number(left.quality_score ?? 0);
+    if (qualityScoreDifference !== 0) return qualityScoreDifference;
+    const dateDifference =
+      (contentDate(right)?.getTime() ?? 0) - (contentDate(left)?.getTime() ?? 0);
+    if (dateDifference !== 0) return dateDifference;
+    return contentIdentity(left).localeCompare(contentIdentity(right));
+  }
   for (const preference of preferences) {
     const difference =
       generalPreferenceValue(right, preference) - generalPreferenceValue(left, preference);
@@ -1753,51 +2489,272 @@ function compareGeneralCandidates(
   return (contentDate(right)?.getTime() ?? 0) - (contentDate(left)?.getTime() ?? 0);
 }
 
-function selectWithCreatorDiversity(
-  items: JsonRecord[],
-  target: number,
-  maximumPerCreator = 3,
-): JsonRecord[] {
+function selectWithCreatorDiversity(items: JsonRecord[], target: number): JsonRecord[] {
   const wanted = Math.max(1, Math.trunc(target));
   const selected: JsonRecord[] = [];
-  const deferred: JsonRecord[] = [];
+  const remaining = [...items];
   const creatorCounts = new Map<string, number>();
-  for (const item of items) {
+  const dayCounts = new Map<string, number>();
+  const hourCounts = new Map<string, number>();
+  const twitterDates = items.flatMap((item) => {
+    if (String(item.platform ?? "").toLowerCase() !== "twitter") return [];
+    const date = contentDate(item);
+    return date ? [date.getTime()] : [];
+  });
+  const twitterHasMultiDayCandidates =
+    twitterDates.length >= 2 && Math.max(...twitterDates) - Math.min(...twitterDates) >= 86_400_000;
+  while (selected.length < wanted && remaining.length > 0) {
+    let bestIndex = -1;
+    let bestAdjustedScore = Number.NEGATIVE_INFINITY;
+    let bestPenalty = 0;
+    let bestCreatorPenalty = 0;
+    let bestTemporalPenalty = 0;
+    const leading = remaining[0]!;
+    const leadingPlatform =
+      typeof leading.platform === "string" ? leading.platform.toLowerCase() : "";
+    const leadingCreator = `${leadingPlatform}:${authorUsername(leading) || contentIdentity(leading)}`;
+    const leadingRelevanceClass = String(leading.relevance_class ?? "");
+    const leadingEngagementStrength = String(leading.engagement_strength ?? "");
+    const candidateIndexes =
+      !twitterHasMultiDayCandidates && (creatorCounts.get(leadingCreator) ?? 0) === 0
+        ? [0]
+        : remaining.flatMap((candidate, index) =>
+            String(candidate.relevance_class ?? "") === leadingRelevanceClass &&
+            (leadingPlatform !== "twitter" ||
+              (TWITTER_PRIMARY_ENGAGEMENT.has(
+                String(candidate.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength,
+              ) &&
+                TWITTER_PRIMARY_ENGAGEMENT.has(
+                  leadingEngagementStrength as TwitterEngagementStrength,
+                )))
+              ? [index]
+              : [],
+          );
+    for (const index of candidateIndexes) {
+      const item = remaining[index]!;
+      const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
+      const creator = `${platform}:${authorUsername(item) || contentIdentity(item)}`;
+      const count = creatorCounts.get(creator) ?? 0;
+      if (platform === "twitter" && count > 0) {
+        const bestAlternative = items
+          .filter((candidate) => {
+            const candidatePlatform = String(candidate.platform ?? "").toLowerCase();
+            const candidateCreator = `${candidatePlatform}:${authorUsername(candidate) || contentIdentity(candidate)}`;
+            return (
+              candidatePlatform === "twitter" &&
+              candidateCreator !== creator &&
+              TWITTER_PRIMARY_ENGAGEMENT.has(
+                String(candidate.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength,
+              )
+            );
+          })
+          .sort((left, right) => Number(right.final_score ?? 0) - Number(left.final_score ?? 0))[0];
+        if (
+          bestAlternative &&
+          Number(item.final_score ?? 0) < Number(bestAlternative.final_score ?? 0) + 10
+        ) {
+          continue;
+        }
+      }
+      const projectedShare = (count + 1) / (selected.length + 1);
+      const diversityPenalty =
+        count === 0
+          ? 0
+          : Math.min(35, Math.pow(count, 1.5) * 10 + Math.max(0, projectedShare - 0.45) * 20);
+      const date = contentDate(item);
+      const dayKey = date?.toISOString().slice(0, 10) ?? "";
+      const hourKey = date?.toISOString().slice(0, 13) ?? "";
+      const temporalPenalty =
+        platform === "twitter" && twitterHasMultiDayCandidates && date
+          ? Math.min(12, (dayCounts.get(dayKey) ?? 0) * 1.5 + (hourCounts.get(hourKey) ?? 0) * 2.5)
+          : 0;
+      const qualityBonus =
+        platform === "twitter"
+          ? (TWITTER_CONTENT_QUALITY_PRIORITY[
+              String(item.content_quality ?? "Q-D") as TwitterContentQuality
+            ] ?? 0) * 5
+          : (SAMPLE_QUALITY_PRIORITY[String(item.sample_quality ?? "")] ?? 0) * 10;
+      const engagementTierBonus =
+        platform === "twitter"
+          ? (TWITTER_ENGAGEMENT_STRENGTH_PRIORITY[
+              String(item.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength
+            ] ?? 0) * 6
+          : 0;
+      const matchBonus = Math.min(12, Number(item.entity_match_priority ?? 0) * 2);
+      const conversationBonus = Number(item.conversation_quality_score ?? 0) * 0.08;
+      const adjustedScore =
+        Number(item.final_score ?? 0) +
+        engagementTierBonus +
+        qualityBonus +
+        matchBonus +
+        conversationBonus -
+        diversityPenalty -
+        temporalPenalty;
+      if (adjustedScore > bestAdjustedScore) {
+        bestIndex = index;
+        bestAdjustedScore = adjustedScore;
+        bestPenalty = diversityPenalty + temporalPenalty;
+        bestCreatorPenalty = diversityPenalty;
+        bestTemporalPenalty = temporalPenalty;
+      }
+    }
+    if (bestIndex < 0) break;
+    const chosenBeforeRemoval = remaining[bestIndex];
+    const chosenPlatform = String(chosenBeforeRemoval?.platform ?? "").toLowerCase();
+    const chosenCreator = chosenBeforeRemoval
+      ? `${chosenPlatform}:${authorUsername(chosenBeforeRemoval) || contentIdentity(chosenBeforeRemoval)}`
+      : "";
+    const chosenCreatorCount = creatorCounts.get(chosenCreator) ?? 0;
+    const alternative = chosenBeforeRemoval
+      ? items.find((candidate) => {
+          if (candidate === chosenBeforeRemoval) return false;
+          const candidatePlatform = String(candidate.platform ?? "").toLowerCase();
+          const candidateCreator = `${candidatePlatform}:${authorUsername(candidate) || contentIdentity(candidate)}`;
+          return (
+            candidateCreator !== chosenCreator &&
+            String(candidate.relevance_class ?? "") ===
+              String(chosenBeforeRemoval.relevance_class ?? "") &&
+            (chosenPlatform !== "twitter" ||
+              (TWITTER_PRIMARY_ENGAGEMENT.has(
+                String(candidate.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength,
+              ) &&
+                TWITTER_PRIMARY_ENGAGEMENT.has(
+                  String(
+                    chosenBeforeRemoval.engagement_strength ?? "UNKNOWN",
+                  ) as TwitterEngagementStrength,
+                )))
+          );
+        })
+      : undefined;
+    const creatorDiversityException =
+      chosenPlatform === "twitter" &&
+      chosenCreatorCount > 0 &&
+      alternative !== undefined &&
+      Number(chosenBeforeRemoval?.final_score ?? 0) >= Number(alternative.final_score ?? 0) + 10;
+    const [item] = remaining.splice(bestIndex, 1);
+    if (!item) break;
     const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
     const creator = `${platform}:${authorUsername(item) || contentIdentity(item)}`;
     const count = creatorCounts.get(creator) ?? 0;
-    if (count >= maximumPerCreator) {
-      deferred.push(item);
-      continue;
-    }
     creatorCounts.set(creator, count + 1);
-    selected.push(item);
-    if (selected.length >= wanted) return selected;
-  }
-  // Diversity is not a relevance gate. Relax the cap only when the qualified
-  // pool is too small to satisfy the requested final target.
-  for (const item of deferred) {
-    selected.push(item);
-    if (selected.length >= wanted) break;
+    const selectedDate = contentDate(item);
+    if (platform === "twitter" && selectedDate) {
+      const dayKey = selectedDate.toISOString().slice(0, 10);
+      const hourKey = selectedDate.toISOString().slice(0, 13);
+      dayCounts.set(dayKey, (dayCounts.get(dayKey) ?? 0) + 1);
+      hourCounts.set(hourKey, (hourCounts.get(hourKey) ?? 0) + 1);
+    }
+    selected.push({
+      ...item,
+      diversity_penalty: Math.round(bestPenalty * 100) / 100,
+      creator_diversity_penalty: rounded(bestCreatorPenalty),
+      temporal_diversity_penalty: rounded(bestTemporalPenalty),
+      creator_diversity_exception: creatorDiversityException,
+      ...(creatorDiversityException
+        ? {
+            creator_diversity_exception_reason:
+              "second post materially outperformed alternative candidates",
+          }
+        : {}),
+      selection_score: Math.round(bestAdjustedScore * 100) / 100,
+      ...(isRecord(item.ranking)
+        ? {
+            ranking: {
+              ...item.ranking,
+              creatorDiversityPenalty: rounded(bestCreatorPenalty),
+              temporalDiversityPenalty: rounded(bestTemporalPenalty),
+              selectionScore: rounded(bestAdjustedScore),
+            },
+          }
+        : {}),
+    });
   }
   return selected;
 }
 
-export function rankGeneralSearchCandidates<T extends Record<string, unknown>>(
+export interface GeneralSearchRankingDiagnostics {
+  requestedLimit: number;
+  initialPoolSize: number;
+  candidatePoolSize: number;
+  normalizedCandidateCount: number;
+  relevantCandidateCount: number;
+  qualifiedCandidateCount: number;
+  preferredCandidateCount: number;
+  validCandidateCount: number;
+  rejectedIrrelevantCount: number;
+  rejectedDuplicateCount: number;
+  rejectedDateCount: number;
+  rejectedLowQualityCount: number;
+  rejectedLowEngagementCount: number;
+  rejectedZeroEngagementCount: number;
+  rejectedCreatorDiversityCount: number;
+  relevancePassCount: number;
+  qualityPassCount: number;
+  zeroEngagementRemovedFromDisplayCount: number;
+  zeroEngagementCandidateCount: number;
+  tierACount: number;
+  tierBCount: number;
+  tierCCount: number;
+  tierDCount: number;
+  qualityACount: number;
+  qualityBCount: number;
+  qualityCCount: number;
+  qualityDCount: number;
+  engagementACount: number;
+  engagementBCount: number;
+  engagementCCount: number;
+  engagementDCount: number;
+  engagementZCount: number;
+  engagementUnknownCount: number;
+  smallSampleMode: boolean;
+  engagementCoverage: number;
+  currentCutoffScore: number | null;
+  bestCandidateScore: number | null;
+  expandedPoolSize: number;
+  expansionRounds: number;
+  finalSelectedCount: number;
+  selectionShortfall: number;
+  shortfallReason: string | null;
+  relaxationStage: "strict" | "moderate" | "stopped";
+  relaxationLog: Array<{
+    stage: "strict" | "moderate" | "stopped";
+    previousThreshold: string | null;
+    newThreshold: string | null;
+    reason: string;
+    addedCandidates: number;
+  }>;
+}
+
+export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<string, unknown>>(
   items: T[],
   entityPhrase: string,
   target = items.length,
   sortPreferences: GeneralSortPreference[] = [],
-): Array<T & JsonRecord> {
+): { items: Array<T & JsonRecord>; diagnostics: GeneralSearchRankingDiagnostics } {
   const generalPlatforms = ["instagram", "tiktok", "twitter", "news"];
+  const inputIdentities = new Set<string>();
+  const inputFingerprints = new Set<string>();
+  let preliminaryTwitterDuplicateCount = 0;
+  const deduplicatedInput = items.filter((item) => {
+    if (String(item.platform ?? "").toLowerCase() !== "twitter") return true;
+    const identity = contentIdentity(item);
+    const fingerprint = contentFingerprint(item);
+    if (inputIdentities.has(identity) || (fingerprint && inputFingerprints.has(fingerprint))) {
+      preliminaryTwitterDuplicateCount += 1;
+      return false;
+    }
+    inputIdentities.add(identity);
+    if (fingerprint) inputFingerprints.add(fingerprint);
+    return true;
+  });
   const evidenceAccepted = generalPlatforms.flatMap(
     (platform) =>
       resolveEvidenceQuery(
         entityPhrase,
-        items.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
+        deduplicatedInput.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
       ).accepted,
   );
-  const nonSocialInput = items.filter(
+  const nonSocialInput = deduplicatedInput.filter(
     (item) => !generalPlatforms.includes(String(item.platform ?? "").toLowerCase()),
   );
   const scored = [...evidenceAccepted, ...nonSocialInput].map((item) => {
@@ -1818,25 +2775,232 @@ export function rankGeneralSearchCandidates<T extends Record<string, unknown>>(
   const passthrough = scored.filter(
     (item) => !generalPlatforms.includes(String(item.platform ?? "").toLowerCase()),
   );
-  const sorted = [...enriched, ...news, ...passthrough].sort((left, right) =>
-    compareGeneralCandidates(left, right, sortPreferences),
-  );
+  const candidates = [...enriched, ...news, ...passthrough];
   const identities = new Set<string>();
   const fingerprints = new Set<string>();
-  const unique = sorted.filter((item) => {
+  let rejectedIrrelevantCount =
+    deduplicatedInput.length - evidenceAccepted.length - nonSocialInput.length;
+  let rejectedDuplicateCount = preliminaryTwitterDuplicateCount;
+  let rejectedLowQualityCount = 0;
+  let relevancePassCount = 0;
+  let qualityPassCount = 0;
+  const unique = candidates.filter((item) => {
     const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
     if (!generalPlatforms.includes(platform)) return true;
-    if (platform === "twitter" && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item)))
+    if (platform === "twitter" && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))) {
+      rejectedLowQualityCount += 1;
       return false;
-    if (!passesGeneralRelevance(item, entityPhrase)) return false;
+    }
+    if (!passesGeneralRelevance(item, entityPhrase)) {
+      rejectedIrrelevantCount += 1;
+      return false;
+    }
+    relevancePassCount += 1;
+    const twitterQualified = platform !== "twitter" || passesTwitterQualityGate(item);
+    if (!twitterQualified || Number(item.quality_score ?? 100) < 30) {
+      rejectedLowQualityCount += 1;
+      return false;
+    }
+    qualityPassCount += 1;
     const identity = contentIdentity(item);
     const fingerprint = contentFingerprint(item);
-    if (identities.has(identity) || (fingerprint && fingerprints.has(fingerprint))) return false;
+    if (identities.has(identity) || (fingerprint && fingerprints.has(fingerprint))) {
+      rejectedDuplicateCount += 1;
+      return false;
+    }
     identities.add(identity);
     if (fingerprint) fingerprints.add(fingerprint);
     return true;
   });
-  return selectWithCreatorDiversity(unique, target) as Array<T & JsonRecord>;
+  const wanted = Math.max(1, Math.trunc(target));
+  const verifiedZeroEngagement = (item: JsonRecord) => {
+    const platform = String(item.platform ?? "").toLowerCase();
+    if (platform !== "instagram" && platform !== "twitter" && platform !== "tiktok") return false;
+    const metrics = platformEvidence(item, platform).metrics;
+    return (
+      metrics.available.length > 0 && metrics.available.every((metric) => metrics[metric] === 0)
+    );
+  };
+  const strongerCandidates = unique.filter((item) => {
+    const platform = String(item.platform ?? "").toLowerCase();
+    return platform === "twitter"
+      ? passesTwitterSelectionGate(item)
+      : !verifiedZeroEngagement(item);
+  });
+  const containsTwitter = unique.some(
+    (item) => String(item.platform ?? "").toLowerCase() === "twitter",
+  );
+  const selectionPool = containsTwitter
+    ? unique.filter((item) => {
+        const platform = String(item.platform ?? "").toLowerCase();
+        return platform !== "twitter" || passesTwitterSelectionGate(item);
+      })
+    : strongerCandidates.length >= wanted
+      ? strongerCandidates
+      : unique;
+  const zeroEngagementRemovedFromDisplayCount = unique.length - selectionPool.length;
+  const sorted = selectionPool.sort((left, right) =>
+    compareGeneralCandidates(left, right, sortPreferences),
+  );
+  const selected = selectWithCreatorDiversity(sorted, target) as Array<T & JsonRecord>;
+  const bestCandidateScore =
+    sorted.length > 0 ? Math.max(...sorted.map((item) => Number(item.final_score ?? 0))) : null;
+  const currentCutoffScore =
+    sorted.length > 0
+      ? Number(sorted[Math.min(wanted, sorted.length) - 1]?.final_score ?? 0)
+      : null;
+  const engagementABCount = unique.filter(
+    (item) => item.engagement_strength === "E-A" || item.engagement_strength === "E-B",
+  ).length;
+  const strictCandidateCount = selectionPool.filter(
+    (item) => item.engagement_strength === "E-A" || item.engagement_strength === "E-B",
+  ).length;
+  const moderateCandidateCount = selectionPool.filter(
+    (item) => item.engagement_strength === "E-C",
+  ).length;
+  const strictAdded = Math.min(wanted, strictCandidateCount);
+  const moderateAdded = Math.min(Math.max(0, wanted - strictAdded), moderateCandidateCount);
+  const selectionShortfall = Math.max(0, wanted - selected.length);
+  const rejectedCreatorDiversityCount = Math.max(
+    0,
+    Math.min(wanted, selectionPool.length) - selected.length,
+  );
+  const relaxationLog: GeneralSearchRankingDiagnostics["relaxationLog"] = [
+    {
+      stage: "strict",
+      previousThreshold: null,
+      newThreshold: "E-A/E-B",
+      reason: "initial strong-engagement qualification",
+      addedCandidates: strictAdded,
+    },
+    ...(moderateAdded > 0
+      ? [
+          {
+            stage: "moderate" as const,
+            previousThreshold: "E-A/E-B",
+            newThreshold: "E-C",
+            reason: "requested limit not reached by strong candidates",
+            addedCandidates: moderateAdded,
+          },
+        ]
+      : []),
+    ...(selectionShortfall > 0
+      ? [
+          {
+            stage: "stopped" as const,
+            previousThreshold: moderateAdded > 0 ? "E-C" : "E-A/E-B",
+            newThreshold: null,
+            reason: "remaining candidates did not meet minimum engagement/quality threshold",
+            addedCandidates: 0,
+          },
+        ]
+      : []),
+  ];
+  return {
+    items: selected,
+    diagnostics: {
+      requestedLimit: Math.max(1, Math.trunc(target)),
+      initialPoolSize: Math.min(
+        items.length,
+        Math.max(
+          0,
+          ...items.map((item) => Math.trunc(Number(item.asre_initial_pool_size ?? 0)) || 0),
+        ) ||
+          (items.length > 0 &&
+          items.every((item) => String(item.platform ?? "").toLowerCase() === "twitter")
+            ? Math.min(TWITTER_GENERAL_DIAGNOSTIC_INITIAL_POOL, items.length)
+            : items.length),
+      ),
+      candidatePoolSize: items.length,
+      normalizedCandidateCount: candidates.length,
+      relevantCandidateCount: relevancePassCount,
+      qualifiedCandidateCount: selectionPool.length,
+      preferredCandidateCount: strongerCandidates.length,
+      validCandidateCount: unique.length,
+      rejectedIrrelevantCount: Math.max(0, rejectedIrrelevantCount),
+      rejectedDuplicateCount,
+      rejectedDateCount: 0,
+      rejectedLowQualityCount,
+      rejectedLowEngagementCount: unique.filter(
+        (item) => item.engagement_strength === "E-D" || item.engagement_strength === "UNKNOWN",
+      ).length,
+      rejectedZeroEngagementCount: unique.filter((item) => item.engagement_strength === "E-Z")
+        .length,
+      rejectedCreatorDiversityCount,
+      relevancePassCount,
+      qualityPassCount,
+      zeroEngagementRemovedFromDisplayCount,
+      zeroEngagementCandidateCount: unique.filter(verifiedZeroEngagement).length,
+      tierACount: unique.filter(
+        (item) =>
+          String(item.platform ?? "").toLowerCase() === "twitter" &&
+          item.sample_quality === "STRONG",
+      ).length,
+      tierBCount: unique.filter(
+        (item) =>
+          String(item.platform ?? "").toLowerCase() === "twitter" &&
+          item.sample_quality === "QUALIFIED",
+      ).length,
+      tierCCount: unique.filter(
+        (item) =>
+          String(item.platform ?? "").toLowerCase() === "twitter" && item.sample_quality === "WEAK",
+      ).length,
+      tierDCount: unique.filter(
+        (item) =>
+          String(item.platform ?? "").toLowerCase() === "twitter" &&
+          item.sample_quality === "DISCOVERY",
+      ).length,
+      qualityACount: unique.filter((item) => item.content_quality === "Q-A").length,
+      qualityBCount: unique.filter((item) => item.content_quality === "Q-B").length,
+      qualityCCount: unique.filter((item) => item.content_quality === "Q-C").length,
+      qualityDCount: unique.filter((item) => item.content_quality === "Q-D").length,
+      engagementACount: unique.filter((item) => item.engagement_strength === "E-A").length,
+      engagementBCount: unique.filter((item) => item.engagement_strength === "E-B").length,
+      engagementCCount: unique.filter((item) => item.engagement_strength === "E-C").length,
+      engagementDCount: unique.filter((item) => item.engagement_strength === "E-D").length,
+      engagementZCount: unique.filter((item) => item.engagement_strength === "E-Z").length,
+      engagementUnknownCount: unique.filter((item) => item.engagement_strength === "UNKNOWN")
+        .length,
+      smallSampleMode:
+        unique.filter((item) => String(item.platform ?? "").toLowerCase() === "twitter").length >
+          0 &&
+        unique.filter((item) => String(item.platform ?? "").toLowerCase() === "twitter").length <
+          TWITTER_ENGAGEMENT_POLICY.smallSampleMinimum,
+      engagementCoverage: Math.round(Math.min(1, engagementABCount / wanted) * 10_000) / 10_000,
+      currentCutoffScore,
+      bestCandidateScore,
+      expandedPoolSize: items.length,
+      expansionRounds: Math.max(
+        1,
+        ...items.map((item) => Math.trunc(Number(item.asre_candidate_pool_round ?? 1)) || 1),
+        items.length > 0 &&
+          items.every((item) => String(item.platform ?? "").toLowerCase() === "twitter")
+          ? Math.min(4, Math.ceil(items.length / TWITTER_GENERAL_DIAGNOSTIC_INITIAL_POOL))
+          : 1,
+      ),
+      finalSelectedCount: selected.length,
+      selectionShortfall,
+      shortfallReason:
+        selectionShortfall > 0
+          ? rejectedCreatorDiversityCount > 0
+            ? "remaining candidates did not meet creator diversity or minimum engagement/quality threshold"
+            : "candidate did not meet minimum engagement/quality threshold"
+          : null,
+      relaxationStage:
+        selectionShortfall > 0 ? "stopped" : moderateAdded > 0 ? "moderate" : "strict",
+      relaxationLog,
+    },
+  };
+}
+
+export function rankGeneralSearchCandidates<T extends Record<string, unknown>>(
+  items: T[],
+  entityPhrase: string,
+  target = items.length,
+  sortPreferences: GeneralSortPreference[] = [],
+): Array<T & JsonRecord> {
+  return rankGeneralSearchCandidatesWithDiagnostics(items, entityPhrase, target, sortPreferences)
+    .items;
 }
 
 function matchesSelectedOfficialSource(value: JsonRecord, allowed: Set<string>): boolean {
@@ -1966,7 +3130,14 @@ function filterDeduplicateAndRank(
       );
       const selected = mediaOnly ? priorityMedia : ranked;
       if (!useGeneralPlatformRanking) return selected;
-      return selectWithCreatorDiversity(selected, finalTarget ?? selected.length);
+      const qualifiedSelection =
+        platform === "twitter" && relevanceMode === "broad"
+          ? selected.filter(passesTwitterSelectionGate)
+          : selected;
+      return selectWithCreatorDiversity(
+        qualifiedSelection,
+        finalTarget ?? qualifiedSelection.length,
+      );
     }
     return value.map((item) =>
       filterDeduplicateAndRank(

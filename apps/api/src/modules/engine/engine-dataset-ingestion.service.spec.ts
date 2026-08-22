@@ -705,6 +705,33 @@ describe("EngineDatasetIngestionService", () => {
     expect(upsert.mock.calls.every((call) => call[0].create.datasetPostId === "post-2")).toBe(true);
   });
 
+  it("persists all zero-like comments without marking any as Top Comment", async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: "comment" });
+    const service = new EngineDatasetIngestionService({
+      datasetComment: { upsert, deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    } as unknown as PrismaService);
+
+    await (
+      service as unknown as {
+        ingestComments(postId: string, values: Array<Record<string, unknown>>): Promise<void>;
+      }
+    ).ingestComments(
+      "post-zero",
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `zero-${index}`,
+        text: `Komentar nol ${index}`,
+        like_count: 0,
+      })),
+    );
+
+    expect(upsert).toHaveBeenCalledTimes(100);
+    expect(
+      upsert.mock.calls.filter(
+        (call) => call[0].create.metadata.commentSelection.selected === true,
+      ),
+    ).toHaveLength(0);
+  });
+
   it("deduplicates comment candidates before selecting the top ten", async () => {
     const upsert = jest.fn().mockResolvedValue({ id: "comment" });
     const service = new EngineDatasetIngestionService({
