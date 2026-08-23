@@ -125,6 +125,74 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("hides zero-like comments from the public scheduler report", async () => {
+    const repository = {
+      dailySourceDatasetPosts: jest.fn(async () => [
+        {
+          id: "twitter-post-1",
+          platform: "twitter",
+          sourceUrl: "https://x.com/public/status/1",
+          thumbnailUrl: null,
+          metadata: {},
+          authorDisplayName: "Public",
+          authorUsername: "public",
+          text: "Pembahasan Karhutla",
+          postedAt: new Date("2026-08-23T03:00:00.000Z"),
+          likeCount: 100n,
+          commentCount: 2n,
+          viewCount: 1_000n,
+          shareCount: 5n,
+          keyword: { keyword: "Karhutla" },
+          masterTopic: { name: "Karhutla" },
+          comments: [
+            {
+              authorDisplayName: "Komentator Satu",
+              authorUsername: "komentator1",
+              text: "Komentar disukai",
+              likeCount: 7n,
+            },
+            {
+              authorDisplayName: "Komentator Dua",
+              authorUsername: "komentator2",
+              text: "Komentar tanpa like",
+              likeCount: 0n,
+            },
+          ],
+        },
+      ]),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const hydrate = (
+      service as unknown as {
+        hydrateDailyReportSources<T extends { sources: unknown[] }>(
+          workspaceId: string,
+          report: T,
+        ): Promise<T>;
+      }
+    ).hydrateDailyReportSources.bind(service);
+
+    const report = await hydrate("workspace-1", {
+      sources: [
+        {
+          platform: "twitter",
+          url: "https://x.com/public/status/1",
+          topComments: [{ author: "fallback", text: "nol", likes: 0 }],
+        },
+      ],
+    });
+
+    expect(report.sources[0]).toEqual(
+      expect.objectContaining({
+        topComments: [{ author: "Komentator Satu", text: "Komentar disukai", likes: 7 }],
+      }),
+    );
+  });
+
   it("removes internal pipeline notes from the public scheduler analysis", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const serialize = (

@@ -597,7 +597,9 @@ function normalizeSource(source: DailySource) {
             .map((value) => value.trim())
             .filter(Boolean)
         : [],
-    topComments: Array.isArray(source.topComments) ? source.topComments : [],
+    topComments: Array.isArray(source.topComments)
+      ? source.topComments.filter((comment) => Number(comment.likes) > 0).slice(0, 10)
+      : [],
   };
 }
 

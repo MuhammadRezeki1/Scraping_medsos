@@ -60,7 +60,6 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
   const newsCount = validCount(input.newsCount);
   const socialCount = sourceCount === null ? null : Math.max(0, sourceCount - (newsCount ?? 0));
   const commentCount = validCount(input.commentCount);
-  const reportLocation = safeReportUrl(input.reportUrl);
 
   const lines = [
     "🛡️ *OMEGA | BRIEF INTELIJEN EKSEKUTIF*",
@@ -84,9 +83,6 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     "",
     "*TINDAKAN PRIORITAS*",
     ...actions.map((item, index) => `${index + 1}. ${item}`),
-    ...(reportLocation
-      ? ["", "*AKSES LAPORAN*", reportLocation]
-      : ["", "*AKSES LAPORAN*", "Tersedia pada dashboard OMEGA"]),
     "",
     "_OMEGA - Executive Intelligence_",
   ];
@@ -144,7 +140,9 @@ function coverageLine(
   const parts: string[] = [];
   if (socialCount !== null) parts.push(`${formatNumber(socialCount)} postingan media sosial`);
   if (newsCount !== null) parts.push(`${formatNumber(newsCount)} artikel berita`);
-  if (commentCount !== null) parts.push(`${formatNumber(commentCount)} komentar`);
+  if (commentCount !== null && commentCount > 0) {
+    parts.push(`${formatNumber(commentCount)} komentar`);
+  }
   return parts.length > 0 ? parts.join(" | ") : "Cakupan tersedia pada laporan lengkap";
 }
 
@@ -157,9 +155,12 @@ function framingLine(input: ExecutiveBriefInput): string {
 }
 
 function executiveParagraphs(input: ExecutiveBriefInput): string[] {
-  const first = sanitizeExecutiveLanguage(input.executiveSummary || input.situationOverview);
-  const second = sanitizeExecutiveLanguage(input.impactAssessment || input.outlook);
-  const paragraphs = [concise(first, 850), concise(second, 620)].filter(Boolean);
+  const summary = sanitizeExecutiveLanguage(input.executiveSummary || input.situationOverview);
+  const impact = sanitizeExecutiveLanguage(input.impactAssessment);
+  const outlook = sanitizeExecutiveLanguage(input.outlook);
+  const paragraphs = [concise(summary, 1_300), concise(impact, 620), concise(outlook, 620)].filter(
+    Boolean,
+  );
   return paragraphs.length > 0 ? paragraphs : ["Ringkasan eksekutif belum tersedia."];
 }
 
@@ -236,16 +237,6 @@ function sentences(value: string): string[] {
 
 function firstCompleteSentence(value: string): string {
   return sentences(value).find((item) => item.length >= 30) ?? "";
-}
-
-function safeReportUrl(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) ? url.toString() : null;
-  } catch {
-    return null;
-  }
 }
 
 function formatNumber(value: number): string {

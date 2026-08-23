@@ -140,6 +140,36 @@ def platform_name(value: str) -> str:
     }.get(value, value.title())
 
 
+def generated_wib_label() -> str:
+    month_names = [
+        "Januari",
+        "Februari",
+        "Maret",
+        "April",
+        "Mei",
+        "Juni",
+        "Juli",
+        "Agustus",
+        "September",
+        "Oktober",
+        "November",
+        "Desember",
+    ]
+    current = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=7)))
+    return (
+        f"{current.day:02d} {month_names[current.month - 1]} {current.year} | "
+        f"{current.hour:02d}.{current.minute:02d} WIB"
+    )
+
+
+def positive_top_comments(post: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        comment
+        for comment in post.get("topComments", [])
+        if int(comment.get("likes") or 0) > 0
+    ][:10]
+
+
 def styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
     return {
@@ -287,8 +317,7 @@ def analysis_content(data: dict[str, Any]) -> dict[str, Any]:
         "Dua postingan ber-engagement tinggi hanya terkait entitas melalui komentar, sehingga engagement posting tersebut tidak boleh seluruhnya dianggap sebagai engagement isu Haji Isam.",
     ]
     priority_actions = [
-        "Pemerintah perlu menerbitkan penjelasan satu pintu yang membedakan jabatan formal, bentuk bantuan operasional, rantai komando, dan dasar penugasan setiap pihak dalam penanganan Karhutla.",
-        "Sampaikan pembaruan berkala berbasis hasil lapangan - titik api yang ditangani, wilayah terdampak, kapasitas pompa, personel, dan kebutuhan warga - agar perhatian publik kembali pada efektivitas penanggulangan.",
+        "Pemerintah perlu menerbitkan penjelasan satu pintu yang membedakan jabatan formal, bentuk bantuan operasional, rantai komando, dan dasar penugasan setiap pihak, disertai pembaruan berkala mengenai titik api, wilayah terdampak, kapasitas pompa, personel, dan kebutuhan warga.",
         "Siapkan penjelasan terbuka mengenai pengelolaan konflik kepentingan, pengawasan, dan akuntabilitas ketika pelaku usaha ikut membantu operasi pemerintah.",
         "Libatkan pemerintah daerah, ahli lingkungan, komunitas terdampak, dan lembaga pengawas dalam komunikasi publik agar legitimasi penanganan tidak hanya bergantung pada tokoh tertentu.",
     ]
@@ -312,6 +341,20 @@ def analysis_content(data: dict[str, Any]) -> dict[str, Any]:
         "pemerintah. Klarifikasi yang konsisten, bukti hasil lapangan, dan transparansi peran dapat menurunkan "
         "ambiguitas; tanpa itu, unggahan kritik ber-engagement tinggi berpeluang menjadi rujukan narasi lanjutan."
     )
+    executive_conclusion = [
+        (
+            "Pemantauan tujuh hari menunjukkan bahwa pembicaraan mengenai Haji Isam berada di dalam isu Karhutla yang lebih luas: 38 dari 155 postingan mengaitkan Haji Isam atau Andi Syamsuddin Arsyad, dengan arus utama berupa kabar penugasan, dukungan operasional, bantahan status koordinator formal, dan kritik tata kelola."
+        ),
+        (
+            "Bantuan 100 pompa yang diberitakan ANTARA merupakan dukungan operasional, tetapi tidak dengan sendirinya membuktikan jabatan atau kewenangan formal. Ketidakjelasan perbedaan tersebut mendorong kebingungan publik dan memperbesar kritik mengenai rekam jejak bisnis, kepemilikan lahan, serta potensi konflik kepentingan."
+        ),
+        (
+            "Kritik paling kuat terlihat pada unggahan Twitter/X ber-engagement tinggi, sedangkan Instagram dan TikTok memperlihatkan campuran pemberitaan, dukungan, dan kritik. Dua unggahan hanya berkaitan dengan Haji Isam melalui komentar, sehingga perhatian terhadap unggahan itu tidak seluruhnya dapat dianggap sebagai perhatian terhadap isu Haji Isam."
+        ),
+        (
+            "Klarifikasi yang konsisten, bukti hasil lapangan, transparansi peran, pengawasan konflik kepentingan, dan keterlibatan pemerintah daerah, ahli lingkungan, komunitas terdampak, serta lembaga pengawas diperlukan untuk mengembalikan fokus pada pemadaman dan perlindungan warga. Tanpa langkah tersebut, unggahan kritik ber-engagement tinggi berpeluang menjadi rujukan narasi lanjutan."
+        ),
+    ]
     return {
         "executiveSummary": executive_summary,
         "keyJudgments": key_judgments,
@@ -320,6 +363,7 @@ def analysis_content(data: dict[str, Any]) -> dict[str, Any]:
         "threatAssessment": threat,
         "impactAssessment": impact,
         "outlook": outlook,
+        "executiveConclusion": executive_conclusion,
     }
 
 
@@ -348,44 +392,45 @@ def source_record(post: dict[str, Any]) -> dict[str, Any]:
                 "text": item.get("text") or "",
                 "likes": int(item.get("likes") or 0),
             }
-            for item in post.get("topComments", [])[:10]
+            for item in positive_top_comments(post)
         ],
     }
 
 
-def whatsapp_text(data: dict[str, Any], analysis: dict[str, Any], report_url: str) -> str:
+def whatsapp_text(data: dict[str, Any], analysis: dict[str, Any], _report_url: str) -> str:
     summary = data["summary"]
     by = summary["byPlatform"]
+    social_count = sum(
+        by[platform]["entityRelevantPosts"] for platform in ("instagram", "tiktok", "twitter")
+    )
+    news_count = by["news"]["entityRelevantPosts"]
     return "\n".join(
         [
-            "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT",
-            "📅 23 Agustus 2026 | Periode data 17-23 Agustus 2026",
+            "🛡️ *OMEGA | BRIEF INTELIJEN EKSEKUTIF*",
+            "*RAHASIA*",
             "",
-            "🎯 Topik Pemantauan",
-            "Haji Isam (Andi Syamsuddin Arsyad) dalam isu Karhutla",
-            "",
-            "━━━━━━━━━━━━━━━━━━",
-            "📊 RINGKASAN EKSEKUTIF",
-            "━━━━━━━━━━━━━━━━━━",
-            f"• Korpus Karhutla: {summary['allKarhutlaPosts']} postingan terdeduplikasi",
-            f"• Terkait entitas: {summary['entityRelevantPosts']} postingan",
-            f"• Instagram {by['instagram']['entityRelevantPosts']} | TikTok {by['tiktok']['entityRelevantPosts']} | Twitter/X {by['twitter']['entityRelevantPosts']} | News {by['news']['entityRelevantPosts']}",
-            f"• Komentar tersimpan pada sumber entitas: {summary['entityStoredComments']}",
-            "",
-            "🧠 EXECUTIVE SUMMARY",
-            "Narasi publik terbelah antara klaim Haji Isam mendapat mandat menangani Karhutla, kritik mengenai potensi konflik kepentingan, dan pemberitaan bantahan Istana atas status koordinator formal. ANTARA juga memberitakan bantuan operasional 100 pompa; bantuan tersebut perlu dibedakan dari jabatan atau kewenangan formal.",
-            "",
-            "Engagement kritik paling kuat muncul di Twitter/X. Instagram dan TikTok memperlihatkan campuran reproduksi kabar penunjukan, dukungan, serta kritik tata kelola. Dua postingan ber-engagement tinggi hanya menyebut entitas melalui komentar, sehingga engagement posting tidak seluruhnya dapat diatribusikan pada isu Haji Isam.",
-            "",
-            "🎯 TINDAKAN PRIORITAS",
-            *[f"• {item}" for item in analysis["priorityActions"]],
+            "*Topik:* Analisis Haji Isam dalam Isu Karhutla",
+            f"*Tanggal:* {generated_wib_label()}",
+            f"*Cakupan:* {social_count} postingan media sosial | {news_count} artikel berita",
             "",
             "━━━━━━━━━━━━━━━━━━",
-            "📄 EXECUTIVE REPORT",
+            "*RINGKASAN EKSEKUTIF*",
             "━━━━━━━━━━━━━━━━━━",
-            report_url,
             "",
-            "🤖 Generated Automatically by OMEGA Intelligence Engine",
+            " ".join(analysis["executiveSummary"]),
+            analysis["impactAssessment"],
+            analysis["outlook"],
+            "",
+            "*TEMUAN UTAMA*",
+            *[f"{index}. {item}" for index, item in enumerate(analysis["keyJudgments"], 1)],
+            "",
+            "*FRAMING UTAMA*",
+            f"Framing utama: {analysis['impactAssessment']}",
+            "",
+            "*TINDAKAN PRIORITAS*",
+            *[f"{index}. {item}" for index, item in enumerate(analysis["priorityActions"], 1)],
+            "",
+            "_OMEGA - Executive Intelligence_",
         ]
     )
 
@@ -535,11 +580,17 @@ def write_markdown(data: dict[str, Any], analysis: dict[str, Any], output: Path)
                 "",
             ]
         )
-        top_comments = post.get("topComments", [])
-        lines.extend(
-            [f"- {item.get('author') or 'pengguna'} ({number(item.get('likes'))} likes): {clean(item.get('text'))}" for item in top_comments]
-            or ["- Tidak ada komentar tersimpan."]
-        )
+        top_comments = positive_top_comments(post)
+        if top_comments:
+            lines.extend(
+                [
+                    f"- {item.get('author') or 'pengguna'} ({number(item.get('likes'))} likes): {clean(item.get('text'))}"
+                    for item in top_comments
+                ]
+            )
+        else:
+            lines.pop()
+            lines.pop()
         lines.append("")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
@@ -579,8 +630,6 @@ def build_pdf(data: dict[str, Any], analysis: dict[str, Any], output: Path) -> N
     table = Table([[Paragraph(esc(a), style["small"]), Paragraph(esc(b), style["body"])] for a, b in cover_rows], colWidths=[38 * mm, 130 * mm])
     table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, LINE), ("BACKGROUND", (0, 0), (0, -1), PALE_BLUE), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("PADDING", (0, 0), (-1, -1), 6)]))
     story.append(table)
-    story.append(Spacer(1, 7 * mm))
-    story.append(Paragraph("Catatan analitis: laporan memetakan narasi dan engagement sumber. Klaim penunjukan, mandat, konflik kepentingan, serta komentar pengguna tidak diperlakukan sebagai fakta tanpa pembanding resmi.", ParagraphStyle("note", parent=style["body"], backColor=PALE_GOLD, borderColor=GOLD, borderWidth=0.5, borderPadding=8)))
     story.append(PageBreak())
 
     heading(story, style, "Ringkasan Eksekutif")
@@ -645,13 +694,11 @@ def build_pdf(data: dict[str, Any], analysis: dict[str, Any], output: Path) -> N
                 story.append(Paragraph(f'<link href="{safe_url}" color="#175CD3">Buka sumber asli</link>', style["link"]))
             story.append(Paragraph("<b>Caption</b>", style["body"]))
             story.append(Paragraph(esc(post.get("caption") or "Caption tidak tersedia"), style["body"]))
-            story.append(Paragraph("<b>Komentar teratas berdasarkan like</b>", style["body"]))
-            top_comments = post.get("topComments", [])
+            top_comments = positive_top_comments(post)
             if top_comments:
+                story.append(Paragraph("<b>Komentar teratas berdasarkan like</b>", style["body"]))
                 for rank, comment in enumerate(top_comments, 1):
                     story.append(Paragraph(f"{rank}. <b>{esc(comment.get('author') or 'pengguna')}</b> ({number(comment.get('likes'))} likes): {esc(comment.get('text'))}", style["small"]))
-            else:
-                story.append(Paragraph("Tidak ada komentar tersimpan untuk sumber ini.", style["small"]))
             story.append(HRFlowable(width="100%", thickness=0.35, color=LINE, spaceBefore=5, spaceAfter=3))
 
     story.append(PageBreak())
@@ -661,12 +708,13 @@ def build_pdf(data: dict[str, Any], analysis: dict[str, Any], output: Path) -> N
         "Posting dideduplikasi berdasarkan platform dan URL ternormalisasi/ID eksternal.",
         "Korpus utama mencakup master topic Karhutla atau caption yang menyebut Karhutla, kebakaran hutan, atau kebakaran lahan.",
         "Subset entitas mencakup penyebutan Haji Isam, Andi Syamsuddin Arsyad/varian nama, atau Jhonlin pada caption maupun komentar.",
-        "Top komentar dibatasi maksimum 10 per posting dan diurutkan berdasarkan like, lalu replies.",
+        "Top komentar dibatasi maksimum 10 per posting, hanya menampilkan komentar dengan like di atas 0, dan diurutkan berdasarkan like lalu replies.",
         "Metrik adalah nilai terakhir yang tersimpan saat pengumpulan; angka dapat berubah pada platform sumber.",
         "Kutipan dan klaim pengguna diperlakukan sebagai narasi publik, bukan penetapan fakta hukum atau keputusan kelembagaan.",
     ])
-    heading(story, style, "Kesimpulan")
-    story.append(Paragraph("Isu Haji Isam dalam penanganan Karhutla memiliki engagement nyata dan terbagi antara kabar penugasan, dukungan operasional, bantahan status formal, serta kritik tata kelola. Respons yang paling relevan adalah memperjelas peran dan akuntabilitas sekaligus menunjukkan hasil penanganan di lapangan secara terukur.", style["body"]))
+    heading(story, style, "Kesimpulan Eksekutif")
+    for paragraph in analysis["executiveConclusion"]:
+        story.append(Paragraph(esc(paragraph), style["body"]))
     doc.build(story)
 
 

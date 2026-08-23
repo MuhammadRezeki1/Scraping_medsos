@@ -86,11 +86,17 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const issue = sanitizeExecutiveText(report.queries[0] || report.title) || "Laporan Intelijen";
   const platformCounts = countPlatforms(report.sources);
   const availableComments = report.sources.reduce(
-    (total, source) => total + (Array.isArray(source.topComments) ? source.topComments.length : 0),
+    (total, source) =>
+      total +
+      (Array.isArray(source.topComments)
+        ? source.topComments.filter((comment) => Number(comment.likes) > 0).length
+        : 0),
     0,
   );
   const postsWithComments = report.sources.filter(
-    (source) => Array.isArray(source.topComments) && source.topComments.length > 0,
+    (source) =>
+      Array.isArray(source.topComments) &&
+      source.topComments.some((comment) => Number(comment.likes) > 0),
   ).length;
   const coverageCount = Math.max(report.sourceCount, report.sources.length);
   const coverage =
@@ -174,11 +180,16 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   );
   const actions = actionTexts.map((action) => buildPriorityAction(action, rationaleEvidence));
   const conclusion = semanticUnique(
-    [report.outlook, report.impactAssessment]
-      .filter((value): value is string => Boolean(value?.trim()))
-      .flatMap((value) => executiveParagraphs(value, 2, 110)),
+    [
+      firstAvailable(report.executiveSummary, report.summary),
+      [report.situationOverview, ...(report.keyJudgments ?? [])].filter(Boolean).join(" "),
+      [report.threatAssessment, report.impactAssessment].filter(Boolean).join(" "),
+      [report.outlook, ...(report.priorityActions ?? report.recommendations)]
+        .filter(Boolean)
+        .join(" "),
+    ].flatMap((value) => executiveParagraphs(value, 1, 175)),
     [],
-    2,
+    4,
   );
 
   const document = new PdfDocument(sanitizeExecutiveText(report.title) || issue);

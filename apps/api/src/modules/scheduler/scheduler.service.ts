@@ -1015,6 +1015,9 @@ export class SchedulerService {
             ) === index
           );
         });
+        const likedStoredComments = post.comments
+          .filter((comment) => Number(comment.likeCount) > 0)
+          .slice(0, 10);
         return {
           ...source,
           datasetPostId: post.id,
@@ -1032,14 +1035,16 @@ export class SchedulerService {
           matchedQueries,
           masterTopic: post.masterTopic?.name ?? null,
           topComments:
-            post.comments.length > 0
-              ? post.comments.map((comment) => ({
+            likedStoredComments.length > 0
+              ? likedStoredComments.map((comment) => ({
                   author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
                   text: comment.text,
                   likes: Number(comment.likeCount),
                 }))
               : Array.isArray(source.topComments)
                 ? source.topComments
+                    .filter((comment) => Number(this.jsonRecord(comment)?.likes ?? 0) > 0)
+                    .slice(0, 10)
                 : [],
         };
       }),
