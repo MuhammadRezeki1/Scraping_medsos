@@ -45,6 +45,9 @@ const COMMENT_CANDIDATE_LIMIT = 200;
 interface CommentEnrichmentContext {
   schedulerExecutionId?: string;
   priority?: number;
+  maxRetries?: number;
+  retryDelaySeconds?: number;
+  retryCount?: number;
   maxPostsPerPlatform?: Partial<Record<SocialCommentPlatform, number>>;
   commentBudgetsPerPost?: Partial<Record<SocialCommentPlatform, number>>;
   commentSelectionStrategy?:
@@ -525,68 +528,86 @@ export class ReportService {
     const errors: Array<Record<string, unknown>> = [];
     const queuedByPlatform = new Map<string, number>();
     for (const [targetIndex, target] of selected.entries()) {
-      try {
-        const actor = this.commentActor(target.platform, target.url);
-        const job = await this.engines.crawl(
-          workspaceId,
-          userId,
-          target.platform,
-          {
-            investigationId,
-            actor,
-            mode: "async",
-            params: {
-              ...this.commentParameters(
-                target.platform,
-                target.url,
-                target.maxComments,
-                target.expectedComments,
-              ),
-              ...(target.datasetPostId ? { dataset_post_id: target.datasetPostId } : {}),
+      const maxRetries = Math.max(0, Math.trunc(Number(context?.maxRetries ?? 0)));
+      const initialRetryCount = Math.max(0, Math.trunc(Number(context?.retryCount ?? 0)));
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        try {
+          const actor = this.commentActor(target.platform, target.url);
+          const job = await this.engines.crawl(
+            workspaceId,
+            userId,
+            target.platform,
+            {
+              investigationId,
+              actor,
+              mode: "async",
+              params: {
+                ...this.commentParameters(
+                  target.platform,
+                  target.url,
+                  target.maxComments,
+                  target.expectedComments,
+                ),
+                ...(target.datasetPostId ? { dataset_post_id: target.datasetPostId } : {}),
+              },
+              priority: context?.priority ?? 5,
             },
-            priority: context?.priority ?? 5,
-          },
-          {
-            ...context,
-            commentSelection: {
-              strategy: context?.commentSelectionStrategy ?? "representative",
-              keyword: target.query,
-              maxCandidates: Math.min(
-                COMMENT_CANDIDATE_LIMIT,
-                Math.max(1, Math.trunc(target.maxComments)),
-              ),
+            {
+              ...context,
+              ...(context?.retryCount !== undefined || maxRetries > 0
+                ? { retryCount: initialRetryCount + attempt }
+                : {}),
+              commentSelection: {
+                strategy: context?.commentSelectionStrategy ?? "representative",
+                keyword: target.query,
+                maxCandidates: Math.min(
+                  COMMENT_CANDIDATE_LIMIT,
+                  Math.max(1, Math.trunc(target.maxComments)),
+                ),
+              },
+              ...(context?.schedulerExecutionId
+                ? {
+                    schedulerTaskKey: [
+                      "scheduler-comment",
+                      context.schedulerExecutionId,
+                      target.platform,
+                      target.url,
+                    ].join(":"),
+                  }
+                : {}),
             },
-            ...(context?.schedulerExecutionId
-              ? {
-                  schedulerTaskKey: [
-                    "scheduler-comment",
-                    context.schedulerExecutionId,
-                    target.platform,
-                    target.url,
-                  ].join(":"),
-                }
-              : {}),
-          },
-        );
-        jobs.push({
-          ...job,
-          platform: target.platform,
-          query: target.query,
-          kind: "comments",
-          parentPostUrl: target.url,
-        });
-        const queuedCount = (queuedByPlatform.get(target.platform) ?? 0) + 1;
-        queuedByPlatform.set(target.platform, queuedCount);
-        if (targetIndex < selected.length - 1) {
-          await this.commentQueueDelay(target.platform, queuedCount);
+          );
+          jobs.push({
+            ...job,
+            platform: target.platform,
+            query: target.query,
+            kind: "comments",
+            parentPostUrl: target.url,
+          });
+          const queuedCount = (queuedByPlatform.get(target.platform) ?? 0) + 1;
+          queuedByPlatform.set(target.platform, queuedCount);
+          if (targetIndex < selected.length - 1) {
+            await this.commentQueueDelay(target.platform, queuedCount);
+          }
+          break;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const failure = classifyEngineFailure(message);
+          if (attempt < maxRetries && failure?.retryable !== false) {
+            const retryDelayMs = Math.max(
+              250,
+              Math.trunc(Number(context?.retryDelaySeconds ?? 1) * 1_000 * (attempt + 1)),
+            );
+            await this.delay(retryDelayMs);
+            continue;
+          }
+          errors.push({
+            platform: target.platform,
+            query: target.query,
+            parentPostUrl: target.url,
+            message: message || "Unable to queue comment actor",
+          });
         }
-      } catch (error) {
-        errors.push({
-          platform: target.platform,
-          query: target.query,
-          parentPostUrl: target.url,
-          message: error instanceof Error ? error.message : "Unable to queue comment actor",
-        });
       }
     }
 

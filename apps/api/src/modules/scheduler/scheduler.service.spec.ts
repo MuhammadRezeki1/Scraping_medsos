@@ -1505,7 +1505,75 @@ describe("SchedulerService", () => {
     });
 
     expect(mission.platforms).toEqual([
-      expect.objectContaining({ platform: "instagram", records: 20, target: 20 }),
+      expect.objectContaining({ platform: "instagram", records: 15, target: 20 }),
+    ]);
+  });
+
+  it("shows Twitter 5/6 when final validation keeps five posts from six raw records", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const searchJob = {
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "twitter_search_tweets",
+        params: { schedule_query: "BEM UI", keyword: "BEM UI", limit: 6 },
+      },
+      output: { records: 6 },
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "twitter", name: "twitter-engine" },
+    };
+    const commentJobs = Array.from({ length: 5 }, (_, index) => ({
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "twitter_tweet_replies",
+        schedulerTaskKey: `scheduler-comment:execution-twitter:twitter:${index}`,
+        params: {},
+      },
+      output: { records: 10 },
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "twitter", name: "twitter-comment-engine" },
+    }));
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{
+            platform: string;
+            records: number;
+            target: number;
+            comments: { completed: number; total: number };
+          }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-twitter",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: {
+        desired: { twitter: 6 },
+        actual: { twitter: 5 },
+      },
+      progressState: {
+        datasets: { twitter: 5 },
+        commentPlan: { enabled: true, limits: { twitter: 100 } },
+      },
+      engineJobs: [searchJob, ...commentJobs],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({
+        platform: "twitter",
+        records: 5,
+        target: 6,
+        comments: expect.objectContaining({ completed: 5, total: 5 }),
+      }),
     ]);
   });
 

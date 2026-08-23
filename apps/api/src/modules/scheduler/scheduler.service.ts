@@ -1364,7 +1364,7 @@ export class SchedulerService {
       const datasetRecords = Number(persistedDatasets?.[platform] ?? 0);
       const validatedRecords = Number(actualTargets?.[platform]);
       const observedRecords = Number.isFinite(validatedRecords)
-        ? Math.max(engineRecords, Math.max(0, Math.trunc(validatedRecords)))
+        ? Math.max(0, Math.trunc(validatedRecords))
         : Math.max(
             engineRecords,
             Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,

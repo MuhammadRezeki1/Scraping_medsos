@@ -8,6 +8,7 @@ import {
   rankGeneralSearchCandidatesWithDiagnostics,
 } from "../engine/engine-result-normalizer";
 import { EngineService } from "../engine/engine.service";
+import { classifyEngineFailure } from "../engine/engine-failure";
 import {
   buildDynamicEntityProfile,
   normalizeEntityText,
@@ -647,19 +648,21 @@ export class SchedulerJobProcessor {
             .map((task) => task.platform),
         ),
       ];
-      const queryHasReusableCoverage = requiredPlatforms.every(
-        (platform) =>
+      const queryHasReusableCoverage = requiredPlatforms.every((platform) => {
+        const target = this.scheduledQueryTarget(message);
+        return (
           this.preloadedCoverageForQuery(
             preloadedSources,
             preloadedCounts,
             platform,
             query,
             queryOrder.length,
-          ) > 0,
-      );
-      // A matching Dataset Center row is authoritative cached coverage. The
-      // requested target caps the result; it is not a reason to scrape again.
-      // Only a keyword/platform with no matching row may start an engine.
+          ) >= target
+        );
+      });
+      // A complete matching Dataset Center sample is authoritative cached
+      // coverage. Partial cache rows remain useful inputs, but the engine must
+      // backfill the missing target instead of reporting an inflated success.
       const reuseCachedQuery = queryHasReusableCoverage;
       if (!reuseCachedQuery) refreshedQueries.add(query);
       for (const platform of platformOrder) {
@@ -676,7 +679,7 @@ export class SchedulerJobProcessor {
                 "",
             ).trim() === query,
         );
-        const target = this.scheduledQueryTarget(message, platform, query, queryOrder.length);
+        const target = this.scheduledQueryTarget(message);
         const querySources = preloadedSources.filter(
           (source) =>
             String(source.platform ?? "") === platform &&
@@ -691,7 +694,7 @@ export class SchedulerJobProcessor {
           query,
           queryOrder.length,
         );
-        const hasReusableCoverage = availableForQuery > 0;
+        const hasReusableCoverage = availableForQuery >= target;
         if (matchingTasks.length > 0 && hasReusableCoverage) {
           const completedPlatforms =
             message.reuseLatestDataset === true
@@ -846,7 +849,7 @@ export class SchedulerJobProcessor {
                 platform,
                 logicalQuery,
                 queryOrder.length,
-              ) > 0
+              ) >= configuredTarget
             ) {
               continue;
             }
@@ -2131,6 +2134,8 @@ export class SchedulerJobProcessor {
       maxPostsPerPlatform,
       commentBudgetsPerPost: commentLimits,
       commentSelectionStrategy: this.scheduledCommentSelectionStrategy(message),
+      maxRetries: Math.max(0, Math.trunc(Number(message.maxRetries ?? 0))),
+      retryDelaySeconds: Math.max(1, Math.trunc(Number(message.retryDelaySeconds ?? 1))),
       ...(message.queuePriority !== undefined
         ? { priority: Math.min(5, Math.max(1, Math.trunc(message.queuePriority))) }
         : {}),
@@ -2151,6 +2156,7 @@ export class SchedulerJobProcessor {
     ).enrichDatasetComments;
     let enrichment: Awaited<ReturnType<ReportService["enrichComments"]>> = emptyEnrichment;
     let expectedCommentTargets = 0;
+    let combinedSources: Array<Record<string, unknown>> = [];
     if (typeof datasetEnricher === "function") {
       let freshSources: Array<Record<string, unknown>> = [];
       if (searchReferences.length > 0) {
@@ -2178,7 +2184,7 @@ export class SchedulerJobProcessor {
             },
           )
         : [];
-      const combinedSources = this.eligibleScheduledCommentSources(
+      combinedSources = this.eligibleScheduledCommentSources(
         message,
         this.mergeReportSources(freshSources, [...storedSources, ...persistedSources]),
       );
@@ -2256,7 +2262,7 @@ export class SchedulerJobProcessor {
         }; laporan tetap dibuat dari komentar yang berhasil tersedia`,
       );
     }
-    const references: ScrapingJobReferenceDto[] = [];
+    let references: ScrapingJobReferenceDto[] = [];
     for (const job of enrichment.jobs) {
       const platform = job.platform;
       const registryJobId = job.registryJobId;
@@ -2285,6 +2291,7 @@ export class SchedulerJobProcessor {
     const timeoutMs = this.commentEnrichmentTimeout(references);
     let nextWarningAt = Date.now() + timeoutMs;
     let pendingReferences = references;
+    let commentRetryAttempt = 0;
     for (;;) {
       if (await this.isExecutionCancelled(message)) {
         await this.cancelCommentReferences(message, references);
@@ -2297,6 +2304,123 @@ export class SchedulerJobProcessor {
         const failedComments = batch.items.filter((item) =>
           ["failed", "cancelled"].includes(String(item.status)),
         );
+        const retryableFailedComments = failedComments.filter((item) => {
+          const failure = classifyEngineFailure(String(item.errorMessage ?? ""));
+          return failure?.retryable !== false;
+        });
+        const maximumCommentRetries = Math.max(0, Math.trunc(Number(message.maxRetries ?? 0)));
+        if (
+          retryableFailedComments.length > 0 &&
+          typeof datasetEnricher === "function" &&
+          combinedSources.length > 0 &&
+          commentRetryAttempt < maximumCommentRetries
+        ) {
+          const referenceById = new Map(
+            references.map((reference) => [reference.registryJobId, reference]),
+          );
+          const failedTargets = new Set(
+            retryableFailedComments
+              .map((item) => {
+                const registryJobId = String(item.registryJobId ?? "");
+                return String(
+                  item.parentPostUrl ?? referenceById.get(registryJobId)?.parentPostUrl ?? "",
+                );
+              })
+              .map((url) => this.normalizedSourceUrl(url))
+              .filter(Boolean),
+          );
+          const retrySources = combinedSources.filter((source) =>
+            failedTargets.has(
+              this.normalizedSourceUrl(String(source.url ?? source.sourceUrl ?? "")),
+            ),
+          );
+          if (retrySources.length > 0) {
+            commentRetryAttempt += 1;
+            const retryWaitMs = Math.max(
+              1_000,
+              Math.trunc(Number(message.retryDelaySeconds ?? 1) * 1_000 * commentRetryAttempt),
+            );
+            await this.updateMissionProgress(message.workspaceId, message.executionId, {
+              progress: 95,
+              currentPlatform: String(retrySources[0]?.platform ?? "comments"),
+              currentTask: `Retry komentar ${commentRetryAttempt}/${maximumCommentRetries} untuk ${retrySources.length} postingan`,
+              worker: "Comment Retry Controller",
+              retryCount: commentRetryAttempt,
+              retryAt: new Date(Date.now() + retryWaitMs).toISOString(),
+              updatedAt: new Date().toISOString(),
+            });
+            await this.delay(retryWaitMs);
+            if (await this.isExecutionCancelled(message)) {
+              await this.cancelCommentReferences(message, references);
+              return [];
+            }
+            const retried = await datasetEnricher.call(
+              this.reports,
+              message.workspaceId,
+              message.userId,
+              {
+                investigationId: message.investigationId,
+                sources: retrySources,
+                maxPostsPerPlatform: Math.max(
+                  1,
+                  ...(["instagram", "tiktok", "twitter"] as const).map(
+                    (platform) =>
+                      retrySources.filter((source) => source.platform === platform).length,
+                  ),
+                ),
+                commentBudgetsPerPost: commentLimits,
+              },
+              {
+                ...queueContext,
+                maxRetries: 0,
+                retryCount: commentRetryAttempt,
+              },
+            );
+            const retryReferences = retried.jobs.flatMap<ScrapingJobReferenceDto>((job) => {
+              if (
+                (job.platform !== "instagram" &&
+                  job.platform !== "tiktok" &&
+                  job.platform !== "twitter") ||
+                typeof job.registryJobId !== "string" ||
+                typeof job.query !== "string"
+              ) {
+                return [];
+              }
+              return [
+                {
+                  platform: job.platform,
+                  registryJobId: job.registryJobId,
+                  query: job.query,
+                  kind: "comments",
+                  ...(typeof job.parentPostUrl === "string"
+                    ? { parentPostUrl: job.parentPostUrl }
+                    : {}),
+                },
+              ];
+            });
+            if (retryReferences.length > 0) {
+              const retriedTargets = new Set(
+                retryReferences
+                  .map((reference) =>
+                    this.normalizedSourceUrl(String(reference.parentPostUrl ?? "")),
+                  )
+                  .filter(Boolean),
+              );
+              references = [
+                ...references.filter(
+                  (reference) =>
+                    !retriedTargets.has(
+                      this.normalizedSourceUrl(String(reference.parentPostUrl ?? "")),
+                    ),
+                ),
+                ...retryReferences,
+              ];
+              pendingReferences = retryReferences;
+              nextWarningAt = Date.now() + this.commentEnrichmentTimeout(references);
+              continue;
+            }
+          }
+        }
         if (failedComments.length > 0) {
           this.logger.warn(
             `Enrichment komentar parsial untuk ${failedComments
@@ -2524,12 +2648,7 @@ export class SchedulerJobProcessor {
     }, {});
   }
 
-  private scheduledQueryTarget(
-    message: SchedulerQueueMessage,
-    _platform: string,
-    _query: string,
-    _queryCount: number,
-  ): number {
+  private scheduledQueryTarget(message: SchedulerQueueMessage): number {
     return Math.max(
       1,
       Math.min(50, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))),
@@ -2698,10 +2817,18 @@ export class SchedulerJobProcessor {
       ...this.configuredPlatforms(message),
       ...sources.map((source) => String(source.platform ?? "").toLocaleLowerCase()).filter(Boolean),
     ]);
+    const { from, to } = this.scheduledSourceDateBounds(message);
     const canonicalized: Array<Record<string, unknown>> = sources.flatMap<Record<string, unknown>>(
       (source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
+        const postedAt = new Date(String(source.postedAt ?? ""));
+        if (
+          Number.isFinite(postedAt.getTime()) &&
+          (postedAt.getTime() < from.getTime() || postedAt.getTime() > to.getTime())
+        ) {
+          return [];
+        }
         // Query attribution is provenance, not proof that the returned post
         // actually discusses the issue. Always validate the content itself
         // with the same matcher used by comment eligibility.
@@ -2729,12 +2856,7 @@ export class SchedulerJobProcessor {
     const selected = new Map<string, Record<string, unknown>>();
     for (const platform of configuredPlatforms) {
       for (const query of configuredQueries) {
-        const queryTarget = this.scheduledQueryTarget(
-          message,
-          platform,
-          query,
-          configuredQueries.length,
-        );
+        const queryTarget = this.scheduledQueryTarget(message);
         const broadSocial =
           message.configuration.relevanceMode === "broad" &&
           (platform === "instagram" || platform === "twitter");
@@ -3158,15 +3280,7 @@ export class SchedulerJobProcessor {
       .filter((value, index, values) => values.indexOf(value) === index);
     if (searchTerms.length === 0) return [];
 
-    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
-      ? Number(message.configuration.lookbackDays)
-      : 7;
-    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
-    const dateTo = nowWib.toISOString().slice(0, 10);
-    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
-    const dateFrom = nowWib.toISOString().slice(0, 10);
-    const from = new Date(`${dateFrom}T00:00:00.000+07:00`);
-    const to = new Date(`${dateTo}T23:59:59.999+07:00`);
+    const { from, to } = this.scheduledSourceDateBounds(message);
 
     const maximumPerKeywordPerPlatform = Math.max(
       1,
@@ -3399,12 +3513,7 @@ export class SchedulerJobProcessor {
         const key = `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`;
         const current = selected.get(key);
         const currentCount = perPlatform.get(post.platform) ?? 0;
-        const queryTarget = this.scheduledQueryTarget(
-          message,
-          post.platform,
-          searchTerm,
-          searchTerms.length,
-        );
+        const queryTarget = this.scheduledQueryTarget(message);
         if (currentCount >= queryTarget) continue;
         perPlatform.set(post.platform, currentCount + 1);
         const matchedQueries = this.mergeMatchedQueries(

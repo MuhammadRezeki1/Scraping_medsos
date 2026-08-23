@@ -943,6 +943,43 @@ describe("ReportService scraping", () => {
     expect(engines.crawl.mock.calls.map((call) => call[3].params.max_comments)).toEqual([50, 50]);
   });
 
+  it("retries comment job publication instead of skipping an Instagram post", async () => {
+    jest
+      .spyOn(service as unknown as { delay(milliseconds: number): Promise<void> }, "delay")
+      .mockResolvedValue(undefined);
+    engines.crawl
+      .mockRejectedValueOnce(new Error("queue temporarily unavailable"))
+      .mockResolvedValueOnce({ jobId: "instagram-comment-retry", status: "queued" });
+
+    const result = await service.enrichDatasetComments(
+      "workspace-1",
+      "user-1",
+      {
+        investigationId: "investigation-1",
+        sources: [
+          {
+            datasetPostId: "instagram-post-1",
+            platform: "instagram",
+            query: "BEM UI",
+            url: "https://www.instagram.com/p/bem-ui/",
+            commentsCount: 100,
+          },
+        ],
+        maxPostsPerPlatform: 1,
+        commentBudgetsPerPost: { instagram: 100 },
+      },
+      {
+        schedulerExecutionId: "execution-1",
+        maxRetries: 1,
+        retryDelaySeconds: 1,
+      },
+    );
+
+    expect(result).toMatchObject({ requestedPosts: 1, queuedJobs: 1, errors: [] });
+    expect(engines.crawl).toHaveBeenCalledTimes(2);
+    expect(engines.crawl.mock.calls[1]?.[4]).toEqual(expect.objectContaining({ retryCount: 1 }));
+  });
+
   it("groups comment jobs by platform to avoid repeated browser engine cold starts", async () => {
     jest
       .spyOn(

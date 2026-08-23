@@ -493,6 +493,50 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.filter((source) => source.platform === "news")).toHaveLength(5);
   });
 
+  it("queries Dataset Center with the scheduler custom date range", async () => {
+    const findMany = jest.fn(async (input: { where: { postedAt: { gte: Date; lte: Date } } }) => {
+      void input;
+      return [];
+    });
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      { datasetPost: { findMany } } as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+
+    await internals.datasetSourcesForSchedule(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "BEM UI",
+          queries: ["BEM UI"],
+          dateRangeMode: "custom",
+          dateFrom: "2026-08-01",
+          dateTo: "2026-08-09",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      },
+      ["BEM UI"],
+    );
+
+    expect(findMany).toHaveBeenCalled();
+    for (const [input] of findMany.mock.calls) {
+      expect(input.where.postedAt).toEqual({
+        gte: new Date("2026-08-01T00:00:00.000+07:00"),
+        lte: new Date("2026-08-09T23:59:59.999+07:00"),
+      });
+    }
+  });
+
   it("keeps exact phrase News candidates ahead of noisy token expansion", async () => {
     const exactNews = {
       id: "news-kopdes-exact",
@@ -873,6 +917,51 @@ describe("SchedulerJobProcessor", () => {
     ]);
   });
 
+  it("excludes fresh engine records outside the scheduler date range", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queries: ["BEM UI"],
+        dateFrom: "2026-08-01",
+        dateTo: "2026-08-09",
+        targetPerPlatform: 10,
+        tasks: [],
+      },
+    };
+
+    const limited = internals.limitSourcesForSchedule(
+      value,
+      ["BEM UI"],
+      [
+        {
+          platform: "instagram",
+          caption: "BEM UI menyampaikan aspirasi mahasiswa",
+          postedAt: "2026-08-09T10:00:00.000+07:00",
+          url: "https://www.instagram.com/p/in-range/",
+        },
+        {
+          platform: "instagram",
+          caption: "BEM UI menyampaikan aspirasi mahasiswa",
+          postedAt: "2026-07-31T23:59:59.000+07:00",
+          url: "https://www.instagram.com/p/out-of-range/",
+        },
+      ],
+    );
+
+    expect(limited).toEqual([
+      expect.objectContaining({ url: "https://www.instagram.com/p/in-range/" }),
+    ]);
+  });
+
   it("keeps the highest total engagement across views, comments, likes, and shares", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -1043,13 +1132,23 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("does not scrape any platform when matching Dataset Center coverage already exists below target", async () => {
+  it("scrapes only a platform whose Dataset Center coverage is below target", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
-    const engines = { crawl: jest.fn() };
-    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
+        jobId: `${task.platform}-job`,
+        registryJobId: `${task.platform}-registry`,
+        platform: task.platform,
+        actor: "twitter_search_tweets",
+        query: "BEM UI",
+        status: "completed",
+        records: 1,
+      }),
+    );
     const internals = processor as unknown as {
       executeEngineJobs(
         value: SchedulerQueueMessage,
@@ -1057,7 +1156,9 @@ describe("SchedulerJobProcessor", () => {
         datasetCounts: Record<string, number>,
         datasetSources: Array<Record<string, unknown>>,
       ): Promise<{ jobs: unknown[] }>;
+      executeTask: typeof executeTask;
     };
+    internals.executeTask = executeTask;
     const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
     const sources = platforms.flatMap((platform) =>
       Array.from({ length: platform === "twitter" ? 9 : 10 }, (_, index) => ({
@@ -1096,17 +1197,11 @@ describe("SchedulerJobProcessor", () => {
       sources,
     );
 
-    expect(result.jobs).toEqual([]);
-    expect(engines.crawl).not.toHaveBeenCalled();
-    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
-      "workspace-1",
-      "execution-1",
-      expect.objectContaining({
-        currentPlatform: "twitter",
-        currentTask: expect.stringContaining("9/10; tanpa scrape ulang"),
-      }),
-      undefined,
+    expect(executeTask).toHaveBeenCalledTimes(1);
+    expect(executeTask.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ platform: "twitter" }),
     );
+    expect(result.jobs).toEqual([expect.objectContaining({ platform: "twitter", records: 1 })]);
   });
 
   it("reuses every complete platform snapshot without keyword search after the first run", async () => {
@@ -1171,7 +1266,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("reuses partial Dataset Center coverage and searches only platforms with no data", async () => {
+  it("reuses complete Dataset Center coverage and backfills every incomplete platform", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -1231,14 +1326,20 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(executeTask).toHaveBeenCalledTimes(3);
+    expect(executeTask).toHaveBeenCalledTimes(4);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
+      "instagram",
       "tiktok",
       "twitter",
       "news",
     ]);
-    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([1, 1, 1]);
-    expect(result.jobs.map((job) => job.platform)).toEqual(["tiktok", "twitter", "news"]);
+    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([1, 1, 1, 1]);
+    expect(result.jobs.map((job) => job.platform)).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
   });
 
   it("selects comment targets only from schedule platforms, query, date range, and exclusions", () => {
@@ -2053,6 +2154,127 @@ describe("SchedulerJobProcessor", () => {
         },
       ]),
     ).resolves.toEqual([expect.objectContaining({ registryJobId: "comment-ok" })]);
+  });
+
+  it("retries a failed Instagram comment job for the same selected post", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      updateMissionProgress: jest.fn(async () => undefined),
+    };
+    const enrichDatasetComments = jest
+      .fn()
+      .mockResolvedValueOnce({
+        requestedPosts: 1,
+        queuedJobs: 1,
+        jobs: [
+          {
+            platform: "instagram",
+            registryJobId: "instagram-comment-1",
+            query: "BEM UI",
+            parentPostUrl: "https://www.instagram.com/p/bem-ui/",
+          },
+        ],
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        requestedPosts: 1,
+        queuedJobs: 1,
+        jobs: [
+          {
+            platform: "instagram",
+            registryJobId: "instagram-comment-2",
+            query: "BEM UI",
+            parentPostUrl: "https://www.instagram.com/p/bem-ui/",
+          },
+        ],
+        errors: [],
+      });
+    const reports = {
+      enrichDatasetComments,
+      scrapingResults: jest
+        .fn()
+        .mockResolvedValueOnce({
+          pending: 0,
+          items: [
+            {
+              platform: "instagram",
+              registryJobId: "instagram-comment-1",
+              status: "failed",
+              parentPostUrl: "https://www.instagram.com/p/bem-ui/",
+              errorMessage: "session temporarily unavailable",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          pending: 0,
+          items: [
+            {
+              platform: "instagram",
+              registryJobId: "instagram-comment-2",
+              status: "completed",
+              parentPostUrl: "https://www.instagram.com/p/bem-ui/",
+            },
+          ],
+        }),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, reports as never);
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: [],
+        storedSources: Array<Record<string, unknown>>,
+      ): Promise<Array<{ registryJobId: string }>>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      maxRetries: 1,
+      retryDelaySeconds: 1,
+      configuration: {
+        type: "engine_actor_group",
+        query: "BEM UI",
+        queries: ["BEM UI"],
+        dateFrom: "2026-08-01",
+        dateTo: "2026-08-31",
+        targetPerPlatform: 1,
+        includeTopComments: true,
+        commentLimits: { instagram: 100 },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "instagram",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "BEM UI", max_posts: 1 },
+          },
+        ],
+      },
+    };
+
+    await expect(
+      internals.enrichScheduledComments(
+        value,
+        [],
+        [
+          {
+            datasetPostId: "instagram-post-1",
+            platform: "instagram",
+            query: "BEM UI",
+            matchedQueries: ["BEM UI"],
+            caption: "BEM UI menyampaikan aspirasi mahasiswa",
+            url: "https://www.instagram.com/p/bem-ui/",
+            postedAt: "2026-08-09T03:00:00.000Z",
+            likesCount: 1_000,
+            commentsCount: 100,
+          },
+        ],
+      ),
+    ).resolves.toEqual([expect.objectContaining({ registryJobId: "instagram-comment-2" })]);
+    expect(enrichDatasetComments).toHaveBeenCalledTimes(2);
+    expect(enrichDatasetComments.mock.calls[1]?.[3]).toEqual(
+      expect.objectContaining({ maxRetries: 0, retryCount: 1 }),
+    );
   });
 
   it("reports comment progress with the active platform total instead of the cross-platform total", async () => {
