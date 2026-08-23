@@ -1,6 +1,7 @@
 import { JobStatus } from "@prisma/client";
 import {
   adaptiveGeneralCandidatePoolLimit,
+  instagramGeneralCandidatePoolLimit,
   SchedulerJobProcessor,
   twitterGeneralCandidatePoolLimit,
   twitterGeneralExpansionDecision,
@@ -82,7 +83,11 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(tasks[0]?.params).toMatchObject({ relevance_mode: "broad", media_only: false });
+    expect(tasks[0]?.params).toMatchObject({
+      relevance_mode: "broad",
+      media_only: false,
+      exclude_official_media: true,
+    });
     expect(tasks[0]?.params).not.toHaveProperty("official_media_accounts");
     expect(tasks[1]?.params).toMatchObject({
       relevance_mode: "broad",
@@ -92,13 +97,16 @@ describe("SchedulerJobProcessor", () => {
   });
 
   it("separates the requested output from a bounded adaptive General candidate pool", () => {
-    expect(adaptiveGeneralCandidatePoolLimit(5, "instagram", { keyword: "Prabowo" })).toBe(20);
+    expect(adaptiveGeneralCandidatePoolLimit(5, "instagram", { keyword: "Prabowo" })).toBe(50);
     expect(
       adaptiveGeneralCandidatePoolLimit(10, "instagram", {
         keyword: "Prabowo",
         lookback_days: 7,
       }),
-    ).toBe(50);
+    ).toBe(100);
+    expect([1, 5, 10, 20, 30, 40, 50].map(instagramGeneralCandidatePoolLimit)).toEqual([
+      10, 50, 100, 150, 200, 250, 300,
+    ]);
     expect(
       adaptiveGeneralCandidatePoolLimit(10, "twitter", {
         keyword: "Mayor Teddy",
@@ -108,8 +116,63 @@ describe("SchedulerJobProcessor", () => {
     expect(
       adaptiveGeneralCandidatePoolLimit(50, "twitter", { keyword: "isu publik" }),
     ).toBeLessThanOrEqual(500);
-    expect([1, 2, 3, 4, 5].map(twitterGeneralCandidatePoolLimit)).toEqual([50, 100, 150, 200, 200]);
+    expect([1, 2, 3, 4, 5, 6].map(twitterGeneralCandidatePoolLimit)).toEqual([
+      50, 100, 150, 200, 250, 250,
+    ]);
     expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
+  });
+
+  it("converts broad Instagram phrases and comma-separated topics into direct hashtags", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withInstagramGeneralHashtags(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "instagram";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ actor: string; params: Record<string, unknown> }>;
+    };
+
+    const tasks = internals.withInstagramGeneralHashtags(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "Prabowo Subianto, Karhutla", max_posts: 10 },
+        },
+      ],
+    );
+
+    expect(tasks).toHaveLength(2);
+    expect(tasks).toEqual([
+      expect.objectContaining({
+        actor: "hashtag_search",
+        params: expect.objectContaining({
+          schedule_query: "Prabowo Subianto",
+          hashtag: "prabowosubianto",
+          sort: "top",
+        }),
+      }),
+      expect.objectContaining({
+        actor: "hashtag_search",
+        params: expect.objectContaining({ schedule_query: "Karhutla", hashtag: "karhutla" }),
+      }),
+    ]);
+    expect(tasks[0]?.params).not.toHaveProperty("keyword");
   });
 
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
@@ -214,7 +277,7 @@ describe("SchedulerJobProcessor", () => {
     expect(twitterCalls[2]?.[0]).toMatchObject({ maxRetries: 0 });
   });
 
-  it("probes one Twitter expansion then stops when a healthy initial buffer has diminishing returns", async () => {
+  it("does not expand Twitter when the initial pool already has a healthy buffer", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -286,9 +349,8 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(2);
+    expect(twitterCalls).toHaveLength(1);
     expect(twitterCalls[0]?.[1].params.limit).toBe(50);
-    expect(twitterCalls[1]?.[1].params.limit).toBe(100);
   });
 
   it("continues expansion for material improvement and stops for diminishing returns", () => {
@@ -336,7 +398,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("stops Twitter expansion at 200 and returns only six qualified posts without filler", async () => {
+  it("stops Twitter expansion at 250 and returns only six qualified posts without filler", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -401,7 +463,8 @@ describe("SchedulerJobProcessor", () => {
       .mockResolvedValueOnce(pool(50))
       .mockResolvedValueOnce(pool(100))
       .mockResolvedValueOnce(pool(150))
-      .mockResolvedValueOnce(pool(200));
+      .mockResolvedValueOnce(pool(200))
+      .mockResolvedValueOnce(pool(250));
     internals.enrichScheduledComments = jest.fn(async () => []);
     const twitterMessage: SchedulerQueueMessage = {
       ...message,
@@ -428,8 +491,8 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([50, 100, 150, 200]);
-    expect(internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(200))).toHaveLength(
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([50, 100, 150, 200, 250]);
+    expect(internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250))).toHaveLength(
       6,
     );
   });
@@ -3390,7 +3453,9 @@ describe("SchedulerJobProcessor", () => {
       ): Array<Record<string, unknown>>;
     };
 
-    expect(extractor.extractSources(items, "broad")).toHaveLength(2);
+    expect(extractor.extractSources(items, "broad")).toEqual([
+      expect.objectContaining({ url: "https://x.com/warganet/status/1" }),
+    ]);
     expect(extractor.extractSources(items, "strict")).toEqual([
       expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),
     ]);

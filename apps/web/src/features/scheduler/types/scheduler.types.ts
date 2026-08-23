@@ -119,7 +119,7 @@ export interface SchedulerItem {
 
 export interface SchedulerMissionPlatform {
   platform: string;
-  status: "queued" | "waiting" | "running" | "completed" | "retry" | "failed";
+  status: "queued" | "waiting" | "running" | "completed" | "partial" | "retry" | "failed";
   searchStatus: "queued" | "waiting" | "running" | "completed" | "retry" | "failed";
   stage: "collection" | "comments" | "completed";
   records: number;

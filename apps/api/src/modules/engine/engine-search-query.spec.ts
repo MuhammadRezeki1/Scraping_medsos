@@ -28,7 +28,10 @@ describe("engine search query normalization", () => {
 
   it("normalizes multi-word hashtags and general aliases", () => {
     expect(normalizePlatformSearchQuery("instagram", "Mentan Amran Tebu", "hashtag")).toBe(
-      "MentanAmranTebu",
+      "mentanamrantebu",
+    );
+    expect(normalizePlatformSearchQuery("instagram", "Prabowo Subianto", "hashtag")).toBe(
+      "prabowosubianto",
     );
     expect(normalizeRelevanceMode("general")).toBe("broad");
     expect(normalizeRelevanceMode("unknown")).toBe("strict");

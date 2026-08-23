@@ -98,7 +98,9 @@ export class ThumbnailCacheService {
     sourceUrl: string | null | undefined,
     metadataUrl: string | null | undefined,
   ): Promise<string | null> {
-    const candidates = [...new Set([storedUrl, metadataUrl].filter(Boolean))] as string[];
+    // Fresh provider metadata is authoritative. Try it before the previously
+    // cached URL so a repaired/updated post image replaces the old thumbnail.
+    const candidates = [...new Set([metadataUrl, storedUrl].filter(Boolean))] as string[];
     for (const candidate of candidates) {
       const persisted = await this.persist(candidate);
       if (persisted) return persisted;
@@ -322,6 +324,17 @@ export class ThumbnailCacheService {
         update: {},
       })
       .catch((error: unknown) => {
+        // Concurrent hydration requests may race after the filesystem write.
+        // Another request has already persisted the same content-addressed
+        // hash, which is a successful outcome rather than a cache failure.
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "P2002"
+        ) {
+          return;
+        }
         this.logger.warn(
           `Thumbnail tersimpan di cache lokal tetapi gagal dipersistenkan: ${error instanceof Error ? error.message : "unknown error"}`,
         );

@@ -57,7 +57,7 @@ export function normalizePlatformSearchQuery(
 
   if (platform === "twitter" || platform === "news") {
     return searchType === "hashtag"
-      ? `#${trimmed.replace(/^#+/, "").replace(/\s+/g, "")}`
+      ? `#${trimmed.replace(/^#+/, "").replace(/\s+/g, "").toLocaleLowerCase()}`
       : trimmed;
   }
 
@@ -66,7 +66,10 @@ export function normalizePlatformSearchQuery(
       ? focusedSocialQuery(trimmed)
       : cleanBooleanSyntax(trimmed);
   if (searchType === "hashtag") {
-    return normalized.replace(/^#+/, "").replace(/[^a-zA-Z0-9_]+/g, "");
+    return normalized
+      .replace(/^#+/, "")
+      .replace(/[^a-zA-Z0-9_]+/g, "")
+      .toLocaleLowerCase();
   }
   return normalized;
 }

@@ -131,6 +131,37 @@ describe("ThumbnailCacheService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("prefers a newly supplied metadata image over the existing cached thumbnail", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("old-image"), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("new-image"), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+    const oldThumbnail = await service.persist("https://scontent.cdninstagram.com/old.jpg");
+
+    const resolved = await service.resolveForPost(
+      "instagram",
+      oldThumbnail,
+      "https://www.instagram.com/p/example/",
+      "https://scontent.cdninstagram.com/new.jpg",
+    );
+
+    expect(resolved).not.toBe(oldThumbnail);
+    expect(await readFile(join(directory, resolved!.split("/").at(-1)!), "utf8")).toBe("new-image");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("recovers and stores an expired Instagram thumbnail through oEmbed", async () => {
     const fetchMock = jest
       .fn()

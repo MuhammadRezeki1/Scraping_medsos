@@ -296,6 +296,46 @@ const OFFICIAL_MEDIA_OPTIONS = [
     twitter: "idx_channel",
     domain: "idxchannel.com",
   },
+  {
+    id: "inews",
+    name: "iNews",
+    instagram: "officialinews",
+    tiktok: "officialinews",
+    twitter: "officialinewstv",
+    domain: "inews.id",
+  },
+  {
+    id: "katadata",
+    name: "Katadata",
+    instagram: "katadatacoid",
+    tiktok: "katadatacoid",
+    twitter: "katadatacoid",
+    domain: "katadata.co.id",
+  },
+  {
+    id: "inilah",
+    name: "Inilah.com",
+    instagram: "inilah_com",
+    tiktok: "inilahcom",
+    twitter: "inilahdotcom",
+    domain: "inilah.com",
+  },
+  {
+    id: "suara",
+    name: "Suara.com",
+    instagram: "suaradotcom",
+    tiktok: "suaradotcom",
+    twitter: "suaradotcom",
+    domain: "suara.com",
+  },
+  {
+    id: "kompastv",
+    name: "Kompas TV",
+    instagram: "kompastv",
+    tiktok: "kompastv.indonesia",
+    twitter: "kompastv",
+    domain: "kompas.tv",
+  },
 ] as const;
 const ALL_OFFICIAL_MEDIA_IDS = OFFICIAL_MEDIA_OPTIONS.map((source) => source.id);
 type SchedulerConfirmation =
@@ -332,14 +372,18 @@ function platformLabel(platform: string) {
 }
 
 function normalizeHashtag(value: string) {
-  return value.trim().replace(/^#+/, "");
+  return value
+    .trim()
+    .replace(/^#+/, "")
+    .replace(/[^a-zA-Z0-9_]+/g, "")
+    .toLocaleLowerCase();
 }
 
 function parseQueries(value: string) {
   return [
     ...new Map(
       value
-        .split(/[,\n;]/)
+        .split(",")
         .map((item) => item.trim().replace(/^#+/, ""))
         .filter(Boolean)
         .map((item) => [item.toLocaleLowerCase(), item]),
@@ -442,12 +486,13 @@ function taskForPlatform(
     date_to: window.to,
     relevance_mode: relevanceMode,
     media_only: platform === "news" || relevanceMode === "strict",
+    ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),
     ...officialMediaParams,
     ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
   };
 
   if (platform === "instagram") {
-    return searchType === "hashtag"
+    return searchType === "hashtag" || relevanceMode === "broad"
       ? {
           type: "engine_actor",
           platform,
@@ -456,7 +501,10 @@ function taskForPlatform(
           params: {
             hashtag,
             max_posts: limit,
-            sort: "recent",
+            schedule_query: keyword,
+            sort: "top",
+            include_top: true,
+            include_recent: true,
             days: window.days,
             ...dateParams,
           },
@@ -1012,7 +1060,7 @@ export function SchedulerView() {
         ? configuration.officialSources
         : [...ALL_OFFICIAL_MEDIA_IDS],
     );
-    setQueryText((configuration.queries ?? [configuration.query]).filter(Boolean).join("\n"));
+    setQueryText((configuration.queries ?? [configuration.query]).filter(Boolean).join(", "));
     setAnalysisContext(configuration.context ?? "");
     setSelectedPlatforms([...new Set(configuration.tasks.map((task) => task.platform))]);
     const firstLimit = configuration.tasks
@@ -1393,11 +1441,11 @@ export function SchedulerView() {
                   className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 >
                   <option value="strict">Media Resmi — seluruh sumber terverifikasi</option>
-                  <option value="broad">Umum — akun publik tanpa penguncian media resmi</option>
+                  <option value="broad">Umum — akun publik non-media</option>
                 </select>
                 <p className="font-sans text-[11px] text-muted-foreground">
-                  Keduanya wajib cocok keyword dan rentang tanggal; hasil diurutkan menurut
-                  relevance, engagement, lalu authority.
+                  Media Resmi hanya memakai penerbit terverifikasi. Umum mengecualikan akun media
+                  yang dikenali; keduanya tetap wajib cocok keyword dan rentang tanggal.
                 </p>
               </div>
 
@@ -1446,7 +1494,7 @@ export function SchedulerView() {
                 />
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-sans text-muted-foreground">
-                    Spasi tetap satu frasa. Pisahkan query hanya dengan koma atau baris baru.
+                    Spasi digabung menjadi satu hashtag Instagram. Pisahkan query hanya dengan koma.
                   </span>
                   <span
                     className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}
@@ -2186,9 +2234,11 @@ export function SchedulerView() {
                                 {platformLabel(platform.platform)}{" "}
                                 {platform.status === "completed"
                                   ? "✓"
-                                  : platform.status === "running"
-                                    ? "↻"
-                                    : "○"}{" "}
+                                  : platform.status === "partial"
+                                    ? "!"
+                                    : platform.status === "running"
+                                      ? "↻"
+                                      : "○"}{" "}
                                 {platform.records}/{platform.target}
                                 {platform.etaSeconds > 0
                                   ? ` · ${missionEta(platform.etaSeconds)}`
@@ -3127,7 +3177,8 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <div key={platform.platform} className="rounded-md border border-border p-3 text-xs">
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
-              {platform.status} · {platform.records}/{platform.target} posting
+              {platform.status === "partial" ? "cakupan parsial" : platform.status} ·{" "}
+              {platform.records}/{platform.target} posting
             </p>
             <p className="mt-1 text-muted-foreground">
               {missionPlatformStage(platform)}

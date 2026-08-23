@@ -7,8 +7,9 @@ import {
   type DynamicEntityProfile,
 } from "./dynamic-entity-matcher";
 import { resolveEvidenceQuery } from "./evidence-query-resolution";
+import { isOfficialMediaUsername } from "../dataset/media-sources";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 25;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 27;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -892,6 +893,17 @@ function authorUsername(value: JsonRecord): string {
   return "";
 }
 
+function isOfficialMediaCandidate(value: JsonRecord): boolean {
+  if (value.official === true) return true;
+  const username = authorUsername(value);
+  if (PRIORITY_MEDIA_ACCOUNTS.has(username) || isOfficialMediaUsername(username)) return true;
+  const metadata = isRecord(value.metadata) ? value.metadata : null;
+  return (
+    String(metadata?.source ?? "").startsWith("priority_media_profile:") ||
+    typeof metadata?.media_canonical_username === "string"
+  );
+}
+
 function isVerifiedAuthor(value: JsonRecord): boolean {
   for (const source of [value, value.author, value.user, value.owner, value.raw]) {
     if (!isRecord(source)) continue;
@@ -1120,6 +1132,7 @@ const GENERAL_RANKING_WEIGHTS = {
 } as const;
 
 const TWITTER_GENERAL_DIAGNOSTIC_INITIAL_POOL = 50;
+const INSTAGRAM_GENERAL_MIN_COMMENTS = 80;
 
 const INSTAGRAM_GENERAL_RANKING_WEIGHTS = {
   relevance: 0.4,
@@ -1674,6 +1687,16 @@ function passesTwitterSelectionGate(value: JsonRecord): boolean {
     TWITTER_PRIMARY_ENGAGEMENT.has(
       String(value.engagement_strength ?? "UNKNOWN") as TwitterEngagementStrength,
     ) && value.content_quality !== "Q-D"
+  );
+}
+
+function passesInstagramSelectionGate(value: JsonRecord): boolean {
+  const evidence = platformEvidence(value, "instagram");
+  const topLevelCommentsAvailable = hasNumericMetric(value, SOCIAL_METRIC_KEYS.comments);
+  if (!evidence.metrics.available.includes("comments") && !topLevelCommentsAvailable) return false;
+  return (
+    Math.max(evidence.metrics.comments, nestedNumeric(value, [...SOCIAL_METRIC_KEYS.comments])) >=
+    INSTAGRAM_GENERAL_MIN_COMMENTS
   );
 }
 
@@ -2683,6 +2706,7 @@ export interface GeneralSearchRankingDiagnostics {
   validCandidateCount: number;
   rejectedIrrelevantCount: number;
   rejectedDuplicateCount: number;
+  rejectedOfficialMediaCount: number;
   rejectedDateCount: number;
   rejectedLowQualityCount: number;
   rejectedLowEngagementCount: number;
@@ -2747,14 +2771,21 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
     if (fingerprint) inputFingerprints.add(fingerprint);
     return true;
   });
+  const mediaFilteredInput = deduplicatedInput.filter((item) => {
+    const platform = String(item.platform ?? "").toLowerCase();
+    return (
+      !["instagram", "tiktok", "twitter"].includes(platform) || !isOfficialMediaCandidate(item)
+    );
+  });
+  const rejectedOfficialMediaCount = deduplicatedInput.length - mediaFilteredInput.length;
   const evidenceAccepted = generalPlatforms.flatMap(
     (platform) =>
       resolveEvidenceQuery(
         entityPhrase,
-        deduplicatedInput.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
+        mediaFilteredInput.filter((item) => String(item.platform ?? "").toLowerCase() === platform),
       ).accepted,
   );
-  const nonSocialInput = deduplicatedInput.filter(
+  const nonSocialInput = mediaFilteredInput.filter(
     (item) => !generalPlatforms.includes(String(item.platform ?? "").toLowerCase()),
   );
   const scored = [...evidenceAccepted, ...nonSocialInput].map((item) => {
@@ -2779,7 +2810,7 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
   const identities = new Set<string>();
   const fingerprints = new Set<string>();
   let rejectedIrrelevantCount =
-    deduplicatedInput.length - evidenceAccepted.length - nonSocialInput.length;
+    mediaFilteredInput.length - evidenceAccepted.length - nonSocialInput.length;
   let rejectedDuplicateCount = preliminaryTwitterDuplicateCount;
   let rejectedLowQualityCount = 0;
   let relevancePassCount = 0;
@@ -2823,21 +2854,13 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
   };
   const strongerCandidates = unique.filter((item) => {
     const platform = String(item.platform ?? "").toLowerCase();
-    return platform === "twitter"
-      ? passesTwitterSelectionGate(item)
-      : !verifiedZeroEngagement(item);
+    if (platform === "twitter") return passesTwitterSelectionGate(item);
+    if (platform === "instagram") return passesInstagramSelectionGate(item);
+    return !verifiedZeroEngagement(item);
   });
-  const containsTwitter = unique.some(
-    (item) => String(item.platform ?? "").toLowerCase() === "twitter",
-  );
-  const selectionPool = containsTwitter
-    ? unique.filter((item) => {
-        const platform = String(item.platform ?? "").toLowerCase();
-        return platform !== "twitter" || passesTwitterSelectionGate(item);
-      })
-    : strongerCandidates.length >= wanted
-      ? strongerCandidates
-      : unique;
+  // The requested target is a ceiling. Do not refill a shortfall with weak
+  // candidates merely to make the displayed count equal the requested count.
+  const selectionPool = strongerCandidates;
   const zeroEngagementRemovedFromDisplayCount = unique.length - selectionPool.length;
   const sorted = selectionPool.sort((left, right) =>
     compareGeneralCandidates(left, right, sortPreferences),
@@ -2919,11 +2942,17 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
       validCandidateCount: unique.length,
       rejectedIrrelevantCount: Math.max(0, rejectedIrrelevantCount),
       rejectedDuplicateCount,
+      rejectedOfficialMediaCount,
       rejectedDateCount: 0,
       rejectedLowQualityCount,
-      rejectedLowEngagementCount: unique.filter(
-        (item) => item.engagement_strength === "E-D" || item.engagement_strength === "UNKNOWN",
-      ).length,
+      rejectedLowEngagementCount: unique.filter((item) => {
+        const platform = String(item.platform ?? "").toLowerCase();
+        if (platform === "twitter") {
+          return item.engagement_strength === "E-D" || item.engagement_strength === "UNKNOWN";
+        }
+        if (platform === "instagram") return !passesInstagramSelectionGate(item);
+        return verifiedZeroEngagement(item);
+      }).length,
       rejectedZeroEngagementCount: unique.filter((item) => item.engagement_strength === "E-Z")
         .length,
       rejectedCreatorDiversityCount,
@@ -3079,6 +3108,12 @@ function filterDeduplicateAndRank(
         .filter(
           (item) =>
             !(excludeRetweets && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))) &&
+            !(
+              relevanceMode === "broad" &&
+              !mediaOnly &&
+              ["instagram", "tiktok", "twitter"].includes(platform) &&
+              isOfficialMediaCandidate(item)
+            ) &&
             (useGeneralPlatformRanking || passesMinimumEngagement(item)) &&
             passesLanguage(item, language),
         )

@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { hashPassword } from "../../common/security/password";
 import { AlertService } from "../alert/alert.service";
 import { AuditService } from "../audit/audit.service";
+import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
 import type {
   ConfigureEngineDto,
   CreateEngineCredentialDto,
@@ -592,24 +593,9 @@ export class EngineService {
   }
 
   private withTwitterPriorityMedia(keyword: string, selectedSources: string[] = []): string {
-    const allowedSources = new Set([
-      "detikcom",
-      "kompascom",
-      "cnnindonesia",
-      "tempodotco",
-      "liputan6dotcom",
-      "kumparan",
-      "antaranews",
-      "metro_tv",
-      "tvonenews",
-      "cnbcindonesia",
-      "bisniscom",
-      "kontannews",
-      "republikaonline",
-      "beritasatu",
-      "sindonews",
-      "idx_channel",
-    ]);
+    const allowedSources = new Set(
+      OFFICIAL_MEDIA_SOURCES.map((source) => source.twitter.toLowerCase()),
+    );
     const requestedSources = [...keyword.matchAll(/\bfrom:([a-z0-9_]+)\b/gi)].map((match) =>
       match[1]!.toLowerCase(),
     );

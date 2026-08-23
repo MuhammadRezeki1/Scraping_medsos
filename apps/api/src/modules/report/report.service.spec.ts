@@ -436,7 +436,7 @@ describe("ReportService scraping", () => {
       expect.objectContaining({
         actor: "reels_comments",
         params: {
-          post_url: "https://www.instagram.com/reel/Example123/",
+          reel_url: "https://www.instagram.com/reel/Example123/",
           max_comments: 100,
           adaptive: true,
           batch_size: 20,

@@ -962,6 +962,66 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts[0]?.ranking_strategy).toBe("tiktok_general_search_v3");
   });
 
+  it("excludes recognized media publishers from broad social results", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "tiktok",
+        result: {
+          posts: [
+            {
+              video_id: "kompas",
+              caption: "Karhutla dibahas dalam laporan terbaru",
+              username: "kompascom",
+              play_count: 1_000_000,
+              like_count: 100_000,
+            },
+            {
+              video_id: "inews",
+              caption: "Karhutla dibahas dalam laporan terbaru",
+              username: "officialinews",
+              play_count: 900_000,
+              like_count: 90_000,
+            },
+            {
+              video_id: "narasi",
+              caption: "Karhutla dibahas dalam laporan terbaru",
+              username: "narasinewsroom",
+              play_count: 800_000,
+              like_count: 80_000,
+            },
+            {
+              video_id: "pikiran-rakyat",
+              caption: "Karhutla dibahas dalam laporan terbaru",
+              username: "pikiran_rakyat",
+              play_count: 700_000,
+              like_count: 70_000,
+            },
+            {
+              video_id: "citizen",
+              caption: "Warga merekam kabut Karhutla di sekitar rumah mereka",
+              username: "warga_kalimantan",
+              play_count: 8_000,
+              like_count: 400,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Karhutla",
+          relevance_mode: "broad",
+          media_only: false,
+          exclude_official_media: true,
+          max_posts: 5,
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ video_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["citizen"]);
+  });
+
   it("keeps only original Indonesian tweets and prioritizes active discussion in broad mode", () => {
     const normalized = normalizeEngineResult(
       {
@@ -1194,7 +1254,7 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts[0]!.relevance_score).toBeGreaterThanOrEqual(92);
   });
 
-  it("ranks Instagram known engagement above known zero and missing metrics", () => {
+  it("keeps only Instagram candidates with at least 80 comments", () => {
     const ranked = rankGeneralSearchCandidates(
       [
         {
@@ -1250,14 +1310,12 @@ describe("engine result normalizer", () => {
       20,
     );
 
-    expect(ranked.map((post) => post.id)).toEqual(["healthy", "zero", "missing"]);
+    expect(ranked.map((post) => post.id)).toEqual(["healthy"]);
     expect(ranked[0]).toMatchObject({
       quality_tier: "HIGH",
       engagement_unknown: false,
       ranking_strategy: "instagram_general_search_v4",
     });
-    expect(ranked[1]).toMatchObject({ quality_tier: "LOW", engagement_unknown: false });
-    expect(ranked[2]).toMatchObject({ quality_tier: "UNKNOWN", engagement_unknown: true });
   });
 
   it("downgrades high-engagement Instagram captions that only append the target hashtag", () => {
@@ -1269,7 +1327,7 @@ describe("engine result normalizer", () => {
           text: "Mayor Teddy menghadiri rapat kabinet dan memberi keterangan",
           authorUsername: "reporter",
           like_count: 120,
-          comment_count: 14,
+          comment_count: 114,
           view_count: 4_000,
         },
         {
@@ -1382,6 +1440,29 @@ describe("engine result normalizer", () => {
       validCandidateCount: 25,
       rejectedIrrelevantCount: 25,
       finalSelectedCount: 10,
+    });
+  });
+
+  it("treats the Instagram target as a maximum and rejects posts below 80 comments", () => {
+    const candidates = Array.from({ length: 10 }, (_, index) => ({
+      id: `instagram-comment-gate-${index}`,
+      platform: "instagram",
+      text: `Gibran membahas agenda pelayanan publik nomor ${index}`,
+      authorUsername: `creator-${index}`,
+      like_count: 1_000 - index,
+      comment_count: index < 7 ? 80 + index : 79 - index,
+      view_count: 10_000 - index,
+    }));
+
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(candidates, "Gibran", 10);
+
+    expect(ranked.items).toHaveLength(7);
+    expect(ranked.items.every((item) => Number(item.comment_count) >= 80)).toBe(true);
+    expect(ranked.diagnostics).toMatchObject({
+      requestedLimit: 10,
+      finalSelectedCount: 7,
+      selectionShortfall: 3,
+      rejectedLowEngagementCount: 3,
     });
   });
 
@@ -1629,7 +1710,7 @@ describe("engine result normalizer", () => {
         text: `Gibran membahas pelayanan publik ${index}`,
         authorUsername: `source-${index}`,
         like_count: 100 + index,
-        comment_count: 10 + index,
+        comment_count: 109 + index,
         view_count: 1_000 + index,
       })),
       ...Array.from({ length: 5 }, (_, index) => ({
@@ -1650,7 +1731,7 @@ describe("engine result normalizer", () => {
     expect(ranked.diagnostics.zeroEngagementRemovedFromDisplayCount).toBe(5);
   });
 
-  it("keeps missing post metrics distinct from verified zero engagement", () => {
+  it("does not use missing Instagram metrics to fill a requested result quota", () => {
     const ranked = rankGeneralSearchCandidates(
       [
         {
@@ -1673,9 +1754,7 @@ describe("engine result normalizer", () => {
       1,
     );
 
-    expect(ranked).toHaveLength(1);
-    expect(ranked[0]?.id).toBe("unknown");
-    expect(ranked[0]?.engagement_class).toBe("UNKNOWN");
+    expect(ranked).toHaveLength(0);
   });
 
   it("keeps an evidence-backed resolver alias valid through final Twitter ranking", () => {
@@ -2005,7 +2084,7 @@ describe("engine result normalizer", () => {
       },
     ) as { normalizerVersion: number; records: number; result: Array<Record<string, unknown>> };
 
-    expect(normalized.normalizerVersion).toBe(25);
+    expect(normalized.normalizerVersion).toBe(27);
     expect(normalized.records).toBe(2);
     expect(normalized.result.map((item) => item.tweet_id)).toEqual(["strong-a", "strong-b"]);
   });

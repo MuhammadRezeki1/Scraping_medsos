@@ -1818,7 +1818,7 @@ export class ReportService {
     if (platform === "instagram") {
       const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
       return {
-        post_url: url,
+        ...(/\/(?:reel|reels)\//i.test(url) ? { reel_url: url } : { post_url: url }),
         max_comments: budget,
         adaptive: true,
         batch_size: 20,

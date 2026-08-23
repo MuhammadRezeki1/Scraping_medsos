@@ -14,6 +14,7 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
+import { normalizePlatformSearchQuery } from "../engine/engine-search-query";
 import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import {
@@ -25,15 +26,22 @@ import { ReportService } from "../report/report.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
+import { isOfficialMediaUsername } from "../dataset/media-sources";
 import { SchedulerRepository } from "./scheduler.repository";
 
 const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
 const TWITTER_GENERAL_INITIAL_POOL = 50;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
-const TWITTER_GENERAL_MAX_POOL = 200;
+const TWITTER_GENERAL_MAX_POOL = 250;
 const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
 const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
+
+export function instagramGeneralCandidatePoolLimit(target: number): number {
+  const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+  if (requested <= 10) return requested * 10;
+  return Math.min(300, 100 + Math.ceil((requested - 10) / 10) * 50);
+}
 
 export function twitterGeneralCandidatePoolLimit(round: number): number {
   const safeRound = Math.max(1, Math.trunc(Number(round) || 1));
@@ -137,6 +145,7 @@ export function adaptiveGeneralCandidatePoolLimit(
   params: Record<string, unknown> = {},
 ): number {
   const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+  if (platform === "instagram") return instagramGeneralCandidatePoolLimit(requested);
   let baseline =
     requested <= 5
       ? Math.max(20, requested * 4)
@@ -658,7 +667,10 @@ export class SchedulerJobProcessor {
       message,
       this.withDynamicDateWindow(
         message,
-        this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+        this.withInstagramGeneralHashtags(
+          message,
+          this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+        ),
       ),
     );
 
@@ -829,7 +841,7 @@ export class SchedulerJobProcessor {
         Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
       );
       let stored = await this.datasetSourcesForSchedule(message, queryOrder);
-      const maximumRecoveryRounds = 3;
+      const maximumRecoveryRounds = 4;
 
       for (const logicalQuery of queryOrder) {
         if (!refreshedQueries.has(logicalQuery)) continue;
@@ -880,11 +892,9 @@ export class SchedulerJobProcessor {
             const engagementABCount =
               twitterRanking.diagnostics.engagementACount +
               twitterRanking.diagnostics.engagementBCount;
-            const needsExploratoryBatch = recoveryRound === 1;
             if (
               !twitterExpansionComplete &&
-              (needsExploratoryBatch ||
-                forceTwitterExpansion ||
+              (forceTwitterExpansion ||
                 (counts.twitter ?? 0) < usefulBufferTarget ||
                 engagementABCount < engagementCoverageTarget)
             ) {
@@ -1116,6 +1126,7 @@ export class SchedulerJobProcessor {
         ...task.params,
         relevance_mode: relevanceMode,
         media_only: task.platform === "news",
+        ...(task.platform === "news" ? {} : { exclude_official_media: true }),
       };
 
       // Mode Umum for social platforms is public discovery. Stale official-media
@@ -1168,9 +1179,51 @@ export class SchedulerJobProcessor {
         asre_candidate_pool_limit: boundedCandidatePoolLimit,
         asre_candidate_pool_round: 1,
       };
-      if (task.platform === "instagram") params.max_posts = boundedCandidatePoolLimit;
-      else params.limit = boundedCandidatePoolLimit;
+      if (task.platform === "instagram") {
+        params.max_posts = boundedCandidatePoolLimit;
+        params.recent_pages = Math.min(8, Math.max(5, Math.ceil(boundedCandidatePoolLimit / 50)));
+      } else params.limit = boundedCandidatePoolLimit;
       return { ...task, params };
+    });
+  }
+
+  private withInstagramGeneralHashtags(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): SchedulerActorTask[] {
+    if (message.configuration.relevanceMode !== "broad") return tasks;
+
+    return tasks.flatMap((task) => {
+      if (task.platform !== "instagram") return [task];
+      const rawQuery = String(
+        task.params.schedule_query ??
+          task.params.keyword ??
+          task.params.hashtag ??
+          task.params.query ??
+          "",
+      ).trim();
+      const queries = rawQuery
+        .split(",")
+        .map((query) => query.trim())
+        .filter(Boolean);
+      if (queries.length === 0) return [task];
+
+      return queries.map((query) => {
+        const hashtag = normalizePlatformSearchQuery("instagram", query, "hashtag");
+        const params: Record<string, unknown> = {
+          ...task.params,
+          schedule_query: query.replace(/^#+/, "").trim(),
+          hashtag,
+          include_top: true,
+          include_recent: true,
+          sort: "top",
+        };
+        delete params.keyword;
+        delete params.query;
+        delete params.search;
+        delete params.target;
+        return { ...task, actor: "hashtag_search", params };
+      });
     });
   }
 
@@ -2999,6 +3052,13 @@ export class SchedulerJobProcessor {
       (source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
+        if (
+          message.configuration.relevanceMode === "broad" &&
+          ["instagram", "tiktok", "twitter"].includes(platform) &&
+          this.isOfficialMediaSource(source)
+        ) {
+          return [];
+        }
         const postedAt = new Date(String(source.postedAt ?? ""));
         if (
           Number.isFinite(postedAt.getTime()) &&
@@ -3267,6 +3327,13 @@ export class SchedulerJobProcessor {
       const records = this.flattenRecords(resultEnvelope?.result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
         if (
+          relevanceMode === "broad" &&
+          ["instagram", "tiktok", "twitter"].includes(platform) &&
+          this.isOfficialMediaSource(record)
+        ) {
+          return [];
+        }
+        if (
           platform === "twitter" &&
           relevanceMode === "strict" &&
           !this.isOfficialOriginalTwitterRecord(record)
@@ -3512,7 +3579,7 @@ export class SchedulerJobProcessor {
           workspaceId: message.workspaceId,
           ...(message.configuration.relevanceMode === "strict" || platform === "news"
             ? { official: true }
-            : {}),
+            : { official: false }),
           archivedAt: null,
           sourceUrl: { not: null },
           platform,
@@ -3613,7 +3680,9 @@ export class SchedulerJobProcessor {
               const sourceAcceptedCandidates =
                 platform === "news"
                   ? platformCandidates.filter((candidate) => candidate.official !== false)
-                  : platformCandidates;
+                  : platformCandidates.filter(
+                      (candidate) => !this.isOfficialMediaSource(candidate),
+                    );
               const ranking = rankGeneralSearchCandidatesWithDiagnostics(
                 sourceAcceptedCandidates,
                 searchTerm,
@@ -3722,6 +3791,27 @@ export class SchedulerJobProcessor {
       }
     }
     return [...selected.values()];
+  }
+
+  private isOfficialMediaSource(source: Record<string, unknown>): boolean {
+    if (source.official === true) return true;
+    const metadata = this.jsonRecord(source.metadata);
+    const owner = this.jsonRecord(metadata?.owner);
+    const author = this.jsonRecord(source.author);
+    const raw = this.jsonRecord(source.raw);
+    const rawUser = this.jsonRecord(raw?.user);
+    const usernames = [
+      source.authorUsername,
+      source.username,
+      source.ownerUsername,
+      author?.username,
+      owner?.username,
+      metadata?.username,
+      metadata?.media_canonical_username,
+      rawUser?.username,
+    ];
+    if (usernames.some(isOfficialMediaUsername)) return true;
+    return String(metadata?.source ?? "").startsWith("priority_media_profile:");
   }
 
   private mergeReportSources(

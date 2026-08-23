@@ -28,7 +28,7 @@ describe("SchedulerService", () => {
           text: "Laporan demonstrasi mahasiswa",
           postedAt: new Date("2026-08-18T03:00:00.000Z"),
           likeCount: 100n,
-          commentCount: 20n,
+          commentCount: 120n,
           viewCount: 1_000n,
           shareCount: 5n,
           keyword: { keyword: "Keyword Dataset Lama" },
@@ -89,6 +89,39 @@ describe("SchedulerService", () => {
       "https://scontent.cdninstagram.com/expired.jpg",
       cachedUrl,
     );
+  });
+
+  it("does not expose Instagram report sources below 80 comments to the frontend", async () => {
+    const repository = {
+      dailySourceDatasetPosts: jest.fn(async () => []),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const hydrate = (
+      service as unknown as {
+        hydrateDailyReportSources<T extends { sources: unknown[] }>(
+          workspaceId: string,
+          report: T,
+        ): Promise<T>;
+      }
+    ).hydrateDailyReportSources.bind(service);
+
+    const report = await hydrate("workspace-1", {
+      sources: [
+        { platform: "instagram", url: "https://instagram.com/p/low", commentsCount: 79 },
+        { platform: "instagram", url: "https://instagram.com/p/qualified", commentsCount: 80 },
+        { platform: "twitter", url: "https://x.com/public/status/1", commentsCount: 0 },
+      ],
+    });
+
+    expect(report.sources).toEqual([
+      expect.objectContaining({ url: "https://instagram.com/p/qualified" }),
+      expect.objectContaining({ url: "https://x.com/public/status/1" }),
+    ]);
   });
 
   it("validates the end-date boundary using the WIB calendar day", () => {
@@ -327,7 +360,7 @@ describe("SchedulerService", () => {
         engineConfiguration: (input: unknown) => {
           relevanceMode?: string;
           officialSources?: string[];
-          tasks: Array<{ params: Record<string, unknown> }>;
+          tasks: Array<{ actor: string; params: Record<string, unknown> }>;
         };
       }
     ).engineConfiguration({
@@ -390,10 +423,22 @@ describe("SchedulerService", () => {
     expect(configuration.relevanceMode).toBe("broad");
     expect(configuration.officialSources).toBeUndefined();
     expect(configuration.tasks).toHaveLength(4);
+    expect(configuration.tasks[0]).toMatchObject({
+      actor: "hashtag_search",
+      params: {
+        schedule_query: "gibran",
+        hashtag: "gibran",
+        sort: "top",
+        include_top: true,
+        include_recent: true,
+      },
+    });
+    expect(configuration.tasks[0]?.params).not.toHaveProperty("keyword");
     for (const task of configuration.tasks.slice(0, 3)) {
       expect(task.params).toMatchObject({
         relevance_mode: "broad",
         media_only: false,
+        exclude_official_media: true,
       });
       expect(task.params).not.toHaveProperty("official_media_source_ids");
       expect(task.params).not.toHaveProperty("official_media_accounts");
@@ -582,7 +627,11 @@ describe("SchedulerService", () => {
               platform: "tiktok",
               actor: "keyword_search",
               mode: "async",
-              params: { keyword: "Karhutla", media_only: false },
+              params: {
+                keyword: "Karhutla",
+                media_only: false,
+                exclude_official_media: true,
+              },
               timezone: "Asia/Jakarta",
             },
             {
@@ -1336,7 +1385,7 @@ describe("SchedulerService", () => {
     });
 
     expect(mission.platforms.find((platform) => platform.platform === "instagram")).toMatchObject({
-      status: "failed",
+      status: "partial",
       stage: "completed",
       comments: { completed: 5, total: 10 },
     });
@@ -1711,7 +1760,7 @@ describe("SchedulerService", () => {
       expect.objectContaining({
         platform: "instagram",
         records: 6,
-        status: "failed",
+        status: "partial",
         stage: "completed",
       }),
       expect.objectContaining({
@@ -1729,7 +1778,7 @@ describe("SchedulerService", () => {
       expect.objectContaining({
         platform: "news",
         records: 1,
-        status: "failed",
+        status: "partial",
         stage: "completed",
       }),
     ]);

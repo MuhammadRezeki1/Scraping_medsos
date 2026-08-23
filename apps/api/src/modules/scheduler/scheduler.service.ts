@@ -1042,7 +1042,11 @@ export class SchedulerService {
         };
       }),
     );
-    return { ...report, sources: hydrated };
+    const visibleSources = hydrated.filter((source) => {
+      if (String(source.platform ?? "").toLocaleLowerCase("id-ID") !== "instagram") return true;
+      return Number(source.commentsCount ?? 0) >= 80;
+    });
+    return { ...report, sources: visibleSources };
   }
 
   private thumbnailFromStoredMetadata(value: unknown, depth = 0): string | null {
@@ -1622,10 +1626,10 @@ export class SchedulerService {
         item.searchStatus === "completed" ||
         item.searchStatus === "failed";
       const status = executionTerminal
-        ? commentCoveragePartial || item.records < item.target
+        ? item.searchStatus === "failed" && item.records === 0
           ? "failed"
-          : item.searchStatus === "failed" && item.records === 0
-            ? "failed"
+          : commentCoveragePartial || item.records < item.target
+            ? "partial"
             : "completed"
         : item.searchStatus === "failed" && platformCommentJobs.length === 0
           ? "failed"
@@ -1635,7 +1639,7 @@ export class SchedulerService {
             ? "running"
             : pendingComments.length > 0 || (collectionComplete && !commentsComplete)
               ? commentCoveragePartial
-                ? "failed"
+                ? "partial"
                 : "waiting"
               : item.searchStatus;
       const stage = executionTerminal
@@ -1721,14 +1725,20 @@ export class SchedulerService {
         );
     const timeline = [
       { event: "Mission dibuat", timestamp: execution.createdAt.toISOString() },
-      ...collectionByPlatform.flatMap((item) => [
+      ...platformProgress.flatMap((item) => [
         ...(item.startedAt
           ? [{ event: `${this.platformLabel(item.platform)} Running`, timestamp: item.startedAt }]
           : []),
         ...(item.finishedAt
           ? [
               {
-                event: `${this.platformLabel(item.platform)} ${item.status === "failed" ? "Failed" : "Completed"}`,
+                event: `${this.platformLabel(item.platform)} ${
+                  item.status === "failed"
+                    ? "Failed"
+                    : item.status === "partial"
+                      ? "Partial"
+                      : "Completed"
+                }`,
                 timestamp: item.finishedAt,
               },
             ]
@@ -2121,6 +2131,7 @@ export class SchedulerService {
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";
         if (relevanceMode === "broad" && !officialNews) {
+          params.exclude_official_media = true;
           for (const key of [
             "official_media_source_ids",
             "official_media_accounts",
@@ -2132,6 +2143,7 @@ export class SchedulerService {
             delete params[key];
           }
         } else {
+          delete params.exclude_official_media;
           params.official_media_source_ids = [...ALL_OFFICIAL_MEDIA_IDS];
           params.official_media_domains = [...ALL_OFFICIAL_MEDIA_DOMAINS];
           if (officialNews) {
@@ -2147,6 +2159,34 @@ export class SchedulerService {
             );
           }
         }
+        const broadInstagramHashtag =
+          relevanceMode === "broad" && normalized.platform === "instagram";
+        if (broadInstagramHashtag) {
+          const rawQuery = String(
+            params.schedule_query ??
+              params.keyword ??
+              params.hashtag ??
+              params.query ??
+              params.search ??
+              params.target ??
+              "",
+          ).trim();
+          const hashtag = normalizePlatformSearchQuery("instagram", rawQuery, "hashtag");
+          if (!hashtag) {
+            throw new BadRequestException(
+              "Keyword Instagram Umum tidak dapat dibentuk menjadi hashtag",
+            );
+          }
+          params.schedule_query = rawQuery.replace(/^#+/, "").trim();
+          params.hashtag = hashtag;
+          params.include_top = true;
+          params.include_recent = true;
+          params.sort = "top";
+          delete params.keyword;
+          delete params.query;
+          delete params.search;
+          delete params.target;
+        }
         for (const key of ["max_posts", "max_articles", "limit"] as const) {
           const requested = Number(params[key]);
           if (Number.isFinite(requested) && requested > 0) {
@@ -2157,6 +2197,7 @@ export class SchedulerService {
         }
         return {
           ...normalized,
+          ...(broadInstagramHashtag ? { actor: "hashtag_search" } : {}),
           params: {
             ...params,
             ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
@@ -2219,7 +2260,9 @@ export class SchedulerService {
                       (query): query is string =>
                         typeof query === "string" && query.trim().length >= 2,
                     )
-                    .map((query) => query.trim()),
+                    .flatMap((query) => query.split(","))
+                    .map((query) => query.trim())
+                    .filter(Boolean),
                 ),
               ].slice(0, 10),
             }
