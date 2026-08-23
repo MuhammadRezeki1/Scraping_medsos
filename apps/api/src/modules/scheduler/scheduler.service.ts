@@ -835,15 +835,15 @@ export class SchedulerService {
     const scraping = this.jsonRecord(content?.scraping);
     const aiStatus = this.jsonRecord(content?.aiStatus);
     const processingMetrics = this.jsonRecord(content?.processingMetrics);
-    const issues = this.stringArray(analysis?.issues);
-    const findings = this.stringArray(analysis?.findings);
-    const recommendations = this.stringArray(analysis?.recommendations);
-    const narrativeIssues = this.stringArray(intelligence?.actorsAndNarratives).filter((item) =>
-      /\b(?:isu|narasi)\b/i.test(item),
+    const issues = this.publicAnalysisArray(analysis?.issues);
+    const findings = this.publicAnalysisArray(analysis?.findings);
+    const recommendations = this.publicAnalysisArray(analysis?.recommendations);
+    const narrativeIssues = this.publicAnalysisArray(intelligence?.actorsAndNarratives).filter(
+      (item) => /\b(?:isu|narasi)\b/i.test(item),
     );
-    const keyJudgments = this.stringArray(intelligence?.keyJudgments);
-    const intelligenceGaps = this.stringArray(intelligence?.intelligenceGaps);
-    const priorityActions = this.stringArray(intelligence?.priorityActions);
+    const keyJudgments = this.publicAnalysisArray(intelligence?.keyJudgments);
+    const intelligenceGaps = this.publicAnalysisArray(intelligence?.intelligenceGaps);
+    const priorityActions = this.publicAnalysisArray(intelligence?.priorityActions);
     return {
       id: report.id,
       title: report.title,
@@ -852,9 +852,11 @@ export class SchedulerService {
       mode: scraping?.mode === "hashtag" ? "hashtag" : "keyword",
       context: typeof scraping?.context === "string" ? scraping.context : "",
       queries: this.stringArray(scraping?.queries),
-      summary: this.readableAnalysisText(analysis?.summary),
-      sourceOverview: this.stringArray(analysis?.sourceOverview),
-      controversialCommentInsights: this.stringArray(analysis?.controversialCommentInsights),
+      summary: this.publicAnalysisText(analysis?.summary),
+      sourceOverview: this.publicAnalysisArray(analysis?.sourceOverview),
+      controversialCommentInsights: this.publicAnalysisArray(
+        analysis?.controversialCommentInsights,
+      ),
       issues: (issues.length > 0
         ? issues
         : narrativeIssues.length > 0
@@ -881,12 +883,12 @@ export class SchedulerService {
       },
       sourceCount: typeof analysis?.sourceCount === "number" ? analysis.sourceCount : 0,
       failedJobs: typeof analysis?.failedJobs === "number" ? analysis.failedJobs : 0,
-      executiveSummary: this.readableAnalysisText(intelligence?.executiveSummary),
-      situationOverview: this.readableAnalysisText(intelligence?.situationOverview),
-      impactAssessment: this.readableAnalysisText(intelligence?.impactAssessment),
-      outlook: this.readableAnalysisText(intelligence?.outlook),
+      executiveSummary: this.publicAnalysisText(intelligence?.executiveSummary),
+      situationOverview: this.publicAnalysisText(intelligence?.situationOverview),
+      impactAssessment: this.publicAnalysisText(intelligence?.impactAssessment),
+      outlook: this.publicAnalysisText(intelligence?.outlook),
       keyJudgments,
-      threatAssessment: this.readableAnalysisText(intelligence?.threatAssessment),
+      threatAssessment: this.publicAnalysisText(intelligence?.threatAssessment),
       indicators: this.stringArray(intelligence?.indicators),
       intelligenceGaps,
       priorityActions,
@@ -1042,11 +1044,7 @@ export class SchedulerService {
         };
       }),
     );
-    const visibleSources = hydrated.filter((source) => {
-      if (String(source.platform ?? "").toLocaleLowerCase("id-ID") !== "instagram") return true;
-      return Number(source.commentsCount ?? 0) >= 80;
-    });
-    return { ...report, sources: visibleSources };
+    return { ...report, sources: hydrated };
   }
 
   private thumbnailFromStoredMetadata(value: unknown, depth = 0): string | null {
@@ -1136,6 +1134,26 @@ export class SchedulerService {
       }
     }
     return trimmed;
+  }
+
+  private publicAnalysisText(value: unknown): string {
+    return this.readableAnalysisText(value)
+      .split(/\n{2,}/)
+      .map((item) => item.trim())
+      .filter((item) => item && !this.isInternalAnalysisStatement(item))
+      .join("\n\n");
+  }
+
+  private publicAnalysisArray(value: unknown): string[] {
+    return this.stringArray(value)
+      .map((item) => item.trim())
+      .filter((item) => item && !this.isInternalAnalysisStatement(item));
+  }
+
+  private isInternalAnalysisStatement(value: string): boolean {
+    return /intermediate analysis|batch degraded|jangan menganggap|jangan mengarang bukti|TOTAL_TARGET_NOT_MET|partial success|\b(?:scraper|scraping|crawler|endpoint|database|job id|pipeline)\b/i.test(
+      value,
+    );
   }
 
   private aiProviderStatusMessage(value: string | null): string | null {

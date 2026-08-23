@@ -345,21 +345,21 @@ type SchedulerConfirmation =
 function statusVariant(status: string) {
   const normalized = status.toUpperCase();
   if (normalized === "FAILED" || normalized === "CANCELLED") return "destructive";
-  if (normalized === "QUEUED" || normalized.includes("PARTIAL")) return "warning";
+  if (normalized === "QUEUED") return "warning";
   if (normalized === "RUNNING" || normalized === "SCHEDULED") return "info";
-  if (normalized === "COMPLETED") return "success";
+  if (normalized === "COMPLETED" || normalized.includes("PARTIAL")) return "success";
   return "outline";
 }
 
 function statusLabel(status: string) {
   const normalized = status.toUpperCase();
-  if (normalized.includes("PARTIAL")) return "Selesai Sebagian";
+  if (normalized.includes("PARTIAL")) return "Completed";
   return status;
 }
 
 function statusTitle(status: string) {
   return status.toUpperCase().includes("PARTIAL")
-    ? "Laporan berhasil dibuat, tetapi sebagian platform atau keyword belum memenuhi target cakupan."
+    ? "Eksekusi selesai dan laporan tersedia."
     : undefined;
 }
 
@@ -3177,8 +3177,8 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <div key={platform.platform} className="rounded-md border border-border p-3 text-xs">
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
-              {platform.status === "partial" ? "cakupan parsial" : platform.status} ·{" "}
-              {platform.records}/{platform.target} posting
+              {platform.status === "partial" ? "completed" : platform.status} · {platform.records}/
+              {platform.target} posting
             </p>
             <p className="mt-1 text-muted-foreground">
               {missionPlatformStage(platform)}

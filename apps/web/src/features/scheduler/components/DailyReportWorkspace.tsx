@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   BrainCircuit,
   Clock3,
   Copy,
@@ -225,25 +224,6 @@ export function DailyReportWorkspace({
           </div>
         ) : null}
       </div>
-
-      {isPartialExecution(detail) ? (
-        <aside className="flex gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
-          <div>
-            <p className="font-semibold text-foreground">Selesai Sebagian (Partial Success)</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              Laporan berhasil dibuat dari data yang terkumpul, tetapi satu atau lebih platform atau
-              keyword belum memenuhi target cakupan. Ini bukan gagal total; seluruh data yang
-              berhasil diperoleh tetap ditampilkan di bawah.
-            </p>
-            {detail.errorMessage ? (
-              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
-                Catatan: {detail.errorMessage.replace(/^Partial Success:\s*/i, "")}
-              </p>
-            ) : null}
-          </div>
-        </aside>
-      ) : null}
 
       {subjects.length > 2 ? (
         <section aria-label="Filter postingan berdasarkan keyword" className="space-y-2">
@@ -720,12 +700,6 @@ function normalizePlatform(value: string): Exclude<PlatformFilter, "all"> {
   if (normalized.includes("tik")) return "tiktok";
   if (normalized.includes("twit") || normalized === "x") return "twitter";
   return "news";
-}
-
-function isPartialExecution(detail: SchedulerExecutionDetail) {
-  return (
-    detail.validationStatus === "PARTIAL" || detail.status.toLocaleUpperCase().includes("PARTIAL")
-  );
 }
 
 function periodRange(period: PeriodFilter) {

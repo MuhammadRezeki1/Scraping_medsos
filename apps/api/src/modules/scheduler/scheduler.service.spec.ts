@@ -91,7 +91,7 @@ describe("SchedulerService", () => {
     );
   });
 
-  it("does not expose Instagram report sources below 80 comments to the frontend", async () => {
+  it("exposes all curated report sources regardless of platform comment count", async () => {
     const repository = {
       dailySourceDatasetPosts: jest.fn(async () => []),
     };
@@ -119,9 +119,53 @@ describe("SchedulerService", () => {
     });
 
     expect(report.sources).toEqual([
+      expect.objectContaining({ url: "https://instagram.com/p/low" }),
       expect.objectContaining({ url: "https://instagram.com/p/qualified" }),
       expect.objectContaining({ url: "https://x.com/public/status/1" }),
     ]);
+  });
+
+  it("removes internal pipeline notes from the public scheduler analysis", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const serialize = (
+      service as unknown as {
+        serializeDailyReport(report: {
+          id: string;
+          title: string;
+          status: ReportStatus;
+          content: Record<string, unknown>;
+          updatedAt: Date;
+        }): { summary: string; issues: string[]; recommendations: string[] };
+      }
+    ).serializeDailyReport.bind(service);
+
+    const report = serialize({
+      id: "report-1",
+      title: "Haji Isam Karhutla",
+      status: ReportStatus.PUBLISHED,
+      updatedAt: new Date("2026-08-23T16:24:00.000Z"),
+      content: {
+        aiAnalysis: {
+          summary: [
+            "Narasi publik terbagi antara klaim penugasan dan bantahan resmi.",
+            "Sintesis lintas platform hanya dari intermediate analysis yang tersedia.",
+          ],
+          issues: [
+            "Isu tata kelola dan konflik kepentingan.",
+            "Jangan menganggap batch degraded sebagai hasil AI yang sukses.",
+          ],
+          recommendations: [
+            "Pemerintah perlu memperjelas pembagian peran.",
+            "Periksa endpoint pipeline sebelum melanjutkan.",
+          ],
+        },
+        sources: [],
+      },
+    });
+
+    expect(report.summary).toBe("Narasi publik terbagi antara klaim penugasan dan bantahan resmi.");
+    expect(report.issues).toEqual(["Isu tata kelola dan konflik kepentingan."]);
+    expect(report.recommendations).toEqual(["Pemerintah perlu memperjelas pembagian peran."]);
   });
 
   it("validates the end-date boundary using the WIB calendar day", () => {

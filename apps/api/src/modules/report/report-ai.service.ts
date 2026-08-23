@@ -182,7 +182,7 @@ export class ReportAiService {
       "Dinamika percakapan hanya boleh menyatakan perubahan waktu bila tersedia bukti temporal yang valid. Jika tidak ada, nyatakan bahwa belum ada bukti perubahan signifikan dan jelaskan pola yang benar-benar terlihat.",
       "Perbandingan lintas platform hanya berdasarkan pola yang teramati. Sentimen dan framing harus menjelaskan bentuk, pemicu yang didukung data, dan implikasinya; jangan hanya mengulang angka.",
       "Isu perhatian hanya boleh diklasifikasikan sebagai reputasional, operasional, kebijakan, sosial, keamanan, atau diplomatik bila didukung materi.",
-      "Tindakan prioritas harus menanggapi substansi isu dan tidak boleh berupa saran teknis pengumpulan data. Ranking internal hanya urutan prioritas, bukan alasan membuang bukti yang relevan.",
+      "Tindakan prioritas harus menanggapi substansi isu melalui keputusan, komunikasi publik, akuntabilitas, perlindungan pihak terdampak, atau koordinasi pemangku kepentingan. Jangan menyarankan perbaikan sistem, scraping, dataset, API, pipeline, validasi teknis, atau proses analisis internal. Ranking internal hanya urutan prioritas, bukan alasan membuang bukti yang relevan.",
       "Jawab hanya JSON valid dengan field executiveSummary, situationOverview, impactAssessment, outlook, keyJudgments, threatAssessment, actorsAndNarratives, indicators, intelligenceGaps, recommendations, priorityActions, confidence. Semua field jamak harus array string. Field confidence dipertahankan hanya untuk kompatibilitas internal dan tidak boleh dirujuk dalam field lain.",
     ].join(" ");
   }
