@@ -24,6 +24,7 @@ const longRunningApiPaths = [
   "/whatsapp",
   "/executive",
   "/reanalyze",
+  "/executions/",
 ];
 let refreshPromise: Promise<RefreshResponse> | null = null;
 

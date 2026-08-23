@@ -710,9 +710,8 @@ export class ReportAiService {
             throw new BadGatewayException("AI provider mengembalikan brief WhatsApp kosong");
           }
           const cleaned = this.cleanWhatsappBrief(candidate);
-          if (cleaned.includes("OMEGA | EXECUTIVE INTELLIGENCE ALERT")) return;
-          if (!cleaned.startsWith("ðŸ›¡ï¸ OMEGA | EXECUTIVE INTELLIGENCE ALERT")) {
-            throw new BadGatewayException("Format OMEGA Executive Alert dari AI tidak valid");
+          if (!this.isCompleteWhatsappBrief(cleaned)) {
+            throw new BadGatewayException("Brief WhatsApp AI terpotong atau tidak lengkap");
           }
         },
         input.signal,
@@ -721,8 +720,8 @@ export class ReportAiService {
       if (!raw) throw new BadGatewayException("AI provider mengembalikan brief WhatsApp kosong");
       const text = this.cleanWhatsappBrief(raw);
       if (!text) throw new BadGatewayException("Brief WhatsApp AI tidak valid");
-      if (!text.startsWith("🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT")) {
-        throw new BadGatewayException("Format OMEGA Executive Alert dari AI tidak valid");
+      if (!this.isCompleteWhatsappBrief(text)) {
+        throw new BadGatewayException("Brief WhatsApp AI terpotong atau tidak lengkap");
       }
       return { text, model, degraded: false, providerWarning: null };
     } catch (error) {
@@ -2020,8 +2019,11 @@ export class ReportAiService {
       .map((line) => this.safeWhatsappUrl(line.trim()) ?? this.cleanReportStatement(line, 1_000))
       .filter(Boolean)
       .join("\n");
-    if (text.length <= 1_600) return text;
-    const candidate = text.slice(0, 1_600).trimEnd();
+    if (text.length <= 4_000) return text;
+    const executiveReportIndex = text.lastIndexOf("\n📄 EXECUTIVE REPORT");
+    const tail = executiveReportIndex >= 0 ? text.slice(executiveReportIndex).trim() : "";
+    const headLimit = Math.max(1_600, 4_000 - tail.length - 2);
+    const candidate = text.slice(0, headLimit).trimEnd();
     const lastLineBreak = candidate.lastIndexOf("\n");
     const lastSentenceEnd = Math.max(
       candidate.lastIndexOf(". "),
@@ -2029,7 +2031,19 @@ export class ReportAiService {
       candidate.lastIndexOf("? "),
     );
     const safeEnd = Math.max(lastLineBreak, lastSentenceEnd >= 0 ? lastSentenceEnd + 1 : -1);
-    return (safeEnd >= 900 ? candidate.slice(0, safeEnd) : candidate).trimEnd();
+    const head = (safeEnd >= 900 ? candidate.slice(0, safeEnd) : candidate).trimEnd();
+    return tail ? `${head}\n\n${tail}` : head;
+  }
+
+  private isCompleteWhatsappBrief(value: string): boolean {
+    const requiredSections = [
+      "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT",
+      "📊 RINGKASAN EKSEKUTIF",
+      "🧠 EXECUTIVE SUMMARY",
+      "📄 EXECUTIVE REPORT",
+      "🤖 Generated Automatically by OMEGA Intelligence Engine",
+    ];
+    return requiredSections.every((section) => value.includes(section));
   }
 
   private formatOmegaDate(value: string): string {

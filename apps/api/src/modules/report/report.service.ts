@@ -194,19 +194,40 @@ export class ReportService {
 
   async scrapingResults(workspaceId: string, input: ReportScrapingResultsDto) {
     const references = this.uniqueJobReferences(input.jobs);
+    let jobs = await this.repository.findScrapingJobs(
+      workspaceId,
+      references.map((job) => job.registryJobId),
+    );
+    const persistedById = new Map(jobs.map((job) => [job.id, job]));
+    const terminalStatuses = new Set<JobStatus>([
+      JobStatus.COMPLETED,
+      JobStatus.PARTIAL_SUCCESS,
+      JobStatus.FAILED,
+      JobStatus.CANCELLED,
+    ]);
+    // Polling a terminal job calls EngineService.status(), which performs the
+    // idempotent Dataset Center ingestion fallback. Repeating that for every
+    // completed comment job every two seconds re-ranked and upserted the same
+    // large payload indefinitely. Read persisted terminal jobs directly and
+    // only contact the engine for jobs that can still change state.
+    const activeReferences = references.filter((reference) => {
+      const persisted = persistedById.get(reference.registryJobId);
+      return !persisted || !terminalStatuses.has(persisted.status);
+    });
     const statusConcurrency = this.statusPollConcurrency();
-    for (let index = 0; index < references.length; index += statusConcurrency) {
+    for (let index = 0; index < activeReferences.length; index += statusConcurrency) {
       await Promise.allSettled(
-        references
+        activeReferences
           .slice(index, index + statusConcurrency)
           .map((job) => this.engines.status(workspaceId, job.platform, job.registryJobId)),
       );
     }
-
-    const jobs = await this.repository.findScrapingJobs(
-      workspaceId,
-      references.map((job) => job.registryJobId),
-    );
+    if (activeReferences.length > 0) {
+      jobs = await this.repository.findScrapingJobs(
+        workspaceId,
+        references.map((job) => job.registryJobId),
+      );
+    }
     const byId = new Map(jobs.map((job) => [job.id, job]));
     const items = references.map((reference) => {
       const job = byId.get(reference.registryJobId);

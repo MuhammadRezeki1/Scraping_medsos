@@ -288,6 +288,7 @@ export const schedulerService = {
   ): Promise<SchedulerExecutionDetail> => {
     const response = await api.get<SchedulerExecutionDetail, SchedulerExecutionDetail>(
       `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}`,
+      { timeout: 240_000 },
     );
     return normalizeExecutionDetail(response);
   },

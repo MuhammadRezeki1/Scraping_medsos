@@ -896,6 +896,42 @@ describe("ReportAiService", () => {
     expect(result.text).toContain("Distribusi berjalan.");
   });
 
+  it("rejects a truncated live WhatsApp brief and returns the complete local fallback", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📅 23 Agustus 2026 • 23.24 WIB\n🎯 Topik Pemantauan\nHaji Isam Karhutla\n📊 RINGKASAN EKSEKUTIF\nData Diproses: 70 sumber\nSentimen Dominan: Netral\n🧠 EXECUTIVE SUMMARY\nRespons provider terpotong di tengah kalimat",
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().summarizeWhatsapp({
+      title: "Haji Isam Karhutla",
+      report: {
+        executiveSummary: "Narasi lintas platform telah dianalisis.",
+        sourceCount: 70,
+        sentiment: "Netral",
+        reportUrl: "https://asmorostudio.my.id/schedulers/scheduler-1",
+      },
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(result.model).toBe("local-structured-fallback");
+    expect(result.providerWarning).toContain("terpotong atau tidak lengkap");
+    expect(result.text).toContain("📄 EXECUTIVE REPORT");
+    expect(result.text).toContain("🤖 Generated Automatically by OMEGA Intelligence Engine");
+  });
+
   it("explains each stance group against the supplied context", async () => {
     delete process.env.AI_API_KEY;
 

@@ -8,6 +8,7 @@ describe("ReportService scraping", () => {
   };
   const engines = {
     crawl: jest.fn(),
+    status: jest.fn(),
   };
   const ai = {
     summarize: jest.fn(async () => ({
@@ -30,6 +31,98 @@ describe("ReportService scraping", () => {
         status: "queued",
       }),
     );
+  });
+
+  it("does not poll terminal scraping jobs again", async () => {
+    const completedJob = {
+      id: "completed-job",
+      externalJobId: "external-completed",
+      status: "COMPLETED",
+      input: { actor: "twitter_tweet_replies" },
+      output: { result: [] },
+      errorMessage: null,
+      target: "tweet-1",
+      investigationId: "investigation-1",
+      createdAt: new Date("2026-08-23T00:00:00.000Z"),
+      startedAt: new Date("2026-08-23T00:00:01.000Z"),
+      finishedAt: new Date("2026-08-23T00:00:02.000Z"),
+      engine: { platform: "twitter" },
+    };
+    const repository = {
+      findScrapingJobs: jest.fn(async () => [completedJob]),
+    };
+    const terminalService = new ReportService(
+      repository as never,
+      audit as never,
+      engines as never,
+      ai as never,
+    );
+
+    const result = await terminalService.scrapingResults("workspace-1", {
+      jobs: [
+        {
+          platform: "twitter",
+          registryJobId: "completed-job",
+          query: "Haji Isam",
+          kind: "comments",
+        },
+      ],
+    });
+
+    expect(engines.status).not.toHaveBeenCalled();
+    expect(repository.findScrapingJobs).toHaveBeenCalledTimes(1);
+    expect(result.completed).toBe(1);
+  });
+
+  it("polls active scraping jobs and reloads their persisted state", async () => {
+    const runningJob = {
+      id: "running-job",
+      externalJobId: "external-running",
+      status: "RUNNING",
+      input: { actor: "video_comments" },
+      output: null,
+      errorMessage: null,
+      target: "video-1",
+      investigationId: "investigation-1",
+      createdAt: new Date("2026-08-23T00:00:00.000Z"),
+      startedAt: new Date("2026-08-23T00:00:01.000Z"),
+      finishedAt: null,
+      engine: { platform: "tiktok" },
+    };
+    const completedJob = {
+      ...runningJob,
+      status: "COMPLETED",
+      output: { result: [] },
+      finishedAt: new Date("2026-08-23T00:00:02.000Z"),
+    };
+    const repository = {
+      findScrapingJobs: jest
+        .fn()
+        .mockResolvedValueOnce([runningJob])
+        .mockResolvedValueOnce([completedJob]),
+    };
+    engines.status.mockResolvedValueOnce({ status: "completed" });
+    const activeService = new ReportService(
+      repository as never,
+      audit as never,
+      engines as never,
+      ai as never,
+    );
+
+    const result = await activeService.scrapingResults("workspace-1", {
+      jobs: [
+        {
+          platform: "tiktok",
+          registryJobId: "running-job",
+          query: "Karhutla",
+          kind: "comments",
+        },
+      ],
+    });
+
+    expect(engines.status).toHaveBeenCalledTimes(1);
+    expect(repository.findScrapingJobs).toHaveBeenCalledTimes(2);
+    expect(result.completed).toBe(1);
   });
 
   it("rejects a degraded AI result during explicit reanalysis instead of saving a fallback version", async () => {
