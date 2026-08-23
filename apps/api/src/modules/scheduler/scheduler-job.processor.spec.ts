@@ -2273,7 +2273,7 @@ describe("SchedulerJobProcessor", () => {
     ).resolves.toEqual([expect.objectContaining({ registryJobId: "instagram-comment-2" })]);
     expect(enrichDatasetComments).toHaveBeenCalledTimes(2);
     expect(enrichDatasetComments.mock.calls[1]?.[3]).toEqual(
-      expect.objectContaining({ maxRetries: 0, retryCount: 1 }),
+      expect.objectContaining({ maxRetries: 0, retryCount: 1, finalRecovery: true }),
     );
   });
 
@@ -2608,6 +2608,7 @@ describe("SchedulerJobProcessor", () => {
       markRunning: jest.fn(async () => undefined),
       markCompleted: jest.fn(async () => undefined),
       markExecutionFailed: jest.fn(async () => undefined),
+      updateMissionProgress: jest.fn(async () => undefined),
     };
     const engines = {
       crawl: jest.fn(async () => ({ jobId: "news-job-1" })),
@@ -2768,6 +2769,7 @@ describe("SchedulerJobProcessor", () => {
       markRunning: jest.fn(async () => undefined),
       markCompleted: jest.fn(async () => undefined),
       markExecutionFailed: jest.fn(async () => undefined),
+      updateMissionProgress: jest.fn(async () => undefined),
     };
     const engines = {
       crawl: jest.fn(async () => ({ jobId: "search-job-1" })),
@@ -2899,6 +2901,15 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(reports.create.mock.invocationCallOrder[0]).toBeLessThan(
       repository.markCompleted.mock.invocationCallOrder[0]!,
+    );
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({ datasets: { tiktok: 1 } }),
+      {
+        desired: { tiktok: 1 },
+        actual: { tiktok: 1 },
+      },
     );
   });
 

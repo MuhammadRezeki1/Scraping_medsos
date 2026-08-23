@@ -46,6 +46,25 @@ class InstagramCommentCoverageContractTests(unittest.TestCase):
             expected_comments=0,
         )
 
+    def test_final_recovery_accepts_non_empty_partial_candidates(self) -> None:
+        InstagramScrapingEngine._validate_comment_coverage(
+            {
+                "success": True,
+                "comments": [{"text": "valid"}, {"text": "also valid"}],
+                "declared_comment_count": 436,
+            },
+            expected_comments=436,
+            allow_partial_results=True,
+        )
+
+    def test_final_recovery_still_rejects_empty_false_success(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "hasil parsial tidak diterima"):
+            InstagramScrapingEngine._validate_comment_coverage(
+                {"success": True, "comments": [], "declared_comment_count": 436},
+                expected_comments=436,
+                allow_partial_results=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

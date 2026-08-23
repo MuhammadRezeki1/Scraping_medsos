@@ -1310,20 +1310,50 @@ export class SchedulerService {
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
     const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
     const persistedCommentLimits = this.jsonRecord(persistedCommentPlan?.limits);
+    const persistedCommentCoverage = this.jsonRecord(persistedProgress?.commentCoverage);
+    const persistedExpectedComments = this.jsonRecord(persistedCommentCoverage?.expectedByPlatform);
     const plannedTargets = this.jsonRecord(execution.plannedTargets);
-    // While a mission is running, plannedTargets is the flat desired-target
-    // record. Validation replaces it with { desired, actual, ... } when the
-    // mission finishes. Normalize both shapes so the progress mapper never
-    // exposes raw adaptive-recovery counts or drops a cache-reused platform.
+    // New missions persist { desired, actual } while legacy running missions
+    // may still carry the old flat desired-target record.
     const desiredTargets = this.jsonRecord(plannedTargets?.desired) ?? plannedTargets;
     const actualTargets = this.jsonRecord(plannedTargets?.actual);
+    const executionTerminal =
+      execution.status === JobStatus.COMPLETED ||
+      execution.status === JobStatus.PARTIAL_SUCCESS ||
+      execution.status === JobStatus.FAILED ||
+      execution.status === JobStatus.CANCELLED;
     const isCommentJob = (job: (typeof execution.engineJobs)[number]) => {
       const input = this.jsonRecord(job.input);
       const actor = typeof input?.actor === "string" ? input.actor : "";
       const taskKey = typeof input?.schedulerTaskKey === "string" ? input.schedulerTaskKey : "";
-      return actor.endsWith("_comments") || taskKey.startsWith("scheduler-comment:");
+      return /comments|replies/i.test(actor) || taskKey.startsWith("scheduler-comment:");
     };
-    const commentJobs = execution.engineJobs.filter(isCommentJob);
+    const allCommentJobs = execution.engineJobs.filter(isCommentJob);
+    // A runtime retry creates a new EngineJob for the same schedulerTaskKey.
+    // Progress is per selected post URL, so only the newest attempt for each
+    // logical target may contribute to completed/total counters.
+    const latestCommentAttempts = new Map<string, (typeof execution.engineJobs)[number]>();
+    for (const [index, job] of allCommentJobs.entries()) {
+      const input = this.jsonRecord(job.input);
+      const params = this.jsonRecord(input?.params);
+      const taskKey = String(input?.schedulerTaskKey ?? "");
+      const target = String(
+        params?.post_url ??
+          params?.reel_url ??
+          params?.tweet_url ??
+          params?.tweet_id ??
+          params?.url ??
+          "",
+      );
+      const normalizedTarget = target
+        .trim()
+        .replace(/[?#].*$/, "")
+        .replace(/\/+$/, "")
+        .toLocaleLowerCase();
+      const key = taskKey || `${job.engine.platform}:${normalizedTarget || `job:${index}`}`;
+      latestCommentAttempts.set(key, job);
+    }
+    const commentJobs = [...latestCommentAttempts.values()];
     const searchJobs = execution.engineJobs.filter((job) => !isCommentJob(job));
     const order = ["instagram", "tiktok", "twitter", "news"];
     const plannedPlatforms = order.filter((platform) => platform in (desiredTargets ?? {}));
@@ -1365,10 +1395,12 @@ export class SchedulerService {
       const validatedRecords = Number(actualTargets?.[platform]);
       const observedRecords = Number.isFinite(validatedRecords)
         ? Math.max(0, Math.trunc(validatedRecords))
-        : Math.max(
-            engineRecords,
-            Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
-          );
+        : executionTerminal && Number.isFinite(datasetRecords)
+          ? Math.max(0, Math.trunc(datasetRecords))
+          : Math.max(
+              engineRecords,
+              Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
+            );
       const plannedTarget = Number(desiredTargets?.[platform]);
       const target =
         Number.isFinite(plannedTarget) && plannedTarget > 0 ? Math.trunc(plannedTarget) : 1;
@@ -1496,11 +1528,6 @@ export class SchedulerService {
     }
 
     const commentPlanEnabled = persistedCommentPlan?.enabled === true || commentJobs.length > 0;
-    const executionTerminal =
-      execution.status === JobStatus.COMPLETED ||
-      execution.status === JobStatus.PARTIAL_SUCCESS ||
-      execution.status === JobStatus.FAILED ||
-      execution.status === JobStatus.CANCELLED;
     const platformProgress = collectionByPlatform.map((item) => {
       const platformCommentJobs = commentJobs.filter(
         (job) => job.engine.platform === item.platform,
@@ -1525,9 +1552,12 @@ export class SchedulerService {
           job.status === JobStatus.RUNNING ||
           job.status === JobStatus.RETRYING,
       );
+      const persistedExpected = Number(persistedExpectedComments?.[item.platform]);
       const plannedCommentPosts =
         commentPlanEnabled && item.platform !== "news"
-          ? Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
+          ? Number.isFinite(persistedExpected)
+            ? Math.max(0, Math.trunc(persistedExpected))
+            : Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
           : 0;
       const completedDurations = terminalComments.flatMap((job) =>
         job.startedAt && job.finishedAt
@@ -1592,7 +1622,7 @@ export class SchedulerService {
         item.searchStatus === "completed" ||
         item.searchStatus === "failed";
       const status = executionTerminal
-        ? commentCoveragePartial
+        ? commentCoveragePartial || item.records < item.target
           ? "failed"
           : item.searchStatus === "failed" && item.records === 0
             ? "failed"
@@ -1707,8 +1737,9 @@ export class SchedulerService {
       ...configuredPlatforms.flatMap((platform) => {
         const jobs = commentJobs.filter((job) => job.engine.platform === platform);
         if (jobs.length === 0) return [];
+        const attempts = allCommentJobs.filter((job) => job.engine.platform === platform);
         const progress = platformProgress.find((item) => item.platform === platform);
-        const firstStarted = jobs.find((job) => job.startedAt)?.startedAt;
+        const firstStarted = attempts.find((job) => job.startedAt)?.startedAt;
         const allTerminal = jobs.every(
           (job) =>
             job.status === JobStatus.COMPLETED ||

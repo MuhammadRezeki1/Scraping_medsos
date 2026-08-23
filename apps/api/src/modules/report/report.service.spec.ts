@@ -483,6 +483,40 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("enables exhaustive partial-safe Instagram fallback only on the final recovery", async () => {
+    await service.enrichDatasetComments(
+      "workspace-1",
+      "user-1",
+      {
+        investigationId: "investigation-1",
+        sources: [
+          {
+            platform: "instagram",
+            url: "https://www.instagram.com/p/FinalRecovery/",
+            query: "Demo Mahasiswa",
+            commentsCount: 305,
+          },
+        ],
+      },
+      { retryCount: 3, finalRecovery: true },
+    );
+
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "instagram",
+      expect.objectContaining({
+        params: expect.objectContaining({
+          adaptive: true,
+          allow_partial_results: true,
+          exhaustive_fallback: true,
+          expected_comment_count: 305,
+        }),
+      }),
+      expect.objectContaining({ retryCount: 3, finalRecovery: true }),
+    );
+  });
+
   it("uses the scheduler candidate limit without weakening comment ranking", async () => {
     await service.enrichDatasetComments("workspace-1", "user-1", {
       investigationId: "investigation-1",

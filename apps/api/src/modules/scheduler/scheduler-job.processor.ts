@@ -287,6 +287,13 @@ export class SchedulerJobProcessor {
     await this.preemptAutomaticCollectorJobs(message);
 
     const configuredPlatforms = this.configuredPlatforms(message);
+    const desiredTargets = Object.fromEntries(
+      configuredPlatforms.map((platform) => [
+        platform,
+        Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))) *
+          Math.max(1, this.queries(message, []).length),
+      ]),
+    );
     await this.updateMissionProgress(
       message.workspaceId,
       message.executionId,
@@ -306,13 +313,7 @@ export class SchedulerJobProcessor {
         },
         updatedAt: new Date().toISOString(),
       },
-      Object.fromEntries(
-        configuredPlatforms.map((platform) => [
-          platform,
-          Math.max(1, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1))) *
-            Math.max(1, this.queries(message, []).length),
-        ]),
-      ),
+      { desired: desiredTargets },
     );
 
     await this.reliability
@@ -417,6 +418,21 @@ export class SchedulerJobProcessor {
         reconciledSources.length > 0
           ? this.keywordPlatformCoverage(message, reconciledSources)
           : jobCounts;
+      // Mission badges represent the unique posting cards that survived the
+      // same reconciliation/filtering pipeline used by the report. Validation
+      // coverage may allocate one URL to more than one keyword, and raw engine
+      // records may include candidates rejected by the final filters; neither
+      // value is a safe UI count.
+      const actualCounts =
+        reconciledSources.length > 0
+          ? this.selectedPlatformCoverage(configuredPlatforms, reconciledSources)
+          : Object.fromEntries(
+              configuredPlatforms.map((platform) => [
+                platform,
+                Math.max(0, Math.trunc(Number(counts[platform] ?? 0))),
+              ]),
+            );
+      const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const configuredTarget = this.missionValidationTargetPerPlatform(message);
       const validation = this.reliability
         ? await this.reliability.validateAndRecord(
@@ -446,23 +462,55 @@ export class SchedulerJobProcessor {
         throw new Error(`Dataset validation gagal: ${validation.reasons.join("; ")}`);
       }
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
-      if (validation.status === "PARTIAL" || uncoveredFailures.length > 0) {
+      const commentCoverage = this.scheduledCommentCoverage(
+        latestExecution.engineJobs,
+        latestExecution.progressState,
+        actualCounts,
+        message.configuration.includeTopComments === true,
+      );
+      const postingCoverageReasons = configuredPlatforms.flatMap((platform) => {
+        const desired = Math.max(0, Math.trunc(Number(desiredTargets[platform] ?? 0)));
+        const actual = Math.max(0, Math.trunc(Number(actualCounts[platform] ?? 0)));
+        return actual < desired ? [`${platform}: posting final ${actual}/${desired}`] : [];
+      });
+      if (
+        validation.status === "PARTIAL" ||
+        uncoveredFailures.length > 0 ||
+        postingCoverageReasons.length > 0 ||
+        commentCoverage.incomplete > 0
+      ) {
         const failureReasons = uncoveredFailures.map(
           (job) => `${job.platform}:${job.errorMessage ?? job.status}`,
         );
-        const detail = `Partial Success: ${[...validation.reasons, ...failureReasons].join("; ")}`;
+        const commentReasons =
+          commentCoverage.incomplete > 0
+            ? [
+                `komentar hanya selesai untuk ${commentCoverage.completed}/${commentCoverage.expected} postingan setelah retry`,
+              ]
+            : [];
+        const detail = `Partial Success: ${[
+          ...validation.reasons,
+          ...failureReasons,
+          ...postingCoverageReasons,
+          ...commentReasons,
+        ].join("; ")}`;
         await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
         if (await this.isExecutionCancelled(message)) return;
-        await this.updateMissionProgress(message.workspaceId, message.executionId, {
-          progress: 100,
-          currentPlatform: "completed",
-          currentTask: "Misi selesai dengan cakupan parsial",
-          worker: "Completed",
-          datasets: counts,
-          retryCount: 0,
-          synchronizedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
+        await this.updateMissionProgress(
+          message.workspaceId,
+          message.executionId,
+          {
+            progress: 100,
+            currentPlatform: "completed",
+            currentTask: "Misi selesai dengan cakupan parsial",
+            worker: "Completed",
+            datasets: actualCounts,
+            retryCount: 0,
+            synchronizedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          finalizedTargets,
+        );
         await this.repository.markPartialSuccess(
           message.workspaceId,
           message.schedulerId,
@@ -480,8 +528,14 @@ export class SchedulerJobProcessor {
             event: "MISSION_PARTIAL_SUCCESS",
             status: "partial_success",
             detail: {
-              counts,
-              reasons: [...validation.reasons, ...failureReasons],
+              counts: actualCounts,
+              validationCoverage: counts,
+              reasons: [
+                ...validation.reasons,
+                ...failureReasons,
+                ...postingCoverageReasons,
+                ...commentReasons,
+              ],
             },
           })
           .catch(() => undefined);
@@ -489,16 +543,21 @@ export class SchedulerJobProcessor {
       }
       await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
       if (await this.isExecutionCancelled(message)) return;
-      await this.updateMissionProgress(message.workspaceId, message.executionId, {
-        progress: 100,
-        currentPlatform: "completed",
-        currentTask: "Misi selesai",
-        worker: "Completed",
-        datasets: counts,
-        retryCount: 0,
-        synchronizedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      });
+      await this.updateMissionProgress(
+        message.workspaceId,
+        message.executionId,
+        {
+          progress: 100,
+          currentPlatform: "completed",
+          currentTask: "Misi selesai",
+          worker: "Completed",
+          datasets: actualCounts,
+          retryCount: 0,
+          synchronizedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        finalizedTargets,
+      );
       await this.repository.markCompleted(
         message.workspaceId,
         message.schedulerId,
@@ -527,7 +586,7 @@ export class SchedulerJobProcessor {
           executionId: message.executionId,
           event: "MISSION_COMPLETED",
           status: "completed",
-          detail: { counts },
+          detail: { counts: actualCounts, validationCoverage: counts },
         })
         .catch(() => undefined);
       missionSucceeded = true;
@@ -2233,6 +2292,38 @@ export class SchedulerJobProcessor {
     const requestedPosts = Number(enrichment.requestedPosts ?? enrichment.jobs.length);
     const queuedJobs = Number(enrichment.queuedJobs ?? enrichment.jobs.length);
     const queueErrors = Array.isArray(enrichment.errors) ? enrichment.errors : [];
+    const requestedByPlatform = this.jsonRecord(enrichment.requestedByPlatform);
+    const queuedByPlatform = this.jsonRecord(enrichment.queuedByPlatform);
+    await this.updateMissionProgress(message.workspaceId, message.executionId, {
+      commentCoverage: {
+        expectedPosts: Math.max(requestedPosts, expectedCommentTargets),
+        queuedPosts: queuedJobs,
+        expectedByPlatform: Object.fromEntries(
+          (["instagram", "tiktok", "twitter"] as const).map((platform) => {
+            const persisted = Number(requestedByPlatform?.[platform]);
+            const reconciled = combinedSources.filter(
+              (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+            ).length;
+            return [
+              platform,
+              Number.isFinite(persisted) ? Math.max(0, Math.trunc(persisted)) : reconciled,
+            ];
+          }),
+        ),
+        queuedByPlatform: Object.fromEntries(
+          (["instagram", "tiktok", "twitter"] as const).map((platform) => {
+            const persisted = Number(queuedByPlatform?.[platform]);
+            const queued = enrichment.jobs.filter((job) => job.platform === platform).length;
+            return [
+              platform,
+              Number.isFinite(persisted) ? Math.max(0, Math.trunc(persisted)) : queued,
+            ];
+          }),
+        ),
+        updatedAt: new Date().toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    });
     const expectedSocialCoverage = [...searchReferences, ...storedSources].some(
       (reference) =>
         reference.platform === "instagram" ||
@@ -2374,6 +2465,7 @@ export class SchedulerJobProcessor {
                 ...queueContext,
                 maxRetries: 0,
                 retryCount: commentRetryAttempt,
+                finalRecovery: commentRetryAttempt >= maximumCommentRetries,
               },
             );
             const retryReferences = retried.jobs.flatMap<ScrapingJobReferenceDto>((job) => {
@@ -2646,6 +2738,91 @@ export class SchedulerJobProcessor {
       totals[platform] = (totals[platform] ?? 0) + attributedQueries.length;
       return totals;
     }, {});
+  }
+
+  private selectedPlatformCoverage(
+    platforms: SourcePlatform[],
+    sources: Array<Record<string, unknown>>,
+  ): Record<string, number> {
+    const identities = new Map<string, Set<string>>(
+      platforms.map((platform) => [platform, new Set<string>()]),
+    );
+    for (const [index, source] of sources.entries()) {
+      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+      const platformIdentities = identities.get(platform);
+      if (!platformIdentities) continue;
+      const url = this.normalizedSourceUrl(
+        String(source.url ?? source.sourceUrl ?? source.source_url ?? ""),
+      );
+      const storedId = String(source.datasetPostId ?? source.id ?? "").trim();
+      platformIdentities.add(url || storedId || `selected:${index}`);
+    }
+    return Object.fromEntries(
+      platforms.map((platform) => [platform, identities.get(platform)?.size ?? 0]),
+    );
+  }
+
+  private scheduledCommentCoverage(
+    engineJobs: Array<{
+      status: JobStatus;
+      input: unknown;
+      engine: { platform: string };
+    }>,
+    progressState: unknown,
+    actualCounts: Record<string, number>,
+    enabled: boolean,
+  ): { expected: number; completed: number; incomplete: number } {
+    if (!enabled) return { expected: 0, completed: 0, incomplete: 0 };
+    const progress = this.jsonRecord(progressState);
+    const commentCoverage = this.jsonRecord(progress?.commentCoverage);
+    const expectedByPlatform = this.jsonRecord(commentCoverage?.expectedByPlatform);
+    const latestAttempts = new Map<string, (typeof engineJobs)[number]>();
+    for (const [index, job] of engineJobs.entries()) {
+      const input = this.jsonRecord(job.input);
+      const actor = String(input?.actor ?? "");
+      const taskKey = String(input?.schedulerTaskKey ?? "");
+      if (!taskKey.startsWith("scheduler-comment:") && !/comments|replies/i.test(actor)) {
+        continue;
+      }
+      const params = this.jsonRecord(input?.params);
+      const target = String(
+        params?.post_url ??
+          params?.reel_url ??
+          params?.tweet_url ??
+          params?.tweet_id ??
+          params?.url ??
+          "",
+      );
+      const key =
+        taskKey ||
+        `${job.engine.platform}:${this.normalizedSourceUrl(target) || target || `job:${index}`}`;
+      latestAttempts.set(key, job);
+    }
+    const expected = (["instagram", "tiktok", "twitter"] as const).reduce((total, platform) => {
+      const persisted = Number(expectedByPlatform?.[platform]);
+      const observedTargets = [...latestAttempts.values()].filter(
+        (job) => job.engine.platform === platform,
+      ).length;
+      return (
+        total +
+        (Number.isFinite(persisted)
+          ? Math.max(0, Math.trunc(persisted))
+          : observedTargets > 0
+            ? Math.max(
+                observedTargets,
+                Math.max(0, Math.trunc(Number(actualCounts[platform] ?? 0))),
+              )
+            : 0)
+      );
+    }, 0);
+    const completed = [...latestAttempts.values()].filter(
+      (job) => job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS,
+    ).length;
+    return {
+      expected,
+      completed: Math.min(expected, completed),
+      incomplete: Math.max(0, expected - completed),
+    };
   }
 
   private scheduledQueryTarget(message: SchedulerQueueMessage): number {

@@ -48,6 +48,7 @@ interface CommentEnrichmentContext {
   maxRetries?: number;
   retryDelaySeconds?: number;
   retryCount?: number;
+  finalRecovery?: boolean;
   maxPostsPerPlatform?: Partial<Record<SocialCommentPlatform, number>>;
   commentBudgetsPerPost?: Partial<Record<SocialCommentPlatform, number>>;
   commentSelectionStrategy?:
@@ -547,6 +548,7 @@ export class ReportService {
                   target.url,
                   target.maxComments,
                   target.expectedComments,
+                  context?.finalRecovery === true,
                 ),
                 ...(target.datasetPostId ? { dataset_post_id: target.datasetPostId } : {}),
               },
@@ -1811,6 +1813,7 @@ export class ReportService {
     url: string,
     maxComments: number,
     expectedComments = 0,
+    finalRecovery = false,
   ): Record<string, unknown> {
     if (platform === "instagram") {
       const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
@@ -1820,6 +1823,7 @@ export class ReportService {
         adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
+        ...(finalRecovery ? { allow_partial_results: true, exhaustive_fallback: true } : {}),
         ...(expectedComments > 0 ? { expected_comment_count: Math.trunc(expectedComments) } : {}),
       };
     }

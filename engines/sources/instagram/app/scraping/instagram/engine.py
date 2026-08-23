@@ -291,6 +291,18 @@ class InstagramScrapingEngine:
                         minimum=0.5,
                         maximum=1.0,
                     )
+                    expected_comments = self._bounded_int(
+                        params.get("expected_comment_count"),
+                        default=0,
+                        minimum=0,
+                        maximum=2_147_483_647,
+                    )
+                    allow_partial_results = self._truthy(
+                        params.get("allow_partial_results"), default=False
+                    )
+                    exhaustive_fallback = self._truthy(
+                        params.get("exhaustive_fallback"), default=False
+                    )
                     scraper = self._persistent_comment_scraper()
                     try:
                         if adaptive:
@@ -302,6 +314,24 @@ class InstagramScrapingEngine:
                                 include_replies=include_replies,
                                 max_replies_per_comment=max_replies,
                             )
+                            # The final scheduler recovery uses the independent
+                            # full-post path when the adaptive endpoint still
+                            # cannot assemble Top 10. Keep whichever valid path
+                            # returns more comments, then allow a non-empty
+                            # partial set only after every normal retry ran.
+                            if exhaustive_fallback and self._comment_coverage_shortfall(
+                                result, expected_comments
+                            ):
+                                fallback_result = scraper.scrape_post_comments(
+                                    post_url,
+                                    max_comments,
+                                    include_replies=include_replies,
+                                    max_replies_per_comment=max_replies,
+                                )
+                                if self._returned_comment_count(
+                                    fallback_result
+                                ) > self._returned_comment_count(result):
+                                    result = fallback_result
                         else:
                             result = scraper.scrape_post_comments(
                                 post_url,
@@ -311,13 +341,11 @@ class InstagramScrapingEngine:
                             )
                         if isinstance(result, dict) and result.get("success") is False:
                             raise RuntimeError(str(result.get("error") or "Instagram comment scraper failed"))
-                        expected_comments = self._bounded_int(
-                            params.get("expected_comment_count"),
-                            default=0,
-                            minimum=0,
-                            maximum=2_147_483_647,
+                        self._validate_comment_coverage(
+                            result,
+                            expected_comments,
+                            allow_partial_results=allow_partial_results,
                         )
-                        self._validate_comment_coverage(result, expected_comments)
                         self._session_last_used_at = time.monotonic()
                         self._session_jobs += 1
                         self._session_state = "logged_in"
@@ -474,7 +502,31 @@ class InstagramScrapingEngine:
         return max(minimum, min(value, maximum))
 
     @staticmethod
-    def _validate_comment_coverage(result: Any, expected_comments: int = 0) -> None:
+    def _returned_comment_count(result: Any) -> int:
+        if not isinstance(result, dict):
+            return 0
+        comments = result.get("comments") or result.get("items") or result.get("latestComments")
+        return len(comments) if isinstance(comments, list) else 0
+
+    @staticmethod
+    def _comment_coverage_shortfall(result: Any, expected_comments: int = 0) -> bool:
+        if not isinstance(result, dict):
+            return True
+        returned = InstagramScrapingEngine._returned_comment_count(result)
+        try:
+            declared = max(0, int(result.get("declared_comment_count") or 0))
+        except (TypeError, ValueError):
+            declared = 0
+        required = min(10, max(0, expected_comments, declared))
+        return required > 0 and returned < required
+
+    @staticmethod
+    def _validate_comment_coverage(
+        result: Any,
+        expected_comments: int = 0,
+        *,
+        allow_partial_results: bool = False,
+    ) -> None:
         """Reject a false-success response when a post is known to have comments.
 
         The adaptive scraper returns only its ranked, quality-checked candidates.
@@ -485,8 +537,7 @@ class InstagramScrapingEngine:
         """
         if not isinstance(result, dict):
             raise RuntimeError("Instagram comment endpoint returned an invalid payload")
-        comments = result.get("comments") or result.get("items") or result.get("latestComments")
-        returned = len(comments) if isinstance(comments, list) else 0
+        returned = InstagramScrapingEngine._returned_comment_count(result)
         declared_raw = result.get("declared_comment_count")
         try:
             declared = max(0, int(declared_raw or 0))
@@ -494,6 +545,8 @@ class InstagramScrapingEngine:
             declared = 0
         known_total = max(0, expected_comments, declared)
         required = min(10, known_total)
+        if allow_partial_results and returned > 0:
+            return
         if required > 0 and returned < required:
             raise RuntimeError(
                 "Endpoint komentar Instagram hanya mengembalikan "

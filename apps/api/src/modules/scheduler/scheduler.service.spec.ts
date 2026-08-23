@@ -1577,6 +1577,105 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("uses the terminal persisted dataset count for legacy flat target plans", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-23T03:12:42.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{ platform: string; records: number; target: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-twitter-legacy",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: { twitter: 6 },
+      progressState: { datasets: { twitter: 5 } },
+      engineJobs: [
+        {
+          status: JobStatus.COMPLETED,
+          input: {
+            actor: "twitter_search_tweets",
+            params: { schedule_query: "BEM UI", keyword: "BEM UI", limit: 6 },
+          },
+          output: { records: 6 },
+          startedAt: createdAt,
+          finishedAt: createdAt,
+          createdAt,
+          updatedAt: createdAt,
+          engine: { platform: "twitter", name: "twitter-engine" },
+        },
+      ],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({ platform: "twitter", records: 5, target: 6 }),
+    ]);
+  });
+
+  it("counts a failed comment attempt and its successful retry as one completed post", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-23T03:12:42.000Z");
+    const schedulerTaskKey =
+      "scheduler-comment:execution-instagram:instagram:https://www.instagram.com/p/example";
+    const commentAttempt = (status: JobStatus, minute: number) => ({
+      status,
+      input: {
+        actor: "post_comments_only",
+        schedulerTaskKey,
+        params: { post_url: "https://www.instagram.com/p/example/" },
+      },
+      output: status === JobStatus.COMPLETED ? { records: 4 } : null,
+      startedAt: new Date(createdAt.getTime() + minute * 60_000),
+      finishedAt: new Date(createdAt.getTime() + (minute + 1) * 60_000),
+      createdAt: new Date(createdAt.getTime() + minute * 60_000),
+      updatedAt: new Date(createdAt.getTime() + (minute + 1) * 60_000),
+      engine: { platform: "instagram", name: "instagram-engine" },
+    });
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{
+            platform: string;
+            comments: { completed: number; total: number };
+          }>;
+          timeline: Array<{ event: string }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-instagram",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: new Date(createdAt.getTime() + 5 * 60_000),
+      createdAt,
+      plannedTargets: {
+        desired: { instagram: 1 },
+        actual: { instagram: 1 },
+      },
+      progressState: {
+        datasets: { instagram: 1 },
+        commentPlan: { enabled: true, limits: { instagram: 100 } },
+        commentCoverage: { expectedByPlatform: { instagram: 1 } },
+      },
+      engineJobs: [commentAttempt(JobStatus.FAILED, 1), commentAttempt(JobStatus.COMPLETED, 3)],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({
+        platform: "instagram",
+        comments: { completed: 1, total: 1, limitPerPost: 100 },
+      }),
+    ]);
+    expect(mission.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "Instagram Comments Completed (1/1)" }),
+      ]),
+    );
+  });
+
   it("uses validated targets after completion and retains platforms fulfilled from cache", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-20T10:00:00.000Z");
@@ -1612,7 +1711,7 @@ describe("SchedulerService", () => {
       expect.objectContaining({
         platform: "instagram",
         records: 6,
-        status: "completed",
+        status: "failed",
         stage: "completed",
       }),
       expect.objectContaining({
@@ -1630,7 +1729,7 @@ describe("SchedulerService", () => {
       expect.objectContaining({
         platform: "news",
         records: 1,
-        status: "completed",
+        status: "failed",
         stage: "completed",
       }),
     ]);
