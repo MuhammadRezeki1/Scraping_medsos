@@ -520,7 +520,7 @@ def api_payload(data: dict[str, Any], analysis: dict[str, Any], whatsapp: str) -
             "schedulerExecutionId": "cmt5yu7tr00ywpq0n419il760",
             "mode": "keyword",
             "context": "Analisis Haji Isam (Andi Syamsuddin Arsyad) dalam topik Karhutla, 17-23 Agustus 2026.",
-            "queries": ["Haji Isam", "Andi Syamsuddin Arsyad", "Jhonlin", "Karhutla"],
+            "queries": ["Haji Isam", "Karhutla"],
             "dateFrom": "2026-08-17",
             "dateTo": "2026-08-23",
         },
