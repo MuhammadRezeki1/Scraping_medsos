@@ -7,6 +7,7 @@ describe("ReportAiService", () => {
   const originalReportTimeout = process.env.AI_REPORT_TIMEOUT_MS;
   const originalCommentStanceBatchSize = process.env.AI_COMMENT_STANCE_BATCH_SIZE;
   const originalRequestMaxAttempts = process.env.AI_REQUEST_MAX_ATTEMPTS;
+  const originalInvalidOutputRetries = process.env.AI_INVALID_OUTPUT_RETRIES;
   const originalCircuitThreshold = process.env.AI_CIRCUIT_BREAKER_THRESHOLD;
 
   afterEach(() => {
@@ -16,6 +17,7 @@ describe("ReportAiService", () => {
     process.env.AI_REPORT_TIMEOUT_MS = originalReportTimeout;
     process.env.AI_COMMENT_STANCE_BATCH_SIZE = originalCommentStanceBatchSize;
     process.env.AI_REQUEST_MAX_ATTEMPTS = originalRequestMaxAttempts;
+    process.env.AI_INVALID_OUTPUT_RETRIES = originalInvalidOutputRetries;
     process.env.AI_CIRCUIT_BREAKER_THRESHOLD = originalCircuitThreshold;
     jest.restoreAllMocks();
   });
@@ -899,20 +901,21 @@ describe("ReportAiService", () => {
   it("rejects a truncated live WhatsApp brief and returns the complete local fallback", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";
-    jest.spyOn(global, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                content:
-                  "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📅 23 Agustus 2026 • 23.24 WIB\n🎯 Topik Pemantauan\nHaji Isam Karhutla\n📊 RINGKASAN EKSEKUTIF\nData Diproses: 70 sumber\nSentimen Dominan: Netral\n🧠 EXECUTIVE SUMMARY\nRespons provider terpotong di tengah kalimat",
+    jest.spyOn(global, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📅 23 Agustus 2026 • 23.24 WIB\n🎯 Topik Pemantauan\nHaji Isam Karhutla\n📊 RINGKASAN EKSEKUTIF\nData Diproses: 70 sumber\nSentimen Dominan: Netral\n🧠 EXECUTIVE SUMMARY\nRespons provider terpotong di tengah kalimat",
+                },
               },
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
     );
 
     const result = await new ReportAiService().summarizeWhatsapp({
@@ -930,6 +933,68 @@ describe("ReportAiService", () => {
     expect(result.providerWarning).toContain("terpotong atau tidak lengkap");
     expect(result.text).toContain("📄 EXECUTIVE REPORT");
     expect(result.text).toContain("🤖 Generated Automatically by OMEGA Intelligence Engine");
+  });
+
+  it("retries an incomplete WhatsApp brief and records success only after validation", async () => {
+    process.env.AI_RETRY_DELAY_MS = "0";
+    process.env.AI_INVALID_OUTPUT_RETRIES = "1";
+    const aiRouting = {
+      candidates: jest.fn(async () => [
+        {
+          id: "primary",
+          name: "Primary",
+          baseUrl: "https://9router.netkrida.cloud/v1",
+          model: "ChatabotMini",
+          apiKey: "test-key",
+        },
+      ]),
+      recordProviderFailure: jest.fn(async () => undefined),
+      recordProviderSuccess: jest.fn(async () => undefined),
+    };
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "length",
+                message: {
+                  content:
+                    "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📊 RINGKASAN EKSEKUTIF\nRespons terpotong",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content:
+                    "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n🎯 Topik Pemantauan\nKarhutla\n📊 RINGKASAN EKSEKUTIF\nData Diproses: 70 sumber\n🧠 EXECUTIVE SUMMARY\nPemantauan selesai.\n📄 EXECUTIVE REPORT\nTersedia pada dashboard OMEGA\n🤖 Generated Automatically by OMEGA Intelligence Engine",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService(aiRouting as never).summarizeWhatsapp({
+      title: "Karhutla",
+      report: { executiveSummary: "Pemantauan selesai.", sourceCount: 70 },
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(aiRouting.recordProviderSuccess).toHaveBeenCalledTimes(1);
+    expect(aiRouting.recordProviderFailure).not.toHaveBeenCalled();
   });
 
   it("explains each stance group against the supplied context", async () => {

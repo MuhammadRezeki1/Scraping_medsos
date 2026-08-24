@@ -8,6 +8,7 @@ import { AiRoutingService, type AiProviderCandidate } from "../settings/ai-routi
 
 interface ChatCompletionResponse {
   choices?: Array<{
+    finish_reason?: string | null;
     message?: {
       content?: string;
     };
@@ -688,9 +689,14 @@ export class ReportAiService {
         (model) => ({
           model,
           temperature: 0.15,
-          max_tokens: 1_800,
+          max_tokens: 2_400,
           reasoning_effort: "low",
           messages: [
+            {
+              role: "system",
+              content:
+                "Utamakan kelengkapan. Batasi seluruh pesan maksimum 3.200 karakter, tulis setiap judul wajib, dan jangan menghilangkan bagian penutup.",
+            },
             {
               role: "system",
               content:
@@ -705,7 +711,11 @@ export class ReportAiService {
         this.requestMaxAttempts(),
         this.reportTimeoutMs(),
         (candidatePayload) => {
-          const candidate = candidatePayload.choices?.[0]?.message?.content?.trim();
+          const choice = candidatePayload.choices?.[0];
+          if (choice?.finish_reason === "length") {
+            throw new BadGatewayException("Brief WhatsApp AI terpotong karena batas output");
+          }
+          const candidate = choice?.message?.content?.trim();
           if (!candidate) {
             throw new BadGatewayException("AI provider mengembalikan brief WhatsApp kosong");
           }
@@ -798,9 +808,6 @@ export class ReportAiService {
             Date.now() - attemptStartedAt,
             "SUCCESS",
           );
-          if (providerId && this.aiRouting) {
-            await this.aiRouting.recordProviderSuccess(providerId).catch(() => undefined);
-          }
           return payload;
         }
 
@@ -1003,7 +1010,7 @@ export class ReportAiService {
   private classifyError(error: unknown): AiErrorClassification {
     const message = error instanceof Error ? error.message : String(error ?? "");
     if (
-      /invalid.*(?:json|schema|format)|json.*(?:invalid|tidak valid)|output invalid|format .* tidak|respons .* kosong|stream kosong|belum mengisi/i.test(
+      /invalid.*(?:json|schema|format)|json.*(?:invalid|tidak valid)|output invalid|format .* tidak|respons .* kosong|stream kosong|belum mengisi|terpotong|tidak lengkap|incomplete|truncat|finish_reason.*length/i.test(
         message,
       )
     ) {
@@ -2772,12 +2779,25 @@ export class ReportAiService {
             externalSignal,
           );
           await validate?.(payload, model);
+          if (this.aiRouting) {
+            await this.aiRouting.recordProviderSuccess(provider.id).catch(() => undefined);
+          }
           this.recordCircuitSuccess(provider.id);
           return { payload, model };
         } catch (error) {
           lastError = error;
           const classification = this.classifyError(error);
           invalidOutputSeen ||= classification === "invalid_output";
+          if (classification === "invalid_output") {
+            this.logger.warn(
+              JSON.stringify({
+                event: "AI_PROVIDER_OUTPUT_REJECTED",
+                providerId: provider.id,
+                validationRound: validationRound + 1,
+                reason: "INVALID_OUTPUT",
+              }),
+            );
+          }
           if (classification === "transient" && !externalSignal?.aborted) {
             this.recordCircuitFailure(provider.id);
           } else this.releaseHalfOpenProbe(provider.id);
