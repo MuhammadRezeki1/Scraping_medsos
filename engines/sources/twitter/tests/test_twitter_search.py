@@ -98,6 +98,18 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service._search_query.await_count, 2)
         self.assertTrue(result.diagnostics["timedOut"])
 
+    async def test_timeout_parks_when_search_queue_enters_cooldown(self) -> None:
+        service = self.service()
+        service._search_queue_cooldown = AsyncMock(side_effect=[None, "18:35:24"])
+        service._search_query = AsyncMock(side_effect=TimeoutError())
+
+        result = await service.search_tweets_with_diagnostics("karhutla riau", limit=5)
+
+        service._search_query.assert_awaited_once()
+        self.assertEqual(result.diagnostics["stopReason"], "PROVIDER_COOLDOWN")
+        self.assertTrue(result.diagnostics["providerCooldown"])
+        self.assertTrue(result.diagnostics["timedOut"])
+
     def test_uses_sixty_second_per_query_timeout(self) -> None:
         self.assertEqual(DISCOVERY_QUERY_TIMEOUT_SECONDS, 60.0)
         self.assertEqual(discovery_query_timeout_seconds(1), 60.0)

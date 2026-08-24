@@ -514,6 +514,12 @@ class TwitterService:
                 tweets = []
                 timed_out = True
                 timed_out_count += 1
+                # SearchTimeline can become locked after the preflight check.
+                # Re-check before trying a broader query so a provider cooldown
+                # is parked instead of spending another full query timeout.
+                cooldown_until = await self._search_queue_cooldown()
+                if cooldown_until:
+                    provider_reason = "PROVIDER_COOLDOWN"
             except Exception as error:
                 provider_reason = _provider_failure_reason(error)
                 if provider_reason is None:
