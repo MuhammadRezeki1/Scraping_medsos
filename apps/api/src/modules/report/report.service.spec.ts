@@ -282,8 +282,10 @@ describe("ReportService scraping", () => {
         degraded: true,
         providerWarning: "Pra-klasifikasi lokal",
       })),
-      summarize: jest.fn(async (input: { sourceText: string }) => ({
-        summary: input.sourceText.includes("INTERMEDIATE") ? "Sintesis global" : "Analisis chunk",
+      summarize: jest.fn(async (input: { sourceText: string; sourceCount: number }) => ({
+        summary: input.sourceText.includes("ANALISIS PLATFORM")
+          ? "Sintesis global"
+          : "Analisis chunk",
         sourceOverview: [],
         controversialCommentInsights: [],
         issues: [],
@@ -342,8 +344,15 @@ describe("ReportService scraping", () => {
     expect(summarizeInputs[0]).not.toContain("[TWITTER]");
     expect(summarizeInputs[1]).toContain("[TWITTER]");
     expect(summarizeInputs[1]).not.toContain("[INSTAGRAM]");
-    expect(summarizeInputs[2]).toContain("INTERMEDIATE 1");
-    expect(summarizeInputs[2]).toContain("INTERMEDIATE 2");
+    expect(summarizeInputs[2]).toContain("ANALISIS PLATFORM 1");
+    expect(summarizeInputs[2]).toContain("ANALISIS PLATFORM 2");
+    expect(summarizeInputs[2]).toContain(
+      "[SOURCE_COVERAGE platform=instagram | posts=1 | articles=0 | commentGroups=1 | comments=20]",
+    );
+    expect(summarizeInputs[2]).not.toMatch(/batchId=|status=success|\{\s*"summary"/);
+    expect(hierarchicalAi.summarize.mock.calls.map((call) => call[0].sourceCount)).toEqual([
+      1, 1, 2,
+    ]);
     expect(result.analysis.summary).toBe("Sintesis global");
     expect(progress).toHaveBeenCalledWith(
       expect.objectContaining({ stage: "cross_platform_synthesis", status: "completed" }),

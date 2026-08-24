@@ -203,7 +203,13 @@ describe("SchedulerService", () => {
           status: ReportStatus;
           content: Record<string, unknown>;
           updatedAt: Date;
-        }): { summary: string; issues: string[]; recommendations: string[] };
+        }): {
+          summary: string;
+          sourceOverview: string[];
+          issues: string[];
+          recommendations: string[];
+          whatsappSummary: string;
+        };
       }
     ).serializeDailyReport.bind(service);
 
@@ -221,19 +227,28 @@ describe("SchedulerService", () => {
           issues: [
             "Isu tata kelola dan konflik kepentingan.",
             "Jangan menganggap batch degraded sebagai hasil AI yang sukses.",
+            "batchId=instagram-1 status=success",
+          ],
+          sourceOverview: [
+            "Instagram memuat pembahasan karhutla.",
+            '{"summary":"raw internal payload"}',
           ],
           recommendations: [
             "Pemerintah perlu memperjelas pembagian peran.",
             "Periksa endpoint pipeline sebelum melanjutkan.",
           ],
         },
+        whatsappSummary:
+          "Temuan utama tetap tersedia.\nData Diproses\n• 89 Postingan Media Sosial\n• 17 Artikel Berita\nbatchId=twitter-1 status=success",
         sources: [],
       },
     });
 
     expect(report.summary).toBe("Narasi publik terbagi antara klaim penugasan dan bantahan resmi.");
     expect(report.issues).toEqual(["Isu tata kelola dan konflik kepentingan."]);
+    expect(report.sourceOverview).toEqual(["Instagram memuat pembahasan karhutla."]);
     expect(report.recommendations).toEqual(["Pemerintah perlu memperjelas pembagian peran."]);
+    expect(report.whatsappSummary).toBe("Temuan utama tetap tersedia.");
   });
 
   it("validates the end-date boundary using the WIB calendar day", () => {
@@ -2003,6 +2018,50 @@ describe("SchedulerService", () => {
         expect.objectContaining({ event: "Instagram Comments Completed (1/1)" }),
       ]),
     );
+  });
+
+  it("uses final selected counts instead of the initial 50-post comment plan", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-25T01:00:00.000Z");
+    const commentJobs = Array.from({ length: 20 }, (_, index) => ({
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "post_comments_only",
+        schedulerTaskKey: `scheduler-comment:execution-final:instagram:${index}`,
+        params: { post_url: `https://www.instagram.com/p/${index}/` },
+      },
+      output: { records: 4 },
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "instagram", name: "instagram-engine" },
+    }));
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{ comments: { completed: number; total: number } }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-final",
+      status: JobStatus.PARTIAL_SUCCESS,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: {
+        desired: { instagram: 50 },
+        actual: { instagram: 21 },
+      },
+      progressState: {
+        datasets: { instagram: 21 },
+        commentPlan: { enabled: true, limits: { instagram: 100 } },
+        commentCoverage: { expectedByPlatform: { instagram: 50 } },
+      },
+      engineJobs: commentJobs,
+    });
+
+    expect(mission.platforms[0]?.comments).toEqual({ completed: 20, total: 21, limitPerPost: 100 });
   });
 
   it("uses validated targets after completion and retains platforms fulfilled from cache", () => {

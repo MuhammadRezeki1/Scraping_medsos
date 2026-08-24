@@ -1017,7 +1017,9 @@ export class ReportService {
         const sourceText = this.analysisSourceText(chunk.sources, stanceText);
         const aiInput = {
           context: `${context}\nAnalisis hanya platform ${chunk.platform}. Pertahankan seluruh referensi bukti dan jangan membuat klaim dari platform lain.`,
-          sourceCount: chunk.recordCount,
+          // recordCount includes top comments. Public report counts must
+          // represent posting/article cards, not posts plus comment rows.
+          sourceCount: chunk.sources.length,
           sourceText: this.truncateAtWord(sourceText, 28_000),
           maxTokens: 1_400,
           repairIncomplete: false,
@@ -1065,15 +1067,20 @@ export class ReportService {
       .map(({ analysis }) => analysis.providerWarning)
       .filter((warning): warning is string => Boolean(warning));
     const intermediateText = chunkResults
-      .map(({ chunk, analysis }, index) =>
-        [
-          `INTERMEDIATE ${index + 1}`,
-          `platform=${chunk.platform}`,
-          `batchId=${chunk.id}`,
-          `status=${analysis.degraded ? "degraded" : "success"}`,
-          JSON.stringify(this.compactIntermediateAnalysis(analysis)),
-        ].join("\n"),
-      )
+      .map(({ chunk, analysis }, index) => {
+        const compact = this.compactIntermediateAnalysis(analysis);
+        return [
+          `ANALISIS PLATFORM ${index + 1}: ${chunk.platform}`,
+          `Ringkasan: ${compact.summary}`,
+          ...compact.sourceOverview.map((value) => `Cakupan: ${value}`),
+          ...compact.issues.map((value) => `Isu: ${value}`),
+          ...compact.findings.map((value) => `Temuan: ${value}`),
+          `Sentimen: ${compact.sentiment}`,
+          ...compact.recommendations.map((value) => `Rekomendasi: ${value}`),
+        ]
+          .filter((value) => !/:\s*$/.test(value))
+          .join("\n");
+      })
       .join("\n\n");
     await this.reportAnalysisProgress(options, {
       stage: "cross_platform_synthesis",
@@ -1083,8 +1090,10 @@ export class ReportService {
     });
     const synthesisInput = {
       context: `${context}\nSintesis lintas platform hanya dari intermediate analysis yang tersedia. Jangan menganggap batch degraded sebagai hasil AI yang sukses dan jangan mengarang bukti yang tidak tercantum.`,
-      sourceCount: plan.recordCount,
-      sourceText: intermediateText,
+      sourceCount: sources.length,
+      sourceText: [this.reportSourceCoverage(sources), intermediateText]
+        .filter(Boolean)
+        .join("\n\n"),
       maxTokens: 1_800,
     };
     let synthesized: ReportAiAnalysis;
@@ -1267,14 +1276,21 @@ export class ReportService {
   }
 
   private compactIntermediateAnalysis(analysis: ReportAiAnalysis) {
+    const safe = (value: string) =>
+      !/batchId\s*=|status\s*=\s*(?:success|degraded)|DRAFT_|SOURCE_TEXT|INTERMEDIATE|ANALISIS PLATFORM|\{\s*"(?:summary|sourceOverview)"/i.test(
+        value,
+      );
     const compactList = (values: string[], limit = 3) =>
-      values.slice(0, limit).map((value) => this.truncateAtWord(value, 360));
+      values
+        .filter(safe)
+        .slice(0, limit)
+        .map((value) => this.truncateAtWord(value, 360));
     return {
-      summary: this.truncateAtWord(analysis.summary, 900),
+      summary: safe(analysis.summary) ? this.truncateAtWord(analysis.summary, 900) : "",
       sourceOverview: compactList(analysis.sourceOverview),
       issues: compactList(analysis.issues),
       findings: compactList(analysis.findings),
-      sentiment: this.truncateAtWord(analysis.sentiment, 600),
+      sentiment: safe(analysis.sentiment) ? this.truncateAtWord(analysis.sentiment, 600) : "",
       recommendations: compactList(analysis.recommendations),
     };
   }

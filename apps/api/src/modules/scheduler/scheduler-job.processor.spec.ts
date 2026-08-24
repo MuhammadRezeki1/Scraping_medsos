@@ -2948,12 +2948,25 @@ describe("SchedulerJobProcessor", () => {
         commentSelectionStrategy: "latest_activity",
       },
     };
+    const completedCommentEngineJob = {
+      id: "comment-engine-job-1",
+      externalJobId: "comment-job-1",
+      status: JobStatus.COMPLETED,
+      input: {
+        actor: "post_comments_only",
+        schedulerTaskKey: "scheduler-comment:execution-1:tiktok:video-1",
+        params: { post_url: "https://tiktok.test/video/1" },
+      },
+      output: { records: 1 },
+      errorMessage: null,
+      engine: { platform: "tiktok", name: "tiktok-engine" },
+    };
     const repository = {
       findExecution: jest.fn(async () => ({
         id: commentMessage.executionId,
         status: JobStatus.QUEUED,
         startedAt: null,
-        engineJobs: [],
+        engineJobs: [completedCommentEngineJob],
       })),
       markRunning: jest.fn(async () => undefined),
       markCompleted: jest.fn(async () => undefined),
@@ -3071,8 +3084,16 @@ describe("SchedulerJobProcessor", () => {
       "user-1",
       expect.objectContaining({
         content: expect.objectContaining({
-          aiAnalysis: { summary: "Analisis sumber" },
-          intelligenceAnalysis: { executiveSummary: "Brief eksekutif" },
+          aiAnalysis: expect.objectContaining({
+            summary: "Analisis sumber",
+            failedJobs: 0,
+            pendingJobs: 0,
+          }),
+          intelligenceAnalysis: expect.objectContaining({
+            executiveSummary: "Brief eksekutif",
+            failedJobs: 0,
+            pendingJobs: 0,
+          }),
           sources: [
             expect.objectContaining({
               platform: "tiktok",
@@ -3686,5 +3707,49 @@ describe("SchedulerJobProcessor", () => {
         sharesCount: 3,
       }),
     );
+  });
+
+  it("uses final selected posts for comment coverage and counts only latest failed attempts", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const commentJob = (platform: string, index: number, status: JobStatus) => ({
+      status,
+      input: {
+        actor: platform === "twitter" ? "twitter_tweet_replies" : "post_comments_only",
+        schedulerTaskKey: `scheduler-comment:execution-1:${platform}:${index}`,
+        params: { post_url: `https://example.test/${platform}/${index}` },
+      },
+      engine: { platform },
+    });
+    const jobs = [
+      ...Array.from({ length: 20 }, (_, index) =>
+        commentJob("instagram", index, JobStatus.COMPLETED),
+      ),
+      commentJob("instagram", 20, JobStatus.FAILED),
+      ...Array.from({ length: 49 }, (_, index) => commentJob("tiktok", index, JobStatus.COMPLETED)),
+      ...Array.from({ length: 2 }, (_, index) => commentJob("twitter", index, JobStatus.COMPLETED)),
+    ];
+    const internals = processor as unknown as {
+      scheduledCommentCoverage(
+        engineJobs: typeof jobs,
+        progressState: unknown,
+        actualCounts: Record<string, number>,
+        enabled: boolean,
+      ): { expected: number; completed: number; incomplete: number };
+      scheduledCommentFailureCount(engineJobs: typeof jobs): number;
+    };
+
+    expect(
+      internals.scheduledCommentCoverage(
+        jobs,
+        {
+          commentCoverage: {
+            expectedByPlatform: { instagram: 50, tiktok: 50, twitter: 50 },
+          },
+        },
+        { instagram: 21, tiktok: 49, twitter: 2 },
+        true,
+      ),
+    ).toEqual({ expected: 72, completed: 71, incomplete: 1 });
+    expect(internals.scheduledCommentFailureCount(jobs)).toBe(1);
   });
 });

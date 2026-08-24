@@ -761,7 +761,7 @@ describe("ReportAiService", () => {
 
     expect(result.degraded).toBe(true);
     expect(result.model).toBe("local-extractive-fallback");
-    expect(result.summary).toContain("Analisis sementara");
+    expect(result.summary).toContain("Analisis untuk");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -780,7 +780,7 @@ describe("ReportAiService", () => {
     expect(result.degraded).toBe(true);
     expect(result.model).toBe("local-extractive-fallback");
     expect(result.providerWarning).toContain("provider socket closed");
-    expect(result.summary).toContain("Analisis sementara");
+    expect(result.summary).toContain("Analisis untuk");
   });
 
   it("returns a fallback when the provider response is empty", async () => {
@@ -861,8 +861,10 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("12 Postingan");
+    expect(result.text).toContain("Temuan Utama");
     expect(result.text).toContain("Percakapan meningkat tanpa bukti koordinasi.");
+    expect(result.text).not.toContain("Data Diproses");
+    expect(result.text).not.toContain("12 Postingan");
     expect(result.text).not.toContain("<script>");
     expect(result.text).not.toContain("alert");
     expect(result.text).not.toContain("\u202E");
@@ -878,7 +880,7 @@ describe("ReportAiService", () => {
             {
               message: {
                 content:
-                  "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📅 04 Agustus 2026 • 09.00 WIB\n🎯 Topik Pemantauan\nMBG\n━━━━━━━━━━━━━━━━━━\n📊 RINGKASAN EKSEKUTIF\n━━━━━━━━━━━━━━━━━━\nData Diproses\n• 1 Postingan Media Sosial\n• 0 Artikel Berita\nSentimen Dominan\n⚪ Netral\nAssessment\n🟡 Perlu Review Analis\n━━━━━━━━━━━━━━━━━━\n🧠 EXECUTIVE SUMMARY\n━━━━━━━━━━━━━━━━━━\nDistribusi berjalan.\n━━━━━━━━━━━━━━━━━━\n📄 EXECUTIVE REPORT\n━━━━━━━━━━━━━━━━━━\nTersedia pada dashboard OMEGA\n🤖 Generated Automatically by OMEGA Intelligence Engine",
+                  "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n📅 04 Agustus 2026 • 09.00 WIB\n🎯 Topik Pemantauan\nMBG\n━━━━━━━━━━━━━━━━━━\n📊 RINGKASAN EKSEKUTIF\n━━━━━━━━━━━━━━━━━━\nTemuan Utama\n• Distribusi program berjalan.\nRespons Publik\n• Framing konten cenderung netral.\nAssessment\n🟡 Perlu Review Analis\n━━━━━━━━━━━━━━━━━━\n🧠 EXECUTIVE SUMMARY\n━━━━━━━━━━━━━━━━━━\nDistribusi berjalan.\n━━━━━━━━━━━━━━━━━━\n📄 EXECUTIVE REPORT\n━━━━━━━━━━━━━━━━━━\nTersedia pada dashboard OMEGA\n🤖 Generated Automatically by OMEGA Intelligence Engine",
               },
             },
           ],
@@ -977,7 +979,7 @@ describe("ReportAiService", () => {
                 finish_reason: "stop",
                 message: {
                   content:
-                    "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n🎯 Topik Pemantauan\nKarhutla\n📊 RINGKASAN EKSEKUTIF\nData Diproses: 70 sumber\n🧠 EXECUTIVE SUMMARY\nPemantauan selesai.\n📄 EXECUTIVE REPORT\nTersedia pada dashboard OMEGA\n🤖 Generated Automatically by OMEGA Intelligence Engine",
+                    "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT\n🎯 Topik Pemantauan\nKarhutla\n📊 RINGKASAN EKSEKUTIF\nTemuan Utama\n• Penanganan karhutla menjadi pembahasan utama.\nRespons Publik\n• Framing konten beragam.\n🧠 EXECUTIVE SUMMARY\nPemantauan selesai.\n📄 EXECUTIVE REPORT\nTersedia pada dashboard OMEGA\n🤖 Generated Automatically by OMEGA Intelligence Engine",
                 },
               },
             ],
@@ -1466,5 +1468,62 @@ describe("ReportAiService", () => {
     expect(timeoutSpy).toHaveBeenCalledTimes(2);
     expect(timeoutSpy.mock.calls[0]?.[0]).toBeGreaterThan(119_000);
     expect(timeoutSpy.mock.calls[1]?.[0]).toBeGreaterThan(119_000);
+  });
+
+  it("removes internal batch metadata while preserving substantive AI findings", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Karhutla Riau dibahas melalui penanganan kebakaran dan respons publik.",
+                  sourceOverview: [
+                    "Instagram memuat unggahan penanganan karhutla di Riau.",
+                    "batchId=instagram-1 status=success",
+                  ],
+                  controversialCommentInsights: [
+                    "Komentar mempertanyakan kecepatan penanganan titik api.",
+                    "Executing the JSON DRAFT_ANALYSIS",
+                  ],
+                  issues: [
+                    "Efektivitas penanganan kebakaran lahan di Riau.",
+                    '{"summary":"raw internal payload"}',
+                  ],
+                  findings: [
+                    "Unggahan publik menyoroti operasi pemadaman di sejumlah wilayah Riau.",
+                    "INTERMEDIATE status=degraded",
+                  ],
+                  sentiment: "campuran",
+                  recommendations: [
+                    "Pantau pembaruan operasi pemadaman dari sumber resmi dan warga terdampak.",
+                    "SOURCE_TEXT batchId=twitter-1",
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const result = await new ReportAiService().summarize({
+      context: "Karhutla Riau",
+      sourceText: "caption=Operasi pemadaman karhutla Riau terus berlangsung",
+      sourceCount: 1,
+    });
+    const serialized = JSON.stringify(result);
+
+    expect(result.sourceOverview).toEqual([
+      "Instagram memuat unggahan penanganan karhutla di Riau.",
+    ]);
+    expect(result.findings).toEqual([
+      "Unggahan publik menyoroti operasi pemadaman di sejumlah wilayah Riau.",
+    ]);
+    expect(serialized).not.toMatch(/batchId|status=success|INTERMEDIATE|SOURCE_TEXT|raw internal/);
   });
 });

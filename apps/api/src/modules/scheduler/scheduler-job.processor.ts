@@ -436,21 +436,6 @@ export class SchedulerJobProcessor {
         reconciledSources.length > 0
           ? this.keywordPlatformCoverage(message, reconciledSources)
           : jobCounts;
-      // Mission badges represent the unique posting cards that survived the
-      // same reconciliation/filtering pipeline used by the report. Validation
-      // coverage may allocate one URL to more than one keyword, and raw engine
-      // records may include candidates rejected by the final filters; neither
-      // value is a safe UI count.
-      const actualCounts =
-        reconciledSources.length > 0
-          ? this.selectedPlatformCoverage(configuredPlatforms, reconciledSources)
-          : Object.fromEntries(
-              configuredPlatforms.map((platform) => [
-                platform,
-                Math.max(0, Math.trunc(Number(counts[platform] ?? 0))),
-              ]),
-            );
-      const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const configuredTarget = this.missionValidationTargetPerPlatform(message);
       const validation = this.reliability
         ? await this.reliability.validateAndRecord(
@@ -479,6 +464,29 @@ export class SchedulerJobProcessor {
       if (validation.status === "INVALID") {
         throw new Error(`Dataset validation gagal: ${validation.reasons.join("; ")}`);
       }
+      const operationalFailedJobs =
+        failed.length + this.scheduledCommentFailureCount(latestExecution.engineJobs);
+      const reportSources = await this.createDailyAnalysisReport(
+        message,
+        jobs,
+        outcome.commentReferences,
+        operationalFailedJobs,
+      );
+      if (await this.isExecutionCancelled(message)) return;
+      const finalSources = reportSources.length > 0 ? reportSources : reconciledSources;
+      // The report snapshot is the final Schedule selection. It can be more
+      // complete than the earlier validation read when Dataset Center
+      // ingestion finishes during AI/report generation.
+      const actualCounts =
+        finalSources.length > 0
+          ? this.selectedPlatformCoverage(configuredPlatforms, finalSources)
+          : Object.fromEntries(
+              configuredPlatforms.map((platform) => [
+                platform,
+                Math.max(0, Math.trunc(Number(counts[platform] ?? 0))),
+              ]),
+            );
+      const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
       const commentCoverage = this.scheduledCommentCoverage(
         latestExecution.engineJobs,
@@ -512,8 +520,6 @@ export class SchedulerJobProcessor {
           ...postingCoverageReasons,
           ...commentReasons,
         ].join("; ")}`;
-        await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
-        if (await this.isExecutionCancelled(message)) return;
         await this.updateMissionProgress(
           message.workspaceId,
           message.executionId,
@@ -559,8 +565,6 @@ export class SchedulerJobProcessor {
           .catch(() => undefined);
         return;
       }
-      await this.createDailyAnalysisReport(message, jobs, outcome.commentReferences);
-      if (await this.isExecutionCancelled(message)) return;
       await this.updateMissionProgress(
         message.workspaceId,
         message.executionId,
@@ -1897,14 +1901,15 @@ export class SchedulerJobProcessor {
     message: SchedulerQueueMessage,
     jobs: SchedulerManagedJob[],
     commentReferences: ScrapingJobReferenceDto[],
-  ): Promise<void> {
-    if (await this.isExecutionCancelled(message)) return;
+    operationalFailedJobs = 0,
+  ): Promise<Array<Record<string, unknown>>> {
+    if (await this.isExecutionCancelled(message)) return [];
     const completedJobs = jobs.filter(
       (job) => job.records > 0 && this.isReportPlatform(job.platform),
     );
     const queries = this.queries(message, completedJobs);
     const storedSources = await this.datasetSourcesForSchedule(message, queries);
-    if (completedJobs.length === 0 && storedSources.length === 0) return;
+    if (completedJobs.length === 0 && storedSources.length === 0) return [];
 
     const searchReferences: ScrapingJobReferenceDto[] = jobs
       .filter((job) => this.isReportPlatform(job.platform))
@@ -1921,7 +1926,7 @@ export class SchedulerJobProcessor {
         : `Analisa otomatis dari pantauan issue harian untuk ${queries.join(", ")}.`;
     const analysisContext = `Isu: ${queries.join(", ")}. ${context}`;
 
-    if (await this.isExecutionCancelled(message)) return;
+    if (await this.isExecutionCancelled(message)) return [];
     const references = [...searchReferences, ...commentReferences];
     const title = `Pantau Issue Harian - ${message.schedulerName ?? "Scheduler"} - ${new Intl.DateTimeFormat(
       "id-ID",
@@ -2019,6 +2024,17 @@ export class SchedulerJobProcessor {
       );
     }
     const analysisDurationMs = Date.now() - analysisStartedAt;
+    const analysis = {
+      ...generated.analysis,
+      failedJobs: operationalFailedJobs,
+      pendingJobs: 0,
+      partial: operationalFailedJobs > 0,
+    };
+    const intelligence = {
+      ...generated.intelligence,
+      failedJobs: operationalFailedJobs,
+      pendingJobs: 0,
+    };
 
     await this.updateMissionProgress(message.workspaceId, message.executionId, {
       progress: 99,
@@ -2034,7 +2050,7 @@ export class SchedulerJobProcessor {
       investigationId: message.investigationId,
       title,
       content: {
-        summary: generated.analysis.summary,
+        summary: analysis.summary,
         scraping: {
           source: "scheduler",
           schedulerId: message.schedulerId,
@@ -2045,29 +2061,22 @@ export class SchedulerJobProcessor {
           jobs: references,
           generatedBy: "scheduler",
         },
-        aiAnalysis: generated.analysis,
+        aiAnalysis: analysis,
         commentStanceAnalysis: generated.commentStance ?? null,
-        intelligenceAnalysis: generated.intelligence,
+        intelligenceAnalysis: intelligence,
         whatsappSummary: generated.whatsapp.text,
         aiStatus: {
-          degraded:
-            generated.analysis.degraded ||
-            generated.intelligence.degraded ||
-            generated.whatsapp.degraded,
+          degraded: analysis.degraded || intelligence.degraded || generated.whatsapp.degraded,
           models: [
             ...new Set(
-              [
-                generated.analysis.model,
-                generated.intelligence.model,
-                generated.whatsapp.model,
-              ].filter(Boolean),
+              [analysis.model, intelligence.model, generated.whatsapp.model].filter(Boolean),
             ),
           ],
           providerWarnings: [
             ...new Set(
               [
-                generated.analysis.providerWarning,
-                generated.intelligence.providerWarning,
+                analysis.providerWarning,
+                intelligence.providerWarning,
                 generated.whatsapp.providerWarning,
               ].filter((value): value is string => Boolean(value)),
             ),
@@ -2094,13 +2103,12 @@ export class SchedulerJobProcessor {
         executionId: message.executionId,
         durationMs: analysisDurationMs,
         status:
-          generated.analysis.degraded ||
-          generated.intelligence.degraded ||
-          generated.whatsapp.degraded
+          analysis.degraded || intelligence.degraded || generated.whatsapp.degraded
             ? "DEGRADED"
             : "SUCCESS",
       }),
     );
+    return sources;
   }
 
   private async generateScheduledAnalysis(
@@ -2875,31 +2883,62 @@ export class SchedulerJobProcessor {
         `${job.engine.platform}:${this.normalizedSourceUrl(target) || target || `job:${index}`}`;
       latestAttempts.set(key, job);
     }
+    let completed = 0;
     const expected = (["instagram", "tiktok", "twitter"] as const).reduce((total, platform) => {
       const persisted = Number(expectedByPlatform?.[platform]);
-      const observedTargets = [...latestAttempts.values()].filter(
+      const platformAttempts = [...latestAttempts.values()].filter(
         (job) => job.engine.platform === platform,
-      ).length;
-      return (
-        total +
-        (Number.isFinite(persisted)
-          ? Math.max(0, Math.trunc(persisted))
-          : observedTargets > 0
-            ? Math.max(
-                observedTargets,
-                Math.max(0, Math.trunc(Number(actualCounts[platform] ?? 0))),
-              )
-            : 0)
       );
+      const observedTargets = platformAttempts.length;
+      const finalSelected = Number(actualCounts[platform]);
+      const platformExpected = Number.isFinite(finalSelected)
+        ? Math.max(0, Math.trunc(finalSelected))
+        : Number.isFinite(persisted)
+          ? Math.max(0, Math.trunc(persisted))
+          : observedTargets;
+      const platformCompleted = platformAttempts.filter(
+        (job) => job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS,
+      ).length;
+      completed += Math.min(platformExpected, platformCompleted);
+      return total + platformExpected;
     }, 0);
-    const completed = [...latestAttempts.values()].filter(
-      (job) => job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS,
-    ).length;
     return {
       expected,
-      completed: Math.min(expected, completed),
+      completed,
       incomplete: Math.max(0, expected - completed),
     };
+  }
+
+  private scheduledCommentFailureCount(
+    engineJobs: Array<{
+      status: JobStatus;
+      input: unknown;
+      engine: { platform: string };
+    }>,
+  ): number {
+    const latestAttempts = new Map<string, (typeof engineJobs)[number]>();
+    for (const [index, job] of engineJobs.entries()) {
+      const input = this.jsonRecord(job.input);
+      const actor = String(input?.actor ?? "");
+      const taskKey = String(input?.schedulerTaskKey ?? "");
+      if (!taskKey.startsWith("scheduler-comment:") && !/comments|replies/i.test(actor)) continue;
+      const params = this.jsonRecord(input?.params);
+      const target = String(
+        params?.post_url ??
+          params?.reel_url ??
+          params?.tweet_url ??
+          params?.tweet_id ??
+          params?.url ??
+          "",
+      );
+      const key =
+        taskKey ||
+        `${job.engine.platform}:${this.normalizedSourceUrl(target) || target || `job:${index}`}`;
+      latestAttempts.set(key, job);
+    }
+    return [...latestAttempts.values()].filter(
+      (job) => job.status === JobStatus.FAILED || job.status === JobStatus.CANCELLED,
+    ).length;
   }
 
   private scheduledQueryTarget(message: SchedulerQueueMessage): number {

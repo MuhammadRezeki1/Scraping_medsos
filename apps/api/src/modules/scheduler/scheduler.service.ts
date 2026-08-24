@@ -948,7 +948,10 @@ export class SchedulerService {
       priorityActions,
       confidence:
         typeof intelligence?.confidence === "string" ? intelligence.confidence : "tidak ditentukan",
-      whatsappSummary: typeof content?.whatsappSummary === "string" ? content.whatsappSummary : "",
+      whatsappSummary:
+        typeof content?.whatsappSummary === "string"
+          ? this.publicWhatsappSummary(content.whatsappSummary)
+          : "",
       aiModel: this.stringArray(aiStatus?.models).join(", ") || null,
       aiDegraded:
         typeof aiStatus?.degraded === "boolean"
@@ -1210,9 +1213,26 @@ export class SchedulerService {
   }
 
   private isInternalAnalysisStatement(value: string): boolean {
-    return /intermediate analysis|batch degraded|jangan menganggap|jangan mengarang bukti|TOTAL_TARGET_NOT_MET|partial success|\b(?:scraper|scraping|crawler|endpoint|database|job id|pipeline)\b/i.test(
+    return /intermediate analysis|batch degraded|jangan menganggap|jangan mengarang bukti|TOTAL_TARGET_NOT_MET|partial success|batchId\s*=|status\s*=\s*(?:success|degraded)|DRAFT_|SOURCE_TEXT|ANALISIS PLATFORM|Executing the JSON|\{\s*"(?:summary|sourceOverview|sentiment)"|\b(?:scraper|scraping|crawler|endpoint|database|job id|pipeline)\b/i.test(
       value,
     );
+  }
+
+  private publicWhatsappSummary(value: string): string {
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter(
+        (line) =>
+          !/^\s*Data Diproses\b/i.test(line) &&
+          !/^\s*[^A-Za-z0-9]*\d[\d.,]*\s+(?:Postingan Media Sosial|Artikel Berita)\s*$/i.test(
+            line,
+          ) &&
+          !this.isInternalAnalysisStatement(line),
+      )
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   }
 
   private aiProviderStatusMessage(value: string | null): string | null {
@@ -1635,11 +1655,14 @@ export class SchedulerService {
           job.status === JobStatus.RETRYING,
       );
       const persistedExpected = Number(persistedExpectedComments?.[item.platform]);
+      const finalSelected = Number(actualTargets?.[item.platform]);
       const plannedCommentPosts =
         commentPlanEnabled && item.platform !== "news"
-          ? Number.isFinite(persistedExpected)
-            ? Math.max(0, Math.trunc(persistedExpected))
-            : Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
+          ? executionTerminal && Number.isFinite(finalSelected)
+            ? Math.max(0, Math.trunc(finalSelected))
+            : Number.isFinite(persistedExpected)
+              ? Math.max(0, Math.trunc(persistedExpected))
+              : Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
           : 0;
       const completedDurations = terminalComments.flatMap((job) =>
         job.startedAt && job.finishedAt
