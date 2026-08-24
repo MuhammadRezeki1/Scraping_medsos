@@ -398,7 +398,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("stops Twitter expansion at 250 and returns only six qualified posts without filler", async () => {
+  it("stops Twitter expansion at 250 and ranks low-engagement relevant posts after strong posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -492,8 +492,10 @@ describe("SchedulerJobProcessor", () => {
       (call) => call[1].platform === "twitter",
     );
     expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([50, 100, 150, 200, 250]);
-    expect(internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250))).toHaveLength(
-      6,
+    const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
+    expect(selected).toHaveLength(10);
+    expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
+      qualified.map((source) => source.url),
     );
   });
 
@@ -1141,6 +1143,77 @@ describe("SchedulerJobProcessor", () => {
     ]);
     expect(limited[0]).not.toHaveProperty("selection_score");
     expect(limited[0]).not.toHaveProperty("ranking_weights");
+  });
+
+  it("keeps all relevant Instagram and Twitter results for the Umum schedule filter", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "broad",
+        queries: ["Karhutla Riau"],
+        targetPerPlatform: 50,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "instagram",
+            actor: "hashtag_search",
+            mode: "async",
+            params: { hashtag: "karhutlariau", max_posts: 50 },
+          },
+          {
+            type: "engine_actor",
+            platform: "twitter",
+            actor: "twitter_search_tweets",
+            mode: "async",
+            params: { keyword: "Karhutla Riau", limit: 50 },
+          },
+        ],
+      },
+    };
+    const sources = [
+      ...Array.from({ length: 21 }, (_, index) => ({
+        platform: "instagram",
+        caption: `Update #karhutlariau ${index}`,
+        authorUsername: index === 0 ? "kompascom" : `instagram-${index}`,
+        url: `https://instagram.com/p/karhutla-riau-${index}`,
+        likesCount: 0,
+        commentsCount: 0,
+        viewsCount: 0,
+      })),
+      ...Array.from({ length: 17 }, (_, index) => ({
+        platform: "twitter",
+        caption: `Karhutla Riau ${index}`,
+        authorUsername: index === 0 ? "detikcom" : `twitter-${index}`,
+        url: `https://x.com/twitter-${index}/status/${index}`,
+        likesCount: 0,
+        commentsCount: 0,
+        viewsCount: 0,
+      })),
+      {
+        platform: "twitter",
+        caption: "Karhutla Kalimantan saja",
+        authorUsername: "unrelated",
+        url: "https://x.com/unrelated/status/999",
+      },
+    ];
+
+    const limited = internals.limitSourcesForSchedule(value, ["Karhutla Riau"], sources);
+
+    expect(limited.filter((source) => source.platform === "instagram")).toHaveLength(21);
+    expect(limited.filter((source) => source.platform === "twitter")).toHaveLength(17);
+    expect(limited).toHaveLength(38);
+    expect(limited.some((source) => source.authorUsername === "kompascom")).toBe(true);
+    expect(limited.some((source) => source.authorUsername === "detikcom")).toBe(true);
+    expect(limited.some((source) => source.authorUsername === "unrelated")).toBe(false);
   });
 
   it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {

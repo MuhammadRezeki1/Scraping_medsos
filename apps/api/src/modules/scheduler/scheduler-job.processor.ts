@@ -3131,6 +3131,8 @@ export class SchedulerJobProcessor {
             platformCandidates,
             query,
             queryTarget,
+            [],
+            { selectionPolicy: "inclusive" },
           );
           const sourceByUrl = new Map(
             platformCandidates.map((source) => [
@@ -3687,6 +3689,8 @@ export class SchedulerJobProcessor {
                 platformCandidates,
                 searchTerm,
                 maximumPerKeywordPerPlatform,
+                [],
+                { selectionPolicy: "inclusive" },
               );
               this.logger.debug(
                 JSON.stringify({

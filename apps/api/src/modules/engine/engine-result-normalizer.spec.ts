@@ -2021,6 +2021,74 @@ describe("engine result normalizer", () => {
     expect(rankGeneralSearchCandidates(threeUseful, "Prabowo", 10)).toHaveLength(3);
   });
 
+  it("keeps every relevant low-engagement social post in inclusive Schedule selection", () => {
+    const ranked = rankGeneralSearchCandidatesWithDiagnostics(
+      [
+        {
+          id: "instagram-hashtag",
+          platform: "instagram",
+          caption: "Update lapangan #karhutlariau",
+          authorUsername: "warga-riau",
+          url: "https://instagram.com/p/hashtag",
+          like_count: 0,
+          comment_count: 0,
+          view_count: 0,
+        },
+        {
+          id: "instagram-media",
+          platform: "instagram",
+          caption: "Karhutla Riau",
+          authorUsername: "detikcom",
+          url: "https://instagram.com/p/media",
+          like_count: 0,
+          comment_count: 0,
+          view_count: 0,
+        },
+        {
+          tweet_id: "twitter-short",
+          platform: "twitter",
+          text: "Karhutla Riau",
+          authorUsername: "laporan-riau",
+          url: "https://x.com/laporan-riau/status/1",
+          like_count: 0,
+          reply_count: 0,
+          view_count: 0,
+        },
+        {
+          tweet_id: "twitter-duplicate",
+          platform: "twitter",
+          text: "Karhutla Riau",
+          authorUsername: "laporan-riau",
+          url: "https://x.com/laporan-riau/status/1",
+          like_count: 10,
+        },
+        {
+          id: "unrelated",
+          platform: "instagram",
+          caption: "Karhutla Kalimantan",
+          url: "https://instagram.com/p/unrelated",
+        },
+      ],
+      "Karhutla Riau",
+      10,
+      [],
+      { selectionPolicy: "inclusive" },
+    );
+
+    expect(ranked.items.map((item) => item.id ?? item.tweet_id)).toEqual(
+      expect.arrayContaining(["instagram-hashtag", "instagram-media", "twitter-short"]),
+    );
+    expect(ranked.items).toHaveLength(3);
+    expect(ranked.diagnostics).toMatchObject({
+      finalSelectedCount: 3,
+      rejectedDuplicateCount: 1,
+      rejectedLowEngagementCount: 0,
+      rejectedZeroEngagementCount: 0,
+      zeroEngagementRemovedFromDisplayCount: 0,
+      shortfallReason: "source exhausted after relevance and deduplication",
+    });
+  });
+
   it("applies a soft creator diversity penalty without banning strong repeated accounts", () => {
     const candidates = [
       ...Array.from({ length: 20 }, (_, index) => ({

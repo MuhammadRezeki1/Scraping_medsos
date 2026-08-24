@@ -1110,6 +1110,8 @@ function DatasetPostCard({ post }: { post: DatasetPost }) {
                 alt=""
                 fill
                 sizes="32px"
+                unoptimized
+                referrerPolicy="no-referrer"
                 className="object-cover"
                 onError={(event) => {
                   event.currentTarget.style.display = "none";

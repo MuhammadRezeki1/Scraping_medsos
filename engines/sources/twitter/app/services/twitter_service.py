@@ -3,6 +3,8 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from twscrape import API, gather
@@ -17,10 +19,8 @@ from app.services.adaptive_comments import (
 
 
 logger = logging.getLogger("uvicorn.error")
-DISCOVERY_TOTAL_TIMEOUT_SECONDS = 120.0
-DISCOVERY_MIN_QUERY_TIMEOUT_SECONDS = 30.0
-DISCOVERY_MAX_QUERY_TIMEOUT_SECONDS = 75.0
-DISCOVERY_TIMEOUT_SECONDS_PER_CANDIDATE = 0.2
+DISCOVERY_TOTAL_TIMEOUT_SECONDS = 180.0
+DISCOVERY_QUERY_TIMEOUT_SECONDS = 60.0
 
 SEMANTIC_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
     "karhutla": (
@@ -42,6 +42,26 @@ _MANAGED_OPERATOR_PATTERN = re.compile(
 )
 _FROM_OPERATOR_PATTERN = re.compile(r"(?<![\w-])from:([0-9A-Za-z_]+)", re.IGNORECASE)
 _BOOLEAN_SYNTAX_PATTERN = re.compile(r"\b(?:AND|OR|NOT)\b|[()]", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class TwitterQueryIntent:
+    kind: str
+    phrase: str
+    concept_groups: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True)
+class TwitterDiscoveryQuery:
+    stage: str
+    variant: str
+    query: str
+
+
+@dataclass(frozen=True)
+class TwitterSearchResult:
+    items: list[dict[str, Any]]
+    diagnostics: dict[str, Any]
 
 
 def _without_managed_operators(keyword: str) -> str:
@@ -101,60 +121,160 @@ def original_keyword_phrase(keyword: str) -> str:
     return _primary_intent_phrase(keyword)
 
 
+def _normalized_words(value: str) -> list[str]:
+    return re.findall(r"[0-9a-z_]+", value.casefold())
+
+
+def _unique_phrases(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = " ".join(_normalized_words(value))
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        unique.append(normalized)
+    return tuple(unique)
+
+
+def _looks_like_person_phrase(phrase: str) -> bool:
+    raw_tokens = phrase.strip().split()
+    if not 2 <= len(raw_tokens) <= 5:
+        return False
+    if any(len(token) >= 2 and token.isupper() for token in raw_tokens):
+        return False
+    return all(re.fullmatch(r"[A-Z][A-Za-z.\-']*", token) for token in raw_tokens)
+
+
+def resolve_twitter_query_intent(keyword: str) -> TwitterQueryIntent:
+    phrase = original_keyword_phrase(keyword).strip()
+    words = _normalized_words(phrase)
+    if not words:
+        return TwitterQueryIntent("SINGLE_TOPIC", "", ())
+
+    normalized_phrase = " ".join(words)
+    direct_aliases = SEMANTIC_QUERY_ALIASES.get(normalized_phrase, ())
+    if len(words) == 1 or direct_aliases:
+        return TwitterQueryIntent(
+            "SINGLE_TOPIC",
+            phrase,
+            (_unique_phrases([normalized_phrase, *direct_aliases]),),
+        )
+
+    # This mirrors the API's conservative title-case entity evidence. A known
+    # topic prefix wins first, so `Karhutla Riau` remains topic + place.
+    semantic_prefix: tuple[str, tuple[str, ...]] | None = None
+    for candidate, aliases in sorted(
+        SEMANTIC_QUERY_ALIASES.items(),
+        key=lambda item: len(_normalized_words(item[0])),
+        reverse=True,
+    ):
+        prefix_words = _normalized_words(candidate)
+        if words[: len(prefix_words)] == prefix_words and len(words) > len(prefix_words):
+            semantic_prefix = (candidate, aliases)
+            break
+
+    if semantic_prefix is None and _looks_like_person_phrase(phrase):
+        return TwitterQueryIntent(
+            "SINGLE_ENTITY",
+            phrase,
+            (_unique_phrases([normalized_phrase]),),
+        )
+
+    groups: list[tuple[str, ...]] = []
+    consumed = 0
+    if semantic_prefix is not None:
+        candidate, aliases = semantic_prefix
+        groups.append(_unique_phrases([candidate, *aliases]))
+        consumed = len(_normalized_words(candidate))
+    groups.extend((word,) for word in words[consumed:])
+    return TwitterQueryIntent("MULTI_CONCEPT", phrase, tuple(groups))
+
+
+def _quoted(value: str) -> str:
+    return f'"{value.replace(chr(34), " ").strip()}"'
+
+
+def _concept_expression(group: tuple[str, ...]) -> str:
+    terms = [_quoted(term) for term in group]
+    return terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"
+
+
+def twitter_discovery_plan(
+    keyword: str,
+    lang: str = "id",
+    since: str | None = None,
+    until: str | None = None,
+) -> list[TwitterDiscoveryQuery]:
+    intent = resolve_twitter_query_intent(keyword)
+    if not intent.phrase or not intent.concept_groups:
+        return []
+
+    raw_query = _without_managed_operators(keyword)
+    source_constraint = _source_constraint(raw_query)
+    search_lang = "in" if lang.lower() in {"id", "in"} else lang.lower()
+    strict_operators = [f"lang:{search_lang}"]
+    if since:
+        strict_operators.append(f"since:{since}")
+    if until:
+        strict_operators.append(f"until:{until}")
+    strict_operators.extend(["-filter:retweets", "-filter:replies"])
+    suffixes = {
+        "STRICT": " ".join(strict_operators),
+        "RELAXED": "-filter:retweets -filter:replies",
+    }
+
+    exact = _with_source_constraint(_quoted(intent.phrase), source_constraint)
+    strict_and = " AND ".join(
+        _concept_expression((group[0],)) for group in intent.concept_groups
+    )
+    strict_and = _with_source_constraint(strict_and, source_constraint)
+    alias_and = " AND ".join(_concept_expression(group) for group in intent.concept_groups)
+    alias_and = _with_source_constraint(alias_and, source_constraint)
+    broad = raw_query if _BOOLEAN_SYNTAX_PATTERN.search(raw_query) else " OR ".join(
+        _quoted(group[0]) for group in intent.concept_groups
+    )
+    broad = _with_source_constraint(broad, source_constraint)
+
+    stage_terms: list[tuple[str, str]] = [("EXACT", exact)]
+    if intent.kind == "MULTI_CONCEPT":
+        stage_terms.extend([("STRICT_AND", strict_and), ("ALIAS_AND", alias_and)])
+    else:
+        compact = re.sub(r"[^0-9A-Za-z_]+", "", intent.phrase).casefold()
+        if compact:
+            stage_terms.append(
+                ("TOPIC_OR_ENTITY", _with_source_constraint(f"#{compact}", source_constraint))
+            )
+        if alias_and != exact:
+            stage_terms.append(("VALIDATED_ALIAS", alias_and))
+
+    plan: list[TwitterDiscoveryQuery] = []
+    for variant in ("STRICT", "RELAXED"):
+        for stage, term in stage_terms:
+            plan.append(
+                TwitterDiscoveryQuery(stage, variant, f"{term} {suffixes[variant]}")
+            )
+    plan.extend(
+        TwitterDiscoveryQuery("BROAD_FALLBACK", variant, f"{broad} {suffixes[variant]}")
+        for variant in ("STRICT", "RELAXED")
+    )
+    unique: list[TwitterDiscoveryQuery] = []
+    seen: set[str] = set()
+    for item in plan:
+        if item.query.casefold() in seen:
+            continue
+        seen.add(item.query.casefold())
+        unique.append(item)
+    return unique
+
+
 def twitter_discovery_queries(
     keyword: str,
     lang: str = "id",
     since: str | None = None,
     until: str | None = None,
 ) -> list[str]:
-    raw_query = _without_managed_operators(keyword)
-    raw_phrase = re.sub(r"\s+", " ", original_keyword_phrase(keyword)).strip(' "')
-    if not raw_phrase:
-        return []
-    normalized_phrase = raw_phrase.casefold()
-    compact_hashtag = re.sub(r"[^0-9A-Za-z_]+", "", raw_phrase).casefold()
-    tokens = re.findall(r"[0-9A-Za-z_]+", raw_phrase)
-    source_constraint = _source_constraint(raw_query)
-    has_query_syntax = bool(
-        _BOOLEAN_SYNTAX_PATTERN.search(raw_query) or _FROM_OPERATOR_PATTERN.search(raw_query)
-    )
-    discovery_terms = [raw_query if has_query_syntax else raw_phrase]
-    if has_query_syntax:
-        discovery_terms.append(_with_source_constraint(raw_phrase, source_constraint))
-    if compact_hashtag:
-        discovery_terms.append(_with_source_constraint(f"#{compact_hashtag}", source_constraint))
-    if len(tokens) >= 2 and not has_query_syntax:
-        discovery_terms.append(f'"{raw_phrase}"')
-    aliases = [
-        _with_source_constraint(alias, source_constraint)
-        for alias in SEMANTIC_QUERY_ALIASES.get(normalized_phrase, ())[:3]
-    ]
-
-    # X SearchTimeline still expects the legacy Indonesian language code `in`.
-    # `lang:id` is accepted syntactically but has repeatedly produced empty
-    # timelines for queries that have visible results in the X web search.
-    search_lang = "in" if lang.lower() in {"id", "in"} else lang.lower()
-    operators = [f"lang:{search_lang}"]
-    if since:
-        operators.append(f"since:{since}")
-    if until:
-        operators.append(f"until:{until}")
-    operators.extend(["-filter:retweets", "-filter:replies"])
-    strict_suffix = " ".join(operators)
-    relaxed_suffix = "-filter:retweets -filter:replies"
-    queries: list[str] = []
-    for term in discovery_terms:
-        queries.append(f"{term} {strict_suffix}")
-        # Date and language operators are provider-side optimizations only. The
-        # API normalizer validates language, relevance, and date before data is
-        # persisted, so this fallback is safe and recovers SearchTimeline false
-        # negatives without changing the requested report window.
-        queries.append(f"{term} {relaxed_suffix}")
-    if aliases:
-        alias_expression = aliases[0] if len(aliases) == 1 else f"({' OR '.join(aliases)})"
-        queries.append(f"{alias_expression} {strict_suffix}")
-        queries.append(f"{alias_expression} {relaxed_suffix}")
-    return list(dict.fromkeys(queries))
+    return [item.query for item in twitter_discovery_plan(keyword, lang, since, until)]
 
 
 def bounded_query_budgets(limit: int, query_count: int) -> list[int]:
@@ -166,15 +286,78 @@ def bounded_query_budgets(limit: int, query_count: int) -> list[int]:
 
 
 def discovery_query_timeout_seconds(limit: int) -> float:
-    """Give larger discovery pools enough time to consume SearchTimeline pages."""
-    requested = max(1, int(limit))
-    return min(
-        DISCOVERY_MAX_QUERY_TIMEOUT_SECONDS,
-        max(
-            DISCOVERY_MIN_QUERY_TIMEOUT_SECONDS,
-            15.0 + requested * DISCOVERY_TIMEOUT_SECONDS_PER_CANDIDATE,
-        ),
+    """Maximum wait per query; fast provider responses continue immediately."""
+    del limit
+    return DISCOVERY_QUERY_TIMEOUT_SECONDS
+
+
+def effective_query_timeout_seconds(limit: int, remaining_seconds: float) -> float:
+    return min(discovery_query_timeout_seconds(limit), max(0.0, remaining_seconds))
+
+
+def _tweet_text(tweet: dict[str, Any]) -> str:
+    values = [
+        tweet.get("rawContent"),
+        tweet.get("fullText"),
+        tweet.get("text"),
+        tweet.get("content"),
+    ]
+    hashtags = tweet.get("hashtags")
+    if isinstance(hashtags, list):
+        values.extend(
+            item.get("text") if isinstance(item, dict) else item for item in hashtags
+        )
+    return " ".join(str(value) for value in values if value)
+
+
+def _contains_phrase(source: str, phrase: str) -> bool:
+    normalized_source = f" {' '.join(_normalized_words(source))} "
+    normalized_phrase = " ".join(_normalized_words(phrase))
+    return bool(normalized_phrase) and f" {normalized_phrase} " in normalized_source
+
+
+def tweet_matches_intent(tweet: dict[str, Any], intent: TwitterQueryIntent) -> bool:
+    source = _tweet_text(tweet)
+    return all(any(_contains_phrase(source, term) for term in group) for group in intent.concept_groups)
+
+
+def _tweet_datetime(tweet: dict[str, Any]) -> datetime | None:
+    value = next(
+        (tweet.get(key) for key in ("date", "created_at", "createdAt") if tweet.get(key)),
+        None,
     )
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def tweet_matches_date(tweet: dict[str, Any], since: str | None, until: str | None) -> bool:
+    if not since and not until:
+        return True
+    observed = _tweet_datetime(tweet)
+    if observed is None:
+        return False
+    if since and observed < datetime.fromisoformat(since).replace(tzinfo=timezone.utc):
+        return False
+    if until and observed >= datetime.fromisoformat(until).replace(tzinfo=timezone.utc):
+        return False
+    return True
+
+
+def _provider_failure_reason(error: Exception) -> str | None:
+    message = str(error).casefold()
+    if re.search(r"unauthori[sz]ed|login|required|invalid cookie|expired session", message):
+        return "SESSION_REQUIRED"
+    if re.search(r"rate.?limit|too many requests|\b429\b", message):
+        return "RATE_LIMITED"
+    if re.search(r"cooldown|locked|no active account|account.*wait", message):
+        return "PROVIDER_COOLDOWN"
+    return None
 
 
 def tweet_identities(tweet: Any) -> set[str]:
@@ -222,6 +405,19 @@ class TwitterService:
     def __init__(self):
         self.api = API(settings.TWITTER_DB_PATH)
 
+    async def _search_queue_cooldown(self) -> str | None:
+        try:
+            stats = await self.api.pool.stats()
+            active = int(stats.get("active", 0))
+            locked = int(stats.get("locked_SearchTimeline", 0))
+            if active <= 0 or locked < active:
+                return None
+            next_available = await self.api.pool.next_available_at("SearchTimeline")
+            return str(next_available or "pending")
+        except Exception:
+            # Older compatible twscrape builds may not expose queue statistics.
+            return None
+
     async def search_tweets(
         self,
         keyword: str,
@@ -231,78 +427,197 @@ class TwitterService:
         since: str | None = None,
         until: str | None = None,
     ) -> list[dict[str, Any]]:
-        candidate_queries = twitter_discovery_queries(keyword, lang, since, until)
-        collected: list[Any] = []
+        result = await self.search_tweets_with_diagnostics(
+            keyword=keyword,
+            lang=lang,
+            limit=limit,
+            product=product,
+            since=since,
+            until=until,
+        )
+        return result.items
+
+    async def search_tweets_with_diagnostics(
+        self,
+        keyword: str,
+        lang: str = "id",
+        limit: int = 20,
+        product: str = "Latest",
+        since: str | None = None,
+        until: str | None = None,
+    ) -> TwitterSearchResult:
+        started_at = time.monotonic()
+        intent = resolve_twitter_query_intent(keyword)
+        query_plan = twitter_discovery_plan(keyword, lang, since, until)
+        cooldown_until = await self._search_queue_cooldown()
+        if cooldown_until:
+            diagnostics = {
+                "rawQuery": original_keyword_phrase(keyword),
+                "queryIntent": intent.kind,
+                "conceptGroups": [list(group) for group in intent.concept_groups],
+                "queryPlan": [],
+                "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
+                "totalDiscoveryBudgetMs": round(DISCOVERY_TOTAL_TIMEOUT_SECONDS * 1000),
+                "rawFetched": 0,
+                "normalizedCount": 0,
+                "dateRejectedCount": 0,
+                "duplicateRejectedCount": 0,
+                "termRejectedCount": 0,
+                "multiConceptRejectedCount": 0,
+                "qualifiedCount": 0,
+                "timedOut": False,
+                "providerCooldown": True,
+                "cooldownUntil": cooldown_until,
+                "sourceExhausted": False,
+                "stopReason": "PROVIDER_COOLDOWN",
+                "durationMs": round((time.monotonic() - started_at) * 1000, 2),
+            }
+            logger.info(
+                "twitter_general_discovery %s",
+                json.dumps(diagnostics, ensure_ascii=False),
+            )
+            return TwitterSearchResult([], diagnostics)
+
+        qualified: list[dict[str, Any]] = []
         seen: set[str] = set()
         query_funnel: list[dict[str, Any]] = []
-        started_at = time.monotonic()
-        for query in candidate_queries:
+        total_raw = 0
+        total_normalized = 0
+        date_rejected = 0
+        term_rejected = 0
+        duplicate_rejected = 0
+        timed_out_count = 0
+        provider_reason: str | None = None
+        stop_reason: str | None = None
+        safety_cap = max(limit, min(2_000, limit * max(4, len(query_plan))))
+
+        for planned in query_plan:
             query_started_at = time.monotonic()
             remaining_seconds = DISCOVERY_TOTAL_TIMEOUT_SECONDS - (
                 time.monotonic() - started_at
             )
             if remaining_seconds <= 0:
+                stop_reason = "TIME_BUDGET_EXCEEDED"
                 break
-            budget = max(1, limit - len(collected))
-            timeout_seconds = min(discovery_query_timeout_seconds(budget), remaining_seconds)
+            budget = min(limit, safety_cap - total_raw)
+            if budget <= 0:
+                stop_reason = "SAFETY_CAP"
+                break
+            timeout_seconds = effective_query_timeout_seconds(budget, remaining_seconds)
             timed_out = False
             try:
                 tweets = await asyncio.wait_for(
-                    self._search_query(query, budget, product),
+                    self._search_query(planned.query, budget, product),
                     timeout=timeout_seconds,
                 )
             except TimeoutError:
                 tweets = []
                 timed_out = True
+                timed_out_count += 1
+            except Exception as error:
+                provider_reason = _provider_failure_reason(error)
+                if provider_reason is None:
+                    raise
+                tweets = []
             duplicates = 0
             unique_added = 0
-            # Each query is a progressive fallback. Giving it the remaining
-            # budget allows a working query to finish the collection at once,
-            # instead of spending the account quota on every variant.
-            for tweet in tweets[:budget]:
+            query_date_rejected = 0
+            query_term_rejected = 0
+            query_qualified = 0
+            total_raw += len(tweets)
+            for tweet in tweets:
                 identities = tweet_identities(tweet)
                 if identities & seen:
                     duplicates += 1
+                    duplicate_rejected += 1
                     continue
                 seen.update(identities)
-                collected.append(tweet)
                 unique_added += 1
-                if len(collected) >= limit:
+                normalized = object_to_dict(tweet)
+                if not normalized:
+                    continue
+                total_normalized += 1
+                if not tweet_matches_date(normalized, since, until):
+                    date_rejected += 1
+                    query_date_rejected += 1
+                    continue
+                if not tweet_matches_intent(normalized, intent):
+                    term_rejected += 1
+                    query_term_rejected += 1
+                    continue
+                qualified.append(normalized)
+                query_qualified += 1
+                if len(qualified) >= limit:
                     break
             query_funnel.append(
                 {
-                    "query": query,
+                    "queryStage": planned.stage,
+                    "queryVariant": planned.variant,
+                    "normalizedQuery": planned.query,
                     "budget": budget,
-                    "raw": len(tweets),
-                    "unique_added": unique_added,
-                    "duplicates": duplicates,
-                    "timed_out": timed_out,
-                    "duration_ms": round((time.monotonic() - query_started_at) * 1000, 2),
+                    "perQueryTimeoutMs": round(timeout_seconds * 1000),
+                    "remainingBudgetMs": round(max(0, remaining_seconds) * 1000),
+                    "rawFetched": len(tweets),
+                    "normalizedCount": unique_added,
+                    "dateRejectedCount": query_date_rejected,
+                    "duplicateRejectedCount": duplicates,
+                    "multiConceptRejectedCount": query_term_rejected,
+                    "qualifiedCount": query_qualified,
+                    "timedOut": timed_out,
+                    "providerCooldown": provider_reason == "PROVIDER_COOLDOWN",
+                    "sourceExhausted": not timed_out and provider_reason is None and len(tweets) == 0,
+                    "durationMs": round((time.monotonic() - query_started_at) * 1000, 2),
                 }
             )
-            # A SearchTimeline timeout normally means the single account pool
-            # is cooling down. Further variants would wait on the same queue and
-            # cannot produce candidates, so fail fast with the candidates that
-            # were already collected.
-            if timed_out:
+            if provider_reason in {"SESSION_REQUIRED", "RATE_LIMITED", "PROVIDER_COOLDOWN"}:
                 break
-            if len(collected) >= limit:
+            if len(qualified) >= limit:
+                stop_reason = "SUCCESS"
                 break
+            if total_raw >= safety_cap:
+                stop_reason = "SAFETY_CAP"
+                break
+
+        elapsed = time.monotonic() - started_at
+        if stop_reason is None:
+            if provider_reason:
+                stop_reason = provider_reason
+            elif elapsed >= DISCOVERY_TOTAL_TIMEOUT_SECONDS:
+                stop_reason = "TIME_BUDGET_EXCEEDED"
+            elif timed_out_count > 0:
+                stop_reason = "SEARCH_TIMEOUT"
+            elif qualified:
+                stop_reason = "SUCCESS"
+            elif query_funnel and all(item["sourceExhausted"] for item in query_funnel):
+                stop_reason = "SOURCE_EXHAUSTED"
+            else:
+                stop_reason = "QUERY_PLAN_EXHAUSTED"
+
+        diagnostics = {
+            "rawQuery": original_keyword_phrase(keyword),
+            "queryIntent": intent.kind,
+            "conceptGroups": [list(group) for group in intent.concept_groups],
+            "queryPlan": query_funnel,
+            "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
+            "totalDiscoveryBudgetMs": round(DISCOVERY_TOTAL_TIMEOUT_SECONDS * 1000),
+            "rawFetched": total_raw,
+            "normalizedCount": total_normalized,
+            "dateRejectedCount": date_rejected,
+            "duplicateRejectedCount": duplicate_rejected,
+            "termRejectedCount": term_rejected,
+            "multiConceptRejectedCount": term_rejected if intent.kind == "MULTI_CONCEPT" else 0,
+            "qualifiedCount": len(qualified),
+            "timedOut": timed_out_count > 0,
+            "providerCooldown": stop_reason == "PROVIDER_COOLDOWN",
+            "sourceExhausted": stop_reason == "SOURCE_EXHAUSTED",
+            "stopReason": stop_reason,
+            "durationMs": round(elapsed * 1000, 2),
+        }
         logger.info(
             "twitter_general_discovery %s",
-            json.dumps(
-                {
-                    "keyword": original_keyword_phrase(keyword),
-                    "requested_pool": limit,
-                    "queries": query_funnel,
-                    "merged_unique": len(collected),
-                    "duplicates": sum(item["duplicates"] for item in query_funnel),
-                    "duration_ms": round((time.monotonic() - started_at) * 1000, 2),
-                },
-                ensure_ascii=False,
-            ),
+            json.dumps(diagnostics, ensure_ascii=False),
         )
-        return [object_to_dict(tweet) for tweet in collected[:limit]]
+        return TwitterSearchResult(qualified[:limit], diagnostics)
 
     async def _search_query(
         self,

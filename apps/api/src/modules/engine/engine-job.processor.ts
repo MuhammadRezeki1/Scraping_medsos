@@ -42,6 +42,9 @@ export class EngineJobProcessor {
           platform: message.platform,
           jobInput: current.input,
           output: current.output as Prisma.InputJsonValue,
+          ...(this.twitterDiscoveryStopReason(current.errorMessage)
+            ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
+            : {}),
         });
       }
       return;
@@ -70,6 +73,9 @@ export class EngineJobProcessor {
           platform: message.platform,
           jobInput: current.input,
           output: current.output as Prisma.InputJsonValue,
+          ...(this.twitterDiscoveryStopReason(current.errorMessage)
+            ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
+            : {}),
         });
       }
       return;
@@ -145,6 +151,13 @@ export class EngineJobProcessor {
           platform: message.platform,
           jobInput: current.input,
           output,
+          ...(this.twitterDiscoveryStopReason(result.errorCode ?? result.errorMessage)
+            ? {
+                discoveryStopReason: this.twitterDiscoveryStopReason(
+                  result.errorCode ?? result.errorMessage,
+                ),
+              }
+            : {}),
         });
       }
       if (status === JobStatus.FAILED) {
@@ -175,6 +188,31 @@ export class EngineJobProcessor {
       });
       await this.dataset?.markFailed(message.workspaceId, current.input, error);
       await this.notifyActionRequired(message, messageText);
+    }
+  }
+
+  private twitterDiscoveryStopReason(value?: string | null): string | null {
+    const match = value?.match(
+      /\b(SUCCESS|SOURCE_EXHAUSTED|QUERY_PLAN_EXHAUSTED|SAFETY_CAP|SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i,
+    );
+    switch (match?.[1]?.toUpperCase()) {
+      case "SUCCESS":
+        return "COMPLETED";
+      case "SOURCE_EXHAUSTED":
+      case "QUERY_PLAN_EXHAUSTED":
+        return "SOURCE_EXHAUSTED";
+      case "SAFETY_CAP":
+        return "SAFETY_CAP";
+      case "SEARCH_TIMEOUT":
+      case "TIME_BUDGET_EXCEEDED":
+        return "TIME_BUDGET";
+      case "PROVIDER_COOLDOWN":
+      case "RATE_LIMITED":
+        return "RATE_LIMIT";
+      case "SESSION_REQUIRED":
+        return "SESSION_REQUIRED";
+      default:
+        return null;
     }
   }
 

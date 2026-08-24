@@ -11,7 +11,7 @@ from app.modules.twitter.services.twitter_mapper import (
 )
 from app.repositories.job_repository import JobRepository
 from app.repositories.webhook_repository import WebhookRepository
-from app.services.twitter_service import TwitterService
+from app.services.twitter_service import TwitterSearchResult, TwitterService
 
 
 class TwitterJobRunner:
@@ -52,7 +52,9 @@ class TwitterJobRunner:
         )
 
         try:
-            raw_items = await self._run_actor(job["actor_id"], job["params"])
+            actor_result = await self._run_actor(job["actor_id"], job["params"])
+            diagnostics = actor_result.diagnostics if isinstance(actor_result, TwitterSearchResult) else None
+            raw_items = actor_result.items if isinstance(actor_result, TwitterSearchResult) else actor_result
             current_job = self.job_repository.get_job(job_uid)
             if not current_job or current_job["status"] == "cancelled":
                 return current_job
@@ -80,10 +82,28 @@ class TwitterJobRunner:
                 total=total,
                 message=f"Scraped {total} item(s)",
             )
+            transient_stop_reasons = {
+                "SEARCH_TIMEOUT",
+                "PROVIDER_COOLDOWN",
+                "TIME_BUDGET_EXCEEDED",
+                "RATE_LIMITED",
+                "SESSION_REQUIRED",
+            }
+            stop_reason = str((diagnostics or {}).get("stopReason") or "")
+            transient_reason = stop_reason if stop_reason in transient_stop_reasons else None
             self.job_repository.update_status(
                 job_uid,
                 "completed",
                 progress_message="Job completed",
+                # The existing diagnostic column also carries successful terminal
+                # discovery reasons so Core does not infer exhaustion from a
+                # post-normalization count that is one item below the raw target.
+                error_code=stop_reason or None,
+                error_message=(
+                    f"Twitter discovery {transient_reason}; partial results preserved"
+                    if transient_reason
+                    else None
+                ),
                 total_items=total,
             )
             updated_job = self.job_repository.get_job(job_uid)
@@ -150,9 +170,18 @@ class TwitterJobRunner:
         if cls._active_tasks.get(job_uid) is completed:
             cls._active_tasks.pop(job_uid, None)
 
-    async def _run_actor(self, actor_id: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def _run_actor(
+        self,
+        actor_id: str,
+        params: dict[str, Any],
+    ) -> list[dict[str, Any]] | TwitterSearchResult:
         if actor_id == "twitter_search_tweets":
-            return await self.twitter_service.search_tweets(
+            search = (
+                self.twitter_service.search_tweets_with_diagnostics
+                if hasattr(type(self.twitter_service), "search_tweets_with_diagnostics")
+                else self.twitter_service.search_tweets
+            )
+            return await search(
                 keyword=params["keyword"],
                 lang=params.get("lang", "id"),
                 limit=params.get("limit", 20),

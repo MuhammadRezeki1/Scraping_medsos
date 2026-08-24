@@ -74,6 +74,9 @@ const COLLECTOR_SCOPE_SETTING_KEY = "dataset-collector-scope";
 const PRIORITY_KEYWORDS_SETTING_KEY = "dataset-priority-keywords";
 const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
+const TWITTER_DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["karhutla", ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"]],
+]);
 const ACTIVE_ENGINE_JOB_STATUSES: JobStatus[] = [
   JobStatus.CREATED,
   JobStatus.QUEUED,
@@ -1293,6 +1296,7 @@ export class DatasetService {
           : {}),
       };
       if (platform === "twitter") {
+        params.required_term_groups = this.twitterCollectorRequiredTermGroups(keyword.keyword);
         const phrases = searchTerms.map((value) => `"${value.replace(/"/g, " ").trim()}"`);
         params.keyword = phrases.join(" OR ");
         params.limit = plannedTask.requested;
@@ -2213,7 +2217,34 @@ export class DatasetService {
       }
     }
 
-    const completed = jobs.filter((job) => job.status === JobStatus.COMPLETED);
+    const latestCompleted = [...jobs].reverse().find((job) => job.status === JobStatus.COMPLETED);
+    const transientDiscovery =
+      latestCompleted &&
+      /\b(?:SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
+        latestCompleted.errorMessage ?? "",
+      )
+        ? latestCompleted
+        : undefined;
+    if (
+      transientDiscovery &&
+      transientDiscovery.createdAt.getTime() > Date.now() - TRANSIENT_CRAWL_RETRY_COOLDOWN_MS
+    ) {
+      const reason = transientDiscovery.errorMessage ?? "";
+      if (/SESSION_REQUIRED/i.test(reason)) {
+        return { status: "COMPLETE", stopReason: "SESSION_REQUIRED" };
+      }
+      if (/RATE_LIMITED/i.test(reason)) {
+        return { status: "COMPLETE", stopReason: "RATE_LIMIT" };
+      }
+      return { status: "BUSY" };
+    }
+    const completed = jobs.filter(
+      (job) =>
+        job.status === JobStatus.COMPLETED &&
+        !/\b(?:SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
+          job.errorMessage ?? "",
+        ),
+    );
     const rounds: DatasetHarvestRound[] = [];
     for (const job of completed) {
       const params = this.record(this.record(job.input).params);
@@ -3545,6 +3576,13 @@ export class DatasetService {
       .split(" ")
       .filter((token) => token.length >= 2);
     return [...new Set(tokens)].slice(0, 8).map((token) => [token]);
+  }
+
+  private twitterCollectorRequiredTermGroups(keyword: string): string[][] {
+    return this.collectorRequiredTermGroups(keyword).map((group) => {
+      const term = group[0];
+      return term ? (TWITTER_DATASET_CONCEPT_ALIASES.get(term) ?? group) : group;
+    });
   }
 
   private postedAtFilter(

@@ -2745,12 +2745,18 @@ export interface GeneralSearchRankingDiagnostics {
   }>;
 }
 
+export interface GeneralSearchRankingOptions {
+  selectionPolicy?: "quality" | "inclusive";
+}
+
 export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<string, unknown>>(
   items: T[],
   entityPhrase: string,
   target = items.length,
   sortPreferences: GeneralSortPreference[] = [],
+  options: GeneralSearchRankingOptions = {},
 ): { items: Array<T & JsonRecord>; diagnostics: GeneralSearchRankingDiagnostics } {
+  const inclusiveSelection = options.selectionPolicy === "inclusive";
   const generalPlatforms = ["instagram", "tiktok", "twitter", "news"];
   const inputIdentities = new Set<string>();
   const inputFingerprints = new Set<string>();
@@ -2811,21 +2817,30 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
   const unique = candidates.filter((item) => {
     const platform = typeof item.platform === "string" ? item.platform.toLowerCase() : "";
     if (!generalPlatforms.includes(platform)) return true;
-    if (platform === "twitter" && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))) {
+    if (
+      !inclusiveSelection &&
+      platform === "twitter" &&
+      (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))
+    ) {
       rejectedLowQualityCount += 1;
       return false;
     }
-    if (!passesGeneralRelevance(item, entityPhrase)) {
+    // resolveEvidenceQuery already requires query evidence, including exact
+    // compact hashtags such as #karhutlariau. The quality policy applies an
+    // additional semantic gate; inclusive Schedule mode must not discard that
+    // valid evidence merely because the caption is short or hashtag-only.
+    if (!inclusiveSelection && !passesGeneralRelevance(item, entityPhrase)) {
       rejectedIrrelevantCount += 1;
       return false;
     }
     relevancePassCount += 1;
     const twitterQualified = platform !== "twitter" || passesTwitterQualityGate(item);
-    if (!twitterQualified || Number(item.quality_score ?? 100) < 30) {
+    const qualityQualified = twitterQualified && Number(item.quality_score ?? 100) >= 30;
+    if (!inclusiveSelection && !qualityQualified) {
       rejectedLowQualityCount += 1;
       return false;
     }
-    qualityPassCount += 1;
+    if (qualityQualified) qualityPassCount += 1;
     const identity = contentIdentity(item);
     const fingerprint = contentFingerprint(item);
     if (identities.has(identity) || (fingerprint && fingerprints.has(fingerprint))) {
@@ -2851,14 +2866,16 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
     if (platform === "instagram") return passesInstagramSelectionGate(item);
     return !verifiedZeroEngagement(item);
   });
-  // The requested target is a ceiling. Do not refill a shortfall with weak
-  // candidates merely to make the displayed count equal the requested count.
-  const selectionPool = strongerCandidates;
+  // The requested target is always a ceiling. Quality mode may stop below it;
+  // inclusive Schedule mode keeps every relevant unique candidate up to it.
+  const selectionPool = inclusiveSelection ? unique : strongerCandidates;
   const zeroEngagementRemovedFromDisplayCount = unique.length - selectionPool.length;
   const sorted = selectionPool.sort((left, right) =>
     compareGeneralCandidates(left, right, sortPreferences),
   );
-  const selected = selectWithCreatorDiversity(sorted, target) as Array<T & JsonRecord>;
+  const selected = (
+    inclusiveSelection ? sorted.slice(0, wanted) : selectWithCreatorDiversity(sorted, target)
+  ) as Array<T & JsonRecord>;
   const bestCandidateScore =
     sorted.length > 0 ? Math.max(...sorted.map((item) => Number(item.final_score ?? 0))) : null;
   const currentCutoffScore =
@@ -2877,41 +2894,61 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
   const strictAdded = Math.min(wanted, strictCandidateCount);
   const moderateAdded = Math.min(Math.max(0, wanted - strictAdded), moderateCandidateCount);
   const selectionShortfall = Math.max(0, wanted - selected.length);
-  const rejectedCreatorDiversityCount = Math.max(
-    0,
-    Math.min(wanted, selectionPool.length) - selected.length,
-  );
-  const relaxationLog: GeneralSearchRankingDiagnostics["relaxationLog"] = [
-    {
-      stage: "strict",
-      previousThreshold: null,
-      newThreshold: "E-A/E-B",
-      reason: "initial strong-engagement qualification",
-      addedCandidates: strictAdded,
-    },
-    ...(moderateAdded > 0
-      ? [
-          {
-            stage: "moderate" as const,
-            previousThreshold: "E-A/E-B",
-            newThreshold: "E-C",
-            reason: "requested limit not reached by strong candidates",
-            addedCandidates: moderateAdded,
-          },
-        ]
-      : []),
-    ...(selectionShortfall > 0
-      ? [
-          {
-            stage: "stopped" as const,
-            previousThreshold: moderateAdded > 0 ? "E-C" : "E-A/E-B",
-            newThreshold: null,
-            reason: "remaining candidates did not meet minimum engagement/quality threshold",
-            addedCandidates: 0,
-          },
-        ]
-      : []),
-  ];
+  const rejectedCreatorDiversityCount = inclusiveSelection
+    ? 0
+    : Math.max(0, Math.min(wanted, selectionPool.length) - selected.length);
+  const relaxationLog: GeneralSearchRankingDiagnostics["relaxationLog"] = inclusiveSelection
+    ? [
+        {
+          stage: "strict",
+          previousThreshold: null,
+          newThreshold: "RELEVANCE+DEDUP",
+          reason: "inclusive schedule selection; engagement is ranking-only",
+          addedCandidates: selected.length,
+        },
+        ...(selectionShortfall > 0
+          ? [
+              {
+                stage: "stopped" as const,
+                previousThreshold: "RELEVANCE+DEDUP",
+                newThreshold: null,
+                reason: "source exhausted after relevance and deduplication",
+                addedCandidates: 0,
+              },
+            ]
+          : []),
+      ]
+    : [
+        {
+          stage: "strict",
+          previousThreshold: null,
+          newThreshold: "E-A/E-B",
+          reason: "initial strong-engagement qualification",
+          addedCandidates: strictAdded,
+        },
+        ...(moderateAdded > 0
+          ? [
+              {
+                stage: "moderate" as const,
+                previousThreshold: "E-A/E-B",
+                newThreshold: "E-C",
+                reason: "requested limit not reached by strong candidates",
+                addedCandidates: moderateAdded,
+              },
+            ]
+          : []),
+        ...(selectionShortfall > 0
+          ? [
+              {
+                stage: "stopped" as const,
+                previousThreshold: moderateAdded > 0 ? "E-C" : "E-A/E-B",
+                newThreshold: null,
+                reason: "remaining candidates did not meet minimum engagement/quality threshold",
+                addedCandidates: 0,
+              },
+            ]
+          : []),
+      ];
   return {
     items: selected,
     diagnostics: {
@@ -2938,16 +2975,19 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
       rejectedOfficialMediaCount,
       rejectedDateCount: 0,
       rejectedLowQualityCount,
-      rejectedLowEngagementCount: unique.filter((item) => {
-        const platform = String(item.platform ?? "").toLowerCase();
-        if (platform === "twitter") {
-          return item.engagement_strength === "E-D" || item.engagement_strength === "UNKNOWN";
-        }
-        if (platform === "instagram") return !passesInstagramSelectionGate(item);
-        return verifiedZeroEngagement(item);
-      }).length,
-      rejectedZeroEngagementCount: unique.filter((item) => item.engagement_strength === "E-Z")
-        .length,
+      rejectedLowEngagementCount: inclusiveSelection
+        ? 0
+        : unique.filter((item) => {
+            const platform = String(item.platform ?? "").toLowerCase();
+            if (platform === "twitter") {
+              return item.engagement_strength === "E-D" || item.engagement_strength === "UNKNOWN";
+            }
+            if (platform === "instagram") return !passesInstagramSelectionGate(item);
+            return verifiedZeroEngagement(item);
+          }).length,
+      rejectedZeroEngagementCount: inclusiveSelection
+        ? 0
+        : unique.filter((item) => item.engagement_strength === "E-Z").length,
       rejectedCreatorDiversityCount,
       relevancePassCount,
       qualityPassCount,
@@ -3004,12 +3044,20 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
       selectionShortfall,
       shortfallReason:
         selectionShortfall > 0
-          ? rejectedCreatorDiversityCount > 0
-            ? "remaining candidates did not meet creator diversity or minimum engagement/quality threshold"
-            : "candidate did not meet minimum engagement/quality threshold"
+          ? inclusiveSelection
+            ? "source exhausted after relevance and deduplication"
+            : rejectedCreatorDiversityCount > 0
+              ? "remaining candidates did not meet creator diversity or minimum engagement/quality threshold"
+              : "candidate did not meet minimum engagement/quality threshold"
           : null,
       relaxationStage:
-        selectionShortfall > 0 ? "stopped" : moderateAdded > 0 ? "moderate" : "strict",
+        selectionShortfall > 0
+          ? "stopped"
+          : inclusiveSelection
+            ? "strict"
+            : moderateAdded > 0
+              ? "moderate"
+              : "strict",
       relaxationLog,
     },
   };
@@ -3020,9 +3068,15 @@ export function rankGeneralSearchCandidates<T extends Record<string, unknown>>(
   entityPhrase: string,
   target = items.length,
   sortPreferences: GeneralSortPreference[] = [],
+  options: GeneralSearchRankingOptions = {},
 ): Array<T & JsonRecord> {
-  return rankGeneralSearchCandidatesWithDiagnostics(items, entityPhrase, target, sortPreferences)
-    .items;
+  return rankGeneralSearchCandidatesWithDiagnostics(
+    items,
+    entityPhrase,
+    target,
+    sortPreferences,
+    options,
+  ).items;
 }
 
 function matchesSelectedOfficialSource(value: JsonRecord, allowed: Set<string>): boolean {

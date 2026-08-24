@@ -204,7 +204,13 @@ describe("DatasetService keyword dispatch", () => {
             media_only: false,
             preserve_unfiltered: true,
             dataset_require_all_terms: true,
-            required_term_groups: [["karhutla"], ["riau"]],
+            required_term_groups:
+              platform === "twitter"
+                ? [
+                    ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
+                    ["riau"],
+                  ]
+                : [["karhutla"], ["riau"]],
           }),
         }),
       );

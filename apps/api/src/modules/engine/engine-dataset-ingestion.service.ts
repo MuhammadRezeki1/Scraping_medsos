@@ -82,6 +82,7 @@ export class EngineDatasetIngestionService {
     platform: string;
     jobInput: Prisma.JsonValue;
     output: Prisma.InputJsonValue;
+    discoveryStopReason?: string | null;
   }): Promise<void> {
     const startedAt = Date.now();
     const params = this.params(input.jobInput);
@@ -206,7 +207,8 @@ export class EngineDatasetIngestionService {
               newWatermark: latest?.postedAt?.toISOString() ?? null,
               durationMs: Date.now() - startedAt,
               stopReason:
-                records.length < Math.max(1, requested) ? "SOURCE_EXHAUSTED" : "TIME_BUDGET",
+                input.discoveryStopReason ??
+                (records.length < Math.max(1, requested) ? "SOURCE_EXHAUSTED" : "TIME_BUDGET"),
             }),
           );
         } else {
