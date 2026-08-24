@@ -1404,12 +1404,13 @@ export class SchedulerService {
     const observedPlatforms = order.filter((platform) =>
       searchJobs.some((job) => job.engine.platform === platform),
     );
+    const persistedPlatforms = order.filter((platform) => platform in (persistedDatasets ?? {}));
     const configuredPlatforms =
       plannedPlatforms.length > 0
         ? plannedPlatforms
         : observedPlatforms.length > 0
           ? observedPlatforms
-          : order;
+          : persistedPlatforms;
     const collectionByPlatform = configuredPlatforms.map((platform) => {
       const jobs = searchJobs.filter((job) => job.engine.platform === platform);
       const recordsByQuery = new Map<string, number>();
@@ -1763,6 +1764,27 @@ export class SchedulerService {
           15,
           Math.round((remainingPlatformMs + remainingCommentMs + remainingReportMs) / 1000),
         );
+    const persistedTask =
+      typeof persistedProgress?.currentTask === "string"
+        ? persistedProgress.currentTask.trim()
+        : "";
+    const persistedPlatform =
+      typeof persistedProgress?.currentPlatform === "string"
+        ? persistedProgress.currentPlatform
+        : null;
+    const persistedWorker =
+      typeof persistedProgress?.worker === "string" ? persistedProgress.worker : null;
+    const terminalLabel = /\b(?:misi|mission)\s+(?:selesai|completed)\b/i;
+    const activePersistedTask =
+      !executionTerminal && terminalLabel.test(persistedTask) ? "" : persistedTask;
+    const activePersistedPlatform =
+      !executionTerminal && /^(?:completed|selesai)$/i.test(persistedPlatform ?? "")
+        ? null
+        : persistedPlatform;
+    const activePersistedWorker =
+      !executionTerminal && /^(?:completed|selesai)$/i.test(persistedWorker ?? "")
+        ? null
+        : persistedWorker;
     const timeline = [
       { event: "Mission dibuat", timestamp: execution.createdAt.toISOString() },
       ...platformProgress.flatMap((item) => [
@@ -1825,13 +1847,12 @@ export class SchedulerService {
             : []),
         ];
       }),
-      ...(execution.status === JobStatus.RUNNING &&
-      typeof persistedProgress?.currentTask === "string"
+      ...(execution.status === JobStatus.RUNNING && activePersistedTask
         ? [
             {
-              event: persistedProgress.currentTask,
+              event: activePersistedTask,
               timestamp:
-                typeof persistedProgress.updatedAt === "string"
+                typeof persistedProgress?.updatedAt === "string"
                   ? persistedProgress.updatedAt
                   : execution.createdAt.toISOString(),
             },
@@ -1876,34 +1897,32 @@ export class SchedulerService {
       progress,
       currentPlatform: isReportStage
         ? "report"
-        : isCommentStage && typeof persistedProgress?.currentPlatform === "string"
-          ? persistedProgress.currentPlatform
+        : isCommentStage && activePersistedPlatform
+          ? activePersistedPlatform
           : (activeCommentJob?.engine.platform ??
             activeJob?.engine.platform ??
-            (typeof persistedProgress?.currentPlatform === "string"
-              ? persistedProgress.currentPlatform
-              : null)),
+            activePersistedPlatform),
       currentTask: isReportStage
         ? "Analisis AI dan Laporan Eksekutif"
-        : isCommentStage && typeof persistedProgress?.currentTask === "string"
-          ? persistedProgress.currentTask
+        : isCommentStage && activePersistedTask
+          ? activePersistedTask
           : activeJob
             ? `${this.platformLabel(activeJob.engine.platform)} ${this.jobActor(activeJob.input)}`
-            : typeof persistedProgress?.currentTask === "string"
-              ? persistedProgress.currentTask
+            : activePersistedTask
+              ? activePersistedTask
               : execution.status === JobStatus.QUEUED
                 ? "Menunggu worker"
-                : "Mission selesai",
+                : executionTerminal
+                  ? "Mission selesai"
+                  : progress >= 100
+                    ? "Finalisasi mission"
+                    : "Menyiapkan mission",
       worker:
-        (isCommentStage && typeof persistedProgress?.worker === "string"
-          ? persistedProgress.worker
+        (isCommentStage && activePersistedWorker
+          ? activePersistedWorker
           : activeCommentJob?.engine.name) ??
         activeJob?.engine.name ??
-        (isReportStage
-          ? "AI Report Worker"
-          : typeof persistedProgress?.worker === "string"
-            ? persistedProgress.worker
-            : null),
+        (isReportStage ? "AI Report Worker" : activePersistedWorker),
       updatedAt:
         activeCommentJob?.updatedAt.toISOString() ??
         activeJob?.updatedAt.toISOString() ??

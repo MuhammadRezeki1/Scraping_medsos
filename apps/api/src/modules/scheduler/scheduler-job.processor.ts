@@ -294,14 +294,6 @@ export class SchedulerJobProcessor {
       );
     }
 
-    if (!this.datasets) await this.preemptAutomaticCollectorJobs(message);
-
-    await this.datasets?.prepareScheduleDataset(
-      message.workspaceId,
-      message.userId,
-      message.configuration,
-    );
-
     const configuredPlatforms = this.configuredPlatforms(message);
     const desiredTargets = Object.fromEntries(
       configuredPlatforms.map((platform) => [
@@ -310,73 +302,83 @@ export class SchedulerJobProcessor {
           Math.max(1, this.queries(message, []).length),
       ]),
     );
-    await this.updateMissionProgress(
-      message.workspaceId,
-      message.executionId,
-      {
-        progress: 0,
-        currentPlatform: null,
-        currentTask: "Menyiapkan mission",
-        worker: null,
-        commentPlan: {
-          enabled:
-            message.configuration.type === "engine_actor_group" &&
-            message.configuration.includeTopComments === true,
-          limits:
-            message.configuration.type === "engine_actor_group"
-              ? (message.configuration.commentLimits ?? {})
-              : {},
-        },
-        updatedAt: new Date().toISOString(),
-      },
-      { desired: desiredTargets },
-    );
-
-    await this.reliability
-      ?.trace({
-        workspaceId: message.workspaceId,
-        correlationId,
-        executionId: message.executionId,
-        event: "MISSION_RUNNING",
-        status: "running",
-        detail: { missionType: message.missionType, priority: message.missionPriority },
-      })
-      .catch(() => undefined);
-    await this.reliability
-      ?.worker(message.workspaceId, "busy", {
-        currentTask: `Mission ${message.schedulerName ?? message.schedulerId}`,
-      })
-      .catch(() => undefined);
-
-    const preloadedSources = this.prisma
-      ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(() => [])
-      : [];
-    const preloadedCounts = this.keywordPlatformCoverage(message, preloadedSources);
-    await this.updateMissionProgress(message.workspaceId, message.executionId, {
-      progress: preloadedSources.length > 0 ? 5 : 1,
-      currentPlatform: null,
-      currentTask:
-        preloadedSources.length > 0
-          ? `Dataset Center: ${preloadedSources.length} posting cocok ditemukan`
-          : "Dataset Center belum mencukupi; menyiapkan engine",
-      worker: "Dataset Center",
-      datasets: preloadedCounts,
-      updatedAt: new Date().toISOString(),
-    });
-    await this.reliability
-      ?.trace({
-        workspaceId: message.workspaceId,
-        correlationId,
-        executionId: message.executionId,
-        layer: RetrievalLayer.CACHE,
-        event: "DATASET_PREFLIGHT",
-        status: preloadedSources.length > 0 ? "completed" : "empty",
-        detail: { records: preloadedSources.length, counts: preloadedCounts },
-      })
-      .catch(() => undefined);
-
     let missionSucceeded: boolean | undefined;
     try {
+      // Publish the platform plan before Dataset Center preflight. A bootstrap or
+      // incremental refresh can take minutes, and the UI must not invent 0/1
+      // placeholders while that work is already running.
+      await this.updateMissionProgress(
+        message.workspaceId,
+        message.executionId,
+        {
+          progress: 0,
+          currentPlatform: null,
+          currentTask: "Sinkronisasi Dataset Center",
+          worker: "Dataset Center",
+          commentPlan: {
+            enabled:
+              message.configuration.type === "engine_actor_group" &&
+              message.configuration.includeTopComments === true,
+            limits:
+              message.configuration.type === "engine_actor_group"
+                ? (message.configuration.commentLimits ?? {})
+                : {},
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        { desired: desiredTargets },
+      );
+
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          event: "MISSION_RUNNING",
+          status: "running",
+          detail: { missionType: message.missionType, priority: message.missionPriority },
+        })
+        .catch(() => undefined);
+      await this.reliability
+        ?.worker(message.workspaceId, "busy", {
+          currentTask: `Mission ${message.schedulerName ?? message.schedulerId}`,
+        })
+        .catch(() => undefined);
+
+      if (!this.datasets) await this.preemptAutomaticCollectorJobs(message);
+      await this.datasets?.prepareScheduleDataset(
+        message.workspaceId,
+        message.userId,
+        message.configuration,
+      );
+
+      const preloadedSources = this.prisma
+        ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(() => [])
+        : [];
+      const preloadedCounts = this.keywordPlatformCoverage(message, preloadedSources);
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        progress: preloadedSources.length > 0 ? 5 : 1,
+        currentPlatform: null,
+        currentTask:
+          preloadedSources.length > 0
+            ? `Dataset Center: ${preloadedSources.length} posting cocok ditemukan`
+            : "Dataset Center belum mencukupi; menyiapkan engine",
+        worker: "Dataset Center",
+        datasets: preloadedCounts,
+        updatedAt: new Date().toISOString(),
+      });
+      await this.reliability
+        ?.trace({
+          workspaceId: message.workspaceId,
+          correlationId,
+          executionId: message.executionId,
+          layer: RetrievalLayer.CACHE,
+          event: "DATASET_PREFLIGHT",
+          status: preloadedSources.length > 0 ? "completed" : "empty",
+          detail: { records: preloadedSources.length, counts: preloadedCounts },
+        })
+        .catch(() => undefined);
+
       const outcome = await this.executeEngineJobs(
         message,
         execution.engineJobs,

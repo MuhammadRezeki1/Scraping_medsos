@@ -94,7 +94,7 @@ export function SchedulerDetailPageView({ schedulerId }: { schedulerId: string }
                   variant="outline"
                   size="sm"
                   className="gap-2"
-                  title="Unduh seluruh konfigurasi, eksekusi, laporan, dan data sumber Schedule"
+                  title="Unduh konfigurasi, laporan, dan posting final Schedule"
                   disabled={exportSchedule.isPending}
                   onClick={() => exportSchedule.mutate()}
                 >

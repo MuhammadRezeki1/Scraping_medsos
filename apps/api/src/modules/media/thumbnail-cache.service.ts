@@ -39,6 +39,8 @@ interface ThumbnailPayload {
 export class ThumbnailCacheService {
   private readonly logger = new Logger(ThumbnailCacheService.name);
   private readonly failedUntil = new Map<string, number>();
+  private activeTwitterSourceLookups = 0;
+  private readonly twitterSourceWaiters: Array<() => void> = [];
   readonly directory = process.env.THUMBNAIL_CACHE_DIR ?? "/app/data/thumbnails";
 
   constructor(@Optional() private readonly prisma?: PrismaService) {}
@@ -166,6 +168,32 @@ export class ThumbnailCacheService {
       }
     }
 
+    const twitterSourceSuffix = this.allowedSocialSource(sourceUrl, "x.com")
+      ? "x.com"
+      : this.allowedSocialSource(sourceUrl, "twitter.com")
+        ? "twitter.com"
+        : null;
+    if ((normalized === "twitter" || normalized === "x") && twitterSourceSuffix) {
+      const sourceCacheKey = `twitter-source:${sourceUrl}`;
+      if ((this.failedUntil.get(sourceCacheKey) ?? 0) > Date.now()) return null;
+      try {
+        const persisted = await this.withTwitterSourceSlot(async () => {
+          const page = await this.fetchSocialPage(sourceUrl!, twitterSourceSuffix, "Twitter");
+          const body = (await this.readLimitedBody(page, MAX_SOURCE_PAGE_BYTES)).toString("utf8");
+          const resolved = this.openGraphImage(body);
+          if (!resolved || !this.allowedUrl(resolved)) throw new Error("Twitter og:image missing");
+          return this.persist(resolved);
+        });
+        this.failedUntil.delete(sourceCacheKey);
+        return persisted;
+      } catch (error) {
+        this.failedUntil.set(sourceCacheKey, Date.now() + FAILURE_CACHE_MS);
+        this.logger.warn(
+          `Thumbnail Twitter tidak dapat di-resolve: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+    }
+
     if (normalized === "instagram" && this.allowedSocialSource(sourceUrl, "instagram.com")) {
       let oembedError: unknown;
       try {
@@ -189,7 +217,7 @@ export class ThumbnailCacheService {
       }
 
       try {
-        const page = await this.fetchSocialPage(sourceUrl!);
+        const page = await this.fetchSocialPage(sourceUrl!, "instagram.com", "Instagram");
         const body = (await this.readLimitedBody(page, MAX_SOURCE_PAGE_BYTES)).toString("utf8");
         const resolved = this.openGraphImage(body);
         if (!resolved || !this.allowedUrl(resolved)) throw new Error("Instagram og:image missing");
@@ -201,6 +229,19 @@ export class ThumbnailCacheService {
       }
     }
     return null;
+  }
+
+  private async withTwitterSourceSlot<T>(task: () => Promise<T>): Promise<T> {
+    if (this.activeTwitterSourceLookups >= 3) {
+      await new Promise<void>((resolve) => this.twitterSourceWaiters.push(resolve));
+    }
+    this.activeTwitterSourceLookups += 1;
+    try {
+      return await task();
+    } finally {
+      this.activeTwitterSourceLookups -= 1;
+      this.twitterSourceWaiters.shift()?.();
+    }
   }
 
   private allowedHost(hostname: string): boolean {
@@ -365,11 +406,15 @@ export class ThumbnailCacheService {
     throw new Error(`thumbnail exceeded ${MAX_REDIRECTS} redirects`);
   }
 
-  private async fetchSocialPage(rawUrl: string): Promise<Response> {
+  private async fetchSocialPage(
+    rawUrl: string,
+    allowedSuffix: string,
+    sourceLabel: string,
+  ): Promise<Response> {
     let current = rawUrl;
     for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
-      if (!this.allowedSocialSource(current, "instagram.com")) {
-        throw new Error("Instagram source URL is not allowed");
+      if (!this.allowedSocialSource(current, allowedSuffix)) {
+        throw new Error(`${sourceLabel} source URL is not allowed`);
       }
       const response = await fetch(current, {
         redirect: "manual",
@@ -382,13 +427,13 @@ export class ThumbnailCacheService {
       });
       if (response.status >= 200 && response.status < 300) return response;
       if (response.status < 300 || response.status >= 400) {
-        throw new Error(`Instagram source ${response.status}`);
+        throw new Error(`${sourceLabel} source ${response.status}`);
       }
       const location = response.headers.get("location");
-      if (!location) throw new Error("Instagram redirect is invalid");
+      if (!location) throw new Error(`${sourceLabel} redirect is invalid`);
       current = new URL(location, current).toString();
     }
-    throw new Error(`Instagram source exceeded ${MAX_REDIRECTS} redirects`);
+    throw new Error(`${sourceLabel} source exceeded ${MAX_REDIRECTS} redirects`);
   }
 
   private openGraphImage(html: string): string | null {

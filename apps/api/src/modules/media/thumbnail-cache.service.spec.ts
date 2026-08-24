@@ -215,15 +215,91 @@ describe("ThumbnailCacheService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("recovers a missing Twitter card thumbnail from the public status page", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          '<html><head><meta property="og:image" content="https://pbs.twimg.com/card_img/article.jpg?format=jpg&amp;name=orig"></head></html>',
+          { status: 200, headers: { "content-type": "text/html" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("twitter-card-image"), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const resolved = await service.resolveForPost(
+      "twitter",
+      null,
+      "https://x.com/GoRiauCom/status/2091911600043446374",
+      null,
+    );
+
+    expect(resolved).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.jpg$/);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://x.com/GoRiauCom/status/2091911600043446374",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "https://pbs.twimg.com/card_img/article.jpg?format=jpg&name=orig",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+  });
+
+  it("bounds concurrent Twitter status-page lookups", async () => {
+    let activeStatusPages = 0;
+    let maximumStatusPages = 0;
+    global.fetch = jest.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://x.com/")) {
+        activeStatusPages += 1;
+        maximumStatusPages = Math.max(maximumStatusPages, activeStatusPages);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        activeStatusPages -= 1;
+        const id = url.split("/").at(-1);
+        return new Response(
+          `<meta property="og:image" content="https://pbs.twimg.com/card_img/${id}.jpg">`,
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+      return new Response(Buffer.from("twitter-card-image"), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      });
+    }) as typeof fetch;
+    const service = new ThumbnailCacheService();
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, index) =>
+        service.resolveForPost("twitter", null, `https://x.com/omega/status/${index + 1}`, null),
+      ),
+    );
+
+    expect(results.every(Boolean)).toBe(true);
+    expect(maximumStatusPages).toBe(3);
+  });
+
   it("keeps a text-only Twitter post without an artificial thumbnail", async () => {
-    const fetchMock = jest.fn();
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response("<html><head></head><body>Text-only tweet</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+    );
     global.fetch = fetchMock;
     const service = new ThumbnailCacheService();
 
     await expect(
       service.resolveForPost("twitter", null, "https://x.com/omega/status/2", null),
     ).resolves.toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not forward an expired but syntactically valid remote URL", async () => {
@@ -243,7 +319,17 @@ describe("ThumbnailCacheService", () => {
         null,
       ),
     ).resolves.toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "https://pbs.twimg.com/media/expired.jpg",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "https://x.com/omega/status/3",
+      expect.objectContaining({ redirect: "manual" }),
+    );
   });
 
   it("restores a thumbnail from durable database bytes after the filesystem cache is gone", async () => {

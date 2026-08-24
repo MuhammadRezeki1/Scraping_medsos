@@ -1474,6 +1474,79 @@ describe("SchedulerService", () => {
     expect(mission.etaSeconds).toBeGreaterThanOrEqual(1_200);
   });
 
+  it("does not report a running mission as completed or invent 0/1 platform targets", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-25T01:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          status: string;
+          progress: number;
+          currentTask: string;
+          currentPlatform: string | null;
+          worker: string | null;
+          platforms: Array<{ platform: string; records: number; target: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-before-checkpoint",
+      status: JobStatus.RUNNING,
+      startedAt: createdAt,
+      finishedAt: null,
+      createdAt,
+      plannedTargets: null,
+      progressState: null,
+      engineJobs: [],
+    });
+
+    expect(mission).toMatchObject({
+      status: "running",
+      progress: 0,
+      currentTask: "Menyiapkan mission",
+      currentPlatform: null,
+      worker: null,
+      platforms: [],
+    });
+  });
+
+  it("masks a terminal checkpoint while the execution is still running", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-25T01:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          currentTask: string;
+          currentPlatform: string | null;
+          worker: string | null;
+          timeline: Array<{ event: string }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-finalizing",
+      status: JobStatus.RUNNING,
+      startedAt: createdAt,
+      finishedAt: null,
+      createdAt,
+      plannedTargets: { desired: { instagram: 20 } },
+      progressState: {
+        progress: 100,
+        currentTask: "Misi selesai",
+        currentPlatform: "completed",
+        worker: "Completed",
+      },
+      engineJobs: [],
+    });
+
+    expect(mission).toMatchObject({
+      currentTask: "Finalisasi mission",
+      currentPlatform: null,
+      worker: null,
+    });
+    expect(mission.timeline).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ event: "Misi selesai" })]),
+    );
+  });
+
   it("reports terminal Instagram comment coverage gaps as partial instead of completed", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const startedAt = new Date("2026-08-21T15:35:00.000Z");

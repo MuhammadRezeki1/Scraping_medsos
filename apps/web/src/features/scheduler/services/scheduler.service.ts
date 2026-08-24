@@ -50,6 +50,53 @@ function normalizeDailyReport(report: SchedulerDailyReport): SchedulerDailyRepor
   };
 }
 
+function scheduleExportSummary(executions: SchedulerExecutionDetail[]) {
+  const platformCounts: Record<string, number> = {};
+  const executionCounts = executions.map((execution) => {
+    const sources = execution.dailyReport?.sources ?? [];
+    const counts: Record<string, number> = {};
+
+    for (const source of sources) {
+      const platform = source.platform.trim().toUpperCase() || "UNKNOWN";
+      counts[platform] = (counts[platform] ?? 0) + 1;
+      platformCounts[platform] = (platformCounts[platform] ?? 0) + 1;
+    }
+
+    return {
+      executionId: execution.id,
+      reportId: execution.dailyReport?.id ?? null,
+      postCount: sources.length,
+      platformCounts: counts,
+    };
+  });
+
+  return {
+    executionCount: executions.length,
+    postCount: executionCounts.reduce((total, execution) => total + execution.postCount, 0),
+    platformCounts,
+    executions: executionCounts,
+  };
+}
+
+function schedulerMetadataForExport(scheduler: SchedulerItem) {
+  const metadata: Partial<SchedulerItem> = { ...scheduler };
+  delete metadata.datasetPreview;
+  return metadata;
+}
+
+function executionsForExport(executions: SchedulerExecutionDetail[]) {
+  return executions.map((execution) => ({
+    ...execution,
+    analysisHistory: execution.analysisHistory
+      .filter((report) => report.id !== execution.dailyReport?.id)
+      .map((report) => {
+        const historicalReport: Partial<SchedulerDailyReport> = { ...report };
+        delete historicalReport.sources;
+        return historicalReport;
+      }),
+  }));
+}
+
 function normalizeMission<T extends Record<string, unknown> | null | undefined>(mission: T) {
   if (!mission) return null;
   const platforms = Array.isArray(mission.platforms)
@@ -116,8 +163,28 @@ function normalizeMission<T extends Record<string, unknown> | null | undefined>(
         };
       })
     : [];
+  const status = String(mission.status ?? "").toLowerCase();
+  const active = ["created", "queued", "running", "retry", "retrying"].includes(status);
+  const progress = Number.isFinite(Number(mission.progress))
+    ? Math.max(0, Math.min(100, Math.round(Number(mission.progress))))
+    : 0;
+  const currentTask = typeof mission.currentTask === "string" ? mission.currentTask.trim() : "";
+  const terminalTask = /\b(?:misi|mission)\s+(?:selesai|completed)\b/i.test(currentTask);
+  const currentPlatform =
+    typeof mission.currentPlatform === "string" ? mission.currentPlatform : null;
+  const worker = typeof mission.worker === "string" ? mission.worker : null;
   return {
     ...mission,
+    progress,
+    currentTask:
+      active && terminalTask
+        ? progress >= 100
+          ? "Finalisasi mission"
+          : "Menyiapkan mission"
+        : currentTask,
+    currentPlatform:
+      active && /^(?:completed|selesai)$/i.test(currentPlatform ?? "") ? null : currentPlatform,
+    worker: active && /^(?:completed|selesai)$/i.test(worker ?? "") ? null : worker,
     platforms,
     timeline: Array.isArray(mission.timeline) ? mission.timeline : [],
     datasets: mission.datasets && typeof mission.datasets === "object" ? mission.datasets : {},
@@ -305,8 +372,9 @@ export const schedulerService = {
       schemaVersion: 1,
       source: "schedule",
       exportedAt: new Date().toISOString(),
-      scheduler,
-      executions: executionDetails,
+      scheduler: schedulerMetadataForExport(scheduler),
+      summary: scheduleExportSummary(executionDetails),
+      executions: executionsForExport(executionDetails),
     };
   },
   removeExecution: (schedulerId: string, executionId: string) =>

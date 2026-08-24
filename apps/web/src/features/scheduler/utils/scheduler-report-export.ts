@@ -32,20 +32,21 @@ export function buildSchedulerWhatsAppBrief(
     input.executionStartedAt ?? report.processingMetrics.queuedAt,
     input.executionFinishedAt ?? report.processingMetrics.reportFinishedAt ?? report.updatedAt,
   );
-  const platformStats = [...groupSources(report).entries()].sort(
-    ([left], [right]) => platformOrder(left) - platformOrder(right),
-  );
-  const classifiedTotal =
-    report.proContra.proCount + report.proContra.kontraCount + report.proContra.neutralCount;
-  const topEngagement = [...report.sources]
-    .sort((left, right) => engagementScore(right) - engagementScore(left))
-    .slice(0, 3);
   const findings = uniqueItems(
-    report.keyJudgments.length > 0 ? report.keyJudgments : report.findings,
+    report.keyJudgments.length > 0
+      ? report.keyJudgments
+      : report.findings.filter(isReadableNarrative),
     5,
   );
+  const commentInsights = uniqueItems(
+    report.controversialCommentInsights.filter(isReadableNarrative),
+    3,
+  );
+  const representativeComments = selectRepresentativeComments(report, 5);
   const recommendations = uniqueItems(
-    report.priorityActions.length > 0 ? report.priorityActions : report.recommendations,
+    report.priorityActions.length > 0
+      ? report.priorityActions
+      : report.recommendations.filter(isReadableNarrative),
     5,
   );
 
@@ -56,56 +57,28 @@ export function buildSchedulerWhatsAppBrief(
     `*Waktu Penarikan Data:* ${extractionWindow}`,
     `*Tanggal Laporan:* ${formatDate(report.updatedAt)}`,
     "",
-    "*1. Ruang Lingkup*",
-    cleanParagraph(report.context || report.situationOverview),
-    `Total data yang digunakan Schedule sebanyak *${formatNumber(report.sources.length)} post*, dengan rincian:`,
-    ...platformStats.map(
-      ([platform, sources]) =>
-        `• *${platformLabel(platform)}:* ${formatNumber(sources.length)} post`,
-    ),
+    "*1. Gambaran Situasi*",
+    cleanParagraph(report.executiveSummary || report.summary || report.context),
     "",
-    "*2. Hasil Klasifikasi*",
-    `Dari *${formatNumber(classifiedTotal)} post* yang memiliki hasil klasifikasi Schedule:`,
-    `• *PRO:* ${formatNumber(report.proContra.proCount)} post`,
-    `• *KONTRA:* ${formatNumber(report.proContra.kontraCount)} post`,
-    `• *NETRAL:* ${formatNumber(report.proContra.neutralCount)} post`,
-    cleanParagraph(report.proContra.overview || report.sentiment),
-    "",
-    "*3. Ringkasan per Platform*",
-    ...platformStats.flatMap(([platform, sources]) => {
-      const totals = sources.reduce(
-        (value, source) => ({
-          views: value.views + source.viewsCount,
-          likes: value.likes + source.likesCount,
-          comments: value.comments + source.commentsCount,
-          shares: value.shares + source.sharesCount,
-        }),
-        { views: 0, likes: 0, comments: 0, shares: 0 },
-      );
-      return [
-        `*${platformLabel(platform)} - ${formatNumber(sources.length)} post*`,
-        `• Views: ${formatNumber(totals.views)} | Likes: ${formatNumber(totals.likes)} | Komentar: ${formatNumber(totals.comments)} | Shares: ${formatNumber(totals.shares)}`,
-      ];
-    }),
-    "",
-    "*4. Metrik Engagement Kunci*",
-    ...(topEngagement.length > 0
-      ? topEngagement.flatMap((source) => [
-          `• *${platformLabel(source.platform)} / ${cleanInline(source.author || "Akun tidak tersedia")}*`,
-          `Views: *${formatNumber(source.viewsCount)}* | Likes: *${formatNumber(source.likesCount)}* | Komentar: *${formatNumber(source.commentsCount)}* | Shares: *${formatNumber(source.sharesCount)}*`,
-          `Konteks: ${cleanInline(source.caption || source.query || "Konteks tidak tersedia", 280)}`,
-        ])
-      : ["Belum ada metrik engagement postingan yang tersedia."]),
-    "",
-    "*5. Temuan Utama*",
+    "*2. Narasi dan Temuan Utama*",
     ...(findings.length > 0
       ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
       : ["Belum ada temuan utama yang terstruktur."]),
     "",
-    "*6. Kesimpulan*",
-    cleanParagraph(report.executiveSummary || report.summary),
+    "*3. Suara Publik dari Komentar*",
+    ...(commentInsights.length > 0
+      ? commentInsights.map((item) => `- ${cleanParagraph(item)}`)
+      : []),
+    ...(representativeComments.length > 0
+      ? representativeComments.map((item) => `- ${item}`)
+      : commentInsights.length === 0
+        ? ["Belum ada komentar substantif yang dapat diringkas."]
+        : []),
     "",
-    "*7. Rekomendasi*",
+    "*4. Perkembangan yang Perlu Dipantau*",
+    cleanParagraph(report.outlook || report.impactAssessment),
+    "",
+    "*5. Rekomendasi*",
     ...(recommendations.length > 0
       ? recommendations.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
       : ["Belum ada rekomendasi terstruktur."]),
@@ -116,17 +89,6 @@ export function buildSchedulerWhatsAppBrief(
   ];
 
   return lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n");
-}
-
-type ReportSource = SchedulerDailyReport["sources"][number];
-
-function groupSources(report: SchedulerDailyReport): Map<string, ReportSource[]> {
-  const groups = new Map<string, ReportSource[]>();
-  for (const source of report.sources) {
-    const platform = source.platform.toLocaleLowerCase("id-ID");
-    groups.set(platform, [...(groups.get(platform) ?? []), source]);
-  }
-  return groups;
 }
 
 function sourcePeriod(report: SchedulerDailyReport): string {
@@ -179,16 +141,37 @@ function platformLabel(value: string): string {
   return cleanInline(value);
 }
 
-function platformOrder(value: string): number {
-  const index = ["instagram", "tiktok", "twitter", "x", "news"].indexOf(
-    value.toLocaleLowerCase("id-ID"),
-  );
-  return index < 0 ? 99 : index;
+function selectRepresentativeComments(report: SchedulerDailyReport, maximum: number): string[] {
+  const blocked = /\b(?:anjing|bangsat|babi|tolol|goblok|bodoh|kontol|memek)\b/i;
+  const seen = new Set<string>();
+  return report.sources
+    .flatMap((source) =>
+      source.topComments.map((comment) => ({
+        ...comment,
+        platform: source.platform,
+      })),
+    )
+    .filter((comment) => {
+      const text = cleanInline(comment.text, 280);
+      const normalized = text.toLocaleLowerCase("id-ID");
+      if (text.length < 20 || blocked.test(text) || seen.has(normalized)) return false;
+      seen.add(normalized);
+      return true;
+    })
+    .sort((left, right) => right.likes - left.likes)
+    .slice(0, maximum)
+    .map(
+      (comment) =>
+        `*${platformLabel(comment.platform)} / @${cleanInline(comment.author || "pengguna")}*: "${cleanInline(comment.text, 280)}"`,
+    );
 }
 
-function engagementScore(source: ReportSource): number {
+function isReadableNarrative(value: string): boolean {
+  const cleaned = cleanInline(value, 1_200);
   return (
-    source.viewsCount + source.likesCount * 4 + source.commentsCount * 8 + source.sharesCount * 6
+    cleaned.length >= 20 &&
+    !/\b(?:batchId|status=success|entri analisis terstruktur)\b/i.test(cleaned) &&
+    !/(?:belum (?:ada|tersedia).*komentar|komentar.*belum (?:ada|tersedia))/i.test(cleaned)
   );
 }
 
@@ -217,8 +200,4 @@ function cleanInline(value: string, maximum = 180): string {
     .trim();
   if (cleaned.length <= maximum) return cleaned;
   return `${cleaned.slice(0, maximum - 3).trimEnd()}...`;
-}
-
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat("id-ID").format(Math.max(0, Number(value) || 0));
 }

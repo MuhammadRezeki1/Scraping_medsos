@@ -2713,6 +2713,59 @@ describe("SchedulerJobProcessor", () => {
     expect(reports.create).toHaveBeenCalledTimes(1);
   });
 
+  it("publishes the mission plan before Dataset Center preflight and fails cleanly", async () => {
+    const execution = {
+      id: message.executionId,
+      status: JobStatus.RUNNING,
+      startedAt: new Date(),
+      engineJobs: [],
+    };
+    const repository = {
+      findExecution: jest.fn(async () => execution),
+      markRunning: jest.fn(async () => undefined),
+      updateMissionProgress: jest.fn(async () => undefined),
+      markExecutionFailed: jest.fn(async () => undefined),
+    };
+    const datasets = {
+      prepareScheduleDataset: jest.fn(async () => {
+        throw new Error("Dataset preflight unavailable");
+      }),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      undefined,
+      undefined,
+      datasets as never,
+    );
+
+    await processor.process(message);
+
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      message.workspaceId,
+      message.executionId,
+      expect.objectContaining({
+        progress: 0,
+        currentTask: "Sinkronisasi Dataset Center",
+        worker: "Dataset Center",
+      }),
+      { desired: { tiktok: 1 } },
+    );
+    expect(repository.updateMissionProgress.mock.invocationCallOrder[0]).toBeLessThan(
+      datasets.prepareScheduleDataset.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
+    expect(repository.markExecutionFailed).toHaveBeenCalledWith(
+      message.workspaceId,
+      message.schedulerId,
+      message.executionId,
+      message.queueId,
+      "Dataset preflight unavailable",
+      expect.any(Number),
+      message.recurring,
+    );
+  });
+
   it("includes completed News jobs in the scheduled AI daily report", async () => {
     const newsMessage: SchedulerQueueMessage = {
       ...message,
