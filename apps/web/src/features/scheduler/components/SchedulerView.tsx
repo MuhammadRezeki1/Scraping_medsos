@@ -2461,9 +2461,11 @@ function schedulerConfirmationContent(confirmation: SchedulerConfirmation | null
 export function SchedulerDetail({
   item,
   workspaceId,
+  readOnly = false,
 }: {
   item: SchedulerItem;
   workspaceId: string;
+  readOnly?: boolean;
 }) {
   const configuration = item.configuration;
   if (!configuration) {
@@ -2569,7 +2571,11 @@ export function SchedulerDetail({
       {item.datasetPreview?.status === "SOURCE_ERROR" ? (
         <DatasetFirstPreview preview={item.datasetPreview} />
       ) : null}
-      <SchedulerExecutionResults workspaceId={workspaceId} schedulerId={item.id} />
+      <SchedulerExecutionResults
+        workspaceId={workspaceId}
+        schedulerId={item.id}
+        readOnly={readOnly}
+      />
     </div>
   );
 }
@@ -2714,9 +2720,11 @@ function compactDatasetMetric(value: number) {
 function SchedulerExecutionResults({
   workspaceId,
   schedulerId,
+  readOnly,
 }: {
   workspaceId: string;
   schedulerId: string;
+  readOnly: boolean;
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -2808,7 +2816,7 @@ function SchedulerExecutionResults({
             {executions.map((execution) => {
               const active = execution.id === effectiveExecutionId;
               const records = execution.jobs.reduce((total, job) => total + job.records, 0);
-              const canDelete = execution.status.toLowerCase() === "cancelled";
+              const canDelete = !readOnly && execution.status.toLowerCase() === "cancelled";
               return (
                 <div
                   key={execution.id}
@@ -3093,7 +3101,7 @@ function SchedulerExecutionResults({
         </>
       )}
       <AlertDialog
-        open={Boolean(pendingDeleteExecutionId)}
+        open={!readOnly && Boolean(pendingDeleteExecutionId)}
         title="Hapus riwayat eksekusi?"
         description="Riwayat eksekusi canceled akan dihapus. Dataset dan hasil scraping tetap tersimpan."
         confirmLabel="Hapus riwayat"

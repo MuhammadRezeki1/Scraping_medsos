@@ -113,6 +113,7 @@ export interface SchedulerItem {
   _count: { executions: number; queueItems: number };
   createdAt?: string;
   updatedAt?: string;
+  deletedAt?: string | null;
   activeMission: SchedulerMission | null;
   datasetPreview: SchedulerDatasetPreview | null;
 }

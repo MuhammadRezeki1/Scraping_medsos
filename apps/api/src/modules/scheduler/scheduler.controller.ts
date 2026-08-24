@@ -22,7 +22,7 @@ export class SchedulerController {
   @Get(":id")
   @RequirePermissions("scheduler.read")
   detail(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
-    return this.service.detail(workspaceId, id);
+    return this.service.detail(workspaceId, id, { includeDeleted: true });
   }
 
   @Post()

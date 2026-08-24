@@ -1,6 +1,28 @@
 import { SchedulerRepository } from "./scheduler.repository";
 
 describe("SchedulerRepository", () => {
+  it("loads an archived scheduler only through the read-specific lookup", async () => {
+    const findFirst = jest.fn(async () => ({ id: "scheduler-archived" }));
+    const repository = new SchedulerRepository({ scheduler: { findFirst } } as never);
+
+    await repository.findByIdIncludingDeleted("workspace-1", "scheduler-archived");
+    await repository.findIdentityIncludingDeleted("workspace-1", "scheduler-archived");
+
+    expect(findFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: { id: "scheduler-archived", workspaceId: "workspace-1" },
+      }),
+    );
+    expect(findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { id: "scheduler-archived", workspaceId: "workspace-1" },
+        select: expect.objectContaining({ deletedAt: true }),
+      }),
+    );
+  });
+
   it("includes publisher and public accounts in a broad Dataset Center preview", async () => {
     const findMany = jest.fn(async (input: Record<string, unknown>) => {
       void input;

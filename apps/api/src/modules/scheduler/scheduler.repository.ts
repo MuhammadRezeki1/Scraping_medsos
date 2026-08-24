@@ -63,6 +63,18 @@ export class SchedulerRepository {
     });
   }
 
+  findByIdIncludingDeleted(workspaceId: string, id: string) {
+    return this.prisma.scheduler.findFirst({
+      where: { id, workspaceId },
+      include: {
+        investigation: true,
+        histories: { orderBy: { createdAt: "desc" }, take: 100 },
+        executions: { orderBy: { createdAt: "desc" }, take: 100 },
+        queueItems: { orderBy: { createdAt: "desc" }, take: 100 },
+      },
+    });
+  }
+
   findIdentity(workspaceId: string, id: string) {
     return this.prisma.scheduler.findFirst({
       where: { id, workspaceId, deletedAt: null },
@@ -72,6 +84,20 @@ export class SchedulerRepository {
         investigationId: true,
         name: true,
         status: true,
+      },
+    });
+  }
+
+  findIdentityIncludingDeleted(workspaceId: string, id: string) {
+    return this.prisma.scheduler.findFirst({
+      where: { id, workspaceId },
+      select: {
+        id: true,
+        workspaceId: true,
+        investigationId: true,
+        name: true,
+        status: true,
+        deletedAt: true,
       },
     });
   }

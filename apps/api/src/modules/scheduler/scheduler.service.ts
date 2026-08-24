@@ -140,14 +140,28 @@ export class SchedulerService {
     });
   }
 
-  async detail(workspaceId: string, id: string) {
-    const scheduler = await this.repository.findById(workspaceId, id);
+  async detail(workspaceId: string, id: string, options: { includeDeleted?: boolean } = {}) {
+    const archivedLoader = (
+      this.repository as SchedulerRepository & {
+        findByIdIncludingDeleted?: SchedulerRepository["findByIdIncludingDeleted"];
+      }
+    ).findByIdIncludingDeleted;
+    const scheduler =
+      options.includeDeleted && typeof archivedLoader === "function"
+        ? await archivedLoader.call(this.repository, workspaceId, id)
+        : await this.repository.findById(workspaceId, id);
     if (!scheduler) {
       throw new NotFoundException(
         "Pantauan harian tidak ditemukan. Tautan ini mungkin berasal dari scheduler yang sudah dihapus atau diganti.",
       );
     }
-    const rawConfiguration = this.jsonRecord(scheduler.configuration);
+    const readableScheduler = {
+      ...scheduler,
+      name: scheduler.deletedAt
+        ? this.archivedSchedulerDisplayName(scheduler.name, id)
+        : scheduler.name,
+    };
+    const rawConfiguration = this.jsonRecord(readableScheduler.configuration);
     const previewLoader = (
       this.repository as SchedulerRepository & {
         datasetPreviewForSchedule?: SchedulerRepository["datasetPreviewForSchedule"];
@@ -155,22 +169,22 @@ export class SchedulerService {
     ).datasetPreviewForSchedule;
     if (rawConfiguration?.type !== "engine_actor_group" || typeof previewLoader !== "function") {
       return {
-        ...scheduler,
-        dataFilter: this.safeSchedulerDataFilter(scheduler.configuration),
+        ...readableScheduler,
+        dataFilter: this.safeSchedulerDataFilter(readableScheduler.configuration),
         datasetPreview: null,
       };
     }
 
-    const parsedConfiguration = this.engineConfiguration(scheduler.configuration);
+    const parsedConfiguration = this.engineConfiguration(readableScheduler.configuration);
     const configuration =
       parsedConfiguration.type === "engine_actor_group"
-        ? this.resolveExecutionDateConfiguration(parsedConfiguration, scheduler.createdAt)
+        ? this.resolveExecutionDateConfiguration(parsedConfiguration, readableScheduler.createdAt)
         : parsedConfiguration;
     const dataFilter = this.schedulerDataFilter(configuration);
 
     if (configuration.type !== "engine_actor_group") {
       return {
-        ...scheduler,
+        ...readableScheduler,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: null,
@@ -178,7 +192,7 @@ export class SchedulerService {
     }
     const queries = configuration.queries?.length
       ? configuration.queries
-      : [configuration.query ?? scheduler.name];
+      : [configuration.query ?? readableScheduler.name];
     const platforms = [...new Set(configuration.tasks.map((task) => task.platform))];
     const dateRange =
       configuration.dateFrom && configuration.dateTo
@@ -195,7 +209,7 @@ export class SchedulerService {
         ...(configuration.relevanceMode ? { relevanceMode: configuration.relevanceMode } : {}),
       });
       return {
-        ...scheduler,
+        ...readableScheduler,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: {
@@ -214,7 +228,7 @@ export class SchedulerService {
       };
     } catch (error) {
       return {
-        ...scheduler,
+        ...readableScheduler,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: {
@@ -254,6 +268,29 @@ export class SchedulerService {
       );
     }
     return scheduler;
+  }
+
+  private async schedulerReadIdentity(workspaceId: string, id: string) {
+    const identityLoader = (
+      this.repository as SchedulerRepository & {
+        findIdentityIncludingDeleted?: SchedulerRepository["findIdentityIncludingDeleted"];
+      }
+    ).findIdentityIncludingDeleted;
+    const scheduler =
+      typeof identityLoader === "function"
+        ? await identityLoader.call(this.repository, workspaceId, id)
+        : await this.schedulerIdentity(workspaceId, id);
+    if (!scheduler) {
+      throw new NotFoundException(
+        "Pantauan harian tidak ditemukan. Data scheduler tidak tersedia pada workspace ini.",
+      );
+    }
+    return scheduler;
+  }
+
+  private archivedSchedulerDisplayName(name: string, id: string) {
+    const suffix = ` [dihapus:${id}]`;
+    return name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
   }
 
   async create(workspaceId: string, userId: string, input: CreateSchedulerDto) {
@@ -561,28 +598,28 @@ export class SchedulerService {
   }
 
   async history(workspaceId: string, id: string) {
-    await this.schedulerIdentity(workspaceId, id);
+    await this.schedulerReadIdentity(workspaceId, id);
     return this.repository.history(workspaceId, id);
   }
 
   async queue(workspaceId: string, id: string) {
-    await this.schedulerIdentity(workspaceId, id);
+    await this.schedulerReadIdentity(workspaceId, id);
     return this.repository.queue(workspaceId, id);
   }
 
   async metrics(workspaceId: string, id: string) {
-    await this.schedulerIdentity(workspaceId, id);
+    await this.schedulerReadIdentity(workspaceId, id);
     return this.repository.metrics(workspaceId, id);
   }
 
   async executions(workspaceId: string, id: string) {
-    await this.schedulerIdentity(workspaceId, id);
+    await this.schedulerReadIdentity(workspaceId, id);
     const executions = await this.repository.executions(workspaceId, id);
     return executions.map((execution) => this.serializeExecution(execution));
   }
 
   async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
-    await this.schedulerIdentity(workspaceId, schedulerId);
+    await this.schedulerReadIdentity(workspaceId, schedulerId);
     const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
     if (!execution) throw new NotFoundException("Scheduler execution not found");
     const historyLoader = (

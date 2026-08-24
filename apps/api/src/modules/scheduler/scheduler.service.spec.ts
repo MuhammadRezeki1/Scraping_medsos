@@ -720,6 +720,49 @@ describe("SchedulerService", () => {
     });
   });
 
+  it("keeps archived scheduler reports readable without relaxing the active lookup", async () => {
+    const archived = {
+      id: "scheduler-archived",
+      workspaceId: "workspace-1",
+      name: "Karhutla Riau [dihapus:scheduler-archived]",
+      deletedAt: new Date("2026-08-25T01:00:00.000Z"),
+      configuration: {},
+    };
+    const repository = {
+      findById: jest.fn(async () => null),
+      findByIdIncludingDeleted: jest.fn(async () => archived),
+      findIdentityIncludingDeleted: jest.fn(async () => archived),
+      executions: jest.fn(async () => []),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.detail("workspace-1", archived.id, { includeDeleted: true });
+    const executions = await service.executions("workspace-1", archived.id);
+
+    expect(detail).toMatchObject({
+      id: archived.id,
+      name: "Karhutla Riau",
+      deletedAt: archived.deletedAt,
+      datasetPreview: null,
+    });
+    expect(executions).toEqual([]);
+    expect(repository.findById).not.toHaveBeenCalled();
+    expect(repository.findIdentityIncludingDeleted).toHaveBeenCalledWith(
+      "workspace-1",
+      archived.id,
+    );
+
+    await expect(service.detail("workspace-1", archived.id)).rejects.toThrow(
+      "Pantauan harian tidak ditemukan",
+    );
+    expect(repository.findById).toHaveBeenCalledWith("workspace-1", archived.id);
+  });
+
   it("maps broad social collection and official News filters into the detail API", async () => {
     const repository = {
       findById: jest.fn(async () => ({

@@ -3,6 +3,7 @@
 import { useMutation } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Archive,
   ArrowLeft,
   CalendarClock,
   Download,
@@ -117,13 +118,30 @@ export function SchedulerDetailPageView({ schedulerId }: { schedulerId: string }
             </div>
           </header>
 
+          {scheduler.data.deletedAt ? (
+            <div className="flex gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
+              <Archive className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <p className="text-sm font-semibold text-foreground">Arsip pantauan harian</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Schedule ini sudah tidak aktif. Konfigurasi, hasil scraping, dan laporan lama
+                  tetap tersedia dalam mode baca.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {exportSchedule.isError && (
             <p className="text-xs text-red-400">
               Export JSON gagal: {exportSchedule.error.message}
             </p>
           )}
 
-          <SchedulerDetail item={scheduler.data} workspaceId={workspaceId} />
+          <SchedulerDetail
+            item={scheduler.data}
+            workspaceId={workspaceId}
+            readOnly={Boolean(scheduler.data.deletedAt)}
+          />
         </div>
       ) : null}
     </PermissionGuard>
