@@ -550,8 +550,8 @@ describe("SchedulerService", () => {
       expect(task.params).toMatchObject({
         relevance_mode: "broad",
         media_only: false,
-        exclude_official_media: true,
       });
+      expect(task.params).not.toHaveProperty("exclude_official_media");
       expect(task.params).not.toHaveProperty("official_media_source_ids");
       expect(task.params).not.toHaveProperty("official_media_accounts");
       expect(task.params).not.toHaveProperty("official_media_domains");

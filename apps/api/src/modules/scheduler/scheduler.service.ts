@@ -2171,7 +2171,7 @@ export class SchedulerService {
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";
         if (relevanceMode === "broad" && !officialNews) {
-          params.exclude_official_media = true;
+          delete params.exclude_official_media;
           for (const key of [
             "official_media_source_ids",
             "official_media_accounts",

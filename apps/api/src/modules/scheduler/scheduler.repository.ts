@@ -12,7 +12,6 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
-import { isOfficialMediaUsername } from "../dataset/media-sources";
 
 @Injectable()
 export class SchedulerRepository {
@@ -258,15 +257,6 @@ export class SchedulerRepository {
     });
 
     const matches = candidates.flatMap((post) => {
-      if (options.relevanceMode === "broad") {
-        if (post.platform === "news" && post.official !== true) return [];
-        if (
-          post.platform !== "news" &&
-          (post.official === true || isOfficialMediaUsername(post.authorUsername))
-        ) {
-          return [];
-        }
-      }
       if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) return [];
       const metadata = normalizeEntityText(
         `${post.keyword?.keyword ?? ""} ${post.masterTopic?.name ?? ""}`,

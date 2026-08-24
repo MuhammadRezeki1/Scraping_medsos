@@ -1016,7 +1016,7 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts[0]?.ranking_strategy).toBe("tiktok_general_search_v3");
   });
 
-  it("excludes recognized media publishers from broad social results", () => {
+  it("keeps recognized media publishers together with public accounts in broad results", () => {
     const normalized = normalizeEngineResult(
       {
         platform: "tiktok",
@@ -1072,8 +1072,10 @@ describe("engine result normalizer", () => {
       },
     ) as { records: number; result: { posts: Array<{ video_id: string }> } };
 
-    expect(normalized.records).toBe(1);
-    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["citizen"]);
+    expect(normalized.records).toBe(5);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(
+      expect.arrayContaining(["kompas", "inews", "narasi", "pikiran-rakyat", "citizen"]),
+    );
   });
 
   it("keeps only original Indonesian tweets and prioritizes active discussion in broad mode", () => {
@@ -2138,7 +2140,7 @@ describe("engine result normalizer", () => {
       },
     ) as { normalizerVersion: number; records: number; result: Array<Record<string, unknown>> };
 
-    expect(normalized.normalizerVersion).toBe(27);
+    expect(normalized.normalizerVersion).toBe(28);
     expect(normalized.records).toBe(2);
     expect(normalized.result.map((item) => item.tweet_id)).toEqual(["strong-a", "strong-b"]);
   });

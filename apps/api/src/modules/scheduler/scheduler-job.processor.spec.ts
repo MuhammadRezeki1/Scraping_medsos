@@ -35,7 +35,7 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
-  it("enforces broad discovery at runtime for social tasks while keeping News official", () => {
+  it("enforces all-account broad discovery while keeping News media mode", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withRelevanceMode(
@@ -86,8 +86,8 @@ describe("SchedulerJobProcessor", () => {
     expect(tasks[0]?.params).toMatchObject({
       relevance_mode: "broad",
       media_only: false,
-      exclude_official_media: true,
     });
+    expect(tasks[0]?.params).not.toHaveProperty("exclude_official_media");
     expect(tasks[0]?.params).not.toHaveProperty("official_media_accounts");
     expect(tasks[1]?.params).toMatchObject({
       relevance_mode: "broad",
@@ -3421,7 +3421,7 @@ describe("SchedulerJobProcessor", () => {
     expect(recoveryLimit("twitter", 50, 50, 3)).toBe(500);
   });
 
-  it("keeps non-media Twitter accounts in broad mode but not strict mode", () => {
+  it("keeps public and media Twitter accounts in broad mode but only media in strict mode", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const items = [
       {
@@ -3455,6 +3455,7 @@ describe("SchedulerJobProcessor", () => {
 
     expect(extractor.extractSources(items, "broad")).toEqual([
       expect.objectContaining({ url: "https://x.com/warganet/status/1" }),
+      expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),
     ]);
     expect(extractor.extractSources(items, "strict")).toEqual([
       expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),

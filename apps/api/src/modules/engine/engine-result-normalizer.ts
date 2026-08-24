@@ -7,9 +7,8 @@ import {
   type DynamicEntityProfile,
 } from "./dynamic-entity-matcher";
 import { resolveEvidenceQuery } from "./evidence-query-resolution";
-import { isOfficialMediaUsername } from "../dataset/media-sources";
 
-export const ENGINE_RESULT_NORMALIZER_VERSION = 27;
+export const ENGINE_RESULT_NORMALIZER_VERSION = 28;
 const PRIORITY_MEDIA_ACCOUNTS = new Set([
   "detikcom",
   "kompascom",
@@ -899,17 +898,6 @@ function authorUsername(value: JsonRecord): string {
     }
   }
   return "";
-}
-
-function isOfficialMediaCandidate(value: JsonRecord): boolean {
-  if (value.official === true) return true;
-  const username = authorUsername(value);
-  if (PRIORITY_MEDIA_ACCOUNTS.has(username) || isOfficialMediaUsername(username)) return true;
-  const metadata = isRecord(value.metadata) ? value.metadata : null;
-  return (
-    String(metadata?.source ?? "").startsWith("priority_media_profile:") ||
-    typeof metadata?.media_canonical_username === "string"
-  );
 }
 
 function isVerifiedAuthor(value: JsonRecord): boolean {
@@ -2779,13 +2767,10 @@ export function rankGeneralSearchCandidatesWithDiagnostics<T extends Record<stri
     if (fingerprint) inputFingerprints.add(fingerprint);
     return true;
   });
-  const mediaFilteredInput = deduplicatedInput.filter((item) => {
-    const platform = String(item.platform ?? "").toLowerCase();
-    return (
-      !["instagram", "tiktok", "twitter"].includes(platform) || !isOfficialMediaCandidate(item)
-    );
-  });
-  const rejectedOfficialMediaCount = deduplicatedInput.length - mediaFilteredInput.length;
+  // General mode is a superset of relevant public and publisher content.
+  // Publisher identity is a Schedule ranking signal, not a corpus exclusion.
+  const mediaFilteredInput = deduplicatedInput;
+  const rejectedOfficialMediaCount = 0;
   const evidenceAccepted = generalPlatforms.flatMap(
     (platform) =>
       resolveEvidenceQuery(
@@ -3116,12 +3101,6 @@ function filterDeduplicateAndRank(
         .filter(
           (item) =>
             !(excludeRetweets && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item))) &&
-            !(
-              relevanceMode === "broad" &&
-              !mediaOnly &&
-              ["instagram", "tiktok", "twitter"].includes(platform) &&
-              isOfficialMediaCandidate(item)
-            ) &&
             (useGeneralPlatformRanking || passesMinimumEngagement(item)) &&
             passesLanguage(item, language),
         )

@@ -26,7 +26,6 @@ import { ReportService } from "../report/report.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
-import { isOfficialMediaUsername } from "../dataset/media-sources";
 import { DatasetService } from "../dataset/dataset.service";
 import { SchedulerRepository } from "./scheduler.repository";
 
@@ -1149,11 +1148,11 @@ export class SchedulerJobProcessor {
         ...task.params,
         relevance_mode: relevanceMode,
         media_only: task.platform === "news",
-        ...(task.platform === "news" ? {} : { exclude_official_media: true }),
       };
+      delete params.exclude_official_media;
 
-      // Mode Umum for social platforms is public discovery. Stale official-media
-      // parameters must not silently turn it back into the strict pipeline.
+      // Mode Umum searches all relevant accounts. Stale strict source lists
+      // must not silently turn it back into the official-only pipeline.
       if (task.platform !== "news") {
         delete params.official_media_source_ids;
         delete params.official_media_accounts;
@@ -3075,13 +3074,6 @@ export class SchedulerJobProcessor {
       (source) => {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
-        if (
-          message.configuration.relevanceMode === "broad" &&
-          ["instagram", "tiktok", "twitter"].includes(platform) &&
-          this.isOfficialMediaSource(source)
-        ) {
-          return [];
-        }
         const postedAt = new Date(String(source.postedAt ?? ""));
         if (
           Number.isFinite(postedAt.getTime()) &&
@@ -3350,13 +3342,6 @@ export class SchedulerJobProcessor {
       const records = this.flattenRecords(resultEnvelope?.result ?? item.result);
       return records.slice(0, 80).flatMap((record) => {
         if (
-          relevanceMode === "broad" &&
-          ["instagram", "tiktok", "twitter"].includes(platform) &&
-          this.isOfficialMediaSource(record)
-        ) {
-          return [];
-        }
-        if (
           platform === "twitter" &&
           relevanceMode === "strict" &&
           !this.isOfficialOriginalTwitterRecord(record)
@@ -3600,9 +3585,7 @@ export class SchedulerJobProcessor {
       for (const platform of platforms) {
         const commonWhere = {
           workspaceId: message.workspaceId,
-          ...(message.configuration.relevanceMode === "strict" || platform === "news"
-            ? { official: true }
-            : { official: false }),
+          ...(message.configuration.relevanceMode === "strict" ? { official: true } : {}),
           archivedAt: null,
           sourceUrl: { not: null },
           platform,
@@ -3700,14 +3683,8 @@ export class SchedulerJobProcessor {
               const platformCandidates = rankingCandidates.filter(
                 (candidate) => candidate.platform === platform,
               );
-              const sourceAcceptedCandidates =
-                platform === "news"
-                  ? platformCandidates.filter((candidate) => candidate.official !== false)
-                  : platformCandidates.filter(
-                      (candidate) => !this.isOfficialMediaSource(candidate),
-                    );
               const ranking = rankGeneralSearchCandidatesWithDiagnostics(
-                sourceAcceptedCandidates,
+                platformCandidates,
                 searchTerm,
                 maximumPerKeywordPerPlatform,
               );
@@ -3744,7 +3721,7 @@ export class SchedulerJobProcessor {
                   duplicate_removed: ranking.diagnostics.rejectedDuplicateCount,
                   zero_engagement_removed_from_display:
                     ranking.diagnostics.zeroEngagementRemovedFromDisplayCount,
-                  sourceAccepted: platform === "news" ? sourceAcceptedCandidates.length : undefined,
+                  sourceAccepted: platformCandidates.length,
                   final_selected: ranking.diagnostics.finalSelectedCount,
                   expansion_rounds: ranking.diagnostics.expansionRounds,
                 }),
@@ -3814,27 +3791,6 @@ export class SchedulerJobProcessor {
       }
     }
     return [...selected.values()];
-  }
-
-  private isOfficialMediaSource(source: Record<string, unknown>): boolean {
-    if (source.official === true) return true;
-    const metadata = this.jsonRecord(source.metadata);
-    const owner = this.jsonRecord(metadata?.owner);
-    const author = this.jsonRecord(source.author);
-    const raw = this.jsonRecord(source.raw);
-    const rawUser = this.jsonRecord(raw?.user);
-    const usernames = [
-      source.authorUsername,
-      source.username,
-      source.ownerUsername,
-      author?.username,
-      owner?.username,
-      metadata?.username,
-      metadata?.media_canonical_username,
-      rawUser?.username,
-    ];
-    if (usernames.some(isOfficialMediaUsername)) return true;
-    return String(metadata?.source ?? "").startsWith("priority_media_profile:");
   }
 
   private mergeReportSources(
