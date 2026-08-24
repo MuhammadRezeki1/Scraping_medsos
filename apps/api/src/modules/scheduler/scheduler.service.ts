@@ -25,6 +25,7 @@ import {
 } from "../engine/engine-search-query";
 import { EngineService, jakartaCalendarDate } from "../engine/engine.service";
 import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
+import { DatasetService } from "../dataset/dataset.service";
 import { ReportService } from "../report/report.service";
 import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
@@ -116,6 +117,7 @@ export class SchedulerService {
     private readonly engines: EngineService,
     @Optional() private readonly reports?: ReportService,
     @Optional() private readonly thumbnails?: ThumbnailCacheService,
+    @Optional() private readonly datasets?: DatasetService,
   ) {}
 
   async list(workspaceId: string) {
@@ -304,9 +306,15 @@ export class SchedulerService {
       throw error;
     }
     await this.record(workspaceId, userId, "scheduler.create", scheduler.id);
-    // Creating a cron schedule only registers its next run. Dataset collection
-    // remains the responsibility of the priority keyword collector; a report
-    // mission starts solely when the cron is due or the user explicitly runs it.
+    await this.datasets
+      ?.prioritizeScheduleDemand(workspaceId, userId, scheduler.configuration)
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `Priority Dataset bootstrap belum dapat didispatch: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      });
     return scheduler;
   }
 
@@ -354,6 +362,15 @@ export class SchedulerService {
       ...(nextRunAt ? { nextRunAt } : {}),
     });
     await this.record(workspaceId, userId, "scheduler.update", id);
+    await this.datasets
+      ?.prioritizeScheduleDemand(workspaceId, userId, scheduler.configuration)
+      .catch((error: unknown) => {
+        this.logger.warn(
+          `Priority Dataset refresh belum dapat didispatch: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      });
     return scheduler;
   }
 

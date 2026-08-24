@@ -36,8 +36,47 @@ interface DatasetAnalysisStepJob extends DatasetAsyncJob {
   step: "summary" | "entity" | "sentiment" | "trend" | "network" | "final";
 }
 
+interface DatasetPage<T> {
+  items: T[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 function wait(milliseconds: number) {
   return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+async function allPages<T>(
+  load: (page: number) => Promise<DatasetPage<T>>,
+  concurrency = 1,
+): Promise<T[]> {
+  const first = await load(1);
+  const items = [...first.items];
+  const pageCount = Math.ceil(first.total / Math.max(1, first.limit));
+  const batchSize = Math.max(1, Math.trunc(concurrency));
+  for (let page = 2; page <= pageCount; page += batchSize) {
+    const pages = Array.from(
+      { length: Math.min(batchSize, pageCount - page + 1) },
+      (_, index) => page + index,
+    );
+    const responses = await Promise.all(pages.map((pageNumber) => load(pageNumber)));
+    for (const response of responses) items.push(...response.items);
+  }
+  return items;
+}
+
+async function exportRead<T>(load: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await load();
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) await wait(attempt * 1_500);
+    }
+  }
+  throw lastError;
 }
 
 export const datasetService = {
@@ -47,19 +86,25 @@ export const datasetService = {
     platforms: DatasetOverview["platforms"];
   }> => api.get("/dataset/saved-posts/overview"),
   topics: (): Promise<{ items: MasterTopic[] }> => api.get("/dataset/topics"),
-  keywords: (params: {
-    page: number;
-    limit: number;
-    scope?: "priority" | "all";
-  }): Promise<DatasetKeywordPage> => api.get("/dataset/keywords", { params }),
+  keywords: (
+    params: {
+      page: number;
+      limit: number;
+      scope?: "priority" | "all";
+    },
+    timeout?: number,
+  ): Promise<DatasetKeywordPage> =>
+    api.get("/dataset/keywords", { params, ...(timeout ? { timeout } : {}) }),
   posts: (
     params: DatasetPostFilters,
+    timeout?: number,
   ): Promise<{ items: DatasetPost[]; total: number; page: number; limit: number }> =>
-    api.get("/dataset/posts", { params }),
+    api.get("/dataset/posts", { params, ...(timeout ? { timeout } : {}) }),
   comments: (
     params: DatasetPostFilters,
+    timeout?: number,
   ): Promise<{ items: DatasetComment[]; total: number; page: number; limit: number }> =>
-    api.get("/dataset/comments", { params }),
+    api.get("/dataset/comments", { params, ...(timeout ? { timeout } : {}) }),
   post: (id: string): Promise<DatasetPost> => api.get(`/dataset/posts/${encodeURIComponent(id)}`),
   postAnalysis: (id: string): Promise<DatasetPostAnalysis | null> =>
     api.get(`/dataset/posts/${encodeURIComponent(id)}/analysis`),
@@ -168,4 +213,37 @@ export const datasetService = {
     api.post(`/dataset/analyses/${encodeURIComponent(id)}/whatsapp`, undefined, {
       timeout: 120_000,
     }),
+  exportAll: async () => {
+    // Full exports serialize heavy reads so a large corpus does not compete
+    // with itself for database and proxy capacity.
+    const overview: DatasetOverview = await exportRead(() =>
+      api.get("/dataset/overview", { timeout: 120_000 }),
+    );
+    const topics: { items: MasterTopic[] } = await exportRead(() =>
+      api.get("/dataset/topics", { timeout: 120_000 }),
+    );
+    const analyses: { items: DatasetAnalysis[] } = await exportRead(() =>
+      api.get("/dataset/analyses", { timeout: 120_000 }),
+    );
+    const keywords = await allPages((page) =>
+      exportRead(() => datasetService.keywords({ page, limit: 100, scope: "all" }, 120_000)),
+    );
+    const posts = await allPages((page) =>
+      exportRead(() => datasetService.posts({ range: "all", page, limit: 100 }, 120_000)),
+    );
+    const comments = await allPages((page) =>
+      exportRead(() => datasetService.comments({ range: "all", page, limit: 100 }, 120_000)),
+    );
+    return {
+      schemaVersion: 1,
+      source: "dataset_center",
+      exportedAt: new Date().toISOString(),
+      overview,
+      topics: topics.items,
+      keywords,
+      posts,
+      comments,
+      analyses: analyses.items,
+    };
+  },
 };

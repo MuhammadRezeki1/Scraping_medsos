@@ -2,6 +2,57 @@ import type { PrismaService } from "../../database/prisma.service";
 import { EngineDatasetIngestionService } from "./engine-dataset-ingestion.service";
 
 describe("EngineDatasetIngestionService", () => {
+  it("persists a valid post even when every engagement metric is zero", async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: "post-zero" });
+    const service = new EngineDatasetIngestionService({
+      datasetPost: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
+        upsert,
+      },
+      datasetSnapshot: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+      },
+    } as unknown as PrismaService);
+
+    await expect(
+      (
+        service as unknown as {
+          ingestPost(input: Record<string, unknown>): Promise<string>;
+        }
+      ).ingestPost({
+        workspaceId: "workspace-1",
+        platform: "instagram",
+        keywordId: "keyword-1",
+        masterTopicId: "topic-1",
+        sourceUsername: null,
+        sourceName: null,
+        allowPublicSocial: true,
+        record: {
+          post_id: "zero-1",
+          caption: "Posting valid tanpa engagement minimum",
+          url: "https://www.instagram.com/p/zero-1/",
+          like_count: 0,
+          comment_count: 0,
+          view_count: 0,
+          share_count: 0,
+        },
+      }),
+    ).resolves.toBe("created");
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          likeCount: 0n,
+          commentCount: 0n,
+          viewCount: 0n,
+          shareCount: 0n,
+        }),
+      }),
+    );
+  });
+
   it("reads adaptive batch telemetry without exposing the full engine envelope", () => {
     const service = new EngineDatasetIngestionService({} as PrismaService);
     const retrieval = (

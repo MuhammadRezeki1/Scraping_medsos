@@ -97,7 +97,7 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
           const keywordJob = await this.datasets.runNextKeyword(workspace.id, membership.userId);
           if (keywordJob) {
             this.logger.log(
-              `Dataset keyword: ${keywordJob.keyword} -> ${keywordJob.platform} (target ${keywordJob.maxPosts} post)`,
+              `Dataset keyword: ${keywordJob.keyword} -> ${keywordJob.platform} (harvest budget ${keywordJob.maxPosts})`,
             );
             continue;
           }

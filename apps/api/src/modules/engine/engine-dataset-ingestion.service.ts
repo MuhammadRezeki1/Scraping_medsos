@@ -17,6 +17,7 @@ import {
   selectComments,
   type CommentSelectionStrategy,
 } from "../report/comment-selection";
+import { classifyEngineFailure } from "./engine-failure";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -82,12 +83,16 @@ export class EngineDatasetIngestionService {
     jobInput: Prisma.JsonValue;
     output: Prisma.InputJsonValue;
   }): Promise<void> {
+    const startedAt = Date.now();
     const params = this.params(input.jobInput);
     const keywordId = this.text(params.dataset_keyword_id);
     const masterTopicId = this.text(params.master_topic_id);
     const datasetPostId = this.text(params.dataset_post_id);
     const actor = this.actor(input.jobInput);
     const records = this.records(input.output);
+    let newUniqueCount = 0;
+    let duplicateCount = 0;
+    let storedCount = 0;
     const selectionRecord = this.record(this.record(input.jobInput)?.commentSelection);
     const commentSelection = {
       strategy: normalizeStrategy(selectionRecord?.strategy),
@@ -131,7 +136,7 @@ export class EngineDatasetIngestionService {
         );
       } else {
         for (const record of records) {
-          await this.ingestPost({
+          const outcome = await this.ingestPost({
             workspaceId: input.workspaceId,
             platform: input.platform,
             keywordId,
@@ -141,28 +146,90 @@ export class EngineDatasetIngestionService {
             allowPublicSocial: params.media_only === false || params.relevance_mode === "broad",
             record,
           });
+          if (outcome === "created") newUniqueCount += 1;
+          if (outcome === "duplicate" || outcome === "updated") duplicateCount += 1;
+          if (outcome === "created" || outcome === "updated") storedCount += 1;
         }
       }
       if (keywordId) {
-        const cycleDay = this.text(params.dataset_cycle_day) ?? datasetCycleDay();
-        const cycleState = await this.keywordCycleState(input.workspaceId, keywordId, cycleDay);
-        const { progress, complete } = cycleState;
-        await this.prisma.datasetKeyword.updateMany({
-          where: {
-            id: keywordId,
-            workspaceId: input.workspaceId,
-            active: true,
-            pausedAt: null,
-            deletedAt: null,
-          },
-          data: {
-            status: complete ? DatasetKeywordStatus.COMPLETED : DatasetKeywordStatus.WAITING,
-            resultCount: keywordProgressTotal(progress),
-            retryCount: 0,
-            errorMessage: null,
-            nextCrawlAt: complete ? nextDatasetCycleAt() : new Date(Date.now() + 15_000),
-          },
-        });
+        const crawlMode = this.text(params.crawl_mode);
+        if (crawlMode) {
+          const totalStored = await this.prisma.datasetPost.count({
+            where: { workspaceId: input.workspaceId, keywordId, archivedAt: null },
+          });
+          await this.prisma.datasetKeyword.updateMany({
+            where: {
+              id: keywordId,
+              workspaceId: input.workspaceId,
+              active: true,
+              pausedAt: null,
+              deletedAt: null,
+            },
+            data: {
+              status: DatasetKeywordStatus.WAITING,
+              resultCount: totalStored,
+              retryCount: 0,
+              errorMessage: null,
+              nextCrawlAt: new Date(Date.now() + 15_000),
+            },
+          });
+          const latest = await this.prisma.datasetPost.findFirst({
+            where: {
+              workspaceId: input.workspaceId,
+              keywordId,
+              platform: input.platform,
+              archivedAt: null,
+            },
+            select: { postedAt: true },
+            orderBy: { postedAt: "desc" },
+          });
+          const requested = Number(
+            params.limit ?? params.max_posts ?? params.max_articles ?? records.length,
+          );
+          this.logger.log(
+            JSON.stringify({
+              event: "dataset_crawl_round_completed",
+              keywordId,
+              keyword: this.text(params.dataset_keyword) ?? this.text(params.keyword),
+              platform: input.platform,
+              crawlMode,
+              dateFrom: this.text(params.date_from),
+              dateTo: this.text(params.date_to),
+              priority: Number(this.record(input.jobInput)?.priority ?? 0),
+              batch: Number(params.harvest_round ?? 1),
+              fetchedCount: records.length,
+              normalizedCount: records.length,
+              newUniqueCount,
+              duplicateCount,
+              storedCount,
+              lastWatermark: this.text(params.watermark_from),
+              newWatermark: latest?.postedAt?.toISOString() ?? null,
+              durationMs: Date.now() - startedAt,
+              stopReason:
+                records.length < Math.max(1, requested) ? "SOURCE_EXHAUSTED" : "TIME_BUDGET",
+            }),
+          );
+        } else {
+          const cycleDay = this.text(params.dataset_cycle_day) ?? datasetCycleDay();
+          const cycleState = await this.keywordCycleState(input.workspaceId, keywordId, cycleDay);
+          const { progress, complete } = cycleState;
+          await this.prisma.datasetKeyword.updateMany({
+            where: {
+              id: keywordId,
+              workspaceId: input.workspaceId,
+              active: true,
+              pausedAt: null,
+              deletedAt: null,
+            },
+            data: {
+              status: complete ? DatasetKeywordStatus.COMPLETED : DatasetKeywordStatus.WAITING,
+              resultCount: keywordProgressTotal(progress),
+              retryCount: 0,
+              errorMessage: null,
+              nextCrawlAt: complete ? nextDatasetCycleAt() : new Date(Date.now() + 15_000),
+            },
+          });
+        }
       }
     } catch (error) {
       this.logger.error(
@@ -175,8 +242,62 @@ export class EngineDatasetIngestionService {
   }
 
   async markFailed(workspaceId: string, jobInput: Prisma.JsonValue, error: unknown): Promise<void> {
-    const keywordId = this.text(this.params(jobInput).dataset_keyword_id);
+    const params = this.params(jobInput);
+    const keywordId = this.text(params.dataset_keyword_id);
     if (!keywordId) return;
+    const detail =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string" && error.trim()
+          ? error.trim()
+          : "Engine job failed";
+    const failure = classifyEngineFailure(detail);
+    if (this.text(params.crawl_mode)) {
+      const cooldownMs =
+        failure?.code === "session_required"
+          ? 6 * 60 * 60 * 1000
+          : failure?.code === "rate_limited"
+            ? 60 * 60 * 1000
+            : 30 * 60 * 1000;
+      await this.prisma.datasetKeyword.updateMany({
+        where: {
+          id: keywordId,
+          workspaceId,
+          active: true,
+          pausedAt: null,
+          deletedAt: null,
+        },
+        data: {
+          status: DatasetKeywordStatus.WAITING,
+          retryCount: { increment: 1 },
+          errorMessage: `${this.text(this.record(jobInput)?.actor) ?? "engine"}: ${detail}`.slice(
+            0,
+            1000,
+          ),
+          // The failed platform is parked by its persisted job signal. Let the
+          // dispatcher give the other platforms a turn immediately.
+          nextCrawlAt: new Date(Date.now() + 15_000),
+        },
+      });
+      this.logger.warn(
+        JSON.stringify({
+          event: "dataset_crawl_parked",
+          keywordId,
+          platform: this.text(params.dataset_platform),
+          crawlMode: this.text(params.crawl_mode),
+          dateFrom: this.text(params.date_from),
+          dateTo: this.text(params.date_to),
+          stopReason:
+            failure?.code === "session_required"
+              ? "SESSION_REQUIRED"
+              : failure?.code === "rate_limited"
+                ? "RATE_LIMIT"
+                : "TIME_BUDGET",
+          cooldownMs,
+        }),
+      );
+      return;
+    }
     const keyword = await this.prisma.datasetKeyword.findFirst({
       where: { id: keywordId, workspaceId },
       select: { retryCount: true },
@@ -187,12 +308,6 @@ export class EngineDatasetIngestionService {
     const maximumReached = (keyword?.retryCount ?? 0) >= 5;
     const input = this.record(jobInput);
     const actor = this.text(input?.actor) ?? "engine";
-    const detail =
-      error instanceof Error
-        ? error.message
-        : typeof error === "string" && error.trim()
-          ? error.trim()
-          : "Engine job failed";
     await this.prisma.datasetKeyword.updateMany({
       where: {
         id: keywordId,
@@ -269,14 +384,14 @@ export class EngineDatasetIngestionService {
     sourceName: string | null;
     allowPublicSocial?: boolean;
     record: JsonRecord;
-  }): Promise<void> {
+  }): Promise<"created" | "updated" | "duplicate" | "skipped"> {
     const mapped = this.mapPost(
       input.platform,
       input.record,
       input.sourceUsername,
       input.sourceName,
     );
-    if (!mapped.text && !mapped.sourceUrl) return;
+    if (!mapped.text && !mapped.sourceUrl) return "skipped";
     if (this.thumbnails) {
       mapped.thumbnailUrl = await this.thumbnails.persistForPost(
         input.platform,
@@ -288,7 +403,7 @@ export class EngineDatasetIngestionService {
       this.logger.warn(
         `Dataset mengabaikan akun nonresmi ${mapped.authorUsername ?? "unknown"} (${input.platform})`,
       );
-      return;
+      return "skipped";
     }
     if (mapped.authorUsername && !mapped.authorAvatarUrl) {
       const previousProfile = await this.prisma.datasetPost.findFirst({
@@ -372,7 +487,7 @@ export class EngineDatasetIngestionService {
         },
       });
       this.logger.log(`Duplikat ${input.platform} dilewati: ${duplicate.id}`);
-      return;
+      return "duplicate";
     }
     const duplicateOfId =
       duplicate && duplicate.platform !== input.platform ? duplicate.id : undefined;
@@ -404,6 +519,19 @@ export class EngineDatasetIngestionService {
       quoteCount: postData.quoteCount,
       followerCount: postData.followerCount,
     };
+    const existingIdentity =
+      typeof this.prisma.datasetPost.findUnique === "function"
+        ? await this.prisma.datasetPost.findUnique({
+            where: {
+              workspaceId_platform_externalId: {
+                workspaceId: input.workspaceId,
+                platform: input.platform,
+                externalId,
+              },
+            },
+            select: { id: true },
+          })
+        : null;
     const createData: Prisma.DatasetPostUncheckedCreateInput = {
       workspaceId: input.workspaceId,
       platform: input.platform,
@@ -469,6 +597,7 @@ export class EngineDatasetIngestionService {
         data: { datasetPostId: post.id, ...metrics },
       });
     }
+    return existingIdentity ? "updated" : "created";
   }
 
   private async ingestComments(

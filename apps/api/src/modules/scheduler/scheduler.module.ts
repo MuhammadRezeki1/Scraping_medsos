@@ -4,6 +4,7 @@ import { AdaptiveReliabilityModule } from "../adaptive-reliability/adaptive-reli
 import { EngineModule } from "../engine/engine.module";
 import { MediaModule } from "../media/media.module";
 import { ReportModule } from "../report/report.module";
+import { DatasetModule } from "../dataset/dataset.module";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { IpoleksosbudhankamScheduleService } from "./ipoleksosbudhankam-schedule.service";
 import { SchedulerClockService } from "./scheduler-clock.service";
@@ -13,7 +14,14 @@ import { SchedulerRepository } from "./scheduler.repository";
 import { SchedulerService } from "./scheduler.service";
 
 @Module({
-  imports: [AuditModule, AdaptiveReliabilityModule, EngineModule, MediaModule, ReportModule],
+  imports: [
+    AuditModule,
+    AdaptiveReliabilityModule,
+    DatasetModule,
+    EngineModule,
+    MediaModule,
+    ReportModule,
+  ],
   controllers: [SchedulerController],
   providers: [
     SchedulerRepository,

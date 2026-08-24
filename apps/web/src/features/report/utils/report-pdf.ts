@@ -4,6 +4,11 @@ export interface ExecutivePdfSource {
   author?: string | null;
   caption?: string | null;
   url: string;
+  postedAt?: string;
+  likes?: number;
+  views?: number;
+  comments?: number;
+  shares?: number;
   topComments?: Array<{ author: string; text: string; likes: number }>;
 }
 
@@ -83,7 +88,9 @@ export function saveExecutiveReportPdf(report: ExecutivePdfInput) {
 
 export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const reportDate = formatDate(report.updatedAt);
-  const issue = sanitizeExecutiveText(report.queries[0] || report.title) || "Laporan Intelijen";
+  const issue =
+    sanitizeExecutiveText(report.queries.filter(Boolean).join(" & ") || report.title) ||
+    "Laporan Intelijen";
   const platformCounts = countPlatforms(report.sources);
   const availableComments = report.sources.reduce(
     (total, source) =>
@@ -199,9 +206,27 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     reportDate,
     coverage,
     classification: classificationLabel(report.classification),
-    assessment,
-    findings: keyFindings,
   });
+
+  document.pageBreak();
+  document.section({
+    title: "Ruang Lingkup Data",
+    paragraphs: [
+      `Laporan ini merangkum ${coverageCount} postingan lintas platform untuk isu ${issue}. Periode pemantauan mengikuti tanggal publikasi data yang tersimpan pada Schedule.`,
+      ...assessment,
+    ],
+  });
+  document.section({
+    title: "Matriks Ringkas Korpus",
+    platforms: platformOverview,
+  });
+  document.section({
+    title: "Metrik Engagement Kunci",
+    insights: topEngagementInsights(report.sources),
+  });
+  if (keyFindings.length > 0) {
+    document.section({ title: "Temuan Utama", insights: keyFindings });
+  }
 
   const pages: ReportSection[][] = [
     [
@@ -232,7 +257,37 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     visible.forEach((section) => document.section(section));
   }
 
+  for (const { platform } of platformCounts) {
+    const sources = report.sources.filter(
+      (source) => source.platform.toLocaleLowerCase("id-ID") === platform,
+    );
+    document.sourceAppendix(platformLabel(platform), sources);
+  }
+
   return document.toBlob();
+}
+
+function topEngagementInsights(sources: ExecutivePdfSource[]): ExecutiveInsight[] {
+  return [...sources]
+    .sort((left, right) => sourceEngagementScore(right) - sourceEngagementScore(left))
+    .slice(0, 5)
+    .map((source) => ({
+      headline: `${platformLabel(source.platform.toLocaleLowerCase("id-ID"))} / ${sanitizeExecutiveText(source.author ?? "Akun tidak tersedia")}`,
+      detail: `Views ${formatMetric(source.views)} | Likes ${formatMetric(source.likes)} | Komentar ${formatMetric(source.comments)} | Shares ${formatMetric(source.shares)}. ${limitWords(sanitizeExecutiveText(source.caption ?? ""), 38)}`,
+    }));
+}
+
+function sourceEngagementScore(source: ExecutivePdfSource): number {
+  return (
+    Number(source.views ?? 0) +
+    Number(source.likes ?? 0) * 4 +
+    Number(source.comments ?? 0) * 8 +
+    Number(source.shares ?? 0) * 6
+  );
+}
+
+function formatMetric(value: number | undefined): string {
+  return new Intl.NumberFormat("id-ID").format(Math.max(0, Number(value) || 0));
 }
 
 function framingStatement(report: ExecutivePdfInput): string {
@@ -717,29 +772,34 @@ class PdfDocument {
     reportDate: string;
     coverage: string;
     classification: string;
-    assessment: string[];
-    findings: ExecutiveInsight[];
   }) {
     this.classification = input.classification;
-    this.rect(0, 0, this.pageWidth, this.pageHeight, "0.98 0.985 0.99");
-    this.rect(0, 758, this.pageWidth, 84, "0.06 0.10 0.16");
-    this.textAt("OMEGA | LAPORAN INTELIJEN EKSEKUTIF", this.margin, 796, 13.5, true, "1 1 1");
-    this.textAt(input.classification, 449, 800, 8, true, "0.90 0.71 0.16");
-    this.y = 728;
-    this.paragraph(this.title, 20, true, "0.06 0.10 0.16", 22);
-    this.y -= 5;
-    this.metadataGrid([
-      ["Topik", input.issue],
-      ["Periode Pemantauan", input.period],
-      ["Tanggal Laporan", input.reportDate],
-      ["Cakupan Pemantauan", input.coverage],
-    ]);
-    if (input.assessment.length > 0) {
-      this.section({ title: "Ringkasan Eksekutif", paragraphs: input.assessment });
-    }
-    if (input.findings.length > 0) {
-      this.section({ title: "Temuan Utama", insights: input.findings });
-    }
+    this.rect(0, 0, this.pageWidth, this.pageHeight, "0.035 0.12 0.20");
+    this.textAt("O.M.E.G.A. | OSINT INTELLIGENCE", 188, 670, 10.5, true, "0.10 0.67 0.91");
+    this.textAt("LAPORAN OSINT", 153, 610, 28, true, "1 1 1");
+    this.y = 568;
+    this.paragraph(input.issue.toLocaleUpperCase("id-ID"), 24, true, "1 1 1", 28);
+    this.rect(185, this.y - 2, 225, 2, "0.10 0.67 0.91");
+    this.y -= 34;
+    this.paragraph(this.title, 11, false, "0.84 0.89 0.93", 16);
+    this.y -= 20;
+    this.coverMetadata("PERIODE DATA", input.period, 70, 282, 145);
+    this.coverMetadata("TANGGAL LAPORAN", input.reportDate, 225, 282, 145);
+    this.coverMetadata("CAKUPAN", input.coverage, 380, 282, 145);
+    this.textAt(input.classification, 262, 125, 9, true, "0.90 0.71 0.16");
+    this.textAt("Dokumen analitis berbasis sumber terbuka", 194, 98, 8.2, false, "0.72 0.80 0.86");
+  }
+
+  sourceAppendix(platform: string, sources: ExecutivePdfSource[]) {
+    if (sources.length === 0) return;
+    this.pageBreak();
+    this.section({
+      title: `Lampiran Sumber - ${platform} (${sources.length} post)`,
+      paragraphs: [
+        "Daftar berikut memuat seluruh postingan yang digunakan dalam laporan Schedule ini.",
+      ],
+    });
+    sources.forEach((source, index) => this.sourceRow(source, index + 1));
   }
 
   pageBreak() {
@@ -837,6 +897,44 @@ class PdfDocument {
       );
     });
     this.y -= height * 2 + gap + 17;
+  }
+
+  private coverMetadata(label: string, value: string, x: number, y: number, width: number) {
+    this.rect(x, y, width, 66, "0.055 0.20 0.31", "0.13 0.38 0.52");
+    this.textAt(label, x + 10, y + 45, 7.3, true, "0.74 0.84 0.90");
+    this.wrap(value, 8.2, width - 20)
+      .slice(0, 3)
+      .forEach((line, index) =>
+        this.textAt(line, x + 10, y + 28 - index * 10, 8.2, false, "1 1 1"),
+      );
+  }
+
+  private sourceRow(source: ExecutivePdfSource, index: number) {
+    const author = sanitizeExecutiveText(source.author ?? "Akun tidak tersedia");
+    const date = source.postedAt ? formatDate(source.postedAt) : "Tanggal tidak tersedia";
+    const metrics = `V ${formatMetric(source.views)} | L ${formatMetric(source.likes)} | K ${formatMetric(source.comments)} | S ${formatMetric(source.shares)}`;
+    const caption = limitWords(sanitizeExecutiveText(source.caption ?? source.query ?? ""), 34);
+    const captionLines = this.wrap(caption || "Keterangan tidak tersedia", 7.4, 255).slice(0, 2);
+    const height = Math.max(31, 15 + captionLines.length * 9);
+    this.ensureSpace(height + 5);
+    if (index % 2 === 0) {
+      this.rect(this.margin, this.y - height + 7, this.contentWidth, height, "0.96 0.97 0.98");
+    }
+    this.textAt(String(index), this.margin + 4, this.y - 4, 7.1, true, "0.34 0.38 0.43");
+    this.textAt(author || "-", this.margin + 26, this.y - 4, 7.5, true, "0.08 0.12 0.18");
+    this.textAt(date, this.margin + 155, this.y - 4, 7, false, "0.40 0.44 0.49");
+    this.textAt(metrics, this.margin + 270, this.y - 4, 6.8, false, "0.18 0.22 0.27");
+    captionLines.forEach((line, lineIndex) =>
+      this.textAt(
+        line,
+        this.margin + 26,
+        this.y - 16 - lineIndex * 9,
+        7.4,
+        false,
+        "0.28 0.32 0.37",
+      ),
+    );
+    this.y -= height;
   }
 
   private action(index: number, value: PriorityAction) {

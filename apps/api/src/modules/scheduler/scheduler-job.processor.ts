@@ -27,6 +27,7 @@ import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
 import { isOfficialMediaUsername } from "../dataset/media-sources";
+import { DatasetService } from "../dataset/dataset.service";
 import { SchedulerRepository } from "./scheduler.repository";
 
 const COMMENT_CANDIDATE_LIMIT = 200;
@@ -271,6 +272,7 @@ export class SchedulerJobProcessor {
     private readonly reports: ReportService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly reliability?: AdaptiveReliabilityService,
+    @Optional() private readonly datasets?: DatasetService,
   ) {}
 
   async process(message: SchedulerQueueMessage): Promise<void> {
@@ -293,7 +295,13 @@ export class SchedulerJobProcessor {
       );
     }
 
-    await this.preemptAutomaticCollectorJobs(message);
+    if (!this.datasets) await this.preemptAutomaticCollectorJobs(message);
+
+    await this.datasets?.prepareScheduleDataset(
+      message.workspaceId,
+      message.userId,
+      message.configuration,
+    );
 
     const configuredPlatforms = this.configuredPlatforms(message);
     const desiredTargets = Object.fromEntries(
@@ -805,6 +813,20 @@ export class SchedulerJobProcessor {
           }
           continue;
         }
+        if (matchingTasks.length > 0 && this.datasets) {
+          await this.updateMissionProgress(message.workspaceId, message.executionId, {
+            progress: Math.min(
+              90,
+              Math.max(5, Math.round(((platformOrder.indexOf(platform) + 1) / 4) * 90)),
+            ),
+            currentPlatform: platform,
+            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai hasil Dataset Center yang tersedia`,
+            worker: "Dataset Center",
+            datasets: preloadedCounts,
+            updatedAt: new Date().toISOString(),
+          });
+          continue;
+        }
         for (const task of matchingTasks) {
           if (await this.isExecutionCancelled(message)) {
             return { jobs, commentReferences };
@@ -833,6 +855,7 @@ export class SchedulerJobProcessor {
 
     if (
       this.reliability &&
+      !this.datasets &&
       message.configuration.type === "engine_actor_group" &&
       refreshedQueries.size > 0
     ) {

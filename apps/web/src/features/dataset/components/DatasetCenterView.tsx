@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock3,
   Database,
+  Download,
   ExternalLink,
   Eye,
   Filter,
@@ -44,6 +45,7 @@ import { usePermission } from "../../auth/hooks/usePermission";
 import { datasetService } from "../services/dataset.service";
 import type { DatasetPlatform, DatasetPost } from "../types/dataset.types";
 import { formatViewMetric, viewMetricTitle } from "../utils/engagement";
+import { downloadJson, jsonFilename } from "../../../lib/download-json";
 
 const PLATFORM_META: Record<
   DatasetPlatform,
@@ -233,6 +235,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       }),
     onSuccess: (analysis) => router.push(`/analysis-workflow/${analysis.id}`),
   });
+  const exportDataset = useMutation({
+    mutationFn: datasetService.exportAll,
+    onSuccess: (data) => downloadJson(jsonFilename("dataset-center-semua-data"), data),
+  });
 
   const toggleSort = (metric: "likes" | "comments" | "views" | "shares") => {
     setSortBy((current) =>
@@ -258,7 +264,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       ? "Menghentikan setelah job aktif tersimpan"
       : collector.paused
         ? "Collector dihentikan"
-        : `Collector otomatis, target ${collector.batchSize} post per platform`;
+        : `Collector otomatis, budget batch awal ${collector.batchSize}; harvest adaptif`;
   const keywordTotalPages = keywords.data?.totalPages ?? 1;
   const platformOverview = (
     view === "saved"
@@ -322,19 +328,42 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
             </p>
           </div>
         )}
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              !collector?.enabled || collector?.paused
-                ? collector?.draining
-                  ? "bg-amber-400"
-                  : "bg-red-400"
-                : "bg-emerald-400"
-            }`}
-          />
-          {collectorLabel}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                !collector?.enabled || collector?.paused
+                  ? collector?.draining
+                    ? "bg-amber-400"
+                    : "bg-red-400"
+                  : "bg-emerald-400"
+              }`}
+            />
+            {collectorLabel}
+          </div>
+          {(can("data.export") || can("report.export")) && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-2"
+              title="Unduh seluruh data Dataset Center sebagai JSON"
+              disabled={exportDataset.isPending}
+              onClick={() => exportDataset.mutate()}
+            >
+              {exportDataset.isPending ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {exportDataset.isPending ? "Menyiapkan..." : "Download JSON"}
+            </Button>
+          )}
         </div>
       </div>
+
+      {exportDataset.isError && (
+        <p className="text-xs text-red-400">Export JSON gagal: {exportDataset.error.message}</p>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric icon={Database} label="Dataset aktif" value={total?.posts ?? 0} />
@@ -863,7 +892,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       <span
                         key={item}
                         className={
-                          keyword.platformProgress[item] >= keyword.targetPerPlatform
+                          keyword.platformProgress[item] > 0
                             ? "text-emerald-400"
                             : "text-muted-foreground"
                         }
@@ -875,13 +904,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                             : item === "twitter"
                               ? "X"
                               : "News"}{" "}
-                        {keyword.platformProgress[item]}/{keyword.targetPerPlatform}
+                        {keyword.platformProgress[item]}
                       </span>
                     ))}
                   </div>
-                  <span className="font-mono">
-                    {keyword.resultCount}/{keyword.totalTarget}
-                  </span>
+                  <span className="font-mono">{keyword.resultCount}</span>
                   <span className="text-muted-foreground">
                     {keyword.nextCrawlAt
                       ? new Intl.DateTimeFormat("id-ID", {

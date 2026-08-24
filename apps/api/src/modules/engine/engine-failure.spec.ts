@@ -33,11 +33,11 @@ describe("classifyEngineFailure", () => {
     );
   });
 
-  it("requests a session review and retry for rate limits", () => {
+  it("requests a session review without redispatching rate-limited work", () => {
     expect(classifyEngineFailure("429 Too Many Requests")).toEqual(
       expect.objectContaining({
         code: "rate_limited",
-        retryable: true,
+        retryable: false,
         requiresSessionUpdate: true,
       }),
     );

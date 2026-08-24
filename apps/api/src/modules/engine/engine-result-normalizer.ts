@@ -114,6 +114,7 @@ const CONTENT_KEYS = new Set([
   "tweet_id",
   "video_id",
   "shortcode",
+  "hashtag",
   "caption",
   "text",
   "comment",
@@ -234,6 +235,12 @@ function requestedOfficialSources(input: unknown): Set<string> {
 
 function requestedPreserveUnfiltered(input: unknown): boolean {
   return isRecord(input) && isRecord(input.params) && input.params.preserve_unfiltered === true;
+}
+
+function requestedDatasetRequireAllTerms(input: unknown): boolean {
+  return (
+    isRecord(input) && isRecord(input.params) && input.params.dataset_require_all_terms === true
+  );
 }
 
 function requestedLookbackDays(input: unknown): 7 | 14 | 30 | null {
@@ -535,6 +542,7 @@ function contentSearchText(value: JsonRecord, depth = 0): string {
   const fragments: string[] = [];
   for (const key of [
     "caption",
+    "hashtag",
     "description",
     "text",
     "full_text",
@@ -3216,6 +3224,64 @@ function filterDeduplicateAndRank(
   return ranked;
 }
 
+function filterDatasetCandidates(
+  value: unknown,
+  excludeRetweets: boolean,
+  mediaOnly: boolean,
+  allowedOfficialSources: Set<string>,
+  language: string,
+  depth = 0,
+): unknown {
+  if (depth > 8) return value;
+  if (Array.isArray(value)) {
+    if (value.some(looksLikeContent)) {
+      const identities = new Set<string>();
+      const fingerprints = new Set<string>();
+      return value.filter((item) => {
+        if (!looksLikeContent(item)) return false;
+        if (excludeRetweets && (isTwitterRetweet(item) || isTwitterQuoteOrReply(item)))
+          return false;
+        if (mediaOnly && !matchesSelectedOfficialSource(item, allowedOfficialSources)) return false;
+        if (!passesLanguage(item, language)) return false;
+        const identity = contentIdentity(item);
+        const fingerprint = contentFingerprint(item);
+        if (identities.has(identity) || (fingerprint && fingerprints.has(fingerprint)))
+          return false;
+        identities.add(identity);
+        if (fingerprint) fingerprints.add(fingerprint);
+        return true;
+      });
+    }
+    return value.map((item) =>
+      filterDatasetCandidates(
+        item,
+        excludeRetweets,
+        mediaOnly,
+        allowedOfficialSources,
+        language,
+        depth + 1,
+      ),
+    );
+  }
+  if (!isRecord(value)) return value;
+  const filtered: JsonRecord = { ...value };
+  for (const key of [...COLLECTION_KEYS, ...ENVELOPE_KEYS]) {
+    if (value[key] === undefined) continue;
+    filtered[key] = filterDatasetCandidates(
+      value[key],
+      excludeRetweets,
+      mediaOnly,
+      allowedOfficialSources,
+      language,
+      depth + 1,
+    );
+    if (Array.isArray(filtered[key])) {
+      updateCollectionCounts(filtered, primaryItems(filtered[key]).length);
+    }
+  }
+  return filtered;
+}
+
 function filterByRelevance(
   value: unknown,
   groups: string[][],
@@ -3260,6 +3326,33 @@ function filterByRelevance(
   for (const key of ENVELOPE_KEYS) {
     if (value[key] !== undefined) {
       filtered[key] = filterByRelevance(value[key], groups, excludedTerms, policy, depth + 1);
+    }
+  }
+  return filtered;
+}
+
+function filterDatasetByRequiredTerms(value: unknown, groups: string[][], depth = 0): unknown {
+  if (depth > 8 || groups.length === 0) return value;
+  if (Array.isArray(value)) {
+    if (value.some(looksLikeContent)) {
+      return value.filter(
+        (item) =>
+          looksLikeContent(item) &&
+          groups.every((group) => termsPresent(contentSearchText(item), group)),
+      );
+    }
+    return value.map((item) => filterDatasetByRequiredTerms(item, groups, depth + 1));
+  }
+  if (!isRecord(value)) return value;
+  const filtered: JsonRecord = { ...value };
+  for (const key of COLLECTION_KEYS) {
+    if (!Array.isArray(value[key])) continue;
+    filtered[key] = filterDatasetByRequiredTerms(value[key], groups, depth + 1);
+    updateCollectionCounts(filtered, primaryItems(filtered[key]).length);
+  }
+  for (const key of ENVELOPE_KEYS) {
+    if (value[key] !== undefined) {
+      filtered[key] = filterDatasetByRequiredTerms(value[key], groups, depth + 1);
     }
   }
   return filtered;
@@ -3623,9 +3716,17 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
       : null;
   const officialSources = requestedOfficialSources(input);
   const preserveUnfiltered = requestedPreserveUnfiltered(input);
+  const datasetRequireAllTerms = requestedDatasetRequireAllTerms(input);
   const entityPhrase = requestedEntityPhrase(input);
   const language = requestedLanguage(input);
-  const policy = relevancePolicy(requiredTermGroups, relevanceMode);
+  const policy =
+    datasetRequireAllTerms && requiredTermGroups.length > 0
+      ? {
+          minimumGroupMatches: requiredTermGroups.length,
+          anchorRequired: true,
+          mandatoryGroupIndexes: requiredTermGroups.map((_, index) => index),
+        }
+      : relevancePolicy(requiredTermGroups, relevanceMode);
   const cutoff =
     explicitWindow !== null || lookbackDays === null
       ? null
@@ -3636,47 +3737,61 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
       : cutoff === null
         ? payload.result
         : filterByLookback(payload.result, cutoff);
-  const relevanceFiltered = preserveUnfiltered
-    ? dateFiltered
-    : dynamicEntityProfile !== null
+  const relevanceFiltered = datasetRequireAllTerms
+    ? filterDatasetByRequiredTerms(dateFiltered, requiredTermGroups)
+    : preserveUnfiltered
       ? dateFiltered
-      : requiredTermGroups.length > 0 || excludedTerms.length > 0
-        ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
-        : dateFiltered;
-  const entityFiltered = evidenceResolutionEnabled
-    ? filterByEvidenceQuery(relevanceFiltered, searchText)
-    : dynamicEntityProfile === null
-      ? relevanceFiltered
-      : filterByDynamicEntity(relevanceFiltered, dynamicEntityProfile);
-  const platformRanked = commentActor
-    ? filterDeduplicateAndRank(
+      : dynamicEntityProfile !== null
+        ? dateFiltered
+        : requiredTermGroups.length > 0 || excludedTerms.length > 0
+          ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
+          : dateFiltered;
+  const entityFiltered = preserveUnfiltered
+    ? relevanceFiltered
+    : evidenceResolutionEnabled
+      ? filterByEvidenceQuery(relevanceFiltered, searchText)
+      : dynamicEntityProfile === null
+        ? relevanceFiltered
+        : filterByDynamicEntity(relevanceFiltered, dynamicEntityProfile);
+  const platformRanked = preserveUnfiltered
+    ? filterDatasetCandidates(
         entityFiltered,
-        false,
-        false,
+        actor === "twitter_search_tweets",
+        mediaOnly,
         officialSources,
-        requiredTermGroups,
-        platform,
-        relevanceMode,
-        entityPhrase,
         language,
-        false,
-        limit,
       )
-    : actor === "twitter_search_tweets" || actor === "keyword_search" || actor === "hashtag_search"
+    : commentActor
       ? filterDeduplicateAndRank(
           entityFiltered,
-          actor === "twitter_search_tweets",
-          mediaOnly,
+          false,
+          false,
           officialSources,
           requiredTermGroups,
           platform,
           relevanceMode,
           entityPhrase,
           language,
-          true,
+          false,
           limit,
         )
-      : entityFiltered;
+      : actor === "twitter_search_tweets" ||
+          actor === "keyword_search" ||
+          actor === "hashtag_search"
+        ? filterDeduplicateAndRank(
+            entityFiltered,
+            actor === "twitter_search_tweets",
+            mediaOnly,
+            officialSources,
+            requiredTermGroups,
+            platform,
+            relevanceMode,
+            entityPhrase,
+            language,
+            true,
+            limit,
+          )
+        : entityFiltered;
   const cappedResult =
     limit === null ? platformRanked : capResult(platformRanked, { value: limit });
   const result = synchronizeSearchMetadata(cappedResult, actor);
@@ -3701,7 +3816,17 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
         }
       : {}),
     ...(preserveUnfiltered
-      ? { relevanceFilter: { bypassed: true, reason: "dataset-corpus" } }
+      ? datasetRequireAllTerms
+        ? {
+            relevanceFilter: {
+              requiredTermGroups,
+              strict: true,
+              minimumGroupMatches: requiredTermGroups.length,
+              source: "dataset-required-terms",
+              corpusRankingBypassed: true,
+            },
+          }
+        : { relevanceFilter: { bypassed: true, reason: "dataset-corpus" } }
       : {}),
     ...(dynamicEntityProfile !== null
       ? {

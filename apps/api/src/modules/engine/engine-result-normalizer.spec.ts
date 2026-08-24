@@ -551,6 +551,60 @@ describe("engine result normalizer", () => {
     expect(normalized.result.articles[0]?.article_id).toBe("mbg-detik");
   });
 
+  it("keeps zero-engagement corpus posts only when every dataset keyword term matches", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              media_id: "both-zero",
+              caption: "Prabowo membahas evaluasi program MBG hari ini",
+              taken_at: "2026-08-24T03:00:00.000Z",
+              like_count: 0,
+              comment_count: 0,
+              view_count: 0,
+            },
+            {
+              media_id: "only-prabowo",
+              caption: "Prabowo menghadiri agenda kenegaraan",
+              taken_at: "2026-08-24T03:15:00.000Z",
+              like_count: 99_000,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "prabowo mbg",
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["prabowo"], ["mbg"]],
+          date_from: "2026-08-24",
+          date_to: "2026-08-24",
+          max_posts: 50,
+        },
+      },
+    ) as {
+      records: number;
+      result: { posts: Array<{ media_id: string; like_count: number }> };
+      relevanceFilter: { corpusRankingBypassed: boolean; strict: boolean };
+    };
+
+    expect(normalized.relevanceFilter).toEqual({
+      requiredTermGroups: [["prabowo"], ["mbg"]],
+      strict: true,
+      minimumGroupMatches: 2,
+      source: "dataset-required-terms",
+      corpusRankingBypassed: true,
+    });
+    expect(normalized.result.posts).toEqual([
+      expect.objectContaining({ media_id: "both-zero", like_count: 0 }),
+    ]);
+    expect(normalized.records).toBe(1);
+  });
+
   it("matches news publisher aliases against configured official domains", () => {
     const normalized = normalizeEngineResult(
       {
@@ -2234,6 +2288,48 @@ describe("engine result normalizer", () => {
     expect(normalized.result.comments).toEqual([
       expect.objectContaining({ id: "comment-1", like_count: 12 }),
       expect.objectContaining({ id: "comment-2", like_count: 8 }),
+    ]);
+  });
+
+  it("keeps valid zero-engagement posts in Dataset Center harvest output", () => {
+    const date = new Date().toISOString();
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              post_id: "zero-engagement",
+              caption: "Haji Isam menghadiri kegiatan publik hari ini",
+              url: "https://www.instagram.com/p/zero-engagement/",
+              taken_at: date,
+              like_count: 0,
+              comment_count: 0,
+              view_count: 0,
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Haji Isam",
+          max_posts: 50,
+          media_only: false,
+          relevance_mode: "broad",
+          preserve_unfiltered: true,
+          lookback_days: 1,
+        },
+      },
+    ) as { records: number; result: { posts: Array<Record<string, unknown>> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts).toEqual([
+      expect.objectContaining({
+        post_id: "zero-engagement",
+        like_count: 0,
+        comment_count: 0,
+      }),
     ]);
   });
 });

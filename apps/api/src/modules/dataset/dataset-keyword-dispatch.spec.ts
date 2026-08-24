@@ -2,6 +2,75 @@ import { DatasetKeywordStatus } from "@prisma/client";
 import { DatasetService } from "./dataset.service";
 
 describe("DatasetService keyword dispatch", () => {
+  it("atomically prevents two workers from dispatching the same keyword operation", async () => {
+    const crawl = jest.fn();
+    const keyword = {
+      id: "keyword-race",
+      workspaceId: "workspace-1",
+      masterTopicId: "topic-1",
+      masterTopic: { name: "Karhutla" },
+      keyword: "karhutla riau",
+      normalizedKeyword: "karhutla riau",
+      relevanceMode: "broad",
+      priority: 5,
+      platformCursor: 0,
+      status: DatasetKeywordStatus.WAITING,
+      active: true,
+      pausedAt: null,
+      deletedAt: null,
+    };
+    const updateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const prisma = {
+      datasetKeyword: { findFirst: jest.fn().mockResolvedValue(keyword), updateMany },
+      engineJob: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const service = new DatasetService(
+      prisma as never,
+      { crawl } as never,
+      {} as never,
+      {} as never,
+    ) as DatasetService & Record<string, unknown>;
+    Object.assign(service, {
+      operationalKeywordCollectionSpec: jest.fn().mockResolvedValue({
+        relevanceMode: "broad",
+        targetPerPlatform: 50,
+        lookbackDays: 7,
+      }),
+      collectorInvestigation: jest.fn().mockResolvedValue({ id: "investigation-1" }),
+    });
+
+    await expect(
+      service.runKeyword("workspace-1", "user-1", keyword.id, {
+        task: {
+          platform: "instagram",
+          mode: "TODAY_INITIAL",
+          dateFrom: "2026-08-24",
+          dateTo: "2026-08-24",
+          cycle: "2026-08-24",
+          operationKey: "TODAY_INITIAL:instagram:2026-08-24:2026-08-24:bootstrap-today",
+          round: 1,
+          requested: 50,
+          priority: 5,
+        } as never,
+      }),
+    ).rejects.toThrow("Keyword sudah diklaim worker lain");
+
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: {
+            in: [
+              DatasetKeywordStatus.WAITING,
+              DatasetKeywordStatus.RETRY,
+              DatasetKeywordStatus.COMPLETED,
+            ],
+          },
+        }),
+      }),
+    );
+    expect(crawl).not.toHaveBeenCalled();
+  });
+
   it("keeps strict TikTok discovery at the requested official-media target", async () => {
     const crawl = jest.fn().mockResolvedValue({ jobId: "job-tiktok-1", status: "queued" });
     const keyword = {
@@ -70,7 +139,7 @@ describe("DatasetService keyword dispatch", () => {
     ["instagram", "keyword_search", "max_posts"],
     ["twitter", "twitter_search_tweets", "limit"],
   ] as const)(
-    "routes broad automatic %s collection through the ranked candidate pool",
+    "routes broad automatic %s collection through an unfiltered harvest batch",
     async (platform, actor, providerLimitKey) => {
       const crawl = jest.fn().mockResolvedValue({ jobId: `job-${platform}`, status: "queued" });
       const keyword = {
@@ -78,8 +147,8 @@ describe("DatasetService keyword dispatch", () => {
         workspaceId: "workspace-1",
         masterTopicId: "topic-1",
         masterTopic: { name: "Lingkungan" },
-        keyword: "Karhutla",
-        normalizedKeyword: "karhutla",
+        keyword: "Karhutla Riau",
+        normalizedKeyword: "karhutla riau",
         relevanceMode: "broad",
         priority: 5,
         platformCursor: 0,
@@ -127,12 +196,15 @@ describe("DatasetService keyword dispatch", () => {
           actor,
           params: expect.objectContaining({
             [providerLimitKey]: 50,
-            asre_requested_output: 10,
+            asre_requested_output: 50,
             asre_initial_pool_size: 50,
             asre_candidate_pool_limit: 50,
             asre_candidate_pool_round: 1,
             relevance_mode: "broad",
             media_only: false,
+            preserve_unfiltered: true,
+            dataset_require_all_terms: true,
+            required_term_groups: [["karhutla"], ["riau"]],
           }),
         }),
       );

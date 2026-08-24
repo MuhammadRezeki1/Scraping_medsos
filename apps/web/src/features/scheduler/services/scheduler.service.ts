@@ -292,6 +292,23 @@ export const schedulerService = {
     );
     return normalizeExecutionDetail(response);
   },
+  exportAll: async (schedulerId: string) => {
+    const [scheduler, executions] = await Promise.all([
+      schedulerService.detail(schedulerId),
+      schedulerService.executions(schedulerId),
+    ]);
+    const executionDetails: SchedulerExecutionDetail[] = [];
+    for (const execution of executions) {
+      executionDetails.push(await schedulerService.executionDetail(schedulerId, execution.id));
+    }
+    return {
+      schemaVersion: 1,
+      source: "schedule",
+      exportedAt: new Date().toISOString(),
+      scheduler,
+      executions: executionDetails,
+    };
+  },
   removeExecution: (schedulerId: string, executionId: string) =>
     api.delete(
       `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}`,

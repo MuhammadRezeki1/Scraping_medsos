@@ -35,7 +35,9 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (/rate.?limit|too many requests|\b429\b|temporarily blocked/i.test(message)) {
     return {
       code: "rate_limited",
-      retryable: true,
+      // Provider cooldown is authoritative. Redispatching the same request in
+      // the worker retry loop only extends the block and can burn a session.
+      retryable: false,
       requiresSessionUpdate: true,
     };
   }

@@ -1,0 +1,96 @@
+import {
+  DATASET_HARVEST_BATCH_SIZE,
+  DATASET_PLATFORM_SAFETY_CAP,
+  adaptiveHarvestDecision,
+  effectivePriority,
+  harvestRequestForRound,
+  incrementalWatermark,
+  initialBackfillDateKeys,
+  jakartaDateKey,
+} from "./dataset-crawl-policy";
+
+describe("Dataset today-first crawl policy", () => {
+  it("uses the Jakarta calendar day and backfills only the six preceding days", () => {
+    const now = new Date("2026-08-24T05:30:00.000Z");
+    expect(jakartaDateKey(now)).toBe("2026-08-24");
+    expect(initialBackfillDateKeys("2026-08-24")).toEqual([
+      "2026-08-23",
+      "2026-08-22",
+      "2026-08-21",
+      "2026-08-20",
+      "2026-08-19",
+      "2026-08-18",
+    ]);
+  });
+
+  it("overlaps an incremental watermark without crossing local midnight", () => {
+    const now = new Date("2026-08-24T08:00:00.000Z");
+    expect(incrementalWatermark(new Date("2026-08-24T07:00:00.000Z"), now).toISOString()).toBe(
+      "2026-08-24T06:30:00.000Z",
+    );
+    expect(incrementalWatermark(new Date("2026-08-23T16:30:00.000Z"), now).toISOString()).toBe(
+      "2026-08-23T17:00:00.000Z",
+    );
+  });
+
+  it("continues beyond one batch while unique yield remains productive", () => {
+    const decision = adaptiveHarvestDecision("twitter", [
+      { requested: DATASET_HARVEST_BATCH_SIZE, fetched: 50, newUnique: 47 },
+    ]);
+    expect(decision).toEqual({ stop: false, stopReason: null, nextRequest: 100 });
+  });
+
+  it("requires two consistently weak rounds before diminishing-return stop", () => {
+    expect(
+      adaptiveHarvestDecision("instagram", [{ requested: 50, fetched: 50, newUnique: 4 }]).stop,
+    ).toBe(false);
+    expect(
+      adaptiveHarvestDecision("instagram", [
+        { requested: 50, fetched: 50, newUnique: 4 },
+        { requested: 100, fetched: 100, newUnique: 8 },
+      ]),
+    ).toEqual(expect.objectContaining({ stop: true, stopReason: "DIMINISHING_RETURN" }));
+  });
+
+  it("stops when the source returns less than the requested budget", () => {
+    expect(
+      adaptiveHarvestDecision("news", [{ requested: 50, fetched: 19, newUnique: 19 }]),
+    ).toEqual(expect.objectContaining({ stop: true, stopReason: "SOURCE_EXHAUSTED" }));
+  });
+
+  it("treats the safety cap as a bound rather than a target", () => {
+    const cap = DATASET_PLATFORM_SAFETY_CAP.tiktok;
+    expect(harvestRequestForRound("tiktok", 100)).toBe(cap);
+    expect(
+      adaptiveHarvestDecision("tiktok", [{ requested: cap, fetched: cap, newUnique: cap }]),
+    ).toEqual(expect.objectContaining({ stop: true, stopReason: "SAFETY_CAP" }));
+  });
+
+  it("prioritizes urgent bootstrap while aging keeps old due work competitive", () => {
+    const now = new Date("2026-08-24T08:00:00.000Z");
+    const bootstrap = effectivePriority({
+      basePriority: 5,
+      lifecycle: "BOOTSTRAPPING",
+      scheduleUrgent: true,
+      dueAt: now,
+      now,
+    });
+    const aged = effectivePriority({
+      basePriority: 5,
+      lifecycle: "ACTIVE",
+      scheduleUrgent: false,
+      dueAt: new Date("2026-08-20T08:00:00.000Z"),
+      now,
+    });
+    expect(bootstrap).toBeGreaterThan(aged);
+    expect(aged).toBeGreaterThan(
+      effectivePriority({
+        basePriority: 5,
+        lifecycle: "ACTIVE",
+        scheduleUrgent: false,
+        dueAt: now,
+        now,
+      }),
+    );
+  });
+});

@@ -1866,6 +1866,7 @@ class InstagramSearchScraper:
         media_only: bool = True,
         official_media_accounts: Optional[List[str]] = None,
         result_limit: Optional[int] = None,
+        preserve_unfiltered: bool = False,
     ) -> Dict:
         if media_only:
             return self._search_keyword_captions(
@@ -1885,6 +1886,7 @@ class InstagramSearchScraper:
             date_to=date_to,
             media_only=False,
             result_limit=result_limit,
+            preserve_unfiltered=preserve_unfiltered,
         )
 
     def _legacy_search_keyword_hashtags(
@@ -1898,6 +1900,7 @@ class InstagramSearchScraper:
         date_to: Optional[str] = None,
         media_only: bool = True,
         result_limit: Optional[int] = None,
+        preserve_unfiltered: bool = False,
     ) -> Dict:
         """Legacy implementation retained for old CLI data, not public keyword jobs."""
         result: Dict = {
@@ -2044,14 +2047,22 @@ class InstagramSearchScraper:
                     final_limit,
                     int(os.getenv("INSTAGRAM_MAX_CANDIDATES", "500")),
                 )
-                candidate_cap = min(500, configured_candidate_cap)
-                minimum_candidate_pool = min(
-                    candidate_cap,
-                    max(60, final_limit * 3),
+                # Dataset corpus mode treats max_posts as a harvest budget. The
+                # larger candidate pool remains available to the ranked flow.
+                candidate_cap = (
+                    final_limit
+                    if preserve_unfiltered
+                    else min(500, configured_candidate_cap)
                 )
-                preferred_candidate_pool = min(
-                    candidate_cap,
-                    max(100, final_limit * 5),
+                minimum_candidate_pool = (
+                    final_limit
+                    if preserve_unfiltered
+                    else min(candidate_cap, max(60, final_limit * 3))
+                )
+                preferred_candidate_pool = (
+                    final_limit
+                    if preserve_unfiltered
+                    else min(candidate_cap, max(100, final_limit * 5))
                 )
                 max_candidates = max(
                     minimum_candidate_pool,
@@ -2112,16 +2123,28 @@ class InstagramSearchScraper:
                                 else random.uniform(2.5, 4.5)
                             )
 
-                    adaptive_ranked, adaptive_stats = process_candidate_pipeline(
-                        agg,
-                        kw,
-                        expanded_terms,
-                        SOURCE_REGISTRY,
-                        limit=final_limit,
-                        date_from=date_from,
-                        date_to=date_to,
-                    )
-                    log_candidate_pipeline(kw, batch_number, adaptive_stats)
+                    if preserve_unfiltered:
+                        adaptive_ranked = self._dataset_corpus_candidates(
+                            agg,
+                            kw,
+                            date_from,
+                            date_to,
+                        )[:final_limit]
+                        adaptive_stats = {
+                            "rejected_exact_phrase": 0,
+                            "rejected_semantic": max(0, len(agg) - len(adaptive_ranked)),
+                        }
+                    else:
+                        adaptive_ranked, adaptive_stats = process_candidate_pipeline(
+                            agg,
+                            kw,
+                            expanded_terms,
+                            SOURCE_REGISTRY,
+                            limit=final_limit,
+                            date_from=date_from,
+                            date_to=date_to,
+                        )
+                        log_candidate_pipeline(kw, batch_number, adaptive_stats)
                     if (
                         len(agg) >= minimum_candidate_pool
                         and len(adaptive_ranked) >= final_limit
@@ -2257,11 +2280,14 @@ class InstagramSearchScraper:
                     "Tidak ada posting akun media prioritas yang cocok dengan keyword."
                 )
 
-            agg = rank_candidates(
-                agg,
-                limit=final_limit if not media_only else max_posts,
-                creator_limit=3 if not media_only else 2,
-            )
+            if preserve_unfiltered:
+                agg = agg[:final_limit]
+            else:
+                agg = rank_candidates(
+                    agg,
+                    limit=final_limit if not media_only else max_posts,
+                    creator_limit=3 if not media_only else 2,
+                )
 
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
@@ -2274,6 +2300,54 @@ class InstagramSearchScraper:
             traceback.print_exc()
             result["error"] = str(e)
         return result
+
+    def _dataset_corpus_candidates(
+        self,
+        posts: List[Dict],
+        keyword: str,
+        date_from: Optional[str],
+        date_to: Optional[str],
+    ) -> List[Dict]:
+        query = normalize_text(keyword)
+        tokens = [token for token in re.findall(r"[a-z0-9]+", query) if len(token) >= 2]
+        compact_query = "".join(tokens)
+        accepted: List[Dict] = []
+        seen: set = set()
+        for post in posts:
+            if not isinstance(post, dict) or not self._post_is_in_date_window(
+                post, date_from, date_to
+            ):
+                continue
+            identity = post.get("media_id") or post.get("shortcode") or post.get("id")
+            if not identity or identity in seen:
+                continue
+            searchable = normalize_text(
+                " ".join(
+                    str(post.get(field) or "")
+                    for field in (
+                        "caption",
+                        "hashtag",
+                        "hashtags",
+                        "accessibility_caption",
+                        "alt_text",
+                        "ocr_text",
+                        "speech_text",
+                    )
+                )
+            )
+            compact_searchable = re.sub(r"[^a-z0-9]+", "", searchable)
+            if tokens and not (
+                compact_query in compact_searchable
+                or all(token in searchable for token in tokens)
+            ):
+                continue
+            seen.add(identity)
+            accepted.append(post)
+        return sorted(
+            accepted,
+            key=lambda post: int(post.get("taken_at") or post.get("timestamp") or 0),
+            reverse=True,
+        )
 
     def _save(self, data: Dict, filename: str) -> str:
         fp = os.path.join(OUTPUT_DIR, filename)

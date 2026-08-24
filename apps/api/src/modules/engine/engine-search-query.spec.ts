@@ -33,6 +33,9 @@ describe("engine search query normalization", () => {
     expect(normalizePlatformSearchQuery("instagram", "Prabowo Subianto", "hashtag")).toBe(
       "prabowosubianto",
     );
+    expect(normalizePlatformSearchQuery("instagram", "karhutla riau", "hashtag")).toBe(
+      "karhutlariau",
+    );
     expect(normalizeRelevanceMode("general")).toBe("broad");
     expect(normalizeRelevanceMode("unknown")).toBe("strict");
   });

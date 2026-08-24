@@ -243,6 +243,9 @@ class InstagramScrapingEngine:
                     )
                     date_from, date_to = self._date_range(params)
                     media_only = self._truthy(params.get("media_only"), default=False)
+                    preserve_unfiltered = self._truthy(
+                        params.get("preserve_unfiltered"), default=False
+                    )
                     official_media_accounts = params.get("official_media_accounts")
                     if not isinstance(official_media_accounts, list):
                         official_media_accounts = []
@@ -255,6 +258,7 @@ class InstagramScrapingEngine:
                             media_only=media_only,
                             official_media_accounts=official_media_accounts,
                             result_limit=result_limit,
+                            preserve_unfiltered=preserve_unfiltered,
                         )
 
                 if actor in {"post_stats", "reels_stats"}:

@@ -873,6 +873,58 @@ describe("SchedulerService", () => {
     expect(queueInfrastructure.publish).not.toHaveBeenCalled();
   });
 
+  it("immediately sends a newly scheduled keyword to Dataset Center priority bootstrap", async () => {
+    const repository = {
+      findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),
+      findByName: jest.fn(async () => null),
+      create: jest.fn(async (data: Record<string, unknown>) => ({ id: "scheduler-1", ...data })),
+    };
+    const datasets = {
+      prioritizeScheduleDemand: jest.fn(async () => ({
+        keywordIds: ["keyword-haji-isam"],
+        dispatched: true,
+      })),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+      undefined,
+      undefined,
+      datasets as never,
+    );
+
+    const created = await service.create("workspace-1", "user-1", {
+      name: "Haji Isam",
+      triggerType: SchedulerTriggerType.CRON,
+      cronExpression: "0 20 * * *",
+      configuration: {
+        type: "engine_actor_group",
+        query: "Haji Isam",
+        queries: ["Haji Isam"],
+        lookbackDays: 7,
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "twitter",
+            actor: "twitter_search_tweets",
+            mode: "async",
+            params: { keyword: "Haji Isam", limit: 5 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    });
+
+    expect(datasets.prioritizeScheduleDemand).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      created.configuration,
+    );
+  });
+
   it("returns an actionable conflict when a concurrent schedule uses the same name", async () => {
     const repository = {
       findOrCreateDailyMonitoringInvestigation: jest.fn(async () => ({ id: "system-context-1" })),

@@ -17,7 +17,9 @@ import { Button, buttonVariants } from "../../../components/ui/button";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { cn } from "../../../lib/utils";
+import { downloadJson, jsonFilename } from "../../../lib/download-json";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
+import { usePermission } from "../../auth/hooks/usePermission";
 import { copyText } from "../../report/utils/executive-brief";
 import { useSchedulerExecutionDetail, useSchedulerReanalysis } from "../hooks/useSchedulers";
 import { schedulerService } from "../services/scheduler.service";
@@ -40,6 +42,7 @@ export function SchedulerAnalysisPageView({
   executionId: string;
 }) {
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
+  const { can } = usePermission();
   const detail = useSchedulerExecutionDetail(workspaceId, schedulerId, executionId);
   const refetchDetail = detail.refetch;
   const reanalysis = useSchedulerReanalysis(workspaceId, schedulerId, executionId);
@@ -171,6 +174,26 @@ export function SchedulerAnalysisPageView({
                   <Download className="h-4 w-4" />
                   PDF
                 </Button>
+                {(can("data.export") || can("report.export")) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-2"
+                    title="Unduh seluruh data eksekusi dan laporan ini sebagai JSON"
+                    onClick={() =>
+                      downloadJson(jsonFilename(`schedule-${report.title}`), {
+                        schemaVersion: 1,
+                        source: "schedule_execution",
+                        exportedAt: new Date().toISOString(),
+                        execution: detail.data,
+                        selectedReport: report,
+                      })
+                    }
+                  >
+                    <Download className="h-4 w-4" />
+                    JSON
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -182,6 +205,8 @@ export function SchedulerAnalysisPageView({
                         schedulerId,
                         executionId,
                         origin: window.location.origin,
+                        executionStartedAt: detail.data.startedAt,
+                        executionFinishedAt: detail.data.finishedAt,
                       }),
                     );
                     setNotice("copy");

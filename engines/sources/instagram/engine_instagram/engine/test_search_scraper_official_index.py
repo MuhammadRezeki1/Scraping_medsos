@@ -9,6 +9,58 @@ from search_scraper import InstagramSearchScraper
 
 
 class InstagramOfficialIndexFallbackTest(unittest.TestCase):
+    def test_dataset_corpus_keeps_combined_hashtag_with_zero_engagement(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_priority_media_profile_posts = MagicMock(return_value=[])
+        scraper._topsearch = MagicMock(return_value={"hashtags": [], "users": []})
+        scraper._collect_hashtag_posts = MagicMock(return_value={
+            "posts": [
+                {
+                    "media_id": "combined-zero",
+                    "shortcode": "combined-zero",
+                    "owner_username": "pekanbarutalks",
+                    "caption": "Kabut asap kembali terlihat",
+                    "hashtag": "karhutlariau",
+                    "taken_at": int(time.time()),
+                    "like_count": 0,
+                    "comment_count": 0,
+                    "view_count": 0,
+                },
+                {
+                    "media_id": "riau-only",
+                    "shortcode": "riau-only",
+                    "owner_username": "creator-riau",
+                    "caption": "Agenda warga Riau hari ini",
+                    "hashtag": "riau",
+                    "taken_at": int(time.time()),
+                    "like_count": 99_000,
+                },
+            ]
+        })
+
+        with patch("builtins.print"):
+            result = scraper._legacy_search_keyword_hashtags(
+                "karhutla riau",
+                max_posts=20,
+                max_hashtags=1,
+                media_only=False,
+                result_limit=20,
+                preserve_unfiltered=True,
+            )
+
+        self.assertEqual(
+            [post["media_id"] for post in result["posts"]],
+            ["combined-zero", "riau-only"],
+        )
+        self.assertEqual(result["posts"][0]["like_count"], 0)
+        requested_limits = [
+            call.kwargs["max_posts"]
+            for call in scraper._collect_hashtag_posts.call_args_list
+        ]
+        self.assertTrue(requested_limits)
+        self.assertLessEqual(max(requested_limits), 20)
+
     def test_general_search_collects_minimum_pool_before_top_n_selection(self):
         scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
         scraper._ensure_ready = MagicMock()

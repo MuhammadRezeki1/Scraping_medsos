@@ -1,18 +1,35 @@
 "use client";
 
-import { AlertCircle, ArrowLeft, CalendarClock, RefreshCw } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CalendarClock,
+  Download,
+  LoaderCircle,
+  RefreshCw,
+} from "lucide-react";
 import Link from "next/link";
 import { LoadingState } from "../../../components/common/LoadingState";
 import { Button, buttonVariants } from "../../../components/ui/button";
 import { PermissionGuard } from "../../auth/components/PermissionGuard";
+import { usePermission } from "../../auth/hooks/usePermission";
+import { downloadJson, jsonFilename } from "../../../lib/download-json";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { useScheduler } from "../hooks/useSchedulers";
 import { SchedulerDetail } from "./SchedulerView";
+import { schedulerService } from "../services/scheduler.service";
 
 export function SchedulerDetailPageView({ schedulerId }: { schedulerId: string }) {
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const workspace = useWorkspaceStore((state) => state.activeWorkspace);
   const scheduler = useScheduler(workspaceId, schedulerId);
+  const { can } = usePermission();
+  const exportSchedule = useMutation({
+    mutationFn: () => schedulerService.exportAll(schedulerId),
+    onSuccess: (data) =>
+      downloadJson(jsonFilename(`schedule-${scheduler.data?.name ?? schedulerId}`), data),
+  });
 
   return (
     <PermissionGuard module="schedulers">
@@ -71,15 +88,40 @@ export function SchedulerDetailPageView({ schedulerId }: { schedulerId: string }
                 </p>
               </div>
             </div>
-            <Button
-              variant="outline"
-              size="icon"
-              title="Muat ulang detail"
-              onClick={() => void scheduler.refetch()}
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
+            <div className="flex items-center gap-2">
+              {(can("data.export") || can("report.export")) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2"
+                  title="Unduh seluruh konfigurasi, eksekusi, laporan, dan data sumber Schedule"
+                  disabled={exportSchedule.isPending}
+                  onClick={() => exportSchedule.mutate()}
+                >
+                  {exportSchedule.isPending ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  {exportSchedule.isPending ? "Menyiapkan..." : "Download JSON"}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="icon"
+                title="Muat ulang detail"
+                onClick={() => void scheduler.refetch()}
+              >
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
           </header>
+
+          {exportSchedule.isError && (
+            <p className="text-xs text-red-400">
+              Export JSON gagal: {exportSchedule.error.message}
+            </p>
+          )}
 
           <SchedulerDetail item={scheduler.data} workspaceId={workspaceId} />
         </div>
