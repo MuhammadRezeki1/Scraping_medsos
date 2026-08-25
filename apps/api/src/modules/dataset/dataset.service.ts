@@ -72,8 +72,11 @@ const PLATFORMS = DATASET_KEYWORD_PLATFORMS;
 const COLLECTOR_SETTING_KEY = "dataset-collector";
 const COLLECTOR_SCOPE_SETTING_KEY = "dataset-collector-scope";
 const PRIORITY_KEYWORDS_SETTING_KEY = "dataset-priority-keywords";
+const SESSION_RECOVERY_SETTING_PREFIX = "dataset-session-recovery:";
 const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
+const RATE_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
+const SESSION_PROBE_INTERVAL_MS = 60 * 1000;
 const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
   ["karhutla", ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"]],
   [
@@ -172,11 +175,23 @@ type DatasetTaskResolution =
   | { status: "COMPLETE"; stopReason: DatasetCrawlStopReason }
   | { status: "BUSY" };
 
+interface DatasetPlatformIssue {
+  platform: DatasetPlatform;
+  code: "SESSION_REQUIRED" | "RATE_LIMIT";
+  message: string;
+  blockedAt: string;
+  retryAt: string | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+
 @Injectable()
 export class DatasetService {
   private readonly logger = new Logger(DatasetService.name);
   private readonly seedPromises = new Map<string, Promise<void>>();
   private readonly analysisStepJobs = new Map<string, AnalysisStepJob>();
+  private readonly sessionProbeAt = new Map<string, number>();
+  private readonly sessionRecoveryScanAt = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -492,6 +507,10 @@ export class DatasetService {
         platform: job.engine.platform as DatasetKeywordPlatform,
       });
     }
+    const platformIssuesByKeyword = await this.keywordPlatformIssues(
+      workspaceId,
+      items.map((item) => item.id),
+    );
     const orderedItems =
       query.scope === "priority"
         ? [...items].sort(
@@ -533,6 +552,7 @@ export class DatasetService {
           resultCount: keywordProgressTotal(platformProgress),
           platformProgress,
           cycleProgress,
+          platformIssues: platformIssuesByKeyword.get(item.id) ?? [],
           targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
           totalTarget: DATASET_KEYWORD_TARGET_PER_PLATFORM * DATASET_KEYWORD_PLATFORMS.length,
         };
@@ -2263,14 +2283,21 @@ export class DatasetService {
       (latestPlatformJob.status === JobStatus.FAILED ||
         latestPlatformJob.status === JobStatus.CANCELLED)
     ) {
-      const failure = classifyEngineFailure(latestPlatformJob.errorMessage);
+      const issueCode = this.datasetPlatformIssueCode(latestPlatformJob.errorMessage);
+      const sessionRecovered =
+        issueCode === "SESSION_REQUIRED" &&
+        (await this.sessionRecoveredAfter(
+          workspaceId,
+          input.platform,
+          latestPlatformJob.createdAt,
+        ));
       const isRateLimitCooldown =
-        failure?.code === "rate_limited" &&
-        latestPlatformJob.createdAt.getTime() > Date.now() - 60 * 60 * 1000;
-      if (failure?.code === "session_required" || isRateLimitCooldown) {
+        issueCode === "RATE_LIMIT" &&
+        latestPlatformJob.createdAt.getTime() > Date.now() - RATE_LIMIT_COOLDOWN_MS;
+      if ((issueCode === "SESSION_REQUIRED" && !sessionRecovered) || isRateLimitCooldown) {
         return {
           status: "COMPLETE",
-          stopReason: failure.code === "session_required" ? "SESSION_REQUIRED" : "RATE_LIMIT",
+          stopReason: issueCode === "SESSION_REQUIRED" ? "SESSION_REQUIRED" : "RATE_LIMIT",
         };
       }
     }
@@ -2317,18 +2344,26 @@ export class DatasetService {
       )
         ? latestCompleted
         : undefined;
-    if (
-      transientDiscovery &&
-      transientDiscovery.createdAt.getTime() > Date.now() - TRANSIENT_CRAWL_RETRY_COOLDOWN_MS
-    ) {
+    if (transientDiscovery) {
       const reason = transientDiscovery.errorMessage ?? "";
-      if (/SESSION_REQUIRED/i.test(reason)) {
+      const issueCode = this.datasetPlatformIssueCode(reason);
+      const ageMs = Date.now() - transientDiscovery.createdAt.getTime();
+      if (
+        issueCode === "SESSION_REQUIRED" &&
+        !(await this.sessionRecoveredAfter(
+          workspaceId,
+          input.platform,
+          transientDiscovery.createdAt,
+        ))
+      ) {
         return { status: "COMPLETE", stopReason: "SESSION_REQUIRED" };
       }
-      if (/RATE_LIMITED/i.test(reason)) {
+      if (issueCode === "RATE_LIMIT" && ageMs < RATE_LIMIT_COOLDOWN_MS) {
         return { status: "COMPLETE", stopReason: "RATE_LIMIT" };
       }
-      return { status: "BUSY" };
+      if (!issueCode && ageMs < TRANSIENT_CRAWL_RETRY_COOLDOWN_MS) {
+        return { status: "BUSY" };
+      }
     }
     const completed = jobs.filter(
       (job) =>
@@ -2429,6 +2464,251 @@ export class DatasetService {
         errorMessage: null,
       },
     });
+  }
+
+  async recoverSessionBlockedKeywords(workspaceId: string): Promise<number> {
+    const lastScanAt = this.sessionRecoveryScanAt.get(workspaceId) ?? 0;
+    if (Date.now() - lastScanAt < SESSION_PROBE_INTERVAL_MS) return 0;
+    this.sessionRecoveryScanAt.set(workspaceId, Date.now());
+
+    const jobs = await this.prisma.engineJob.findMany({
+      where: {
+        workspaceId,
+        status: { in: [JobStatus.FAILED, JobStatus.COMPLETED] },
+        errorMessage: { not: null },
+      },
+      select: {
+        input: true,
+        errorMessage: true,
+        createdAt: true,
+        engine: { select: { platform: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 20_000,
+    });
+    const latestByKeywordPlatform = new Map<
+      string,
+      { keywordId: string; platform: DatasetPlatform; createdAt: Date }
+    >();
+    for (const job of jobs) {
+      if (this.datasetPlatformIssueCode(job.errorMessage) !== "SESSION_REQUIRED") continue;
+      const keywordId = datasetKeywordId(job.input);
+      const platform = this.datasetJobPlatform(job.input, job.engine.platform);
+      if (!keywordId || !platform) continue;
+      const key = `${keywordId}:${platform}`;
+      if (!latestByKeywordPlatform.has(key)) {
+        latestByKeywordPlatform.set(key, { keywordId, platform, createdAt: job.createdAt });
+      }
+    }
+
+    const blockedByPlatform = new Map<
+      DatasetPlatform,
+      Array<{ keywordId: string; createdAt: Date }>
+    >();
+    for (const blocked of latestByKeywordPlatform.values()) {
+      if (await this.sessionRecoveredAfter(workspaceId, blocked.platform, blocked.createdAt)) {
+        continue;
+      }
+      const current = blockedByPlatform.get(blocked.platform) ?? [];
+      current.push({ keywordId: blocked.keywordId, createdAt: blocked.createdAt });
+      blockedByPlatform.set(blocked.platform, current);
+    }
+
+    const recoveredKeywordIds = new Set<string>();
+    for (const [platform, blocked] of blockedByPlatform) {
+      const probeKey = `${workspaceId}:${platform}`;
+      const lastProbeAt = this.sessionProbeAt.get(probeKey) ?? 0;
+      if (Date.now() - lastProbeAt < SESSION_PROBE_INTERVAL_MS) continue;
+      this.sessionProbeAt.set(probeKey, Date.now());
+
+      const status = await this.engines.sessionStatus(workspaceId, platform).catch(() => null);
+      if (!status) continue;
+      const latestFailureAt = Math.max(...blocked.map((item) => item.createdAt.getTime()));
+      const details = this.record(status.details);
+      const statusUpdatedAt = status.updatedAt ? Date.parse(status.updatedAt) : Number.NaN;
+      const validatedNow = status.status === "ready" && status.configured;
+      const cachedReadyAfterFailure =
+        status.status === "configured" &&
+        status.configured &&
+        details.lastKnownStatus === "ready" &&
+        Number.isFinite(statusUpdatedAt) &&
+        statusUpdatedAt > latestFailureAt;
+      if (!validatedNow && !cachedReadyAfterFailure) continue;
+
+      const recoveredAt = new Date();
+      await this.prisma.systemSetting.upsert({
+        where: {
+          workspaceId_key: {
+            workspaceId,
+            key: this.sessionRecoverySettingKey(platform),
+          },
+        },
+        create: {
+          workspaceId,
+          key: this.sessionRecoverySettingKey(platform),
+          value: {
+            platform,
+            recoveredAt: recoveredAt.toISOString(),
+            sessionUpdatedAt: status.updatedAt ?? recoveredAt.toISOString(),
+          },
+        },
+        update: {
+          value: {
+            platform,
+            recoveredAt: recoveredAt.toISOString(),
+            sessionUpdatedAt: status.updatedAt ?? recoveredAt.toISOString(),
+          },
+        },
+      });
+      blocked.forEach((item) => recoveredKeywordIds.add(item.keywordId));
+      this.logger.log(
+        JSON.stringify({
+          event: "dataset_session_recovered",
+          workspaceId,
+          platform,
+          keywordCount: blocked.length,
+          recoveredAt: recoveredAt.toISOString(),
+        }),
+      );
+    }
+
+    if (recoveredKeywordIds.size > 0) {
+      await this.prisma.datasetKeyword.updateMany({
+        where: {
+          workspaceId,
+          id: { in: [...recoveredKeywordIds] },
+          active: true,
+          pausedAt: null,
+          deletedAt: null,
+        },
+        data: {
+          status: DatasetKeywordStatus.WAITING,
+          nextCrawlAt: new Date(),
+          retryCount: 0,
+          errorMessage: null,
+        },
+      });
+    }
+    return recoveredKeywordIds.size;
+  }
+
+  private async keywordPlatformIssues(
+    workspaceId: string,
+    keywordIds: string[],
+  ): Promise<Map<string, DatasetPlatformIssue[]>> {
+    if (keywordIds.length === 0) return new Map();
+    const jobs = await this.prisma.engineJob.findMany({
+      where: {
+        workspaceId,
+        status: { in: [JobStatus.FAILED, JobStatus.COMPLETED] },
+        errorMessage: { not: null },
+        OR: keywordIds.map((keywordId) => ({
+          input: { path: ["params", "dataset_keyword_id"], equals: keywordId },
+        })),
+      },
+      select: {
+        input: true,
+        errorMessage: true,
+        createdAt: true,
+        engine: { select: { platform: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 20_000,
+    });
+    const grouped = new Map<string, DatasetPlatformIssue[]>();
+    const seen = new Set<string>();
+    const recoveryByPlatform = new Map<DatasetPlatform, Date | null>();
+    for (const job of jobs) {
+      const code = this.datasetPlatformIssueCode(job.errorMessage);
+      const keywordId = datasetKeywordId(job.input);
+      const platform = this.datasetJobPlatform(job.input, job.engine.platform);
+      if (!code || !keywordId || !platform) continue;
+      const identity = `${keywordId}:${platform}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+
+      if (code === "SESSION_REQUIRED") {
+        if (!recoveryByPlatform.has(platform)) {
+          recoveryByPlatform.set(platform, await this.sessionRecoveryTime(workspaceId, platform));
+        }
+        const recoveredAt = recoveryByPlatform.get(platform);
+        if (recoveredAt && recoveredAt.getTime() > job.createdAt.getTime()) continue;
+      } else if (job.createdAt.getTime() <= Date.now() - RATE_LIMIT_COOLDOWN_MS) {
+        continue;
+      }
+
+      const params = this.record(this.record(job.input).params);
+      const issue: DatasetPlatformIssue = {
+        platform,
+        code,
+        message:
+          code === "SESSION_REQUIRED"
+            ? "Session perlu diperbarui; backfill otomatis dilanjutkan setelah validasi berhasil."
+            : "Provider sedang membatasi akses; platform akan dicoba lagi setelah cooldown.",
+        blockedAt: job.createdAt.toISOString(),
+        retryAt:
+          code === "RATE_LIMIT"
+            ? new Date(job.createdAt.getTime() + RATE_LIMIT_COOLDOWN_MS).toISOString()
+            : null,
+        dateFrom: typeof params.date_from === "string" ? params.date_from : null,
+        dateTo: typeof params.date_to === "string" ? params.date_to : null,
+      };
+      const current = grouped.get(keywordId) ?? [];
+      current.push(issue);
+      grouped.set(keywordId, current);
+    }
+    return grouped;
+  }
+
+  private datasetPlatformIssueCode(
+    errorMessage?: string | null,
+  ): DatasetPlatformIssue["code"] | null {
+    if (!errorMessage) return null;
+    if (/\bSESSION_REQUIRED\b/i.test(errorMessage)) return "SESSION_REQUIRED";
+    if (/\b(?:RATE_LIMITED|PROVIDER_COOLDOWN)\b/i.test(errorMessage)) return "RATE_LIMIT";
+    const failure = classifyEngineFailure(errorMessage);
+    if (failure?.code === "session_required") return "SESSION_REQUIRED";
+    if (failure?.code === "rate_limited") return "RATE_LIMIT";
+    return null;
+  }
+
+  private datasetJobPlatform(input: unknown, enginePlatform: string): DatasetPlatform | null {
+    const params = this.record(this.record(input).params);
+    const candidate =
+      typeof params.dataset_platform === "string" ? params.dataset_platform : enginePlatform;
+    return PLATFORMS.includes(candidate as DatasetPlatform) ? (candidate as DatasetPlatform) : null;
+  }
+
+  private sessionRecoverySettingKey(platform: DatasetPlatform): string {
+    return `${SESSION_RECOVERY_SETTING_PREFIX}${platform}`;
+  }
+
+  private async sessionRecoveryTime(
+    workspaceId: string,
+    platform: DatasetPlatform,
+  ): Promise<Date | null> {
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: {
+        workspaceId_key: {
+          workspaceId,
+          key: this.sessionRecoverySettingKey(platform),
+        },
+      },
+      select: { value: true },
+    });
+    const recoveredAt = this.record(setting?.value).recoveredAt;
+    if (typeof recoveredAt !== "string") return null;
+    const timestamp = Date.parse(recoveredAt);
+    return Number.isFinite(timestamp) ? new Date(timestamp) : null;
+  }
+
+  private async sessionRecoveredAfter(
+    workspaceId: string,
+    platform: DatasetPlatform,
+    failedAt: Date,
+  ): Promise<boolean> {
+    const recoveredAt = await this.sessionRecoveryTime(workspaceId, platform);
+    return Boolean(recoveredAt && recoveredAt.getTime() > failedAt.getTime());
   }
 
   private rotatedDatasetPlatforms(cursor: number): DatasetPlatform[] {

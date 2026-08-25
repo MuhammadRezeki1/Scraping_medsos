@@ -50,6 +50,12 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
         if (recovered > 0) {
           this.logger.warn(`Recovered ${recovered} stale dataset keyword status(es)`);
         }
+        const recoveredSessions = await this.datasets.recoverSessionBlockedKeywords(workspace.id);
+        if (recoveredSessions > 0) {
+          this.logger.log(
+            `Session recovery membuka kembali ${recoveredSessions} dataset keyword untuk backfill`,
+          );
+        }
         if ((await this.datasets.collectorState(workspace.id)).paused) continue;
         const activeScheduledMissions = await this.prisma.schedulerExecution.findMany({
           where: {

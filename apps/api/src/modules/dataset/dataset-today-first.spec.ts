@@ -288,6 +288,173 @@ describe("DatasetService today-first orchestration", () => {
     expect(prisma.engineJob.findMany).not.toHaveBeenCalled();
   });
 
+  it("reopens the blocked date operation after a newer session recovery marker", async () => {
+    const failedAt = new Date(Date.now() - 5 * 60 * 1000);
+    const { service, prisma } = serviceFor("BOOTSTRAPPING");
+    prisma.engineJob.findFirst.mockResolvedValue({
+      status: JobStatus.FAILED,
+      errorMessage: "SESSION_REQUIRED: session expired",
+      createdAt: failedAt,
+    });
+    prisma.systemSetting.findUnique.mockImplementation(async (query: unknown) => {
+      const key = (query as { where?: { workspaceId_key?: { key?: string } } }).where
+        ?.workspaceId_key?.key;
+      return key === "dataset-session-recovery:instagram"
+        ? { value: { recoveredAt: new Date().toISOString() } }
+        : {
+            value: {
+              lifecycle: "BOOTSTRAPPING",
+              scheduleUrgent: false,
+              requestedAt: null,
+              bootstrapCompletedAt: null,
+            },
+          };
+    });
+    const resolve = (
+      service as unknown as {
+        resolveDatasetCrawlTask(
+          workspaceId: string,
+          keywordId: string,
+          input: Record<string, unknown>,
+        ): Promise<unknown>;
+      }
+    ).resolveDatasetCrawlTask.bind(service);
+
+    await expect(
+      resolve("workspace-1", keyword.id, {
+        platform: "instagram",
+        mode: "BOOTSTRAP_BACKFILL",
+        dateFrom: shiftDateKey(jakartaDateKey(), -1),
+        dateTo: shiftDateKey(jakartaDateKey(), -1),
+        cycle: "bootstrap-history",
+        priority: 1,
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        status: "READY",
+        task: expect.objectContaining({ platform: "instagram", round: 1 }),
+      }),
+    );
+    expect(prisma.engineJob.findMany).toHaveBeenCalled();
+  });
+
+  it("wakes blocked keywords after the platform session validates successfully", async () => {
+    const failedAt = new Date(Date.now() - 5 * 60 * 1000);
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const upsert = jest.fn().mockResolvedValue({});
+    const sessionStatus = jest.fn().mockResolvedValue({
+      platform: "instagram",
+      supported: true,
+      required: true,
+      kind: "cookies",
+      configured: true,
+      status: "ready",
+      message: "Session ready",
+      updatedAt: new Date().toISOString(),
+    });
+    const prisma = {
+      engineJob: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            input: {
+              params: {
+                dataset_keyword_id: keyword.id,
+                dataset_platform: "instagram",
+                date_from: shiftDateKey(jakartaDateKey(), -1),
+                date_to: jakartaDateKey(),
+              },
+            },
+            errorMessage: "SESSION_REQUIRED: session expired",
+            createdAt: failedAt,
+            engine: { platform: "instagram" },
+          },
+        ]),
+      },
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        upsert,
+      },
+      datasetKeyword: { updateMany },
+    };
+    const service = new DatasetService(
+      prisma as never,
+      { sessionStatus } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(service.recoverSessionBlockedKeywords("workspace-1")).resolves.toBe(1);
+    expect(sessionStatus).toHaveBeenCalledWith("workspace-1", "instagram");
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId_key: {
+            workspaceId: "workspace-1",
+            key: "dataset-session-recovery:instagram",
+          },
+        },
+      }),
+    );
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { in: [keyword.id] } }),
+        data: expect.objectContaining({
+          status: DatasetKeywordStatus.WAITING,
+          nextCrawlAt: expect.any(Date),
+          retryCount: 0,
+          errorMessage: null,
+        }),
+      }),
+    );
+    await expect(service.recoverSessionBlockedKeywords("workspace-1")).resolves.toBe(0);
+    expect(prisma.engineJob.findMany).toHaveBeenCalledTimes(1);
+    expect(sessionStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps blocked keywords parked while the platform session is invalid", async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const upsert = jest.fn().mockResolvedValue({});
+    const sessionStatus = jest.fn().mockResolvedValue({
+      platform: "instagram",
+      configured: false,
+      status: "invalid",
+      updatedAt: new Date().toISOString(),
+    });
+    const prisma = {
+      engineJob: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            input: {
+              params: {
+                dataset_keyword_id: keyword.id,
+                dataset_platform: "instagram",
+              },
+            },
+            errorMessage: "SESSION_REQUIRED: session expired",
+            createdAt: new Date(Date.now() - 5 * 60 * 1000),
+            engine: { platform: "instagram" },
+          },
+        ]),
+      },
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        upsert,
+      },
+      datasetKeyword: { updateMany },
+    };
+    const service = new DatasetService(
+      prisma as never,
+      { sessionStatus } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(service.recoverSessionBlockedKeywords("workspace-1")).resolves.toBe(0);
+    expect(sessionStatus).toHaveBeenCalledWith("workspace-1", "instagram");
+    expect(upsert).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it("checkpoints a transient failure and retries only after cooldown", async () => {
     const jobs = jest.fn().mockResolvedValue([
       {

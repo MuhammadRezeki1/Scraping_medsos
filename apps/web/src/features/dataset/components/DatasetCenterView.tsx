@@ -43,7 +43,7 @@ import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { dashboardService } from "../../dashboard/services/dashboard.service";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { datasetService } from "../services/dataset.service";
-import type { DatasetPlatform, DatasetPost } from "../types/dataset.types";
+import type { DatasetKeyword, DatasetPlatform, DatasetPost } from "../types/dataset.types";
 import { formatViewMetric, viewMetricTitle } from "../utils/engagement";
 import { downloadJson, jsonFilename } from "../../../lib/download-json";
 
@@ -883,39 +883,78 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                     {keywordSourceFilterMeta(keyword.relevanceMode).label}
                   </span>
                   <span
-                    className={`font-mono text-[11px] ${keywordStatusMeta(keyword.status).className}`}
+                    className={`font-mono text-[11px] ${keywordStatusMeta(keyword.status, keyword.activeJob?.platform, keywordPlatformIssues(keyword)).className}`}
+                    title={
+                      keywordPlatformIssues(keyword).length > 0
+                        ? keywordPlatformIssues(keyword)
+                            .map((issue) => issue.message)
+                            .join(" ")
+                        : undefined
+                    }
                   >
-                    {keywordStatusMeta(keyword.status, keyword.activeJob?.platform).label}
+                    {
+                      keywordStatusMeta(
+                        keyword.status,
+                        keyword.activeJob?.platform,
+                        keywordPlatformIssues(keyword),
+                      ).label
+                    }
                   </span>
                   <div className="grid grid-cols-4 gap-2 font-mono text-[11px]">
-                    {(["instagram", "tiktok", "twitter", "news"] as const).map((item) => (
-                      <span
-                        key={item}
-                        className={
-                          keyword.platformProgress[item] > 0
-                            ? "text-emerald-400"
-                            : "text-muted-foreground"
-                        }
-                      >
-                        {item === "instagram"
-                          ? "IG"
-                          : item === "tiktok"
-                            ? "TT"
-                            : item === "twitter"
-                              ? "X"
-                              : "News"}{" "}
-                        {keyword.platformProgress[item]}
-                      </span>
-                    ))}
+                    {(["instagram", "tiktok", "twitter", "news"] as const).map((item) => {
+                      const issue = keywordPlatformIssues(keyword).find(
+                        (candidate) => candidate.platform === item,
+                      );
+                      return (
+                        <span
+                          key={item}
+                          title={issue?.message}
+                          className={
+                            issue?.code === "SESSION_REQUIRED"
+                              ? "text-red-400"
+                              : issue?.code === "RATE_LIMIT"
+                                ? "text-amber-400"
+                                : keyword.platformProgress[item] > 0
+                                  ? "text-emerald-400"
+                                  : "text-muted-foreground"
+                          }
+                        >
+                          {item === "instagram"
+                            ? "IG"
+                            : item === "tiktok"
+                              ? "TT"
+                              : item === "twitter"
+                                ? "X"
+                                : "News"}{" "}
+                          {keyword.platformProgress[item]}
+                        </span>
+                      );
+                    })}
                   </div>
                   <span className="font-mono">{keyword.resultCount}</span>
                   <span className="text-muted-foreground">
-                    {keyword.nextCrawlAt
-                      ? new Intl.DateTimeFormat("id-ID", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }).format(new Date(keyword.nextCrawlAt))
-                      : "-"}
+                    {keywordPlatformIssues(keyword).some(
+                      (issue) => issue.code === "SESSION_REQUIRED",
+                    )
+                      ? "Perbarui sesi"
+                      : keywordPlatformIssues(keyword).find((issue) => issue.code === "RATE_LIMIT")
+                            ?.retryAt
+                        ? new Intl.DateTimeFormat("id-ID", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }).format(
+                            new Date(
+                              keywordPlatformIssues(keyword).find(
+                                (issue) => issue.code === "RATE_LIMIT",
+                              )!.retryAt!,
+                            ),
+                          )
+                        : keyword.nextCrawlAt
+                          ? new Intl.DateTimeFormat("id-ID", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            }).format(new Date(keyword.nextCrawlAt))
+                          : "-"}
                   </span>
                   <div className="flex justify-end gap-1">
                     {(can("engine.execute") || can("system.manage")) && (
@@ -1030,6 +1069,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
 function keywordStatusMeta(
   status: string,
   platform?: DatasetPlatform,
+  platformIssues: NonNullable<DatasetKeyword["platformIssues"]> = [],
 ): { label: string; className: string } {
   if (status === "RUNNING") {
     return {
@@ -1037,11 +1077,31 @@ function keywordStatusMeta(
       className: "text-sky-400",
     };
   }
+  const sessionIssue = platformIssues.find((issue) => issue.code === "SESSION_REQUIRED");
+  if (sessionIssue) {
+    return {
+      label: `SESI DIPERLUKAN · ${PLATFORM_META[sessionIssue.platform].label.toUpperCase()}`,
+      className: "text-red-400",
+    };
+  }
+  const rateLimitIssue = platformIssues.find((issue) => issue.code === "RATE_LIMIT");
+  if (rateLimitIssue) {
+    return {
+      label: `COOLDOWN · ${PLATFORM_META[rateLimitIssue.platform].label.toUpperCase()}`,
+      className: "text-amber-400",
+    };
+  }
   if (status === "COMPLETED") return { label: "LENGKAP", className: "text-emerald-400" };
   if (status === "RETRY") return { label: "COBA LAGI", className: "text-amber-400" };
   if (status === "PAUSED") return { label: "DIJEDA", className: "text-muted-foreground" };
   if (status === "CANCELLED") return { label: "DIBATALKAN", className: "text-red-400" };
   return { label: "ANTREAN", className: "text-amber-300" };
+}
+
+function keywordPlatformIssues(
+  keyword: DatasetKeyword,
+): NonNullable<DatasetKeyword["platformIssues"]> {
+  return keyword.platformIssues ?? [];
 }
 
 function keywordSourceFilterMeta(mode: "strict" | "broad"): {

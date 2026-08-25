@@ -217,6 +217,21 @@ describe("DatasetService collector priority scope", () => {
         },
         engine: { platform: "news" },
       },
+      {
+        status: "FAILED",
+        input: {
+          params: {
+            dataset_keyword_id: keyword.id,
+            dataset_platform: "twitter",
+            date_from: "2026-08-24",
+            date_to: "2026-08-25",
+          },
+        },
+        output: null,
+        errorMessage: "SESSION_REQUIRED: cookie expired",
+        createdAt: new Date(),
+        engine: { platform: "twitter" },
+      },
     ]);
     const prisma = {
       datasetKeyword: {
@@ -232,6 +247,7 @@ describe("DatasetService collector priority scope", () => {
         ]),
       },
       engineJob: { findMany: findJobs },
+      systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
     };
     const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
     jest.spyOn(service as never, "seedWorkspace" as never).mockResolvedValue(undefined as never);
@@ -251,6 +267,14 @@ describe("DatasetService collector priority scope", () => {
       activeJob: { status: "RUNNING", platform: "tiktok" },
       platformProgress: { instagram: 91, tiktok: 40, twitter: 90, news: 5 },
       cycleProgress: { instagram: 30, tiktok: 0, twitter: 0, news: 0 },
+      platformIssues: [
+        expect.objectContaining({
+          platform: "twitter",
+          code: "SESSION_REQUIRED",
+          dateFrom: "2026-08-24",
+          dateTo: "2026-08-25",
+        }),
+      ],
       resultCount: 226,
       targetPerPlatform: 50,
       totalTarget: 200,

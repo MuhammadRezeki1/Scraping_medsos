@@ -114,6 +114,15 @@ export interface DatasetKeyword {
   } | null;
   platformProgress: Record<DatasetPlatform, number>;
   cycleProgress: Record<DatasetPlatform, number>;
+  platformIssues?: Array<{
+    platform: DatasetPlatform;
+    code: "SESSION_REQUIRED" | "RATE_LIMIT";
+    message: string;
+    blockedAt: string;
+    retryAt: string | null;
+    dateFrom: string | null;
+    dateTo: string | null;
+  }>;
   targetPerPlatform: number;
   totalTarget: number;
   masterTopic: { name: string; category: string; trending: boolean };
