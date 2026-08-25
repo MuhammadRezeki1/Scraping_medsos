@@ -41,6 +41,15 @@ export function useAiRouting() {
     // both success and failure so the card never appears unresponsive.
     onSettled: invalidate,
   });
+  const activateMutation = useMutation({
+    mutationFn: ({ id, combo }: { id: string; combo: string }) =>
+      settingsService.activateAiRouteCombo(id, combo),
+    onSettled: invalidate,
+  });
+  const testAllMutation = useMutation({
+    mutationFn: settingsService.testAllAiRouteCombos,
+    onSettled: invalidate,
+  });
   const discoverMutation = useMutation({
     mutationFn: settingsService.discoverAiRouteCombos,
     onSettled: invalidate,
@@ -52,6 +61,8 @@ export function useAiRouting() {
     updateMutation,
     deleteMutation,
     testMutation,
+    activateMutation,
+    testAllMutation,
     discoverMutation,
   };
 }

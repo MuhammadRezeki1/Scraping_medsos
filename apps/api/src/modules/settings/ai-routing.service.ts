@@ -9,6 +9,14 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { PrismaService } from "../../database/prisma.service";
 
 const SETTING_KEY = "ai-routing-profiles-v1";
+const ENVIRONMENT_ROUTE_ID = "environment";
+
+interface ComboHealth {
+  status: "unknown" | "healthy" | "failed";
+  checkedAt?: string;
+  latencyMs?: number;
+  message?: string;
+}
 
 interface StoredAiRoute {
   id: string;
@@ -16,11 +24,13 @@ interface StoredAiRoute {
   baseUrl: string;
   combo: string;
   availableCombos?: string[];
+  comboHealth?: Record<string, ComboHealth>;
   enabled: boolean;
   priority: number;
-  encryptedApiKey: string;
-  iv: string;
-  authTag: string;
+  encryptedApiKey?: string;
+  iv?: string;
+  authTag?: string;
+  managedBy?: "environment" | "database";
   createdAt: string;
   updatedAt: string;
   lastTestAt?: string;
@@ -55,7 +65,7 @@ export class AiRoutingService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list() {
-    return (await this.stored()).map((item) => this.publicRoute(item));
+    return (await this.withEnvironmentRoute()).map((item) => this.publicRoute(item));
   }
 
   async create(input: AiRouteInput) {
@@ -74,6 +84,7 @@ export class AiRoutingService {
       enabled: false,
       priority: this.priority(input.priority),
       quotaStatus: "unknown",
+      managedBy: "database",
       ...secret,
       createdAt: now,
       updatedAt: now,
@@ -83,10 +94,19 @@ export class AiRoutingService {
   }
 
   async update(id: string, input: Partial<AiRouteInput>) {
-    const routes = await this.stored();
+    const routes = await this.withEnvironmentRoute();
     const index = routes.findIndex((item) => item.id === id);
     if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
     const current = routes[index]!;
+    const environmentManaged = current.managedBy === "environment";
+    if (
+      environmentManaged &&
+      (input.name !== undefined || input.baseUrl !== undefined || input.apiKey !== undefined)
+    ) {
+      throw new ServiceUnavailableException(
+        "Nama, endpoint, dan API key route environment dikelola oleh konfigurasi VPS",
+      );
+    }
     const updated: StoredAiRoute = {
       ...current,
       ...(input.name !== undefined ? { name: this.cleanName(input.name) } : {}),
@@ -101,6 +121,11 @@ export class AiRoutingService {
       !current.availableCombos.includes(updated.combo)
     ) {
       throw new ServiceUnavailableException("Combo tidak tersedia pada API key 9Router ini");
+    }
+    if (input.combo !== undefined && updated.combo !== current.combo) {
+      updated.enabled = false;
+      delete updated.lastTestStatus;
+      updated.lastTestMessage = "Model berubah dan harus diuji sebelum dapat diaktifkan.";
     }
     if (input.enabled !== undefined) {
       if (input.enabled && !updated.combo) {
@@ -118,6 +143,15 @@ export class AiRoutingService {
             : "Combo tidak dapat diaktifkan karena API key/otorisasi ditolak. Simpan API key yang valid lalu uji ulang.",
         );
       }
+      if (
+        input.enabled &&
+        updated.comboHealth?.[updated.combo]?.status !== "healthy" &&
+        updated.lastTestStatus !== "healthy"
+      ) {
+        throw new ServiceUnavailableException(
+          "Combo harus lulus uji inferensi sebelum dapat diaktifkan",
+        );
+      }
       updated.enabled = input.enabled;
     }
     if (input.apiKey?.trim()) Object.assign(updated, this.encrypt(input.apiKey.trim()));
@@ -127,6 +161,9 @@ export class AiRoutingService {
   }
 
   async remove(id: string) {
+    if (id === ENVIRONMENT_ROUTE_ID) {
+      throw new ServiceUnavailableException("Route environment tidak dapat dihapus");
+    }
     const routes = await this.stored();
     if (!routes.some((item) => item.id === id)) {
       throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
@@ -136,14 +173,16 @@ export class AiRoutingService {
   }
 
   async test(id: string) {
-    const routes = await this.stored();
+    const routes = await this.withEnvironmentRoute();
     const index = routes.findIndex((item) => item.id === id);
     if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
     const route = routes[index]!;
     const testedAt = new Date().toISOString();
     try {
-      const combos = await this.fetchCombos(route.baseUrl, this.decrypt(route));
+      const apiKey = this.apiKey(route);
+      const combos = await this.fetchCombos(route.baseUrl, apiKey);
       route.availableCombos = combos;
+      this.reconcileComboHealth(route, combos);
       route.lastDiscoveryAt = testedAt;
       if (!route.combo || !combos.includes(route.combo)) {
         route.enabled = false;
@@ -155,7 +194,15 @@ export class AiRoutingService {
         await this.save(routes);
         return this.publicRoute(route);
       }
-      await this.verifyCombo(route.baseUrl, this.decrypt(route), route.combo);
+      const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, route.combo);
+      this.setComboHealth(
+        route,
+        route.combo,
+        "healthy",
+        testedAt,
+        latencyMs,
+        "Inferensi JSON valid",
+      );
       route.quotaStatus = "available";
       route.quotaMessage = "Permintaan AI terakhir berhasil";
       route.quotaCheckedAt = testedAt;
@@ -167,6 +214,7 @@ export class AiRoutingService {
       await this.save(routes);
       return this.publicRoute(route);
     } catch (error) {
+      route.enabled = false;
       route.lastTestAt = testedAt;
       route.lastTestStatus = "failed";
       const failureMessage = this.safeErrorMessage(error);
@@ -179,6 +227,9 @@ export class AiRoutingService {
       if (!classified || route.quotaStatus === "rate_limited") {
         route.lastTestMessage = failureMessage;
       }
+      if (route.combo) {
+        this.setComboHealth(route, route.combo, "failed", testedAt, undefined, failureMessage);
+      }
       route.updatedAt = testedAt;
       await this.save(routes);
       throw new BadGatewayException(`9Router tidak dapat dihubungi: ${route.lastTestMessage}`);
@@ -186,24 +237,25 @@ export class AiRoutingService {
   }
 
   async discover(id: string, activateSelected?: boolean) {
-    const routes = await this.stored();
+    const routes = await this.withEnvironmentRoute();
     const index = routes.findIndex((item) => item.id === id);
     if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
     const route = routes[index]!;
     const checkedAt = new Date().toISOString();
     try {
-      const combos = await this.fetchCombos(route.baseUrl, this.decrypt(route));
+      const combos = await this.fetchCombos(route.baseUrl, this.apiKey(route));
       route.availableCombos = combos;
+      this.reconcileComboHealth(route, combos);
       route.lastDiscoveryAt = checkedAt;
       route.lastTestAt = checkedAt;
       if (route.combo && combos.includes(route.combo)) {
-        route.enabled = activateSelected ?? route.enabled;
-        route.lastTestStatus = "healthy";
-        route.lastTestMessage = `${combos.length} combo/model ditemukan; ${route.combo} siap digunakan`;
+        const selectedHealthy = route.comboHealth?.[route.combo]?.status === "healthy";
+        route.enabled = selectedHealthy ? (activateSelected ?? route.enabled) : false;
+        route.lastTestMessage = `${combos.length} combo/model ditemukan; uji ${route.combo} sebelum mengaktifkannya`;
       } else {
         route.combo = "";
         route.enabled = false;
-        route.lastTestStatus = "healthy";
+        delete route.lastTestStatus;
         route.lastTestMessage = `${combos.length} combo/model ditemukan. Pilih satu untuk mengaktifkan rute.`;
       }
       route.updatedAt = checkedAt;
@@ -229,26 +281,151 @@ export class AiRoutingService {
     }
   }
 
+  async activate(id: string, combo: string) {
+    const routes = await this.withEnvironmentRoute();
+    const index = routes.findIndex((item) => item.id === id);
+    if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
+    const route = routes[index]!;
+    const selected = this.cleanCombo(combo);
+    const testedAt = new Date().toISOString();
+    route.enabled = false;
+    route.combo = selected;
+    try {
+      const apiKey = this.apiKey(route);
+      const combos = await this.fetchCombos(route.baseUrl, apiKey);
+      route.availableCombos = combos;
+      route.lastDiscoveryAt = testedAt;
+      this.reconcileComboHealth(route, combos);
+      if (!combos.includes(selected)) {
+        throw new Error(`Combo ${selected} tidak ditemukan pada provider`);
+      }
+      const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, selected);
+      route.enabled = true;
+      route.lastTestAt = testedAt;
+      route.lastTestStatus = "healthy";
+      route.lastTestMessage = `Inferensi JSON berhasil; ${selected} sekarang aktif`;
+      route.quotaStatus = "available";
+      route.quotaMessage = "Permintaan AI terakhir berhasil";
+      route.quotaCheckedAt = testedAt;
+      delete route.retryAfter;
+      this.setComboHealth(route, selected, "healthy", testedAt, latencyMs, "Inferensi JSON valid");
+      route.updatedAt = testedAt;
+      await this.save(routes);
+      return this.publicRoute(route);
+    } catch (error) {
+      const failureMessage = this.safeErrorMessage(error);
+      route.lastTestAt = testedAt;
+      route.lastTestStatus = "failed";
+      route.lastTestMessage = failureMessage;
+      this.applyProviderFailureState(route, this.statusFromError(error), failureMessage, testedAt);
+      this.setComboHealth(route, selected, "failed", testedAt, undefined, failureMessage);
+      route.updatedAt = testedAt;
+      await this.save(routes);
+      throw new BadGatewayException(`Combo ${selected} gagal diuji: ${failureMessage}`);
+    }
+  }
+
+  async testAll(id: string) {
+    const routes = await this.withEnvironmentRoute();
+    const index = routes.findIndex((item) => item.id === id);
+    if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
+    const route = routes[index]!;
+    const checkedAt = new Date().toISOString();
+    try {
+      const apiKey = this.apiKey(route);
+      const combos = await this.fetchCombos(route.baseUrl, apiKey);
+      route.availableCombos = combos;
+      route.lastDiscoveryAt = checkedAt;
+      this.reconcileComboHealth(route, combos);
+      const results = await Promise.all(
+        combos.map(async (item) => {
+          try {
+            const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, item);
+            return {
+              combo: item,
+              status: "healthy" as const,
+              latencyMs,
+              message: "Inferensi JSON valid",
+            };
+          } catch (error) {
+            return {
+              combo: item,
+              status: "failed" as const,
+              latencyMs: undefined,
+              message: this.safeErrorMessage(error),
+            };
+          }
+        }),
+      );
+      for (const result of results) {
+        this.setComboHealth(
+          route,
+          result.combo,
+          result.status,
+          checkedAt,
+          result.latencyMs,
+          result.message,
+        );
+      }
+      const healthyCount = results.filter((item) => item.status === "healthy").length;
+      if (route.combo && route.comboHealth?.[route.combo]?.status !== "healthy") {
+        route.enabled = false;
+      }
+      route.lastTestAt = checkedAt;
+      route.lastTestStatus = healthyCount > 0 ? "healthy" : "failed";
+      route.lastTestMessage = `${healthyCount} dari ${results.length} combo/model lulus uji inferensi JSON`;
+      route.updatedAt = checkedAt;
+      await this.save(routes);
+      return this.publicRoute(route);
+    } catch (error) {
+      route.enabled = false;
+      route.lastTestAt = checkedAt;
+      route.lastTestStatus = "failed";
+      route.lastTestMessage = this.safeErrorMessage(error);
+      route.updatedAt = checkedAt;
+      await this.save(routes);
+      throw new BadGatewayException(`Daftar combo tidak dapat diuji: ${route.lastTestMessage}`);
+    }
+  }
+
   async recordProviderSuccess(id: string) {
-    if (id === "environment") return;
     await this.updateRuntimeState(id, (route, now) => {
       route.quotaStatus = "available";
       route.quotaMessage = "Permintaan AI terakhir berhasil";
       route.quotaCheckedAt = now;
       delete route.retryAfter;
+      route.lastTestAt = now;
+      route.lastTestStatus = "healthy";
+      route.lastTestMessage = `Inferensi laporan berhasil melalui ${route.combo}`;
+      if (route.combo) {
+        this.setComboHealth(
+          route,
+          route.combo,
+          "healthy",
+          now,
+          undefined,
+          "Inferensi laporan berhasil",
+        );
+      }
     });
   }
 
   async recordProviderFailure(id: string, status: number | undefined, message: string) {
-    if (id === "environment") return;
-    if (!this.providerFailureKind(status, message)) return;
     await this.updateRuntimeState(id, (route, now) => {
-      this.applyProviderFailureState(route, status, message, now);
+      const classified = this.applyProviderFailureState(route, status, message, now);
+      route.lastTestAt = now;
+      route.lastTestStatus = "failed";
+      route.lastTestMessage = classified
+        ? (route.quotaMessage ?? message)
+        : this.safeErrorMessage(message);
+      if (route.combo) {
+        this.setComboHealth(route, route.combo, "failed", now, undefined, route.lastTestMessage);
+      }
     });
   }
 
   async candidates(): Promise<AiProviderCandidate[]> {
-    const routes = await this.stored();
+    const routes = await this.withEnvironmentRoute();
     let routeStateChanged = false;
     let decryptionFailure = false;
     const configured = routes
@@ -273,7 +450,7 @@ export class AiRoutingService {
               name: item.name,
               baseUrl: item.baseUrl,
               model: item.combo,
-              apiKey: this.decrypt(item),
+              apiKey: this.apiKey(item),
             },
           ];
         } catch {
@@ -293,31 +470,19 @@ export class AiRoutingService {
         }
       });
     if (routeStateChanged) await this.save(routes).catch(() => undefined);
-    // Once Super Admin has configured routing, that list is authoritative.
-    // Do not silently reuse an environment key after every saved route is
-    // disabled, unavailable, rate-limited, or out of quota.
-    if (configured.length > 0 || (routes.length > 0 && !decryptionFailure)) return configured;
-    const apiKey = process.env.AI_API_KEY?.trim();
-    return apiKey ? this.environmentCandidates(apiKey) : [];
-  }
-
-  private environmentCandidates(apiKey: string): AiProviderCandidate[] {
-    const baseUrl = (process.env.AI_API_BASE_URL ?? "https://9router.netkrida.cloud/v1").replace(
-      /\/+$/,
-      "",
-    );
-    const models = [
-      process.env.AI_PREFERRED_MODEL?.trim() || "ChatabotMini",
-      process.env.AI_MODEL?.trim(),
-      ...(process.env.AI_MODEL_FALLBACKS ?? "ComboChatBot").split(",").map((model) => model.trim()),
-    ].filter((model): model is string => Boolean(model));
-    return [...new Set(models)].map((model, index) => ({
-      id: `environment:${model}`,
-      name: index === 0 ? "Environment preferred" : "Environment fallback",
-      baseUrl,
-      model,
-      apiKey,
-    }));
+    if (configured.length > 0 || !decryptionFailure) return configured;
+    const environment = routes.find((item) => item.id === ENVIRONMENT_ROUTE_ID);
+    return environment?.enabled && environment.combo
+      ? [
+          {
+            id: environment.id,
+            name: environment.name,
+            baseUrl: environment.baseUrl,
+            model: environment.combo,
+            apiKey: this.apiKey(environment),
+          },
+        ]
+      : [];
   }
 
   private async stored(): Promise<StoredAiRoute[]> {
@@ -325,6 +490,42 @@ export class AiRoutingService {
       where: { key: SETTING_KEY },
     });
     return Array.isArray(setting?.value) ? (setting.value as unknown as StoredAiRoute[]) : [];
+  }
+
+  private async withEnvironmentRoute(): Promise<StoredAiRoute[]> {
+    const routes = await this.stored();
+    const apiKey = process.env.AI_API_KEY?.trim();
+    const existing = routes.find((item) => item.id === ENVIRONMENT_ROUTE_ID);
+    if (!apiKey) return routes;
+    const baseUrl = (process.env.AI_API_BASE_URL ?? "https://9router.netkrida.cloud/v1").replace(
+      /\/+$/,
+      "",
+    );
+    if (existing) {
+      existing.name = "Provider VPS (environment)";
+      existing.baseUrl = baseUrl;
+      existing.managedBy = "environment";
+      return routes;
+    }
+    const now = new Date().toISOString();
+    const combo = process.env.AI_PREFERRED_MODEL?.trim() || process.env.AI_MODEL?.trim() || "";
+    return [
+      {
+        id: ENVIRONMENT_ROUTE_ID,
+        name: "Provider VPS (environment)",
+        baseUrl,
+        combo,
+        availableCombos: [],
+        comboHealth: {},
+        enabled: Boolean(combo),
+        priority: 50,
+        managedBy: "environment",
+        quotaStatus: "unknown",
+        createdAt: now,
+        updatedAt: now,
+      },
+      ...routes,
+    ];
   }
 
   private async save(routes: StoredAiRoute[]) {
@@ -346,10 +547,22 @@ export class AiRoutingService {
       baseUrl: item.baseUrl,
       combo: item.combo,
       availableCombos: item.availableCombos ?? [],
+      comboHealth: (item.availableCombos ?? []).map((combo) => ({
+        combo,
+        status: item.comboHealth?.[combo]?.status ?? "unknown",
+        checkedAt: item.comboHealth?.[combo]?.checkedAt ?? null,
+        latencyMs: item.comboHealth?.[combo]?.latencyMs ?? null,
+        message: item.comboHealth?.[combo]?.message ?? null,
+      })),
       enabled: item.enabled,
       priority: item.priority,
-      apiKeyConfigured: Boolean(item.encryptedApiKey),
-      maskedApiKey: "••••••••••••",
+      managedBy: item.managedBy ?? "database",
+      deletable: item.id !== ENVIRONMENT_ROUTE_ID,
+      apiKeyConfigured:
+        item.id === ENVIRONMENT_ROUTE_ID
+          ? Boolean(process.env.AI_API_KEY?.trim())
+          : Boolean(item.encryptedApiKey),
+      maskedApiKey: "************",
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastTestAt: item.lastTestAt ?? null,
@@ -375,6 +588,9 @@ export class AiRoutingService {
   }
 
   private decrypt(route: StoredAiRoute) {
+    if (!route.encryptedApiKey || !route.iv || !route.authTag) {
+      throw new ServiceUnavailableException("API key tersimpan tidak tersedia");
+    }
     const decipher = createDecipheriv(
       "aes-256-gcm",
       this.encryptionKey(),
@@ -385,6 +601,15 @@ export class AiRoutingService {
       decipher.update(Buffer.from(route.encryptedApiKey, "base64")),
       decipher.final(),
     ]).toString("utf8");
+  }
+
+  private apiKey(route: StoredAiRoute) {
+    if (route.id === ENVIRONMENT_ROUTE_ID) {
+      const apiKey = process.env.AI_API_KEY?.trim();
+      if (!apiKey) throw new ServiceUnavailableException("AI_API_KEY belum dikonfigurasi di VPS");
+      return apiKey;
+    }
+    return this.decrypt(route);
   }
 
   private encryptionKey() {
@@ -475,7 +700,8 @@ export class AiRoutingService {
     return combos;
   }
 
-  private async verifyCombo(baseUrl: string, apiKey: string, combo: string): Promise<void> {
+  private async verifyCombo(baseUrl: string, apiKey: string, combo: string): Promise<number> {
+    const startedAt = Date.now();
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -489,12 +715,17 @@ export class AiRoutingService {
         // 9Router combos can spend a small internal reasoning budget before
         // emitting visible text. Eight tokens produced HTTP 200 with an empty
         // message and incorrectly marked a valid route as failed.
-        max_tokens: 128,
+        max_tokens: 1_000,
         reasoning_effort: "low",
-        messages: [{ role: "user", content: "Balas tepat: OK" }],
+        messages: [
+          {
+            role: "user",
+            content: 'Balas hanya JSON valid tanpa markdown: {"status":"OK"}',
+          },
+        ],
       }),
       signal: AbortSignal.timeout(
-        this.envTimeoutMs("AI_ROUTER_VERIFY_TIMEOUT_MS", 90_000, 180_000),
+        this.envTimeoutMs("AI_ROUTER_VERIFY_TIMEOUT_MS", 150_000, 180_000),
       ),
     });
     const raw = await response.text();
@@ -509,6 +740,12 @@ export class AiRoutingService {
       if (typeof content !== "string" || !content.trim()) {
         throw new Error("respons AI kosong");
       }
+      const normalized = content
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/, "");
+      const parsed = JSON.parse(normalized) as { status?: unknown };
+      if (parsed.status !== "OK") throw new Error("respons JSON tidak berisi status OK");
     } catch (error) {
       throw new Error(
         `Uji inferensi mengembalikan respons tidak valid: ${
@@ -516,13 +753,38 @@ export class AiRoutingService {
         }`,
       );
     }
+    return Date.now() - startedAt;
+  }
+
+  private reconcileComboHealth(route: StoredAiRoute, combos: string[]) {
+    const current = route.comboHealth ?? {};
+    route.comboHealth = Object.fromEntries(
+      combos.map((combo) => [combo, current[combo] ?? { status: "unknown" }]),
+    );
+  }
+
+  private setComboHealth(
+    route: StoredAiRoute,
+    combo: string,
+    status: ComboHealth["status"],
+    checkedAt: string,
+    latencyMs?: number,
+    message?: string,
+  ) {
+    route.comboHealth ??= {};
+    route.comboHealth[combo] = {
+      status,
+      checkedAt,
+      ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(message ? { message } : {}),
+    };
   }
 
   private async updateRuntimeState(
     id: string,
     update: (route: StoredAiRoute, now: string) => void,
   ) {
-    const routes = await this.stored();
+    const routes = await this.withEnvironmentRoute();
     const route = routes.find((item) => item.id === id);
     if (!route) return;
     const now = new Date().toISOString();

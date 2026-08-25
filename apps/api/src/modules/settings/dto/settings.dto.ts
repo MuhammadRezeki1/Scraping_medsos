@@ -128,3 +128,11 @@ export class CreateAiRouteDto {
 }
 
 export class UpdateAiRouteDto extends PartialType(CreateAiRouteDto) {}
+
+export class ActivateAiRouteComboDto {
+  @ApiProperty({ example: "analyst" })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  combo!: string;
+}

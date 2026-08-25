@@ -21,6 +21,10 @@ export const settingsService = {
     api.put(`/ai-routing/${id}`, input),
   deleteAiRoute: (id: string): Promise<{ deleted: boolean }> => api.delete(`/ai-routing/${id}`),
   testAiRoute: (id: string): Promise<AiRouteProfile> => api.post(`/ai-routing/${id}/test`),
+  activateAiRouteCombo: (id: string, combo: string): Promise<AiRouteProfile> =>
+    api.post(`/ai-routing/${id}/activate`, { combo }),
+  testAllAiRouteCombos: (id: string): Promise<AiRouteProfile> =>
+    api.post(`/ai-routing/${id}/test-all`),
   discoverAiRouteCombos: (id: string): Promise<AiRouteProfile> =>
     api.post(`/ai-routing/${id}/discover`),
 };

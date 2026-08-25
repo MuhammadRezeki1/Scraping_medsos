@@ -49,7 +49,21 @@ describe("AiRoutingService", () => {
     });
     expect(JSON.stringify(storedValue)).not.toContain("sk-test-routing-key");
 
-    const selected = await service.update(created.id, { combo: "analyst", enabled: true });
+    jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "analyst" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ status: "OK" }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const selected = await service.activate(created.id, "analyst");
     expect(selected).toMatchObject({ combo: "analyst", enabled: true });
     await expect(service.candidates()).resolves.toEqual([
       expect.objectContaining({ id: created.id, model: "analyst" }),
@@ -199,7 +213,9 @@ describe("AiRoutingService", () => {
         });
       }
       return new Response(
-        JSON.stringify({ choices: [{ message: { role: "assistant", content: "OK" } }] }),
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: JSON.stringify({ status: "OK" }) } }],
+        }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     });
@@ -209,9 +225,7 @@ describe("AiRoutingService", () => {
       baseUrl: "https://9router.netkrida.cloud/v1",
       apiKey: "sk-test-routing-key",
     });
-    await service.update(route.id, { combo: "gpt", enabled: true });
-
-    await expect(service.test(route.id)).resolves.toMatchObject({
+    await expect(service.activate(route.id, "gpt")).resolves.toMatchObject({
       combo: "gpt",
       enabled: true,
       lastTestStatus: "healthy",
@@ -221,6 +235,66 @@ describe("AiRoutingService", () => {
       "https://9router.netkrida.cloud/v1/chat/completions",
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("exposes the VPS provider and persists a tested model switch without storing its API key", async () => {
+    const originalApiKey = process.env.AI_API_KEY;
+    const originalModel = process.env.AI_MODEL;
+    process.env.AI_API_KEY = "environment-provider-key";
+    process.env.AI_MODEL = "analyst";
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "analyst", owned_by: "combo" },
+              { id: "ChatabotMini", owned_by: "combo" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ status: "OK" }) } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const service = new AiRoutingService(prisma as never);
+
+    await expect(service.list()).resolves.toEqual([
+      expect.objectContaining({
+        id: "environment",
+        combo: "analyst",
+        managedBy: "environment",
+        deletable: false,
+      }),
+    ]);
+    await expect(service.activate("environment", "ChatabotMini")).resolves.toMatchObject({
+      combo: "ChatabotMini",
+      enabled: true,
+      lastTestStatus: "healthy",
+    });
+    await expect(service.candidates()).resolves.toEqual([
+      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+    ]);
+    expect(JSON.stringify(storedValue)).not.toContain("environment-provider-key");
+
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = originalApiKey;
+    if (originalModel === undefined) delete process.env.AI_MODEL;
+    else process.env.AI_MODEL = originalModel;
   });
 
   it("falls back to the environment provider when a VPS secret can no longer decrypt a route", async () => {
@@ -257,20 +331,27 @@ describe("AiRoutingService", () => {
     await expect(service.candidates()).resolves.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: "environment:environment-combo",
+          id: "environment",
           model: "environment-combo",
           apiKey: "environment-provider-key",
         }),
       ]),
     );
-    await expect(service.list()).resolves.toEqual([
-      expect.objectContaining({
-        id: "stale-route",
-        enabled: false,
-        lastTestStatus: "failed",
-        lastTestMessage: expect.stringContaining("tidak dapat didekripsi"),
-      }),
-    ]);
+    await expect(service.list()).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "stale-route",
+          enabled: false,
+          lastTestStatus: "failed",
+          lastTestMessage: expect.stringContaining("tidak dapat didekripsi"),
+        }),
+        expect.objectContaining({
+          id: "environment",
+          combo: "environment-combo",
+          managedBy: "environment",
+        }),
+      ]),
+    );
 
     if (originalApiKey === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = originalApiKey;

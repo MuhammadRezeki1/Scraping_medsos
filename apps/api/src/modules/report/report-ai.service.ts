@@ -2749,6 +2749,7 @@ export class ReportAiService {
     invalidOutputRetries = this.integerEnv("AI_INVALID_OUTPUT_RETRIES", 1, 0, 2),
   ): Promise<{ payload: ChatCompletionResponse; model: string }> {
     let lastError: unknown = new ServiceUnavailableException("Tidak ada combo AI aktif");
+    const failures: string[] = [];
     for (let validationRound = 0; validationRound <= invalidOutputRetries; validationRound += 1) {
       let invalidOutputSeen = false;
       for (const provider of providers) {
@@ -2793,6 +2794,8 @@ export class ReportAiService {
           return { payload, model };
         } catch (error) {
           lastError = error;
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          failures.push(`${provider.name} (${provider.model || "auto"}): ${errorMessage}`);
           const classification = this.classifyError(error);
           invalidOutputSeen ||= classification === "invalid_output";
           if (classification === "invalid_output") {
@@ -2812,6 +2815,9 @@ export class ReportAiService {
       }
       if (!invalidOutputSeen || validationRound >= invalidOutputRetries) break;
       await this.delay(this.retryDelay(validationRound + 1));
+    }
+    if (failures.length > 0) {
+      throw new BadGatewayException(`Semua rute AI gagal: ${failures.join(" | ")}`);
     }
     throw lastError;
   }

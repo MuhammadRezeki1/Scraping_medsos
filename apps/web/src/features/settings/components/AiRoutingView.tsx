@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import {
+  Activity,
   CheckCircle2,
   Check,
   Eye,
@@ -10,7 +11,9 @@ import {
   Plus,
   Power,
   RefreshCw,
+  Server,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button";
 import { AlertDialog } from "../../../components/ui/alert-dialog";
@@ -37,6 +40,8 @@ export function AiRoutingView() {
     updateMutation,
     deleteMutation,
     testMutation,
+    activateMutation,
+    testAllMutation,
     discoverMutation,
   } = useAiRouting();
   const [form, setForm] = useState(initialForm);
@@ -142,6 +147,11 @@ export function AiRoutingView() {
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-semibold">{route.name}</h3>
+                  {route.managedBy === "environment" && (
+                    <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                      <Server className="h-3 w-3" /> VPS
+                    </span>
+                  )}
                   <span className="rounded-full border px-2 py-0.5 text-xs">
                     {route.combo || "Combo belum dipilih"}
                   </span>
@@ -197,11 +207,21 @@ export function AiRoutingView() {
                     }
                   >
                     <option value="">Pilih combo</option>
-                    {route.availableCombos.map((combo) => (
-                      <option key={combo} value={combo}>
-                        {combo}
-                      </option>
-                    ))}
+                    {route.availableCombos.map((combo) => {
+                      const health = route.comboHealth.find((item) => item.combo === combo);
+                      const suffix =
+                        health?.status === "healthy"
+                          ? " - sehat"
+                          : health?.status === "failed"
+                            ? " - gagal"
+                            : " - belum diuji";
+                      return (
+                        <option key={combo} value={combo}>
+                          {combo}
+                          {suffix}
+                        </option>
+                      );
+                    })}
                   </select>
                   {route.availableCombos.length === 0 && (
                     <span className="block text-destructive">
@@ -209,25 +229,52 @@ export function AiRoutingView() {
                     </span>
                   )}
                 </label>
+                {route.comboHealth.length > 0 && (
+                  <div className="mt-3 grid max-w-xl gap-1 border-t pt-3">
+                    {route.comboHealth.map((health) => (
+                      <div
+                        key={health.combo}
+                        className="grid min-h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs"
+                      >
+                        <span className="truncate font-medium">{health.combo}</span>
+                        <span
+                          title={health.message ?? undefined}
+                          className={
+                            health.status === "healthy"
+                              ? "inline-flex items-center gap-1 text-emerald-500"
+                              : health.status === "failed"
+                                ? "inline-flex items-center gap-1 text-destructive"
+                                : "inline-flex items-center gap-1 text-muted-foreground"
+                          }
+                        >
+                          {health.status === "healthy" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          ) : health.status === "failed" ? (
+                            <XCircle className="h-3.5 w-3.5" />
+                          ) : (
+                            <Activity className="h-3.5 w-3.5" />
+                          )}
+                          {health.status === "healthy"
+                            ? `Sehat${health.latencyMs ? ` ${health.latencyMs} ms` : ""}`
+                            : health.status === "failed"
+                              ? "Gagal"
+                              : "Belum diuji"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={
-                    !(comboDrafts[route.id] ?? route.combo) ||
-                    updateMutation.isPending ||
-                    testMutation.isPending
-                  }
+                  disabled={!(comboDrafts[route.id] ?? route.combo) || activateMutation.isPending}
                   onClick={async () => {
                     const combo = comboDrafts[route.id] ?? route.combo;
                     if (!combo) return;
-                    setMessage(`Menerapkan dan menguji combo ${combo}...`);
+                    setMessage(`Menguji inferensi JSON ${combo} sebelum mengaktifkannya...`);
                     try {
-                      await updateMutation.mutateAsync({
-                        id: route.id,
-                        input: { combo, enabled: true },
-                      });
-                      const tested = await testMutation.mutateAsync(route.id);
+                      const tested = await activateMutation.mutateAsync({ id: route.id, combo });
                       setComboDrafts((current) => {
                         const next = { ...current };
                         delete next[route.id];
@@ -241,13 +288,35 @@ export function AiRoutingView() {
                     }
                   }}
                 >
-                  {updateMutation.isPending ||
-                  (testMutation.isPending && testMutation.variables === route.id) ? (
+                  {activateMutation.isPending && activateMutation.variables?.id === route.id ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Check className="mr-1.5 h-3.5 w-3.5" />
                   )}
                   Terapkan combo
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={testAllMutation.isPending}
+                  onClick={async () => {
+                    setMessage(`Menguji semua combo/model pada ${route.name}...`);
+                    try {
+                      const tested = await testAllMutation.mutateAsync(route.id);
+                      setMessage(tested.lastTestMessage ?? "Pemeriksaan semua combo selesai.");
+                    } catch (error) {
+                      setMessage(
+                        error instanceof Error ? error.message : "Pemeriksaan combo gagal",
+                      );
+                    }
+                  }}
+                >
+                  {testAllMutation.isPending && testAllMutation.variables === route.id ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Activity className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Uji semua
                 </Button>
                 <Button
                   variant="outline"
@@ -306,7 +375,12 @@ export function AiRoutingView() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={updateMutation.isPending}
+                  disabled={
+                    updateMutation.isPending ||
+                    (!route.enabled &&
+                      route.comboHealth.find((item) => item.combo === route.combo)?.status !==
+                        "healthy")
+                  }
                   onClick={() =>
                     updateMutation.mutate({ id: route.id, input: { enabled: !route.enabled } })
                   }
@@ -314,14 +388,16 @@ export function AiRoutingView() {
                   <Power className="mr-1.5 h-3.5 w-3.5" />{" "}
                   {route.enabled ? "Nonaktifkan" : "Aktifkan"}
                 </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={deleteMutation.isPending}
-                  onClick={() => setPendingDelete({ id: route.id, name: route.name })}
-                >
-                  <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Hapus
-                </Button>
+                {route.deletable && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => setPendingDelete({ id: route.id, name: route.name })}
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Hapus
+                  </Button>
+                )}
               </div>
             </CardContent>
           </Card>

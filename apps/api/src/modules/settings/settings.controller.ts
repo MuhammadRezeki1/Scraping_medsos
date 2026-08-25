@@ -14,6 +14,7 @@ import {
   UpdateSystemSettingsDto,
   UpdateUserDto,
   CreateAiRouteDto,
+  ActivateAiRouteComboDto,
   UpdateAiRouteDto,
 } from "./dto/settings.dto";
 import { SettingsService } from "./settings.service";
@@ -56,6 +57,18 @@ export class SettingsController {
   @RequirePermissions("system.manage", "settings.full")
   testAiRoute(@Param("id") id: string) {
     return this.aiRouting.test(id);
+  }
+
+  @Post("ai-routing/:id/activate")
+  @RequirePermissions("system.manage", "settings.full")
+  activateAiRouteCombo(@Param("id") id: string, @Body() input: ActivateAiRouteComboDto) {
+    return this.aiRouting.activate(id, input.combo);
+  }
+
+  @Post("ai-routing/:id/test-all")
+  @RequirePermissions("system.manage", "settings.full")
+  testAllAiRouteCombos(@Param("id") id: string) {
+    return this.aiRouting.testAll(id);
   }
 
   @Post("ai-routing/:id/discover")

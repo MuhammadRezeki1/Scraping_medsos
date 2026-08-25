@@ -27,7 +27,17 @@ export interface AiRouteProfile {
   baseUrl: string;
   combo: string;
   availableCombos: string[];
+  comboHealth: Array<{
+    combo: string;
+    status: "unknown" | "healthy" | "failed";
+    checkedAt: string | null;
+    latencyMs: number | null;
+    message: string | null;
+  }>;
   enabled: boolean;
+  priority: number;
+  managedBy: "environment" | "database";
+  deletable: boolean;
   apiKeyConfigured: boolean;
   maskedApiKey: string;
   createdAt: string;
@@ -48,4 +58,5 @@ export interface AiRouteInput {
   combo?: string;
   apiKey?: string;
   enabled?: boolean;
+  priority?: number;
 }
