@@ -99,7 +99,23 @@ function Start-NodeService {
   }
 
   $previousPort = $env:PORT
+  $previousDatabaseUrl = $env:DATABASE_URL
   $env:PORT = "$Port"
+  if ($Name -eq "api") {
+    $databaseUrl = $env:DATABASE_URL
+    if ([string]::IsNullOrWhiteSpace($databaseUrl)) {
+      $databaseUrlLine = Get-Content (Join-Path $siosRoot ".env") |
+        Where-Object { $_ -match '^DATABASE_URL=' } |
+        Select-Object -First 1
+      if ($databaseUrlLine) {
+        $databaseUrl = $databaseUrlLine.Substring("DATABASE_URL=".Length)
+      }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($databaseUrl)) {
+      $env:DATABASE_URL = $databaseUrl.Replace("host.docker.internal", "127.0.0.1")
+    }
+  }
   try {
     Start-Process `
       -FilePath $nodeExecutable `
@@ -111,6 +127,7 @@ function Start-NodeService {
     Write-StartupLog "Started $Name on $Port"
   } finally {
     $env:PORT = $previousPort
+    $env:DATABASE_URL = $previousDatabaseUrl
   }
 }
 
