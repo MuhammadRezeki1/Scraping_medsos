@@ -87,6 +87,35 @@ describe("DatasetService today-first orchestration", () => {
     );
   });
 
+  it("keeps manual Play clicks in one two-day cycle", async () => {
+    const { service } = serviceFor("ACTIVE");
+    const manualTask = (
+      service as unknown as {
+        defaultKeywordCrawlTask(
+          workspaceId: string,
+          value: typeof keyword,
+          platform: "instagram",
+          options: { forceNewCycle: boolean },
+        ): Promise<{ dateFrom: string; dateTo: string; cycle: string; operationKey: string }>;
+      }
+    ).defaultKeywordCrawlTask.bind(service);
+
+    const first = await manualTask("workspace-1", keyword, "instagram", {
+      forceNewCycle: true,
+    });
+    const second = await manualTask("workspace-1", keyword, "instagram", {
+      forceNewCycle: true,
+    });
+
+    expect(first).toMatchObject({
+      dateFrom: shiftDateKey(jakartaDateKey(), -1),
+      dateTo: jakartaDateKey(),
+      cycle: expect.stringContaining("manual"),
+    });
+    expect(second.cycle).toBe(first.cycle);
+    expect(second.operationKey).toBe(first.operationKey);
+  });
+
   it("moves to the first historical day only after every today platform is terminal", async () => {
     const jobs = jest.fn(async (query: Record<string, unknown>) => {
       const where = query.where as { AND: Array<{ input: { equals: string } }> };
@@ -152,6 +181,30 @@ describe("DatasetService today-first orchestration", () => {
     ).planKeywordCrawlTask.bind(service);
     await expect(plan("workspace-1", { ...keyword, crawlCount: 5 })).resolves.toEqual(
       expect.objectContaining({ mode: "SCHEDULE_REFRESH" }),
+    );
+  });
+
+  it("keeps schedule refresh urgent until every platform has fresh coverage", async () => {
+    const { service, prisma } = serviceFor("ACTIVE", { scheduleUrgent: true });
+    prisma.engineJob.findFirst.mockImplementation(async (query: Record<string, unknown>) => {
+      const where = query.where as {
+        AND?: Array<{ input?: { path?: string[]; equals?: string } }>;
+      };
+      const platform = where.AND?.find((item) => item.input?.path?.at(-1) === "dataset_platform")
+        ?.input?.equals;
+      return platform === "instagram" ? { id: "fresh-instagram" } : null;
+    });
+    const plan = (
+      service as unknown as {
+        planKeywordCrawlTask(
+          workspaceId: string,
+          value: typeof keyword,
+        ): Promise<{ mode: string; platform: string }>;
+      }
+    ).planKeywordCrawlTask.bind(service);
+
+    await expect(plan("workspace-1", { ...keyword, crawlCount: 5 })).resolves.toEqual(
+      expect.objectContaining({ mode: "SCHEDULE_REFRESH", platform: "instagram" }),
     );
   });
 

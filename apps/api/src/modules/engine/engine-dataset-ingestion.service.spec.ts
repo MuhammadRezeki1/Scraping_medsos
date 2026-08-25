@@ -707,6 +707,145 @@ describe("EngineDatasetIngestionService", () => {
     });
   });
 
+  it("does not erase persisted engagement when a refresh returns partial zero metrics", async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: "post-existing" });
+    const snapshotCreate = jest.fn();
+    const service = new EngineDatasetIngestionService({
+      datasetPost: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue({
+          id: "post-existing",
+          likeCount: 25n,
+          commentCount: 4n,
+          viewCount: 500n,
+          shareCount: 3n,
+          bookmarkCount: 2n,
+          quoteCount: 1n,
+          followerCount: 2_000n,
+        }),
+        upsert,
+      },
+      datasetSnapshot: {
+        findFirst: jest.fn().mockResolvedValue({
+          likeCount: 25n,
+          commentCount: 4n,
+          viewCount: 500n,
+          shareCount: 3n,
+          bookmarkCount: 2n,
+          quoteCount: 1n,
+          followerCount: 2_000n,
+        }),
+        create: snapshotCreate,
+      },
+    } as unknown as PrismaService);
+
+    await (
+      service as unknown as {
+        ingestPost(input: Record<string, unknown>): Promise<void>;
+      }
+    ).ingestPost({
+      workspaceId: "workspace-1",
+      platform: "tiktok",
+      keywordId: "keyword-1",
+      masterTopicId: "topic-1",
+      sourceUsername: null,
+      sourceName: null,
+      allowPublicSocial: true,
+      record: {
+        video_id: "video-existing",
+        description: "Karhutla Riau",
+        url: "https://www.tiktok.com/@source/video/video-existing",
+        diggCount: 0,
+        commentCount: 0,
+        playCount: 0,
+        shareCount: 0,
+      },
+    });
+
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          likeCount: 25n,
+          commentCount: 4n,
+          viewCount: 500n,
+          shareCount: 3n,
+        }),
+      }),
+    );
+    expect(snapshotCreate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a keyword-scoped copy when the canonical post belongs to another keyword", async () => {
+    const upsert = jest.fn().mockResolvedValue({ id: "keyword-copy" });
+    const findUnique = jest
+      .fn()
+      .mockResolvedValueOnce({
+        id: "canonical-post",
+        keywordId: "another-keyword",
+        likeCount: 80n,
+        commentCount: 8n,
+        viewCount: 800n,
+        shareCount: 4n,
+        bookmarkCount: 2n,
+        quoteCount: 1n,
+        followerCount: 500n,
+      })
+      .mockResolvedValueOnce(null);
+    const service = new EngineDatasetIngestionService({
+      datasetPost: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique,
+        upsert,
+      },
+      datasetSnapshot: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+      },
+    } as unknown as PrismaService);
+
+    await (
+      service as unknown as {
+        ingestPost(input: Record<string, unknown>): Promise<void>;
+      }
+    ).ingestPost({
+      workspaceId: "workspace-1",
+      platform: "tiktok",
+      keywordId: "karhutla-riau",
+      masterTopicId: "topic-1",
+      sourceUsername: null,
+      sourceName: null,
+      allowPublicSocial: true,
+      record: {
+        video_id: "shared-video",
+        description: "Karhutla Riau",
+        url: "https://www.tiktok.com/@source/video/shared-video",
+        diggCount: 0,
+        commentCount: 0,
+        playCount: 0,
+        shareCount: 0,
+      },
+    });
+
+    expect(findUnique).toHaveBeenCalledTimes(2);
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId_platform_externalId: {
+            workspaceId: "workspace-1",
+            platform: "tiktok",
+            externalId: expect.stringMatching(/^shared-video::kw:[a-f0-9]{12}$/),
+          },
+        },
+        create: expect.objectContaining({
+          keywordId: "karhutla-riau",
+          duplicateOfId: "canonical-post",
+          likeCount: 80n,
+          viewCount: 800n,
+        }),
+      }),
+    );
+  });
+
   it("persists all 100 comments while marking only the ranked report subset", async () => {
     const upsert = jest.fn().mockResolvedValue({ id: "comment" });
     const deleteMany = jest.fn().mockResolvedValue({ count: 2 });

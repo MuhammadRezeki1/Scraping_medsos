@@ -90,6 +90,10 @@ class TwitterJobRunner:
                 "SESSION_REQUIRED",
             }
             stop_reason = str((diagnostics or {}).get("stopReason") or "")
+            if stop_reason == "PROVIDER_INCOMPATIBLE" and not raw_items:
+                raise RuntimeError(
+                    "Twitter provider parser is incompatible with the current X web build"
+                )
             transient_reason = stop_reason if stop_reason in transient_stop_reasons else None
             self.job_repository.update_status(
                 job_uid,

@@ -97,7 +97,7 @@ export class EngineJobProcessor {
       // RabbitMQ can redeliver an unacked message after an API restart. Resume
       // the persisted upstream job instead of creating another scraper job.
       let result = current.externalJobId
-        ? await this.orchestrator.status(message.platform, current.externalJobId)
+        ? await this.statusWithRetry(message.platform, current.externalJobId)
         : await this.dispatchWithRetry(message);
       let status = this.toJobStatus(result.status);
       if (
@@ -307,7 +307,7 @@ export class EngineJobProcessor {
         await this.delay(this.pollInterval(message.platform));
       }
       pollImmediately = false;
-      result = await this.orchestrator.status(message.platform, result.jobId);
+      result = await this.statusWithRetry(message.platform, result.jobId);
       const terminalFailure =
         result.status === "failed" ? classifyEngineFailure(result.errorMessage) : null;
       if (
@@ -433,6 +433,32 @@ export class EngineJobProcessor {
       } catch (error) {
         lastError = error;
         if (attempt < 6) await this.delay(Math.min(1_000 * 2 ** (attempt - 1), 15_000));
+      }
+    }
+    throw lastError;
+  }
+
+  private async statusWithRetry(platform: string, jobId: string) {
+    const configured = Number(process.env.ENGINE_STATUS_ATTEMPTS ?? 4);
+    const maxAttempts = Number.isFinite(configured)
+      ? Math.max(1, Math.min(Math.trunc(configured), 8))
+      : 4;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await this.orchestrator.status(platform, jobId);
+      } catch (error) {
+        lastError = error;
+        const classification = classifyEngineFailure(error instanceof Error ? error.message : null);
+        if (!classification?.retryable || attempt === maxAttempts) throw error;
+        this.logger.warn(
+          `${platform} status ${jobId} gagal sementara; polling ulang (${attempt}/${maxAttempts - 1})`,
+        );
+        await this.delay(
+          process.env.NODE_ENV === "test"
+            ? 0
+            : Math.min(this.pollInterval(platform) * attempt, 10_000),
+        );
       }
     }
     throw lastError;

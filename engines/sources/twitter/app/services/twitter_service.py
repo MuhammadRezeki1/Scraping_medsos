@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from app.services.twscrape_compat import install_twscrape_xclid_compatibility
+
+install_twscrape_xclid_compatibility()
+
 from twscrape import API, gather
 
 from app.core.config import settings
@@ -236,15 +240,15 @@ def twitter_discovery_plan(
     )
     broad = _with_source_constraint(broad, source_constraint)
 
+    compact = re.sub(r"[^0-9A-Za-z_]+", "", intent.phrase).casefold()
     stage_terms: list[tuple[str, str]] = [("EXACT", exact)]
+    if compact:
+        stage_terms.append(
+            ("HASHTAG", _with_source_constraint(f"#{compact}", source_constraint))
+        )
     if intent.kind == "MULTI_CONCEPT":
         stage_terms.extend([("STRICT_AND", strict_and), ("ALIAS_AND", alias_and)])
     else:
-        compact = re.sub(r"[^0-9A-Za-z_]+", "", intent.phrase).casefold()
-        if compact:
-            stage_terms.append(
-                ("TOPIC_OR_ENTITY", _with_source_constraint(f"#{compact}", source_constraint))
-            )
         if alias_and != exact:
             stage_terms.append(("VALIDATED_ALIAS", alias_and))
 
@@ -351,6 +355,8 @@ def tweet_matches_date(tweet: dict[str, Any], since: str | None, until: str | No
 
 def _provider_failure_reason(error: Exception) -> str | None:
     message = str(error).casefold()
+    if re.search(r"xclid|x web scripts|signing script|transaction.?id", message):
+        return "PROVIDER_INCOMPATIBLE"
     if re.search(r"unauthori[sz]ed|login|required|invalid cookie|expired session", message):
         return "SESSION_REQUIRED"
     if re.search(r"rate.?limit|too many requests|\b429\b", message):
@@ -575,7 +581,12 @@ class TwitterService:
                     "durationMs": round((time.monotonic() - query_started_at) * 1000, 2),
                 }
             )
-            if provider_reason in {"SESSION_REQUIRED", "RATE_LIMITED", "PROVIDER_COOLDOWN"}:
+            if provider_reason in {
+                "SESSION_REQUIRED",
+                "RATE_LIMITED",
+                "PROVIDER_COOLDOWN",
+                "PROVIDER_INCOMPATIBLE",
+            }:
                 break
             if len(qualified) >= limit:
                 stop_reason = "SUCCESS"

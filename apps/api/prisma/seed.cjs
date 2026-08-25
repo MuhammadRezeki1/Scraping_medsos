@@ -488,6 +488,12 @@ function asBigInt(value) {
   return 0n;
 }
 
+function maximumBigInt(existing, incoming) {
+  const current = asBigInt(existing);
+  const candidate = asBigInt(incoming);
+  return current > candidate ? current : candidate;
+}
+
 async function seedRoles() {
   const permissionNames = [...new Set(Object.values(rolePermissions).flat())];
   for (const name of permissionNames) {
@@ -1072,6 +1078,7 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         masterTopicId,
         keyword: item.keyword,
         normalizedKeyword: item.normalizedKeyword,
+        relevanceMode: item.relevanceMode ?? "broad",
         priority: item.priority ?? 3,
         status: item.status ?? "WAITING",
         active: item.active ?? true,
@@ -1088,6 +1095,7 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
       },
       update: {
         keyword: item.keyword,
+        relevanceMode: item.relevanceMode ?? "broad",
         priority: item.priority ?? 3,
         // A repeated seed must not reactivate an operator-paused or deleted
         // keyword. Lifecycle fields are restored only by the create branch.
@@ -1122,14 +1130,36 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
 
   let importedPosts = 0;
   for (const item of sourceWorkspace.posts ?? []) {
-    const post = await prisma.datasetPost.upsert({
-      where: {
-        workspaceId_platform_externalId: {
-          workspaceId,
-          platform: item.platform,
-          externalId: item.externalId,
-        },
+    const identity = {
+      workspaceId_platform_externalId: {
+        workspaceId,
+        platform: item.platform,
+        externalId: item.externalId,
       },
+    };
+    const existingPost = await prisma.datasetPost.findUnique({
+      where: identity,
+      select: {
+        likeCount: true,
+        commentCount: true,
+        viewCount: true,
+        shareCount: true,
+        bookmarkCount: true,
+        quoteCount: true,
+        followerCount: true,
+      },
+    });
+    const engagement = {
+      likeCount: maximumBigInt(existingPost?.likeCount, item.likeCount),
+      commentCount: maximumBigInt(existingPost?.commentCount, item.commentCount),
+      viewCount: maximumBigInt(existingPost?.viewCount, item.viewCount),
+      shareCount: maximumBigInt(existingPost?.shareCount, item.shareCount),
+      bookmarkCount: maximumBigInt(existingPost?.bookmarkCount, item.bookmarkCount),
+      quoteCount: maximumBigInt(existingPost?.quoteCount, item.quoteCount),
+      followerCount: maximumBigInt(existingPost?.followerCount, item.followerCount),
+    };
+    const post = await prisma.datasetPost.upsert({
+      where: identity,
       create: {
         workspaceId,
         platform: item.platform,
@@ -1150,12 +1180,7 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         language: item.language ?? "id",
         location: item.location ?? null,
         postedAt: item.postedAt ? asDate(item.postedAt) : null,
-        likeCount: asBigInt(item.likeCount),
-        commentCount: asBigInt(item.commentCount),
-        viewCount: asBigInt(item.viewCount),
-        shareCount: asBigInt(item.shareCount),
-        bookmarkCount: asBigInt(item.bookmarkCount),
-        followerCount: asBigInt(item.followerCount),
+        ...engagement,
         aiTopic: item.aiTopic ?? null,
         aiConfidence: item.aiConfidence ?? null,
         permanent: item.permanent ?? false,
@@ -1175,12 +1200,7 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
         verified: item.verified ?? false,
         official: item.official ?? true,
         postedAt: item.postedAt ? asDate(item.postedAt) : null,
-        likeCount: asBigInt(item.likeCount),
-        commentCount: asBigInt(item.commentCount),
-        viewCount: asBigInt(item.viewCount),
-        shareCount: asBigInt(item.shareCount),
-        bookmarkCount: asBigInt(item.bookmarkCount),
-        followerCount: asBigInt(item.followerCount),
+        ...engagement,
         aiTopic: item.aiTopic ?? null,
         aiConfidence: item.aiConfidence ?? null,
         permanent: item.permanent ?? false,
@@ -1198,6 +1218,7 @@ async function importDatasetSnapshot(workspaceId, taxonomy) {
           viewCount: asBigInt(snapshot.viewCount),
           shareCount: asBigInt(snapshot.shareCount),
           bookmarkCount: asBigInt(snapshot.bookmarkCount),
+          quoteCount: asBigInt(snapshot.quoteCount),
           followerCount: asBigInt(snapshot.followerCount),
           capturedAt: asDate(snapshot.capturedAt),
         },

@@ -737,11 +737,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   onChange={(event) =>
                     setNewKeywordRelevanceMode(event.target.value === "strict" ? "strict" : "broad")
                   }
-                  aria-label="Filter sumber keyword"
+                  aria-label="Mode relevansi keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Umum</option>
-                  <option value="strict">Media Resmi</option>
+                  <option value="broad">Umum - relevansi luas</option>
+                  <option value="strict">Umum - semua konsep wajib</option>
                 </select>
                 <Button
                   onClick={() => createKeyword.mutate()}
@@ -801,11 +801,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       relevanceMode: event.target.value === "strict" ? "strict" : "broad",
                     })
                   }
-                  aria-label="Edit filter sumber keyword"
+                  aria-label="Edit mode relevansi keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Umum</option>
-                  <option value="strict">Media Resmi</option>
+                  <option value="broad">Umum - relevansi luas</option>
+                  <option value="strict">Umum - semua konsep wajib</option>
                 </select>
                 <select
                   value={editingKeyword.priority}
@@ -858,9 +858,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
             <div className="min-w-[1160px]">
               <div className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_150px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
                 <span>Keyword / Master Topic</span>
-                <span>Filter</span>
+                <span>Cakupan</span>
                 <span>Status</span>
-                <span>Progres Platform</span>
+                <span>Data Tersimpan</span>
                 <span>Total</span>
                 <span>Next Crawl</span>
                 <span className="text-right">Aksi</span>
@@ -1051,9 +1051,10 @@ function keywordSourceFilterMeta(mode: "strict" | "broad"): {
 } {
   if (mode === "strict") {
     return {
-      label: "Media Resmi",
-      description: "Hanya mengambil posting dari seluruh sumber media resmi terverifikasi.",
-      className: "border-primary/40 bg-primary/10 text-primary",
+      label: "Umum",
+      description:
+        "Mengambil akun publik resmi maupun acak; setiap konsep keyword wajib muncul secara relevan.",
+      className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
     };
   }
   return {

@@ -71,7 +71,7 @@ describe("DatasetService keyword dispatch", () => {
     expect(crawl).not.toHaveBeenCalled();
   });
 
-  it("keeps strict TikTok discovery at the requested official-media target", async () => {
+  it("uses compact hashtag discovery for strict TikTok without an official-media lock", async () => {
     const crawl = jest.fn().mockResolvedValue({ jobId: "job-tiktok-1", status: "queued" });
     const keyword = {
       id: "keyword-1",
@@ -124,16 +124,126 @@ describe("DatasetService keyword dispatch", () => {
       "user-1",
       "tiktok",
       expect.objectContaining({
+        actor: "hashtag_search",
         params: expect.objectContaining({
           max_posts: 50,
           discovery_candidate_limit: 50,
           relevance_mode: "strict",
-          media_only: true,
-          official_media_accounts: expect.arrayContaining(["detikcom", "kompascom", "antaranews"]),
+          hashtag: "pertamina",
+          media_only: false,
+          dataset_require_all_terms: true,
         }),
       }),
     );
+    const params = crawl.mock.calls[0]?.[3]?.params as Record<string, unknown>;
+    expect(params).not.toHaveProperty("official_media_accounts");
   });
+
+  it.each(["instagram", "tiktok"] as const)(
+    "searches strict Karhutla Riau on %s as #karhutlariau and requires both concepts",
+    async (platform) => {
+      const crawl = jest.fn().mockResolvedValue({ jobId: `job-${platform}`, status: "queued" });
+      const keyword = {
+        id: `keyword-${platform}`,
+        workspaceId: "workspace-1",
+        masterTopicId: "topic-1",
+        masterTopic: { name: "Lingkungan" },
+        keyword: "Karhutla Riau",
+        normalizedKeyword: "karhutla riau",
+        relevanceMode: "strict",
+        priority: 5,
+        platformCursor: 0,
+        status: DatasetKeywordStatus.WAITING,
+        active: true,
+        pausedAt: null,
+        deletedAt: null,
+      };
+      const prisma = {
+        datasetKeyword: {
+          findFirst: jest.fn().mockResolvedValue(keyword),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        engineJob: { findFirst: jest.fn().mockResolvedValue(null) },
+      };
+      const service = new DatasetService(
+        prisma as never,
+        { crawl } as never,
+        {} as never,
+        {} as never,
+      ) as DatasetService & Record<string, unknown>;
+      Object.assign(service, {
+        operationalKeywordCollectionSpec: jest.fn().mockResolvedValue({
+          relevanceMode: "strict",
+          targetPerPlatform: 50,
+          lookbackDays: 2,
+        }),
+        collectorInvestigation: jest.fn().mockResolvedValue({ id: "investigation-1" }),
+      });
+
+      await service.runKeyword("workspace-1", "user-1", keyword.id, {
+        platform,
+        task: {
+          platform,
+          mode: "SCHEDULE_REFRESH",
+          dateFrom: "2026-08-24",
+          dateTo: "2026-08-25",
+          cycle: "2026-08-25",
+          operationKey: `strict-${platform}`,
+          round: 1,
+          requested: 50,
+          priority: 5,
+        } as never,
+      });
+
+      expect(crawl).toHaveBeenCalledWith(
+        "workspace-1",
+        "user-1",
+        platform,
+        expect.objectContaining({
+          actor: "hashtag_search",
+          params: expect.objectContaining({
+            keyword: "Karhutla Riau",
+            hashtag: "karhutlariau",
+            date_from: "2026-08-24",
+            date_to: "2026-08-25",
+            required_term_groups: [
+              ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
+              [
+                "riau",
+                "pekanbaru",
+                "kampar",
+                "pelalawan",
+                "dumai",
+                "siak",
+                "bengkalis",
+                "rokan hilir",
+                "rokan hulu",
+                "indragiri hilir",
+                "indragiri hulu",
+                "kuantan singingi",
+                "kepulauan meranti",
+              ],
+            ],
+            excluded_terms: ["kepulauan riau", "kepri", "batam"],
+            dataset_context_terms: expect.arrayContaining([
+              "riau",
+              "pekanbaru",
+              "kampar",
+              "pelalawan",
+            ]),
+            dataset_conflicting_context_terms: expect.arrayContaining([
+              "kalimantan",
+              "sumatera selatan",
+              "jambi",
+              "kepulauan riau",
+            ]),
+            dataset_require_all_terms: true,
+            media_only: false,
+          }),
+        }),
+      );
+    },
+  );
 
   it.each([
     ["instagram", "keyword_search", "max_posts"],
@@ -203,17 +313,89 @@ describe("DatasetService keyword dispatch", () => {
             relevance_mode: "broad",
             media_only: false,
             preserve_unfiltered: true,
-            dataset_require_all_terms: true,
-            required_term_groups:
-              platform === "twitter"
-                ? [
-                    ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
-                    ["riau"],
-                  ]
-                : [["karhutla"], ["riau"]],
+            dataset_require_all_terms: false,
+            required_term_groups: [
+              ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
+              expect.arrayContaining(["riau", "pekanbaru", "kampar", "pelalawan"]),
+            ],
+            excluded_terms: ["kepulauan riau", "kepri", "batam"],
+            dataset_context_terms: expect.arrayContaining(["riau", "pekanbaru", "kampar"]),
+            dataset_conflicting_context_terms: expect.arrayContaining([
+              "kalimantan",
+              "sumatera selatan",
+              "jambi",
+            ]),
           }),
         }),
       );
     },
   );
+
+  it("honors a fresh manual cycle even when no platform is explicitly supplied", async () => {
+    const crawl = jest.fn().mockResolvedValue({ jobId: "manual-job", status: "queued" });
+    const keyword = {
+      id: "keyword-manual",
+      workspaceId: "workspace-1",
+      masterTopicId: "topic-1",
+      masterTopic: { name: "Lingkungan" },
+      keyword: "Karhutla Riau",
+      normalizedKeyword: "karhutla riau",
+      relevanceMode: "broad",
+      priority: 5,
+      platformCursor: 2,
+      crawlCount: 4,
+      status: DatasetKeywordStatus.WAITING,
+      active: true,
+      pausedAt: null,
+      deletedAt: null,
+    };
+    const prisma = {
+      datasetKeyword: {
+        findFirst: jest.fn().mockResolvedValue(keyword),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      engineJob: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const service = new DatasetService(
+      prisma as never,
+      { crawl } as never,
+      {} as never,
+      {} as never,
+    ) as DatasetService & Record<string, unknown>;
+    const defaultTask = jest.fn().mockResolvedValue({
+      platform: "twitter",
+      mode: "TODAY_INCREMENTAL",
+      dateFrom: "2026-08-25",
+      dateTo: "2026-08-25",
+      cycle: "2026-08-25T12-manual-test",
+      operationKey: "manual-twitter",
+      round: 1,
+      requested: 50,
+      priority: 3,
+      watermark: null,
+    });
+    const automaticTask = jest.fn();
+    Object.assign(service, {
+      operationalKeywordCollectionSpec: jest.fn().mockResolvedValue({ relevanceMode: "broad" }),
+      collectorInvestigation: jest.fn().mockResolvedValue({ id: "investigation-1" }),
+      collectorSearchTerms: jest.fn().mockReturnValue(["karhutla riau"]),
+      defaultKeywordCrawlTask: defaultTask,
+      planKeywordCrawlTask: automaticTask,
+    });
+
+    await service.runKeyword("workspace-1", "user-1", keyword.id, { forceNewCycle: true });
+
+    expect(defaultTask).toHaveBeenCalledWith("workspace-1", keyword, "twitter", {
+      forceNewCycle: true,
+    });
+    expect(automaticTask).not.toHaveBeenCalled();
+    expect(crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "twitter",
+      expect.objectContaining({
+        params: expect.objectContaining({ dataset_cycle_day: expect.stringContaining("manual") }),
+      }),
+    );
+  });
 });

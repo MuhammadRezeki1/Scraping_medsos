@@ -1273,7 +1273,14 @@ describe("SchedulerJobProcessor", () => {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
-    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      undefined,
+      undefined,
+      {} as never,
+    );
     const executeTask = jest.fn(
       async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
         jobId: `${task.platform}-job`,

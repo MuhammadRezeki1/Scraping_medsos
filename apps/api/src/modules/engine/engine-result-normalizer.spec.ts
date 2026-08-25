@@ -605,6 +605,127 @@ describe("engine result normalizer", () => {
     expect(normalized.records).toBe(1);
   });
 
+  it("does not treat the discovery hashtag as evidence in every dataset post", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              media_id: "discovery-only",
+              hashtag: "karhutlariau",
+              caption: "Titik bakar sampah di lingkungan kampus",
+              taken_at: "2026-08-24T03:00:00.000Z",
+            },
+            {
+              media_id: "caption-evidence",
+              hashtag: "karhutlariau",
+              caption: "Pemadaman kebakaran hutan dan lahan di Riau masih berlangsung",
+              taken_at: "2026-08-24T04:00:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        actor: "hashtag_search",
+        params: {
+          hashtag: "karhutlariau",
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["karhutla", "kebakaran hutan dan lahan"], ["riau"]],
+          date_from: "2026-08-24",
+          date_to: "2026-08-24",
+          max_posts: 50,
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ media_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.media_id)).toEqual(["caption-evidence"]);
+  });
+
+  it("applies explicit exclusions when every dataset concept is required", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              media_id: "riau-province",
+              caption: "Pemadaman karhutla di Kampar masih berlangsung",
+              taken_at: "2026-08-24T03:00:00.000Z",
+            },
+            {
+              media_id: "riau-islands",
+              caption: "Karhutla terjadi di Batam, Kepulauan Riau",
+              taken_at: "2026-08-24T04:00:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        actor: "hashtag_search",
+        params: {
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [
+            ["karhutla", "kebakaran hutan dan lahan"],
+            ["riau", "kampar"],
+          ],
+          excluded_terms: ["kepulauan riau", "kepri", "batam"],
+          date_from: "2026-08-24",
+          date_to: "2026-08-24",
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ media_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.media_id)).toEqual(["riau-province"]);
+  });
+
+  it("rejects an out-of-area hashtag when the primary content names another region", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              media_id: "other-region-only",
+              caption: "Pemadaman karhutla di Sumatera Selatan masih berlangsung",
+              hashtags: ["karhutlariau"],
+            },
+            {
+              media_id: "riau-and-other-region",
+              caption: "Penanganan karhutla di Riau dilanjutkan setelah kunjungan Kalimantan",
+              hashtags: ["karhutlariau"],
+            },
+            {
+              media_id: "hashtag-only-context",
+              caption: "Api masih dipadamkan petugas",
+              hashtags: ["karhutlariau"],
+            },
+          ],
+        },
+      },
+      {
+        actor: "hashtag_search",
+        params: {
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["karhutla"], ["riau", "pekanbaru", "kampar"]],
+          dataset_context_terms: ["riau", "pekanbaru", "kampar"],
+          dataset_conflicting_context_terms: ["kalimantan", "sumatera selatan", "jambi"],
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ media_id: string }> } };
+
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.posts.map((post) => post.media_id)).toEqual([
+      "riau-and-other-region",
+      "hashtag-only-context",
+    ]);
+  });
+
   it("matches news publisher aliases against configured official domains", () => {
     const normalized = normalizeEngineResult(
       {

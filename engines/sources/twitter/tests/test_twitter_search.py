@@ -64,9 +64,25 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
             since="2026-08-24",
             until="2026-08-25",
         )
-        self.assertEqual([item.stage for item in plan[:3]], ["EXACT", "STRICT_AND", "ALIAS_AND"])
+        self.assertEqual(
+            [item.stage for item in plan[:4]],
+            ["EXACT", "HASHTAG", "STRICT_AND", "ALIAS_AND"],
+        )
         self.assertTrue(all(item.stage == "BROAD_FALLBACK" for item in plan[-2:]))
-        self.assertIn('"karhutla" AND "riau"', plan[1].query)
+        self.assertIn("#karhutlariau", plan[1].query)
+        self.assertIn('"karhutla" AND "riau"', plan[2].query)
+
+    async def test_provider_parser_failure_is_not_reported_as_empty_source(self) -> None:
+        service = self.service()
+        service._search_query = AsyncMock(
+            side_effect=RuntimeError("XClIdParseError: X web scripts not found")
+        )
+
+        result = await service.search_tweets_with_diagnostics("karhutla riau", limit=5)
+
+        self.assertEqual(result.diagnostics["stopReason"], "PROVIDER_INCOMPATIBLE")
+        self.assertFalse(result.diagnostics["sourceExhausted"])
+        service._search_query.assert_awaited_once()
 
     async def test_broad_raw_pool_does_not_stop_unqualified_discovery(self) -> None:
         service = self.service()

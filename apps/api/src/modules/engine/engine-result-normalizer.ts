@@ -327,7 +327,7 @@ function requestedRequiredTermGroups(input: unknown): string[][] {
             .map((term) => normalizeSearchText(term))
             .filter(Boolean),
         ),
-      ].slice(0, 8),
+      ].slice(0, 16),
     )
     .filter((group) => group.length > 0)
     .slice(0, 4);
@@ -491,6 +491,16 @@ function requestedExcludedTerms(input: unknown): string[] {
   ].slice(0, 30);
 }
 
+function requestedDatasetContextTerms(input: unknown, key: string): string[] {
+  if (!isRecord(input) || !isRecord(input.params)) return [];
+  const raw = input.params[key];
+  if (!Array.isArray(raw)) return [];
+  return uniqueTerms(
+    raw.filter((term): term is string => typeof term === "string"),
+    40,
+  );
+}
+
 function automaticExcludedTerms(input: unknown, explicitTerms: string[]): string[] {
   const rawQuery = requestedSearchText(input);
   const normalizedQuery = normalizeSearchText(rawQuery);
@@ -541,7 +551,6 @@ function contentSearchText(value: JsonRecord, depth = 0): string {
   const fragments: string[] = [];
   for (const key of [
     "caption",
-    "hashtag",
     "description",
     "text",
     "full_text",
@@ -599,6 +608,60 @@ function contentSearchText(value: JsonRecord, depth = 0): string {
     "retweetedTweet",
   ]) {
     if (isRecord(value[key])) fragments.push(contentSearchText(value[key], depth + 1));
+  }
+  return normalizeSearchText(fragments.join(" "));
+}
+
+function primaryContentSearchText(value: JsonRecord, depth = 0): string {
+  if (depth > 4) return "";
+  const fragments: string[] = [];
+  for (const key of [
+    "caption",
+    "description",
+    "text",
+    "full_text",
+    "rawContent",
+    "title",
+    "content",
+    "articleBody",
+    "ocr",
+    "ocr_text",
+    "ocrText",
+    "transcript",
+    "speech",
+    "speech_text",
+    "speechText",
+    "alt",
+    "alt_text",
+    "altText",
+    "username",
+    "author",
+    "owner_username",
+    "screen_name",
+    "location",
+  ]) {
+    if (typeof value[key] === "string") {
+      fragments.push(value[key].replace(/(?:^|\s)#[\p{L}\p{N}_]+/gu, " "));
+    }
+  }
+  for (const key of [
+    "raw",
+    "post",
+    "video",
+    "tweet",
+    "article",
+    "item",
+    "data",
+    "owner",
+    "user",
+    "card",
+    "noteTweet",
+    "quotedTweet",
+    "retweetedTweet",
+  ]) {
+    if (isRecord(value[key])) {
+      fragments.push(primaryContentSearchText(value[key], depth + 1));
+    }
   }
   return normalizeSearchText(fragments.join(" "));
 }
@@ -3364,28 +3427,65 @@ function filterByRelevance(
   return filtered;
 }
 
-function filterDatasetByRequiredTerms(value: unknown, groups: string[][], depth = 0): unknown {
+function filterDatasetByRequiredTerms(
+  value: unknown,
+  groups: string[][],
+  excludedTerms: string[],
+  contextTerms: string[],
+  conflictingContextTerms: string[],
+  depth = 0,
+): unknown {
   if (depth > 8 || groups.length === 0) return value;
   if (Array.isArray(value)) {
     if (value.some(looksLikeContent)) {
-      return value.filter(
-        (item) =>
-          looksLikeContent(item) &&
-          groups.every((group) => termsPresent(contentSearchText(item), group)),
-      );
+      return value.filter((item) => {
+        if (!looksLikeContent(item)) return false;
+        const searchable = contentSearchText(item);
+        const primary = primaryContentSearchText(item);
+        const hasConflictingContext = termsPresent(searchable, conflictingContextTerms);
+        const hasPrimaryContext = termsPresent(primary, contextTerms);
+        return (
+          groups.every((group) => termsPresent(searchable, group)) &&
+          excludedTerms.every((term) => !searchable.includes(term)) &&
+          (!hasConflictingContext || contextTerms.length === 0 || hasPrimaryContext)
+        );
+      });
     }
-    return value.map((item) => filterDatasetByRequiredTerms(item, groups, depth + 1));
+    return value.map((item) =>
+      filterDatasetByRequiredTerms(
+        item,
+        groups,
+        excludedTerms,
+        contextTerms,
+        conflictingContextTerms,
+        depth + 1,
+      ),
+    );
   }
   if (!isRecord(value)) return value;
   const filtered: JsonRecord = { ...value };
   for (const key of COLLECTION_KEYS) {
     if (!Array.isArray(value[key])) continue;
-    filtered[key] = filterDatasetByRequiredTerms(value[key], groups, depth + 1);
+    filtered[key] = filterDatasetByRequiredTerms(
+      value[key],
+      groups,
+      excludedTerms,
+      contextTerms,
+      conflictingContextTerms,
+      depth + 1,
+    );
     updateCollectionCounts(filtered, primaryItems(filtered[key]).length);
   }
   for (const key of ENVELOPE_KEYS) {
     if (value[key] !== undefined) {
-      filtered[key] = filterDatasetByRequiredTerms(value[key], groups, depth + 1);
+      filtered[key] = filterDatasetByRequiredTerms(
+        value[key],
+        groups,
+        excludedTerms,
+        contextTerms,
+        conflictingContextTerms,
+        depth + 1,
+      );
     }
   }
   return filtered;
@@ -3721,6 +3821,11 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
         ? []
         : automaticRequiredTermGroups(input);
   const explicitExcludedTerms = requestedExcludedTerms(input);
+  const datasetContextTerms = requestedDatasetContextTerms(input, "dataset_context_terms");
+  const datasetConflictingContextTerms = requestedDatasetContextTerms(
+    input,
+    "dataset_conflicting_context_terms",
+  );
   const excludedTerms = uniqueTerms(
     [
       ...explicitExcludedTerms,
@@ -3771,7 +3876,13 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
         ? payload.result
         : filterByLookback(payload.result, cutoff);
   const relevanceFiltered = datasetRequireAllTerms
-    ? filterDatasetByRequiredTerms(dateFiltered, requiredTermGroups)
+    ? filterDatasetByRequiredTerms(
+        dateFiltered,
+        requiredTermGroups,
+        excludedTerms,
+        datasetContextTerms,
+        datasetConflictingContextTerms,
+      )
     : preserveUnfiltered
       ? dateFiltered
       : dynamicEntityProfile !== null

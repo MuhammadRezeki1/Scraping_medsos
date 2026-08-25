@@ -464,10 +464,14 @@ export class EngineDatasetIngestionService {
       normalizedAuthor,
       postData.postedAt,
     );
+    const duplicateOwnedByAnotherKeyword = Boolean(
+      input.keywordId && duplicate && duplicate.keywordId !== input.keywordId,
+    );
     if (
       duplicate &&
       duplicate.platform === input.platform &&
-      duplicate.externalId !== mappedExternalId
+      duplicate.externalId !== mappedExternalId &&
+      !duplicateOwnedByAnotherKeyword
     ) {
       await this.prisma.datasetPost.update({
         where: { id: duplicate.id },
@@ -491,14 +495,16 @@ export class EngineDatasetIngestionService {
       this.logger.log(`Duplikat ${input.platform} dilewati: ${duplicate.id}`);
       return "duplicate";
     }
-    const duplicateOfId =
-      duplicate && duplicate.platform !== input.platform ? duplicate.id : undefined;
+    let duplicateOfId =
+      duplicate && (duplicate.platform !== input.platform || duplicateOwnedByAnotherKeyword)
+        ? duplicate.id
+        : undefined;
     if (duplicateOfId) {
       this.logger.log(
         `Konten lintas platform dipertahankan: ${input.platform} -> duplicateOf ${duplicateOfId}`,
       );
     }
-    const externalId =
+    const canonicalExternalId =
       mappedExternalId ??
       createHash("sha256")
         .update(
@@ -512,17 +518,44 @@ export class EngineDatasetIngestionService {
         )
         .digest("hex")
         .slice(0, 40);
-    const metrics = {
-      likeCount: postData.likeCount,
-      commentCount: postData.commentCount,
-      viewCount: postData.viewCount,
-      shareCount: postData.shareCount,
-      bookmarkCount: postData.bookmarkCount,
-      quoteCount: postData.quoteCount,
-      followerCount: postData.followerCount,
-    };
-    const existingIdentity =
+    const canonicalIdentity =
       typeof this.prisma.datasetPost.findUnique === "function"
+        ? await this.prisma.datasetPost.findUnique({
+            where: {
+              workspaceId_platform_externalId: {
+                workspaceId: input.workspaceId,
+                platform: input.platform,
+                externalId: canonicalExternalId,
+              },
+            },
+            select: {
+              id: true,
+              keywordId: true,
+              likeCount: true,
+              commentCount: true,
+              viewCount: true,
+              shareCount: true,
+              bookmarkCount: true,
+              quoteCount: true,
+              followerCount: true,
+            },
+          })
+        : null;
+    const identityOwnedByAnotherKeyword = Boolean(
+      input.keywordId && canonicalIdentity && canonicalIdentity.keywordId !== input.keywordId,
+    );
+    if (identityOwnedByAnotherKeyword && canonicalIdentity) duplicateOfId ??= canonicalIdentity.id;
+    const needsKeywordScopedIdentity =
+      duplicateOwnedByAnotherKeyword || identityOwnedByAnotherKeyword;
+    const externalId =
+      needsKeywordScopedIdentity && input.keywordId
+        ? `${canonicalExternalId}::kw:${createHash("sha256")
+            .update(input.keywordId)
+            .digest("hex")
+            .slice(0, 12)}`
+        : canonicalExternalId;
+    const existingIdentity =
+      needsKeywordScopedIdentity && typeof this.prisma.datasetPost.findUnique === "function"
         ? await this.prisma.datasetPost.findUnique({
             where: {
               workspaceId_platform_externalId: {
@@ -531,9 +564,74 @@ export class EngineDatasetIngestionService {
                 externalId,
               },
             },
-            select: { id: true },
+            select: {
+              id: true,
+              keywordId: true,
+              likeCount: true,
+              commentCount: true,
+              viewCount: true,
+              shareCount: true,
+              bookmarkCount: true,
+              quoteCount: true,
+              followerCount: true,
+            },
           })
-        : null;
+        : canonicalIdentity;
+    const duplicateMetrics = duplicate?.platform === input.platform ? duplicate : null;
+    // Search providers sometimes return a valid existing post with a partial
+    // stats envelope. Social engagement is cumulative, so a missing/zero field
+    // must not erase a stronger value already persisted by an earlier crawl.
+    const metrics = {
+      likeCount: this.maximumBigInt(
+        existingIdentity?.likeCount ??
+          canonicalIdentity?.likeCount ??
+          duplicateMetrics?.likeCount ??
+          0n,
+        postData.likeCount,
+      ),
+      commentCount: this.maximumBigInt(
+        existingIdentity?.commentCount ??
+          canonicalIdentity?.commentCount ??
+          duplicateMetrics?.commentCount ??
+          0n,
+        postData.commentCount,
+      ),
+      viewCount: this.maximumBigInt(
+        existingIdentity?.viewCount ??
+          canonicalIdentity?.viewCount ??
+          duplicateMetrics?.viewCount ??
+          0n,
+        postData.viewCount,
+      ),
+      shareCount: this.maximumBigInt(
+        existingIdentity?.shareCount ??
+          canonicalIdentity?.shareCount ??
+          duplicateMetrics?.shareCount ??
+          0n,
+        postData.shareCount,
+      ),
+      bookmarkCount: this.maximumBigInt(
+        existingIdentity?.bookmarkCount ??
+          canonicalIdentity?.bookmarkCount ??
+          duplicateMetrics?.bookmarkCount ??
+          0n,
+        postData.bookmarkCount,
+      ),
+      quoteCount: this.maximumBigInt(
+        existingIdentity?.quoteCount ??
+          canonicalIdentity?.quoteCount ??
+          duplicateMetrics?.quoteCount ??
+          0n,
+        postData.quoteCount,
+      ),
+      followerCount: this.maximumBigInt(
+        existingIdentity?.followerCount ??
+          canonicalIdentity?.followerCount ??
+          duplicateMetrics?.followerCount ??
+          0n,
+        postData.followerCount,
+      ),
+    };
     const createData: Prisma.DatasetPostUncheckedCreateInput = {
       workspaceId: input.workspaceId,
       platform: input.platform,
@@ -541,6 +639,7 @@ export class EngineDatasetIngestionService {
       ...(masterTopicId ? { masterTopicId } : {}),
       ...(input.keywordId ? { keywordId: input.keywordId } : {}),
       ...postData,
+      ...metrics,
       normalizedCaption,
       normalizedUrl,
       normalizedAuthor,
@@ -554,6 +653,7 @@ export class EngineDatasetIngestionService {
       ...(masterTopicId ? { masterTopicId } : {}),
       ...(input.keywordId ? { keywordId: input.keywordId } : {}),
       ...postData,
+      ...metrics,
       normalizedCaption,
       normalizedUrl,
       normalizedAuthor,

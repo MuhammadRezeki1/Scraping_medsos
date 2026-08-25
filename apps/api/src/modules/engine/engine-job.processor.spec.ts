@@ -382,6 +382,59 @@ describe("EngineJobProcessor", () => {
     expect(orchestrator.result).toHaveBeenCalledWith("twitter", "upstream-job");
   });
 
+  it("retries a transient status transport failure without discarding the upstream job", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "transient-status-job",
+        status: "RUNNING",
+        externalJobId: "tiktok-upstream-job",
+        startedAt: new Date(),
+        input: { actor: "keyword_search", params: { keyword: "karhutla riau" } },
+      })),
+      updateJob: jest.fn(async () => undefined),
+      markJobFailed: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      crawl: jest.fn(),
+      status: jest
+        .fn()
+        .mockRejectedValueOnce(new Error("Engine Orchestrator is unavailable"))
+        .mockResolvedValue({
+          jobId: "tiktok-upstream-job",
+          status: "completed",
+          records: 2,
+        }),
+      result: jest.fn(async () => ({
+        jobId: "tiktok-upstream-job",
+        status: "completed",
+        records: 2,
+        result: [{ caption: "karhutla riau" }, { caption: "asap riau" }],
+      })),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      { record: jest.fn(async () => undefined) } as never,
+      { notifyEngineAction: jest.fn(async () => undefined) } as never,
+    );
+
+    await processor.process({
+      registryJobId: "transient-status-job",
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "tiktok",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "karhutla riau" },
+      },
+    });
+
+    expect(orchestrator.status).toHaveBeenCalledTimes(2);
+    expect(orchestrator.crawl).not.toHaveBeenCalled();
+    expect(orchestrator.result).toHaveBeenCalledWith("tiktok", "tiktok-upstream-job");
+  });
+
   it("stops polling and cancels upstream when the registry job is cancelled", async () => {
     let reads = 0;
     const repository = {

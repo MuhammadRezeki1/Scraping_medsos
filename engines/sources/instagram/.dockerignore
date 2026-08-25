@@ -1,0 +1,6 @@
+**/__pycache__/
+**/*.pyc
+engine_instagram/engine/chrome_profile_*/
+engine_instagram/engine/output/
+engine_instagram/engine/output_*/
+.env

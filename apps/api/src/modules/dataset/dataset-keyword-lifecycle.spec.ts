@@ -183,8 +183,8 @@ describe("DatasetService keyword lifecycle", () => {
     );
   });
 
-  it("starts a fresh manual cycle for a completed keyword", async () => {
-    const completed = { ...keyword, status: DatasetKeywordStatus.COMPLETED };
+  it("starts a fresh manual cycle regardless of the persisted keyword status", async () => {
+    const completed = { ...keyword, status: DatasetKeywordStatus.WAITING };
     const prisma = {
       datasetKeyword: {
         findFirst: jest.fn().mockResolvedValue(completed),

@@ -119,6 +119,7 @@ class InstagramSearchScraper:
         self.session: Optional[requests.Session] = None
         self.session_blocked_reason: Optional[str] = None
         self.source_scan_stats: List[Dict] = []
+        self.profile_recovery_attempted = False
         os.makedirs(CHROME_PROFILE, exist_ok=True)
         if has_valid_session():
             print(Fore.GREEN + "🍪 Search: login via cookie session")
@@ -250,11 +251,27 @@ class InstagramSearchScraper:
                 route.continue_()
 
         page.route("**/*", block_heavy_resources)
-        page.goto(
-            "https://www.instagram.com/",
-            wait_until=goto_wait_until(),
-            timeout=goto_timeout_ms(),
-        )
+        try:
+            page.goto(
+                "https://www.instagram.com/",
+                wait_until=goto_wait_until(),
+                timeout=goto_timeout_ms(),
+            )
+        except Exception as error:
+            recoverable = "ERR_CONNECTION_REFUSED" in str(error)
+            if recoverable and not self.profile_recovery_attempted:
+                self.profile_recovery_attempted = True
+                self.close()
+                failed_profile = f"{CHROME_PROFILE}.failed-{int(time.time())}"
+                if os.path.isdir(CHROME_PROFILE):
+                    os.replace(CHROME_PROFILE, failed_profile)
+                os.makedirs(CHROME_PROFILE, exist_ok=True)
+                print(
+                    Fore.YELLOW
+                    + f"Search profile moved to {failed_profile}; retrying with a clean profile."
+                )
+                return self.initialize_browser()
+            raise
         time.sleep(homepage_sleep())
         self._close_popups()
 

@@ -223,6 +223,14 @@ describe("DatasetService collector priority scope", () => {
         findMany: jest.fn().mockResolvedValue([keyword]),
         count: jest.fn().mockResolvedValue(1),
       },
+      datasetPost: {
+        groupBy: jest.fn().mockResolvedValue([
+          { keywordId: keyword.id, platform: "instagram", _count: { _all: 91 } },
+          { keywordId: keyword.id, platform: "tiktok", _count: { _all: 40 } },
+          { keywordId: keyword.id, platform: "twitter", _count: { _all: 90 } },
+          { keywordId: keyword.id, platform: "news", _count: { _all: 5 } },
+        ]),
+      },
       engineJob: { findMany: findJobs },
     };
     const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
@@ -241,7 +249,9 @@ describe("DatasetService collector priority scope", () => {
       keyword: "Demo Mahasiswa",
       status: "RUNNING",
       activeJob: { status: "RUNNING", platform: "tiktok" },
-      platformProgress: { instagram: 30, tiktok: 0, twitter: 0, news: 0 },
+      platformProgress: { instagram: 91, tiktok: 40, twitter: 90, news: 5 },
+      cycleProgress: { instagram: 30, tiktok: 0, twitter: 0, news: 0 },
+      resultCount: 226,
       targetPerPlatform: 50,
       totalTarget: 200,
     });

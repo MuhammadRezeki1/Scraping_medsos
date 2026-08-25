@@ -113,6 +113,7 @@ export interface DatasetKeyword {
     platform: DatasetPlatform;
   } | null;
   platformProgress: Record<DatasetPlatform, number>;
+  cycleProgress: Record<DatasetPlatform, number>;
   targetPerPlatform: number;
   totalTarget: number;
   masterTopic: { name: string; category: string; trending: boolean };

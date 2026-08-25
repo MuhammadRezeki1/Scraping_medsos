@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 function loadDotEnv(filePath = ".env") {
   if (!existsSync(filePath)) return;
@@ -27,7 +28,12 @@ loadDotEnv();
 const requireFromApi = createRequire(new URL("../apps/api/package.json", import.meta.url));
 const { PrismaClient } = requireFromApi("@prisma/client");
 const prisma = new PrismaClient();
-const outputPath = resolve(process.argv[2] ?? "apps/api/prisma/dataset-snapshot.seed.json");
+const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+const outputPath = resolve(
+  repoRoot,
+  process.argv[2] ?? "apps/api/prisma/dataset-snapshot.seed.json",
+);
+const exportKeywordId = process.env.SIOS_EXPORT_DATASET_KEYWORD_ID?.trim() || undefined;
 
 function jsonValue(_key, value) {
   if (typeof value === "bigint") return value.toString();
@@ -46,7 +52,11 @@ async function exportWorkspace(workspace) {
       orderBy: [{ priority: "desc" }, { keyword: "asc" }],
     }),
     prisma.datasetPost.findMany({
-      where: { workspaceId: workspace.id, archivedAt: null },
+      where: {
+        workspaceId: workspace.id,
+        archivedAt: null,
+        ...(exportKeywordId ? { keywordId: exportKeywordId } : {}),
+      },
       orderBy: [{ postedAt: "desc" }, { createdAt: "desc" }],
       include: {
         snapshots: { orderBy: { capturedAt: "desc" }, take: 5 },

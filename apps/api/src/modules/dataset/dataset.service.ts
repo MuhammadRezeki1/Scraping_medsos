@@ -74,9 +74,45 @@ const COLLECTOR_SCOPE_SETTING_KEY = "dataset-collector-scope";
 const PRIORITY_KEYWORDS_SETTING_KEY = "dataset-priority-keywords";
 const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
-const TWITTER_DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
+const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
   ["karhutla", ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"]],
+  [
+    "riau",
+    [
+      "riau",
+      "pekanbaru",
+      "kampar",
+      "pelalawan",
+      "dumai",
+      "siak",
+      "bengkalis",
+      "rokan hilir",
+      "rokan hulu",
+      "indragiri hilir",
+      "indragiri hulu",
+      "kuantan singingi",
+      "kepulauan meranti",
+    ],
+  ],
 ]);
+const RIAU_CONFLICTING_CONTEXTS = [
+  "kalimantan",
+  "sumatera selatan",
+  "sumatra selatan",
+  "sumsel",
+  "jambi",
+  "aceh",
+  "papua",
+  "lampung",
+  "kalsel",
+  "kalbar",
+  "kalteng",
+  "kaltim",
+  "sulawesi",
+  "kepulauan riau",
+  "kepri",
+  "batam",
+];
 const ACTIVE_ENGINE_JOB_STATUSES: JobStatus[] = [
   JobStatus.CREATED,
   JobStatus.QUEUED,
@@ -413,7 +449,35 @@ export class DatasetService {
       if (configuredMode && relevanceMode !== configuredMode) return false;
       return latest?.cycle === cycle && latest.relevanceMode === relevanceMode;
     });
-    const progressByKeyword = this.progressByKeyword(latestCycleJobs);
+    const cycleProgressByKeyword = this.progressByKeyword(latestCycleJobs);
+    const storedProgressByKeyword = new Map<string, DatasetKeywordPlatformProgress>();
+    const datasetPostCompatibility = this.prisma as unknown as {
+      datasetPost?: {
+        groupBy?: (
+          args: unknown,
+        ) => Promise<
+          Array<{ keywordId: string | null; platform: string; _count: { _all: number } }>
+        >;
+      };
+    };
+    const storedCounts =
+      items.length > 0 && datasetPostCompatibility.datasetPost?.groupBy
+        ? await datasetPostCompatibility.datasetPost.groupBy({
+            by: ["keywordId", "platform"],
+            where: {
+              workspaceId,
+              archivedAt: null,
+              keywordId: { in: items.map((item) => item.id) },
+            },
+            _count: { _all: true },
+          })
+        : [];
+    for (const stored of storedCounts) {
+      if (!stored.keywordId || !PLATFORMS.includes(stored.platform as DatasetPlatform)) continue;
+      const progress = storedProgressByKeyword.get(stored.keywordId) ?? emptyKeywordProgress();
+      progress[stored.platform as DatasetPlatform] = stored._count._all;
+      storedProgressByKeyword.set(stored.keywordId, progress);
+    }
     const completedKeywordIds = this.completedKeywordIds(latestCycleJobs);
     const activeJobByKeyword = new Map<
       string,
@@ -438,7 +502,8 @@ export class DatasetService {
         : items;
     return {
       items: orderedItems.map((item) => {
-        const platformProgress = progressByKeyword.get(item.id) ?? emptyKeywordProgress();
+        const cycleProgress = cycleProgressByKeyword.get(item.id) ?? emptyKeywordProgress();
+        const platformProgress = storedProgressByKeyword.get(item.id) ?? cycleProgress;
         const complete = completedKeywordIds.has(item.id);
         const activeJob = activeJobByKeyword.get(item.id) ?? null;
         const status = !item.active
@@ -467,6 +532,7 @@ export class DatasetService {
           activeJob,
           resultCount: keywordProgressTotal(platformProgress),
           platformProgress,
+          cycleProgress,
           targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
           totalTarget: DATASET_KEYWORD_TARGET_PER_PLATFORM * DATASET_KEYWORD_PLATFORMS.length,
         };
@@ -970,7 +1036,7 @@ export class DatasetService {
       },
     });
     const result = await this.runKeyword(workspaceId, userId, id, {
-      forceNewCycle: keyword.status === DatasetKeywordStatus.COMPLETED,
+      forceNewCycle: true,
     });
     await this.audit?.record({
       workspaceId,
@@ -978,7 +1044,7 @@ export class DatasetService {
       action: "dataset.keyword.start",
       resource: "dataset-keyword",
       resourceId: id,
-      metadata: { keyword: keyword.keyword, restartedCycle: keyword.status === "COMPLETED" },
+      metadata: { keyword: keyword.keyword, restartedCycle: true },
     });
     return result;
   }
@@ -1204,13 +1270,13 @@ export class DatasetService {
     if (activeJob) {
       throw new ConflictException("Keyword masih memiliki job aktif");
     }
+    const manualPlatform =
+      options.platform ?? this.rotatedDatasetPlatforms(keyword.platformCursor)[0]!;
     const plannedTask =
       options.task ??
-      (options.platform
-        ? await this.defaultKeywordCrawlTask(workspaceId, keyword, options.platform, {
-            ...(options.forceNewCycle !== undefined
-              ? { forceNewCycle: options.forceNewCycle }
-              : {}),
+      (options.forceNewCycle === true || options.platform
+        ? await this.defaultKeywordCrawlTask(workspaceId, keyword, manualPlatform, {
+            forceNewCycle: options.forceNewCycle === true,
           })
         : await this.planKeywordCrawlTask(workspaceId, keyword));
     if (!plannedTask) throw new ConflictException("Keyword sudah mutakhir untuk siklus ini");
@@ -1246,11 +1312,21 @@ export class DatasetService {
       throw new ConflictException("Keyword sudah diklaim worker lain, dijeda, atau dihapus");
     }
     try {
-      const actor = platform === "twitter" ? "twitter_search_tweets" : "keyword_search";
+      const compactHashtag = this.collectorCompactHashtag(keyword.keyword);
+      const useCompactHashtag =
+        collectionSpec.relevanceMode === "strict" &&
+        Boolean(compactHashtag) &&
+        (platform === "instagram" || platform === "tiktok");
+      const actor =
+        platform === "twitter"
+          ? "twitter_search_tweets"
+          : useCompactHashtag
+            ? "hashtag_search"
+            : "keyword_search";
       const searchTerms = this.collectorSearchTerms(keyword.keyword, keyword.masterTopic.name);
       const params: Record<string, unknown> = {
         keyword: keyword.keyword,
-        search_scope: "broad",
+        search_scope: collectionSpec.relevanceMode,
         relevance_mode: collectionSpec.relevanceMode,
         preserve_unfiltered: true,
         lookback_days: Math.max(
@@ -1261,7 +1337,14 @@ export class DatasetService {
               86_400_000,
           ) + 1,
         ),
-        days: 1,
+        days: Math.max(
+          1,
+          Math.round(
+            (new Date(`${plannedTask.dateTo}T00:00:00.000Z`).getTime() -
+              new Date(`${plannedTask.dateFrom}T00:00:00.000Z`).getTime()) /
+              86_400_000,
+          ) + 1,
+        ),
         date_from: plannedTask.dateFrom,
         date_to: plannedTask.dateTo,
         dataset_cycle_day: cycleDay,
@@ -1273,11 +1356,15 @@ export class DatasetService {
         harvest_budget: plannedTask.requested,
         ...(plannedTask.watermark ? { watermark_from: plannedTask.watermark.toISOString() } : {}),
         required_term_groups: this.collectorRequiredTermGroups(keyword.keyword),
-        dataset_require_all_terms: true,
+        excluded_terms: this.collectorExcludedTerms(keyword.keyword),
+        dataset_context_terms: this.collectorContextTerms(keyword.keyword),
+        dataset_conflicting_context_terms: this.collectorConflictingContextTerms(keyword.keyword),
+        dataset_require_all_terms: collectionSpec.relevanceMode === "strict",
         expanded_terms: searchTerms,
-        // News remains restricted to verifiable publishers in both modes. Broad mode only
-        // removes the official-account lock for social platforms.
-        media_only: platform === "news" || collectionSpec.relevanceMode === "strict",
+        // Relevance and source ownership are separate concerns. Strict social
+        // searches still collect public creators; the required term groups
+        // enforce topic precision after discovery.
+        media_only: platform === "news",
         dataset_keyword_id: keyword.id,
         master_topic_id: keyword.masterTopicId,
         master_topic: keyword.masterTopic.name,
@@ -1285,36 +1372,35 @@ export class DatasetService {
         asre_initial_pool_size: plannedTask.requested,
         asre_candidate_pool_limit: plannedTask.requested,
         asre_candidate_pool_round: plannedTask.round,
-        ...(collectionSpec.relevanceMode === "strict"
-          ? platform === "news"
-            ? {
-                official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
-              }
-            : {
-                official_media_accounts: OFFICIAL_MEDIA_SOURCES.map((source) => source[platform]),
-              }
+        ...(collectionSpec.relevanceMode === "strict" && platform === "news"
+          ? {
+              official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
+            }
           : {}),
       };
       if (platform === "twitter") {
         params.required_term_groups = this.twitterCollectorRequiredTermGroups(keyword.keyword);
-        const phrases = searchTerms.map((value) => `"${value.replace(/"/g, " ").trim()}"`);
-        params.keyword = phrases.join(" OR ");
+        params.keyword = keyword.keyword;
         params.limit = plannedTask.requested;
         params.lang = "id";
         params.product = "Latest";
         params.since = plannedTask.dateFrom;
         params.until = shiftDateKey(plannedTask.dateTo, 1);
       } else if (platform === "news") {
-        params.keyword = searchTerms.map((value) => `"${value}"`).join(" OR ");
+        params.keyword = `"${keyword.keyword.replace(/"/g, " ").trim()}"`;
         params.max_articles = plannedTask.requested;
         params.fetch_full_text = false;
         params.use_playwright = false;
       } else {
         params.max_posts = plannedTask.requested;
-        // The TikTok bridge otherwise expands 50 requested posts into a 200-item
-        // discovery pool. In strict mode every upstream item is already restricted
-        // to official accounts, so that 4x expansion only multiplies browser work
-        // and can exceed the worker's safe subprocess deadline.
+        if (useCompactHashtag) {
+          params.hashtag = compactHashtag;
+          params.include_top = true;
+          params.include_recent = true;
+          params.recent_pages = Math.min(8, Math.max(2, Math.ceil(plannedTask.requested / 25)));
+        }
+        // Keep strict TikTok discovery bounded. Date and required-concept
+        // validation still happen in the shared result normalizer.
         if (platform === "tiktok" && collectionSpec.relevanceMode === "strict") {
           params.discovery_candidate_limit = plannedTask.requested;
         }
@@ -1981,6 +2067,7 @@ export class DatasetService {
   ): Promise<DatasetCrawlTask> {
     const state = await this.keywordCrawlLifecycleState(workspaceId, keyword.id);
     const today = jakartaDateKey();
+    const dateFrom = options.forceNewCycle ? shiftDateKey(today, -1) : today;
     const mode: DatasetCrawlMode =
       state.lifecycle === "BOOTSTRAPPING"
         ? "TODAY_INITIAL"
@@ -1988,7 +2075,7 @@ export class DatasetService {
           ? "SCHEDULE_REFRESH"
           : "TODAY_INCREMENTAL";
     const cycle = options.forceNewCycle
-      ? `${datasetCycleDay()}-manual-${randomUUID()}`
+      ? `manual-${today}`
       : state.lifecycle === "BOOTSTRAPPING"
         ? `bootstrap-today-${today}`
         : datasetCycleDay();
@@ -1996,14 +2083,14 @@ export class DatasetService {
     const operationKey = crawlOperationKey({
       mode,
       platform,
-      dateFrom: today,
+      dateFrom,
       dateTo: today,
       cycle,
     });
     return {
       platform,
       mode,
-      dateFrom: today,
+      dateFrom,
       dateTo: today,
       cycle,
       operationKey,
@@ -2027,19 +2114,24 @@ export class DatasetService {
     let hasPendingRecovery = false;
     const today = jakartaDateKey();
     if (state.lifecycle === "ACTIVE" && state.scheduleUrgent) {
-      const fresh = await this.prisma.engineJob.findFirst({
-        where: {
-          workspaceId,
-          status: JobStatus.COMPLETED,
-          finishedAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
-          AND: [
-            { input: { path: ["params", "dataset_keyword_id"], equals: keyword.id } },
-            { input: { path: ["params", "date_to"], equals: today } },
-          ],
-        },
-        select: { id: true },
-      });
-      if (fresh) {
+      const freshByPlatform = await Promise.all(
+        PLATFORMS.map((platform) =>
+          this.prisma.engineJob.findFirst({
+            where: {
+              workspaceId,
+              status: JobStatus.COMPLETED,
+              finishedAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+              AND: [
+                { input: { path: ["params", "dataset_keyword_id"], equals: keyword.id } },
+                { input: { path: ["params", "dataset_platform"], equals: platform } },
+                { input: { path: ["params", "date_to"], equals: today } },
+              ],
+            },
+            select: { id: true },
+          }),
+        ),
+      );
+      if (freshByPlatform.every(Boolean)) {
         state = { ...state, scheduleUrgent: false, requestedAt: null };
         await this.saveKeywordCrawlLifecycleState(workspaceId, keyword.id, state);
         await this.prisma.datasetKeyword.updateMany({
@@ -3575,13 +3667,34 @@ export class DatasetService {
     const tokens = this.normalizeText(keyword)
       .split(" ")
       .filter((token) => token.length >= 2);
-    return [...new Set(tokens)].slice(0, 8).map((token) => [token]);
+    return [...new Set(tokens)]
+      .slice(0, 8)
+      .map((token) => DATASET_CONCEPT_ALIASES.get(token) ?? [token]);
+  }
+
+  private collectorExcludedTerms(keyword: string): string[] {
+    const tokens = new Set(this.normalizeText(keyword).split(" ").filter(Boolean));
+    return tokens.has("riau") ? ["kepulauan riau", "kepri", "batam"] : [];
+  }
+
+  private collectorContextTerms(keyword: string): string[] {
+    const tokens = new Set(this.normalizeText(keyword).split(" ").filter(Boolean));
+    return tokens.has("riau") ? (DATASET_CONCEPT_ALIASES.get("riau") ?? ["riau"]) : [];
+  }
+
+  private collectorConflictingContextTerms(keyword: string): string[] {
+    const tokens = new Set(this.normalizeText(keyword).split(" ").filter(Boolean));
+    return tokens.has("riau") ? RIAU_CONFLICTING_CONTEXTS : [];
+  }
+
+  private collectorCompactHashtag(keyword: string): string {
+    return this.normalizeText(keyword).replace(/[^a-z0-9]+/g, "");
   }
 
   private twitterCollectorRequiredTermGroups(keyword: string): string[][] {
     return this.collectorRequiredTermGroups(keyword).map((group) => {
       const term = group[0];
-      return term ? (TWITTER_DATASET_CONCEPT_ALIASES.get(term) ?? group) : group;
+      return term ? (DATASET_CONCEPT_ALIASES.get(term) ?? group) : group;
     });
   }
 
