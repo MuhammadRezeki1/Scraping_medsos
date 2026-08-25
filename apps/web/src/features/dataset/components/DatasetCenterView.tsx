@@ -1077,6 +1077,12 @@ function keywordStatusMeta(
       className: "text-sky-400",
     };
   }
+  if (status === "WAITING" && platform) {
+    return {
+      label: `ANTREAN Â· ${PLATFORM_META[platform].label.toUpperCase()}`,
+      className: "text-amber-300",
+    };
+  }
   const sessionIssue = platformIssues.find((issue) => issue.code === "SESSION_REQUIRED");
   if (sessionIssue) {
     return {

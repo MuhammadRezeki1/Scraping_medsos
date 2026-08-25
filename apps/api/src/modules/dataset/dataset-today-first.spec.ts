@@ -30,6 +30,7 @@ describe("DatasetService today-first orchestration", () => {
       fresh?: boolean;
       jobs?: jest.Mock;
       posts?: Array<{ platform: string; postedAt: Date | null }>;
+      manualRun?: boolean;
     } = {},
   ) {
     const prisma = {
@@ -38,8 +39,15 @@ describe("DatasetService today-first orchestration", () => {
           value: {
             lifecycle,
             scheduleUrgent: options.scheduleUrgent === true,
-            requestedAt: null,
+            requestedAt: options.manualRun ? new Date(Date.now() - 60_000).toISOString() : null,
             bootstrapCompletedAt: lifecycle === "ACTIVE" ? new Date().toISOString() : null,
+            ...(options.manualRun
+              ? {
+                  manualCycle: "manual-2026-08-25-test",
+                  manualDateFrom: shiftDateKey(jakartaDateKey(), -1),
+                  manualDateTo: jakartaDateKey(),
+                }
+              : {}),
           },
         }),
         upsert: jest.fn().mockResolvedValue({}),
@@ -205,6 +213,63 @@ describe("DatasetService today-first orchestration", () => {
 
     await expect(plan("workspace-1", { ...keyword, crawlCount: 5 })).resolves.toEqual(
       expect.objectContaining({ mode: "SCHEDULE_REFRESH", platform: "instagram" }),
+    );
+  });
+
+  it("continues a manual two-day cycle with the next unfinished platform", async () => {
+    const jobs = jest.fn(async (query: Record<string, unknown>) => {
+      const where = query.where as { AND: Array<{ input: { equals: string } }> };
+      const operationKey = where.AND[1]?.input.equals ?? "";
+      return operationKey.includes(":instagram:")
+        ? [
+            {
+              status: JobStatus.COMPLETED,
+              input: { params: { harvest_budget: 50 } },
+              output: { result: [] },
+              errorMessage: null,
+              createdAt: new Date(),
+              finishedAt: new Date(),
+            },
+          ]
+        : [];
+    });
+    const { service, prisma } = serviceFor("ACTIVE", {
+      scheduleUrgent: true,
+      manualRun: true,
+      jobs,
+    });
+    prisma.engineJob.findFirst.mockImplementation(async (query: Record<string, unknown>) => {
+      const where = query.where as {
+        finishedAt?: unknown;
+        AND?: Array<{ input?: { path?: string[]; equals?: string } }>;
+      };
+      const platform = where.AND?.find((item) => item.input?.path?.at(-1) === "dataset_platform")
+        ?.input?.equals;
+      return where.finishedAt && platform === "instagram" ? { id: "fresh-instagram" } : null;
+    });
+    const plan = (
+      service as unknown as {
+        planKeywordCrawlTask(
+          workspaceId: string,
+          value: typeof keyword,
+        ): Promise<{
+          mode: string;
+          platform: string;
+          dateFrom: string;
+          dateTo: string;
+          cycle: string;
+        }>;
+      }
+    ).planKeywordCrawlTask.bind(service);
+
+    await expect(plan("workspace-1", { ...keyword, crawlCount: 5 })).resolves.toEqual(
+      expect.objectContaining({
+        mode: "SCHEDULE_REFRESH",
+        platform: "tiktok",
+        dateFrom: shiftDateKey(jakartaDateKey(), -1),
+        dateTo: jakartaDateKey(),
+        cycle: "manual-2026-08-25-test",
+      }),
     );
   });
 

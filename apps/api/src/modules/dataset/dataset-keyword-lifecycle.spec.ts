@@ -185,12 +185,25 @@ describe("DatasetService keyword lifecycle", () => {
 
   it("starts a fresh manual cycle regardless of the persisted keyword status", async () => {
     const completed = { ...keyword, status: DatasetKeywordStatus.WAITING };
+    const saveState = jest.fn().mockResolvedValue({});
     const prisma = {
       datasetKeyword: {
         findFirst: jest.fn().mockResolvedValue(completed),
         update: jest.fn().mockResolvedValue({ ...completed, status: DatasetKeywordStatus.WAITING }),
       },
       engineJob: { findMany: jest.fn().mockResolvedValue([]) },
+      datasetPost: { count: jest.fn().mockResolvedValue(1) },
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue({
+          value: {
+            lifecycle: "ACTIVE",
+            scheduleUrgent: false,
+            requestedAt: null,
+            bootstrapCompletedAt: new Date().toISOString(),
+          },
+        }),
+        upsert: saveState,
+      },
     };
     const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
     const runKeyword = jest.spyOn(service, "runKeyword").mockResolvedValue({ job: {} } as never);
@@ -200,6 +213,19 @@ describe("DatasetService keyword lifecycle", () => {
     expect(runKeyword).toHaveBeenCalledWith("workspace-1", "user-1", keyword.id, {
       forceNewCycle: true,
     });
+    expect(saveState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: {
+          value: expect.objectContaining({
+            scheduleUrgent: true,
+            requestedAt: expect.any(String),
+            manualCycle: expect.stringMatching(/^manual-\d{4}-\d{2}-\d{2}-/),
+            manualDateFrom: expect.any(String),
+            manualDateTo: expect.any(String),
+          }),
+        },
+      }),
+    );
   });
 
   it("rejects a source-filter change while a collector job is active", async () => {

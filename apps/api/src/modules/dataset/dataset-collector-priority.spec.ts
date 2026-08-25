@@ -1,6 +1,18 @@
-import { automaticCollectorPriority, DatasetService } from "./dataset.service";
+import {
+  automaticCollectorPriority,
+  canonicalDatasetKeywordIdentity,
+  DatasetService,
+  displayDatasetKeyword,
+} from "./dataset.service";
 
 describe("DatasetService collector priority scope", () => {
+  it("treats spaced and camel-case spellings as one keyword identity", () => {
+    expect(displayDatasetKeyword("KarhutlaRiau")).toBe("Karhutla Riau");
+    expect(canonicalDatasetKeywordIdentity("KarhutlaRiau")).toBe("karhutlariau");
+    expect(canonicalDatasetKeywordIdentity("karhutla riau")).toBe("karhutlariau");
+    expect(canonicalDatasetKeywordIdentity("#Karhutla-Riau")).toBe("karhutlariau");
+  });
+
   it("keeps automatic collector work below scheduled missions", () => {
     expect(automaticCollectorPriority(5)).toBe(3);
     expect(automaticCollectorPriority(4)).toBe(3);
@@ -44,7 +56,10 @@ describe("DatasetService collector priority scope", () => {
 
     await service.runNextKeyword("workspace-1", "user-1");
 
-    expect(findMany.mock.calls[0]?.[0]?.where.normalizedKeyword.in).toEqual(["tni"]);
+    expect(findMany.mock.calls[0]?.[0]?.where).toEqual({
+      workspaceId: "workspace-1",
+      deletedAt: null,
+    });
     const where = findMany.mock.calls[1]?.[0]?.where;
     expect(where.id.in).toEqual(["keyword-tni"]);
     expect(where.status.in).toEqual(["WAITING", "RETRY", "COMPLETED"]);
@@ -84,7 +99,10 @@ describe("DatasetService collector priority scope", () => {
 
     await service.runNextKeyword("workspace-1", "user-1");
 
-    expect(findMany.mock.calls[0]?.[0]?.where.normalizedKeyword.in).toHaveLength(25);
+    expect(findMany.mock.calls[0]?.[0]?.where).toEqual({
+      workspaceId: "workspace-1",
+      deletedAt: null,
+    });
     expect(findMany.mock.calls[1]?.[0]?.where.id.in).toHaveLength(25);
   });
 
@@ -145,11 +163,10 @@ describe("DatasetService collector priority scope", () => {
 
     await service.runNextKeyword("workspace-1", "user-1");
 
-    expect(findMany.mock.calls[1]?.[0]?.where.normalizedKeyword.in).toEqual([
-      firstOldKeyword.normalizedKeyword,
-      secondOldKeyword.normalizedKeyword,
-      newKeyword.normalizedKeyword,
-    ]);
+    expect(findMany.mock.calls[1]?.[0]?.where).toEqual({
+      workspaceId: "workspace-1",
+      deletedAt: null,
+    });
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         update: {
@@ -239,12 +256,28 @@ describe("DatasetService collector priority scope", () => {
         count: jest.fn().mockResolvedValue(1),
       },
       datasetPost: {
-        groupBy: jest.fn().mockResolvedValue([
-          { keywordId: keyword.id, platform: "instagram", _count: { _all: 91 } },
-          { keywordId: keyword.id, platform: "tiktok", _count: { _all: 40 } },
-          { keywordId: keyword.id, platform: "twitter", _count: { _all: 90 } },
-          { keywordId: keyword.id, platform: "news", _count: { _all: 5 } },
-        ]),
+        findMany: jest.fn().mockResolvedValue(
+          [
+            ["instagram", 91],
+            ["tiktok", 40],
+            ["twitter", 90],
+            ["news", 5],
+          ].flatMap(([platform, count]) =>
+            Array.from({ length: Number(count) }, (_, index) => ({
+              keywordId: keyword.id,
+              platform: String(platform),
+              externalId: `${platform}-${index}`,
+              sourceUrl: `https://example.test/${platform}/${index}`,
+              normalizedUrl: null,
+              duplicateOfId: null,
+              updatedAt: new Date(),
+              likeCount: 0n,
+              commentCount: 0n,
+              viewCount: 0n,
+              shareCount: 0n,
+            })),
+          ),
+        ),
       },
       engineJob: { findMany: findJobs },
       systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -280,6 +313,72 @@ describe("DatasetService collector priority scope", () => {
       totalTarget: 200,
     });
     expect(findJobs.mock.calls[0]?.[0]?.where).not.toHaveProperty("input");
+  });
+
+  it("merges stored posts and priority state from duplicate keyword aliases", async () => {
+    const canonical = {
+      id: "keyword-spaced",
+      masterTopicId: "topic-1",
+      keyword: "Karhutla Riau",
+      normalizedKeyword: "karhutla riau",
+      relevanceMode: "broad",
+      priority: 5,
+      platformCursor: 2,
+      crawlCount: 4,
+      createdAt: new Date("2026-08-24T00:00:00.000Z"),
+    };
+    const alias = {
+      ...canonical,
+      id: "keyword-joined",
+      keyword: "KarhutlaRiau",
+      normalizedKeyword: "karhutlariau",
+      platformCursor: 4,
+      crawlCount: 8,
+      createdAt: new Date("2026-08-23T00:00:00.000Z"),
+    };
+    const keywordUpdate = jest.fn().mockResolvedValue({});
+    const postUpdate = jest.fn().mockResolvedValue({ count: 12 });
+    const savePriority = jest.fn().mockResolvedValue({});
+    const prisma: Record<string, unknown> = {
+      datasetKeyword: {
+        findMany: jest.fn().mockResolvedValue([canonical, alias]),
+        update: keywordUpdate,
+      },
+      datasetPost: {
+        updateMany: postUpdate,
+        count: jest.fn().mockResolvedValue(140),
+      },
+      engineJob: { findMany: jest.fn().mockResolvedValue([]) },
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue({ value: { ids: [alias.id] } }),
+        upsert: savePriority,
+      },
+    };
+    prisma.$transaction = jest.fn(async (callback: (transaction: unknown) => Promise<unknown>) =>
+      callback(prisma),
+    );
+    const service = new DatasetService(prisma as never, {} as never, {} as never, {} as never);
+
+    await expect(service.reconcileKeywordAliases("workspace-1")).resolves.toBe(1);
+    expect(postUpdate).toHaveBeenCalledWith({
+      where: { workspaceId: "workspace-1", keywordId: alias.id },
+      data: { keywordId: canonical.id },
+    });
+    expect(keywordUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: canonical.id },
+        data: expect.objectContaining({
+          keyword: "Karhutla Riau",
+          normalizedKeyword: "karhutlariau",
+          resultCount: 140,
+          platformCursor: 4,
+          crawlCount: 8,
+        }),
+      }),
+    );
+    expect(savePriority).toHaveBeenCalledWith(
+      expect.objectContaining({ update: { value: { ids: [canonical.id] } } }),
+    );
   });
 
   it("recovers stale running keywords that no longer have an active engine job", async () => {

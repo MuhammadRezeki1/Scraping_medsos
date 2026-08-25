@@ -46,6 +46,10 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
         select: { id: true },
       });
       for (const workspace of workspaces) {
+        const mergedAliases = await this.datasets.reconcileKeywordAliases(workspace.id);
+        if (mergedAliases > 0) {
+          this.logger.log(`Merged ${mergedAliases} duplicate dataset keyword alias(es)`);
+        }
         const recovered = await this.datasets.recoverStaleKeywordStatuses(workspace.id);
         if (recovered > 0) {
           this.logger.warn(`Recovered ${recovered} stale dataset keyword status(es)`);
