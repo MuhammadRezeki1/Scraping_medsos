@@ -622,7 +622,9 @@ export class DatasetService {
   async commentsList(workspaceId: string, query: DatasetPostsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 24;
-    const postWhere = this.datasetPostWhere(workspaceId, { ...query, search: undefined });
+    const postQuery = { ...query };
+    delete postQuery.search;
+    const postWhere = this.datasetPostWhere(workspaceId, postQuery);
     const where: Prisma.DatasetCommentWhereInput = {
       post: postWhere,
       ...(query.search
