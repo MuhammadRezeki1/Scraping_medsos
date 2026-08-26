@@ -92,7 +92,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     priority: number;
   } | null>(null);
   const [sortBy, setSortBy] = useState<Array<"likes" | "comments" | "views" | "shares">>(["likes"]);
-  const postFilters = {
+  const exportFilters = {
     ...(view === "saved" ? { permanent: true } : {}),
     ...(lockedPlatform || platform ? { platform: lockedPlatform ?? platform } : {}),
     ...(topicId ? { topicId } : {}),
@@ -104,9 +104,20 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           to: localDateTime(toDate, toTime),
         }
       : { range }),
+  } as const;
+  const postFilters = {
+    ...exportFilters,
     page,
     limit: 12,
   } as const;
+  const keywordExportSearch = search.trim();
+  const exportRequestFilters = keywordExportSearch
+    ? {
+        search: keywordExportSearch,
+        range: "all" as const,
+        ...(sortBy[0] ? { sortBy: sortBy[0] } : {}),
+      }
+    : exportFilters;
   const overview = useQuery({
     queryKey: ["dataset", workspaceId, "overview"],
     queryFn: datasetService.overview,
@@ -236,8 +247,19 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     onSuccess: (analysis) => router.push(`/analysis-workflow/${analysis.id}`),
   });
   const exportDataset = useMutation({
-    mutationFn: datasetService.exportAll,
-    onSuccess: (data) => downloadJson(jsonFilename("dataset-center-semua-data"), data),
+    mutationFn: () => datasetService.exportFiltered(exportRequestFilters),
+    onSuccess: (data) =>
+      downloadJson(
+        jsonFilename(
+          search.trim() ? `dataset-center-keyword-${search.trim()}` : "dataset-center-filter",
+        ),
+        data,
+      ),
+  });
+  const exportKeyword = useMutation({
+    mutationFn: ({ id }: { id: string; keyword: string }) => datasetService.exportKeyword(id),
+    onSuccess: (data, variables) =>
+      downloadJson(jsonFilename(`dataset-center-keyword-${variables.keyword}`), data),
   });
 
   const toggleSort = (metric: "likes" | "comments" | "views" | "shares") => {
@@ -346,7 +368,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               variant="outline"
               size="sm"
               className="gap-2"
-              title="Unduh seluruh data Dataset Center sebagai JSON"
+              title={
+                search.trim()
+                  ? "Unduh semua data untuk keyword ini sebagai JSON"
+                  : "Unduh data Dataset Center sesuai filter sebagai JSON"
+              }
               disabled={exportDataset.isPending}
               onClick={() => exportDataset.mutate()}
             >
@@ -355,7 +381,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              {exportDataset.isPending ? "Menyiapkan..." : "Download JSON"}
+              {exportDataset.isPending
+                ? "Menyiapkan..."
+                : search.trim()
+                  ? "Download JSON Keyword"
+                  : "Download JSON"}
             </Button>
           )}
         </div>
@@ -363,6 +393,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
 
       {exportDataset.isError && (
         <p className="text-xs text-red-400">Export JSON gagal: {exportDataset.error.message}</p>
+      )}
+      {exportKeyword.isError && (
+        <p className="text-xs text-red-400">
+          Export JSON keyword gagal: {exportKeyword.error.message}
+        </p>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -856,7 +891,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           </div>
           <div className="overflow-x-auto rounded-md border border-border">
             <div className="min-w-[1160px]">
-              <div className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_150px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
+              <div className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_190px] gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[11px] font-semibold uppercase text-muted-foreground">
                 <span>Keyword / Master Topic</span>
                 <span>Cakupan</span>
                 <span>Status</span>
@@ -868,7 +903,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               {(keywords.data?.items ?? []).map((keyword) => (
                 <div
                   key={keyword.id}
-                  className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_150px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
+                  className="grid grid-cols-[1fr_110px_140px_320px_80px_110px_190px] items-center gap-3 border-b border-border px-4 py-3 text-xs last:border-0"
                 >
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{keyword.keyword}</p>
@@ -957,6 +992,23 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                           : "-"}
                   </span>
                   <div className="flex justify-end gap-1">
+                    {(can("data.export") || can("report.export")) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="Download JSON keyword"
+                        disabled={exportKeyword.isPending}
+                        onClick={() =>
+                          exportKeyword.mutate({ id: keyword.id, keyword: keyword.keyword })
+                        }
+                      >
+                        {exportKeyword.isPending ? (
+                          <LoaderCircle className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
+                      </Button>
+                    )}
                     {(can("engine.execute") || can("system.manage")) && (
                       <Button
                         size="icon"

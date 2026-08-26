@@ -45,6 +45,16 @@ export class DatasetController {
     });
   }
 
+  @Get("keywords/:id/export")
+  @RequirePermissions("data.export", "report.export", "system.manage")
+  exportKeyword(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Query() query: DatasetPostsQueryDto,
+  ) {
+    return this.service.exportDataset(workspaceId, { ...query, keywordId: id, range: "all" });
+  }
+
   @Post("keywords/run-all")
   @RequirePermissions("engine.execute", "system.manage")
   runAllKeywords(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: AuthenticatedUser) {
@@ -141,6 +151,12 @@ export class DatasetController {
   @Get("comments")
   commentsList(@CurrentWorkspace() workspaceId: string, @Query() query: DatasetPostsQueryDto) {
     return this.service.commentsList(workspaceId, query);
+  }
+
+  @Get("export")
+  @RequirePermissions("data.export", "report.export", "system.manage")
+  exportDataset(@CurrentWorkspace() workspaceId: string, @Query() query: DatasetPostsQueryDto) {
+    return this.service.exportDataset(workspaceId, query);
   }
 
   @Get("saved-posts/overview")

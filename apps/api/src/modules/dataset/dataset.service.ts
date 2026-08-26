@@ -595,30 +595,7 @@ export class DatasetService {
   async posts(workspaceId: string, query: DatasetPostsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 24;
-    const permanent = query.permanent as unknown;
-    const postedAt = this.postedAtFilter(query);
-    const categories = query.category ? this.categoryAliases(query.category) : [];
-    const where: Prisma.DatasetPostWhereInput = {
-      workspaceId,
-      archivedAt: null,
-      ...(permanent !== undefined ? { permanent: permanent === "true" || permanent === true } : {}),
-      ...(query.topicId ? { masterTopicId: query.topicId } : {}),
-      ...(categories.length > 0
-        ? { masterTopic: { category: { in: categories, mode: "insensitive" } } }
-        : {}),
-      ...(query.platform ? { platform: query.platform } : {}),
-      ...(postedAt ? { postedAt } : {}),
-      ...(query.search
-        ? {
-            OR: [
-              { text: { contains: query.search, mode: "insensitive" } },
-              { authorUsername: { contains: query.search, mode: "insensitive" } },
-              { authorDisplayName: { contains: query.search, mode: "insensitive" } },
-              { masterTopic: { name: { contains: query.search, mode: "insensitive" } } },
-            ],
-          }
-        : {}),
-    };
+    const where = this.datasetPostWhere(workspaceId, query);
     const [items, total] = await this.prisma.$transaction([
       this.prisma.datasetPost.findMany({
         where,
@@ -645,17 +622,7 @@ export class DatasetService {
   async commentsList(workspaceId: string, query: DatasetPostsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 24;
-    const postedAt = this.postedAtFilter(query);
-    const categories = query.category ? this.categoryAliases(query.category) : [];
-    const postWhere: Prisma.DatasetPostWhereInput = {
-      workspaceId,
-      archivedAt: null,
-      ...(query.platform ? { platform: query.platform } : {}),
-      ...(postedAt ? { postedAt } : {}),
-      ...(categories.length > 0
-        ? { masterTopic: { category: { in: categories, mode: "insensitive" } } }
-        : {}),
-    };
+    const postWhere = this.datasetPostWhere(workspaceId, { ...query, search: undefined });
     const where: Prisma.DatasetCommentWhereInput = {
       post: postWhere,
       ...(query.search
@@ -693,6 +660,88 @@ export class DatasetService {
       this.prisma.datasetComment.count({ where }),
     ]);
     return this.serializable({ items, total, page, limit });
+  }
+
+  async exportDataset(workspaceId: string, query: DatasetPostsQueryDto) {
+    const keyword =
+      query.keywordId && query.keywordId.trim()
+        ? await this.prisma.datasetKeyword.findFirst({
+            where: { id: query.keywordId, workspaceId, deletedAt: null },
+            include: { masterTopic: { select: { id: true, name: true, category: true } } },
+          })
+        : null;
+    if (query.keywordId && !keyword) throw new NotFoundException("Keyword tidak ditemukan");
+
+    const where = this.datasetPostWhere(workspaceId, query);
+    const posts = await this.prisma.datasetPost.findMany({
+      where,
+      include: {
+        masterTopic: { select: { id: true, name: true, category: true } },
+        keyword: { select: { id: true, keyword: true } },
+        snapshots: { orderBy: { capturedAt: "desc" } },
+        comments: {
+          orderBy: [
+            { likeCount: "desc" },
+            { replyCount: "desc" },
+            { postedAt: "desc" },
+            { externalId: "asc" },
+          ],
+        },
+      },
+      orderBy: this.postOrderBy(query.sortBy),
+    });
+    const hydratedPosts = await Promise.all(
+      posts.map(async (item) => ({
+        ...item,
+        thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
+      })),
+    );
+    const comments = hydratedPosts.flatMap((post) =>
+      post.comments.map((comment) => ({
+        ...comment,
+        post: {
+          id: post.id,
+          platform: post.platform,
+          sourceUrl: post.sourceUrl,
+          text: post.text,
+          authorUsername: post.authorUsername,
+          authorDisplayName: post.authorDisplayName,
+          postedAt: post.postedAt,
+        },
+      })),
+    );
+    const snapshots = hydratedPosts.flatMap((post) =>
+      post.snapshots.map((snapshot) => ({ ...snapshot, datasetPostId: post.id })),
+    );
+
+    return this.serializable({
+      schemaVersion: 1,
+      source: "dataset_center",
+      exportedAt: new Date().toISOString(),
+      filter: {
+        keywordId: query.keywordId ?? null,
+        keyword: keyword?.keyword ?? query.search?.trim() ?? null,
+        platform: query.platform ?? null,
+        topicId: query.topicId ?? null,
+        category: query.category ?? null,
+        permanent: query.permanent ?? null,
+        search: query.search?.trim() ?? null,
+        range: query.range ?? "30d",
+        from: query.from ?? null,
+        to: query.to ?? null,
+        sortBy: query.sortBy ?? null,
+      },
+      keyword,
+      totals: {
+        posts: hydratedPosts.length,
+        comments: comments.length,
+        snapshots: snapshots.length,
+        platforms: this.countPlatforms(hydratedPosts),
+      },
+      posts: hydratedPosts,
+      comments,
+      snapshots,
+    });
   }
 
   async post(workspaceId: string, id: string) {
@@ -2127,8 +2176,15 @@ export class DatasetService {
         continue;
       }
       const topic = await this.selectMasterTopic(workspaceId, keyword, []);
-      const created = await this.prisma.datasetKeyword.create({
-        data: {
+      const created = await this.prisma.datasetKeyword.upsert({
+        where: {
+          workspaceId_masterTopicId_normalizedKeyword: {
+            workspaceId,
+            masterTopicId: topic.id,
+            normalizedKeyword,
+          },
+        },
+        create: {
           workspaceId,
           masterTopicId: topic.id,
           keyword,
@@ -2137,6 +2193,17 @@ export class DatasetService {
           priority: 5,
           status: DatasetKeywordStatus.WAITING,
           active: true,
+          nextCrawlAt: new Date(),
+        },
+        update: {
+          keyword,
+          relevanceMode: requestedMode,
+          priority: 5,
+          status: DatasetKeywordStatus.WAITING,
+          active: true,
+          deletedAt: null,
+          deletedBy: null,
+          errorMessage: null,
           nextCrawlAt: new Date(),
         },
         include: { masterTopic: { select: { name: true } } },
@@ -3977,6 +4044,38 @@ export class DatasetService {
       { postedAt: "desc" },
       { createdAt: "desc" },
     ];
+  }
+
+  private datasetPostWhere(
+    workspaceId: string,
+    query: DatasetPostsQueryDto,
+  ): Prisma.DatasetPostWhereInput {
+    const permanent = query.permanent as unknown;
+    const postedAt = this.postedAtFilter(query);
+    const categories = query.category ? this.categoryAliases(query.category) : [];
+    return {
+      workspaceId,
+      archivedAt: null,
+      ...(query.keywordId ? { keywordId: query.keywordId } : {}),
+      ...(permanent !== undefined ? { permanent: permanent === "true" || permanent === true } : {}),
+      ...(query.topicId ? { masterTopicId: query.topicId } : {}),
+      ...(categories.length > 0
+        ? { masterTopic: { category: { in: categories, mode: "insensitive" } } }
+        : {}),
+      ...(query.platform ? { platform: query.platform } : {}),
+      ...(postedAt ? { postedAt } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { text: { contains: query.search, mode: "insensitive" } },
+              { authorUsername: { contains: query.search, mode: "insensitive" } },
+              { authorDisplayName: { contains: query.search, mode: "insensitive" } },
+              { masterTopic: { name: { contains: query.search, mode: "insensitive" } } },
+              { keyword: { keyword: { contains: query.search, mode: "insensitive" } } },
+            ],
+          }
+        : {}),
+    };
   }
 
   private positiveInteger(value: unknown, fallback: number, maximum: number): number {

@@ -10,6 +10,7 @@ import type {
 } from "../types/dataset.types";
 
 export interface DatasetPostFilters {
+  keywordId?: string;
   topicId?: string;
   category?: string;
   platform?: string;
@@ -105,6 +106,10 @@ export const datasetService = {
     timeout?: number,
   ): Promise<{ items: DatasetComment[]; total: number; page: number; limit: number }> =>
     api.get("/dataset/comments", { params, ...(timeout ? { timeout } : {}) }),
+  exportFiltered: (params: DatasetPostFilters) =>
+    api.get("/dataset/export", { params, timeout: 120_000 }),
+  exportKeyword: (id: string) =>
+    api.get(`/dataset/keywords/${encodeURIComponent(id)}/export`, { timeout: 120_000 }),
   post: (id: string): Promise<DatasetPost> => api.get(`/dataset/posts/${encodeURIComponent(id)}`),
   postAnalysis: (id: string): Promise<DatasetPostAnalysis | null> =>
     api.get(`/dataset/posts/${encodeURIComponent(id)}/analysis`),

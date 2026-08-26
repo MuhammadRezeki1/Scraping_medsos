@@ -97,9 +97,11 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
       signal: AbortSignal.timeout(positiveInteger("API_PROXY_TIMEOUT_MS", DEFAULT_TIMEOUT_MS)),
     });
     const responseHeaders = copyHeaders(upstream.headers, RESPONSE_HEADERS);
+    const responseBody = await upstream.arrayBuffer();
     responseHeaders.set("x-request-id", id);
     responseHeaders.set("cache-control", responseHeaders.get("cache-control") ?? "no-store");
-    return new Response(upstream.body, {
+    responseHeaders.set("content-length", String(responseBody.byteLength));
+    return new Response(responseBody, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: responseHeaders,

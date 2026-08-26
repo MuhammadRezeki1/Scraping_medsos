@@ -18,6 +18,11 @@ export class DatasetPostsQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  keywordId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
   topicId?: string;
 
   @ApiPropertyOptional()
