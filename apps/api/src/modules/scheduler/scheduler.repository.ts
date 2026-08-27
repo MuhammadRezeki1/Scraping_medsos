@@ -12,6 +12,7 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
+import { matchesSchedulerQuery, schedulerQueryDiscoveryTerms } from "./scheduler-query";
 
 @Injectable()
 export class SchedulerRepository {
@@ -244,6 +245,9 @@ export class SchedulerRepository {
     const discoveryTerms = [
       ...new Set(
         queries.flatMap((query) => {
+          if (options.queryMode === "single" || options.queryMode === "all_terms") {
+            return schedulerQueryDiscoveryTerms(query, options.queryMode);
+          }
           const profile = profiles.get(query);
           return profile
             ? [profile.primaryPhrase, ...profile.aliases, ...profile.tokens]
@@ -288,9 +292,7 @@ export class SchedulerRepository {
       const searchable = post.text;
       const matchedQueries = queries.filter((query, index) => {
         if (options.queryMode === "single" || options.queryMode === "all_terms") {
-          const terms = this.queryTerms(query);
-          const normalizedText = ` ${this.normalizeSearchText(searchable)} `;
-          return terms.length > 0 && terms.every((term) => normalizedText.includes(` ${term} `));
+          return matchesSchedulerQuery(searchable, query, options.queryMode);
         }
         const profile = profiles.get(query);
         if (!profile) {
@@ -370,16 +372,6 @@ export class SchedulerRepository {
       .toLocaleLowerCase("id-ID")
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
-  }
-
-  private queryTerms(value: string): string[] {
-    return [
-      ...new Set(
-        this.normalizeSearchText(value)
-          .split(/\s+/)
-          .filter((term) => term.length >= 2 && term !== "and"),
-      ),
-    ];
   }
 
   findActiveExecution(workspaceId: string, schedulerId: string) {

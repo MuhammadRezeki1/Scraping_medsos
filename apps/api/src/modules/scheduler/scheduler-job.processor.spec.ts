@@ -122,6 +122,54 @@ describe("SchedulerJobProcessor", () => {
     expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
   });
 
+  it("does not inflate the Instagram pool for strict all-concept queries", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withGeneralCandidatePool(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "instagram";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ params: Record<string, unknown> }>;
+    };
+    const tasks = internals.withGeneralCandidatePool(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          queryMode: "all_terms",
+          targetPerPlatform: 30,
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "hashtag_search",
+          mode: "async",
+          params: {
+            hashtag: "demonstrasijakarta",
+            dataset_require_all_terms: true,
+            max_posts: 30,
+          },
+        },
+      ],
+    );
+
+    expect(tasks[0]?.params).toMatchObject({
+      max_posts: 30,
+      asre_requested_output: 30,
+      asre_initial_pool_size: 30,
+      asre_candidate_pool_limit: 30,
+    });
+  });
+
   it("converts broad Instagram phrases and comma-separated topics into direct hashtags", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -1574,7 +1622,7 @@ describe("SchedulerJobProcessor", () => {
     expect(matches).toBe(true);
   });
 
-  it("requires every term for an AND scheduler query", () => {
+  it("requires every concept and accepts compact hashtags for a natural AND query", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const matches = (
       processor as unknown as {
@@ -1589,17 +1637,21 @@ describe("SchedulerJobProcessor", () => {
     expect(
       matches(
         { caption: "Demonstrasi berlangsung di Jakarta hari ini" },
-        "demonstrasi AND jakarta",
+        "demonstrasi jakarta",
         "all_terms",
       ),
     ).toBe(true);
     expect(
+      matches({ caption: "Demonstrasi berlangsung tertib" }, "demonstrasi jakarta", "all_terms"),
+    ).toBe(false);
+    expect(
       matches(
-        { caption: "Demonstrasi berlangsung tertib" },
-        "demonstrasi AND jakarta",
+        { caption: "Aksi #demojakarta berlangsung tertib" },
+        "demonstrasi jakarta",
         "all_terms",
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(matches({ caption: "Program #prabowombg" }, "prabowo mbg", "all_terms")).toBe(true);
   });
 
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {

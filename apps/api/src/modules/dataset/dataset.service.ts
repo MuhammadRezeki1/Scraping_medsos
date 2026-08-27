@@ -81,6 +81,8 @@ const RATE_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const SESSION_PROBE_INTERVAL_MS = 60 * 1000;
 const DATASET_SOCIAL_SESSION_CONCURRENCY = 2;
 const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["demonstrasi", ["demonstrasi", "demo"]],
+  ["demo", ["demo", "demonstrasi"]],
   ["karhutla", ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"]],
   [
     "riau",

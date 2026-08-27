@@ -28,6 +28,11 @@ import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-rel
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
 import { DatasetService } from "../dataset/dataset.service";
 import { SchedulerRepository } from "./scheduler.repository";
+import {
+  matchesSchedulerQuery,
+  schedulerQueryTerms,
+  type SchedulerQueryMode,
+} from "./scheduler-query";
 
 const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
@@ -1184,11 +1189,13 @@ export class SchedulerJobProcessor {
           ),
         ),
       );
-      const candidatePoolLimit = adaptiveGeneralCandidatePoolLimit(
+      const adaptivePoolLimit = adaptiveGeneralCandidatePoolLimit(
         target,
         task.platform,
         task.params,
       );
+      const candidatePoolLimit =
+        task.params.dataset_require_all_terms === true ? target : adaptivePoolLimit;
       const boundedCandidatePoolLimit =
         task.platform === "twitter" ? twitterGeneralCandidatePoolLimit(1) : candidatePoolLimit;
       const params: Record<string, unknown> = {
@@ -3050,7 +3057,7 @@ export class SchedulerJobProcessor {
     return [...new Set(jobs.map((job) => job.query.trim().replace(/^#+/, "")).filter(Boolean))];
   }
 
-  private queryMode(message: SchedulerQueueMessage): "single" | "all_terms" | "separate" {
+  private queryMode(message: SchedulerQueueMessage): SchedulerQueryMode {
     if (message.configuration.type === "engine_actor_group") {
       const configured = message.configuration.queryMode;
       if (configured === "single" || configured === "all_terms" || configured === "separate") {
@@ -3058,7 +3065,7 @@ export class SchedulerJobProcessor {
       }
       const queries = this.queries(message, []);
       if (queries.length > 1) return "separate";
-      return this.queryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
+      return schedulerQueryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
     }
     return "single";
   }
@@ -3078,7 +3085,7 @@ export class SchedulerJobProcessor {
   private sourceMatchesScheduledQuery(
     source: Record<string, unknown>,
     query: string,
-    mode: "single" | "all_terms" | "separate" = "separate",
+    mode: SchedulerQueryMode = "separate",
   ): boolean {
     const normalizedQuery = normalizeEntityText(query);
     if (!normalizedQuery) return false;
@@ -3086,9 +3093,7 @@ export class SchedulerJobProcessor {
     if (!sourceText.trim()) return false;
     const normalizedSource = normalizeEntityText(sourceText);
     if (mode === "single" || mode === "all_terms") {
-      const terms = this.queryTerms(query);
-      const paddedSource = ` ${normalizedSource} `;
-      return terms.length > 0 && terms.every((term) => paddedSource.includes(` ${term} `));
+      return matchesSchedulerQuery(sourceText, query, mode);
     }
     const compactQuery = normalizedQuery.replace(/\s+/g, "");
     const compactSource = normalizedSource.replace(/\s+/g, "");
@@ -3109,21 +3114,10 @@ export class SchedulerJobProcessor {
     return false;
   }
 
-  private queryTerms(value: string): string[] {
-    return [
-      ...new Set(
-        normalizeEntityText(value)
-          .split(/\s+/)
-          .map((term) => term.trim())
-          .filter((term) => term.length >= 2 && term !== "and"),
-      ),
-    ];
-  }
-
   private sourceAttributedToQuery(
     source: Record<string, unknown>,
     query: string,
-    mode: "single" | "all_terms" | "separate" = "separate",
+    mode: SchedulerQueryMode = "separate",
   ): boolean {
     const normalizedQuery = normalizeEntityText(query);
     const matchedQueries = Array.isArray(source.matchedQueries)

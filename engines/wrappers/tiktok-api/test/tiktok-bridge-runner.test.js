@@ -160,6 +160,48 @@ test("search candidate pools scale with the requested result limit up to 500", a
   }
 });
 
+test("strict all-concept searches keep the requested candidate limit", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedBody;
+  globalThis.fetch = async (_url, options = {}) => {
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("strict-keyword", "keyword_search", {
+      keyword: "demonstrasi jakarta",
+      max_posts: 30,
+      dataset_require_all_terms: true,
+    });
+    assert.equal(submittedBody.max_posts, 30);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("session preflight rejects configured sessions when none are ready", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({
+      success: true,
+      data: {
+        valid: false,
+        exists: true,
+        active_session_id: null,
+        sessions: [{ id: "tt-expired", status: "invalid" }],
+      },
+    });
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await assert.rejects(() => runner.assertReadySession(), /invalid or expired/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("scheduled video comments use the full requested pool without adaptive sampling", async () => {
   const originalFetch = globalThis.fetch;
   let submittedBody;

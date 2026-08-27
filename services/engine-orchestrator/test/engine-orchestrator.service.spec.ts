@@ -521,6 +521,39 @@ describe("EngineOrchestratorService", () => {
     }
   });
 
+  it("does not report stored but invalid TikTok sessions as ready", async () => {
+    const tiktokDefinition: EngineDefinition = {
+      ...definition,
+      platform: "tiktok",
+      displayName: "TikTok Engine",
+      sessionPath: "/session",
+    };
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          status: "missing",
+          ready: false,
+          sessionConfigured: true,
+          message: "Belum ada cookie valid",
+          sessions: [
+            { id: "tt-1", label: "TikTok 1", status: "invalid", active: false },
+            { id: "tt-2", label: "TikTok 2", status: "invalid", active: false },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    try {
+      const status = await new HttpEngineClient().getSessionStatus(tiktokDefinition);
+      assert.equal(status.configured, true);
+      assert.equal(status.status, "invalid");
+      assert.equal(status.activeSessionId, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("uses the actor result route and normalizes returned items", async () => {
     const originalFetch = globalThis.fetch;
     let requestedUrl = "";

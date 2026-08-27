@@ -488,39 +488,82 @@ describe("SchedulerService", () => {
       }),
     ).toThrow("Mode Single hanya menerima satu keyword tanpa spasi");
 
+    expect(() =>
+      engineConfiguration({
+        type: "engine_actor_group",
+        queryMode: "all_terms",
+        queries: ["demonstrasi"],
+        tasks: [task("demonstrasi")],
+      }),
+    ).toThrow("Mode AND membutuhkan minimal dua keyword tanpa koma");
+
     const andMode = engineConfiguration({
       type: "engine_actor_group",
       queryMode: "all_terms",
-      queries: ["demonstrasi AND jakarta"],
-      tasks: [instagramTask("demonstrasi AND jakarta"), task("demonstrasi AND jakarta")],
+      queries: ["demonstrasi jakarta"],
+      tasks: [instagramTask("demonstrasi jakarta"), task("demonstrasi jakarta")],
     });
     expect(andMode).toMatchObject({
       queryMode: "all_terms",
-      queries: ["demonstrasi AND jakarta"],
+      queries: ["demonstrasi jakarta"],
     });
     expect(andMode.tasks[0]).toMatchObject({
       actor: "hashtag_search",
       params: {
         hashtag: "demonstrasijakarta",
-        schedule_query: "demonstrasi AND jakarta",
+        schedule_query: "demonstrasi jakarta",
+        dataset_keyword: "demonstrasi jakarta",
+        expanded_terms: ["demo jakarta"],
+        session_concurrency: 2,
       },
     });
     expect(andMode.tasks[1]?.params).toMatchObject({
       query_mode: "all_terms",
-      required_term_groups: [["demonstrasi"], ["jakarta"]],
+      required_term_groups: [["demonstrasi", "demo"], ["jakarta"]],
       dataset_require_all_terms: true,
+      session_concurrency: 2,
     });
 
     const separateMode = engineConfiguration({
       type: "engine_actor_group",
       queryMode: "separate",
-      queries: ["demonstrasi AND jakarta", "prabowo"],
-      tasks: [task("demonstrasi AND jakarta"), task("prabowo")],
+      queries: ["demonstrasi jakarta", "prabowo"],
+      tasks: [task("demonstrasi jakarta"), task("prabowo")],
     });
     expect(separateMode).toMatchObject({
       queryMode: "separate",
-      queries: ["demonstrasi AND jakarta", "prabowo"],
+      queries: ["demonstrasi jakarta", "prabowo"],
     });
+  });
+
+  it("respects the scheduler comment enrichment toggle", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => { includeTopComments?: boolean };
+      }
+    ).engineConfiguration.bind(service);
+    const base = {
+      type: "engine_actor_group",
+      queryMode: "single",
+      queries: ["prabowo"],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "prabowo", limit: 5 },
+        },
+      ],
+    };
+
+    expect(engineConfiguration({ ...base, includeTopComments: false }).includeTopComments).toBe(
+      false,
+    );
+    expect(engineConfiguration({ ...base, includeTopComments: true }).includeTopComments).toBe(
+      true,
+    );
   });
 
   it("defaults scheduler comments to engagement and preserves the latest-comments option", () => {

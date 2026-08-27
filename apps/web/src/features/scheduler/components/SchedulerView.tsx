@@ -406,6 +406,30 @@ function queryTerms(value: string) {
   ];
 }
 
+const QUERY_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["demonstrasi", ["demonstrasi", "demo"]],
+  ["demo", ["demo", "demonstrasi"]],
+]);
+
+function queryRequiredTermGroups(value: string, mode: QueryMode): string[][] {
+  const terms = queryTerms(value);
+  if (mode !== "all_terms") return terms.length > 0 ? [[terms.join(" ")]] : [];
+  return terms.map((term) => QUERY_CONCEPT_ALIASES.get(term) ?? [term]);
+}
+
+function expandedQueryTerms(value: string, mode: QueryMode): string[] {
+  if (mode !== "all_terms") return [];
+  const groups = queryRequiredTermGroups(value, mode);
+  const primary = queryTerms(value).join(" ");
+  let variants = [""];
+  for (const group of groups) {
+    variants = variants
+      .flatMap((prefix) => group.map((term) => `${prefix} ${term}`.trim()))
+      .slice(0, 12);
+  }
+  return variants.filter((variant) => variant !== primary).slice(0, 8);
+}
+
 function queryModeError(value: string, mode: QueryMode): string | null {
   const queries = parseQueries(value);
   if (queries.length === 0) return "Keyword wajib diisi";
@@ -415,13 +439,8 @@ function queryModeError(value: string, mode: QueryMode): string | null {
   ) {
     return "Mode Single hanya menerima satu keyword tanpa spasi";
   }
-  if (
-    mode === "all_terms" &&
-    (queries.length !== 1 ||
-      !/\sAND\s/i.test(queries[0]!) ||
-      queries[0]!.split(/\s+AND\s+/i).some((term) => queryTerms(term).length === 0))
-  ) {
-    return "Mode AND wajib memakai format: demonstrasi AND jakarta";
+  if (mode === "all_terms" && (queries.length !== 1 || queryTerms(queries[0]!).length < 2)) {
+    return "Mode AND membutuhkan minimal dua keyword tanpa koma";
   }
   if (mode === "separate" && queries.length < 2) {
     return "Mode Terpisah membutuhkan minimal dua query yang dipisahkan koma";
@@ -497,6 +516,7 @@ function taskForPlatform(
   const keyword = logicalQuery.replace(/\s+AND\s+/gi, " ").trim();
   const hashtag = normalizeHashtag(keyword);
   const queryWithHash = `#${hashtag}`;
+  const expandedTerms = expandedQueryTerms(logicalQuery, queryMode);
   // Target pada form adalah target PER PLATFORM, bukan dibagi ke semua platform.
   const limit = clampSchedulerPostLimit(maxItems);
   const priority = 3;
@@ -527,7 +547,10 @@ function taskForPlatform(
     date_from: window.since,
     date_to: window.to,
     schedule_query: logicalQuery,
+    dataset_keyword: logicalQuery,
     query_mode: queryMode,
+    ...(expandedTerms.length > 0 ? { expanded_terms: expandedTerms } : {}),
+    ...(platform === "news" ? {} : { session_concurrency: 2 }),
     relevance_mode: relevanceMode,
     media_only: platform === "news" || relevanceMode === "strict",
     ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),
@@ -679,7 +702,7 @@ function buildGroupConfiguration(
 ): SchedulerConfiguration {
   const effectiveRequiredTermGroups =
     queryMode === "all_terms"
-      ? queryTerms(queries[0] ?? "").map((term) => [term])
+      ? queryRequiredTermGroups(queries[0] ?? "", queryMode)
       : requiredTermGroups;
   return {
     type: "engine_actor_group",
@@ -1596,8 +1619,8 @@ export function SchedulerView() {
                     queryMode === "single"
                       ? "prabowo"
                       : queryMode === "all_terms"
-                        ? "demonstrasi AND jakarta"
-                        : "demonstrasi AND jakarta, prabowo"
+                        ? "demonstrasi jakarta"
+                        : "demonstrasi jakarta, prabowo"
                   }
                   rows={2}
                   maxLength={1000}
@@ -1611,7 +1634,7 @@ export function SchedulerView() {
                       (queryMode === "single"
                         ? "Satu keyword tanpa spasi."
                         : queryMode === "all_terms"
-                          ? "Semua keyword dalam query wajib muncul."
+                          ? "Semua keyword wajib muncul; AND diterapkan otomatis."
                           : "Setiap query dipisahkan koma dan memiliki hasil masing-masing.")}
                   </span>
                   <span

@@ -119,14 +119,14 @@ describe("SchedulerRepository", () => {
           viewCount: 10n,
           shareCount: 0n,
           keyword: { keyword: "ekonomi" },
-          masterTopic: { name: "Budie Arie" },
+          masterTopic: { name: "Budi Arie" },
         },
       ];
     });
     const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
 
     const preview = await repository.datasetPreviewForSchedule("workspace-1", {
-      queries: ["Budie AND Arie"],
+      queries: ["Budi Arie"],
       platforms: ["twitter"],
       dateFrom: "2026-08-25",
       dateTo: "2026-08-27",

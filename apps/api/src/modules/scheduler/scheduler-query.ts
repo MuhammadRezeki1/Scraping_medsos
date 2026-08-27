@@ -1,0 +1,88 @@
+export type SchedulerQueryMode = "single" | "all_terms" | "separate";
+
+const SCHEDULER_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["demonstrasi", ["demonstrasi", "demo"]],
+  ["demo", ["demo", "demonstrasi"]],
+]);
+
+export function normalizeSchedulerQueryText(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("id-ID")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export function schedulerQueryTerms(value: string): string[] {
+  return [
+    ...new Set(
+      normalizeSchedulerQueryText(value)
+        .split(/\s+/)
+        .map((term) => term.trim())
+        .filter((term) => term.length >= 2 && term !== "and"),
+    ),
+  ].slice(0, 12);
+}
+
+export function schedulerRequiredTermGroups(query: string, mode: SchedulerQueryMode): string[][] {
+  const terms = schedulerQueryTerms(query);
+  if (terms.length === 0) return [];
+  if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[terms.join(" ")]];
+  return terms.map((term) => SCHEDULER_CONCEPT_ALIASES.get(term) ?? [term]);
+}
+
+function compactRequiredVariants(groups: string[][]): string[] {
+  let variants = [""];
+  for (const group of groups) {
+    const normalizedGroup = [...new Set(group.map(normalizeSchedulerQueryText).filter(Boolean))];
+    variants = variants
+      .flatMap((prefix) => normalizedGroup.map((term) => `${prefix}${term.replace(/\s+/g, "")}`))
+      .slice(0, 32);
+  }
+  return variants.filter((variant) => variant.length >= 4);
+}
+
+export function schedulerExpandedQueries(query: string, mode: SchedulerQueryMode): string[] {
+  if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [];
+  const groups = schedulerRequiredTermGroups(query, "all_terms");
+  if (groups.length < 2) return [];
+  const primary = schedulerQueryTerms(query).join(" ");
+  let variants = [""];
+  for (const group of groups) {
+    variants = variants
+      .flatMap((prefix) => group.map((term) => `${prefix} ${term}`.trim()))
+      .slice(0, 12);
+  }
+  return variants.filter((variant) => normalizeSchedulerQueryText(variant) !== primary).slice(0, 8);
+}
+
+export function schedulerQueryDiscoveryTerms(query: string, mode: SchedulerQueryMode): string[] {
+  const groups = schedulerRequiredTermGroups(query, mode);
+  return [
+    ...new Set([
+      normalizeSchedulerQueryText(query),
+      ...groups.flat(),
+      ...schedulerExpandedQueries(query, mode),
+      ...compactRequiredVariants(groups),
+    ]),
+  ].filter(Boolean);
+}
+
+export function matchesSchedulerQuery(
+  source: string,
+  query: string,
+  mode: SchedulerQueryMode,
+): boolean {
+  const normalizedSource = normalizeSchedulerQueryText(source);
+  if (!normalizedSource) return false;
+  const groups = schedulerRequiredTermGroups(query, mode);
+  if (groups.length === 0) return false;
+  const paddedSource = ` ${normalizedSource} `;
+  const spacedMatch = groups.every((group) =>
+    group.some((term) => paddedSource.includes(` ${normalizeSchedulerQueryText(term)} `)),
+  );
+  if (spacedMatch) return true;
+  const compactSource = normalizedSource.replace(/\s+/g, "");
+  return compactRequiredVariants(groups).some((variant) => compactSource.includes(variant));
+}

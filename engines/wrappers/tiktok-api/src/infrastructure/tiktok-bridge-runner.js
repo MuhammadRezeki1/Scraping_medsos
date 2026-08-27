@@ -7,9 +7,8 @@ const ACTORS = {
     path: "/api/search/keyword",
     body: (params) => ({
       keyword: requiredText(params, "keyword"),
-      // The Core API still caps the final normalized result to the user's
-      // max_posts value. The upstream pool is deliberately larger so date,
-      // semantic and duplicate filters run before the requested Top-N is cut.
+      // General searches use a larger discovery pool before the final Top-N.
+      // Strict all-concept queries keep the exact requested limit.
       max_posts: discoveryPoolLimit(params),
       media_only: typeof params.media_only === "boolean" ? params.media_only : true,
       official_media_accounts: optionalList(params.official_media_accounts),
@@ -155,6 +154,7 @@ function boundedDecimal(value, fallback, minimum, maximum) {
 
 function discoveryPoolLimit(params) {
   const requested = boundedNumber(params.max_posts, 60, 1, 500);
+  if (params.dataset_require_all_terms === true) return requested;
   const fallback = Math.min(500, Math.max(20, requested * 4));
   return boundedNumber(params.discovery_candidate_limit, fallback, requested, 500);
 }
@@ -272,6 +272,17 @@ export class TikTokBridgeRunner {
 
   async sessionStatus() {
     return this.#request("/api/cookies");
+  }
+
+  async assertReadySession() {
+    const payload = await this.sessionStatus();
+    const data = unwrap(payload);
+    if (data?.valid === true && data?.active_session_id) return data;
+    throw new Error(
+      data?.exists === true
+        ? "All TikTok sessions are invalid or expired"
+        : "TikTok session is required",
+    );
   }
 
   async saveSession(payload) {

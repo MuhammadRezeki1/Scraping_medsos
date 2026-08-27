@@ -163,7 +163,11 @@ class InstagramScrapingEngine:
             if actor == "hashtag_search" and index > 0:
                 lane_actor = "keyword_search"
                 lane_params["keyword"] = str(
-                    params.get("dataset_keyword") or params.get("keyword") or params.get("hashtag") or ""
+                    (expanded[index - 1] if index - 1 < len(expanded) else None)
+                    or params.get("dataset_keyword")
+                    or params.get("keyword")
+                    or params.get("hashtag")
+                    or ""
                 ).strip()
             elif actor == "keyword_search" and index < len(expanded):
                 lane_params["keyword"] = expanded[index]

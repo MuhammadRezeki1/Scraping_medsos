@@ -27,6 +27,8 @@ DISCOVERY_TOTAL_TIMEOUT_SECONDS = 180.0
 DISCOVERY_QUERY_TIMEOUT_SECONDS = 60.0
 
 SEMANTIC_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
+    "demonstrasi": ("demo",),
+    "demo": ("demonstrasi",),
     "karhutla": (
         "kebakaran hutan dan lahan",
         "kebakaran hutan",

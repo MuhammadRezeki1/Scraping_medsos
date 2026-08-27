@@ -169,13 +169,6 @@ function sessionKind(definition: EngineDefinition): EngineSessionStatus["kind"] 
 function toSessionStatus(definition: EngineDefinition, payload: unknown): EngineSessionStatus {
   const data = unwrap(payload);
   const nested = isRecord(data.data) ? data.data : data;
-  const ready =
-    nested.session_active === true ||
-    nested.sessionConfigured === true ||
-    nested.ready === true ||
-    nested.valid === true ||
-    nested.session_file_valid === true;
-  const explicitStatus = text(nested.status);
   const sessions: EngineSessionEntry[] | undefined = Array.isArray(nested.sessions)
     ? nested.sessions.filter(isRecord).map((session): EngineSessionEntry => ({
         id: text(session.id) ?? "unknown",
@@ -189,6 +182,21 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
         failureCount: number(session.failure_count ?? session.failureCount),
       }))
     : undefined;
+  const ready =
+    nested.session_active === true ||
+    nested.ready === true ||
+    nested.valid === true ||
+    nested.session_file_valid === true ||
+    sessions?.some((session) => session.status === "ready") === true;
+  const configured =
+    ready ||
+    nested.sessionConfigured === true ||
+    nested.configured === true ||
+    nested.exists === true ||
+    (sessions?.length ?? 0) > 0;
+  const explicitStatus = text(nested.status)?.toLowerCase();
+  const allSessionsInvalid =
+    (sessions?.length ?? 0) > 0 && sessions?.every((session) => session.status === "invalid");
   const message =
     text(data.message) ??
     text(nested.message) ??
@@ -199,15 +207,17 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
     supported: true,
     required: definition.platform !== "youtube" && definition.platform !== "news",
     kind: sessionKind(definition),
-    configured: ready,
+    configured,
     status:
       explicitStatus === "not-required"
         ? "not-required"
-        : ready
+        : explicitStatus === "ready" || ready
           ? "ready"
-          : text(nested.error)
+          : explicitStatus === "invalid" || allSessionsInvalid || text(nested.error)
             ? "invalid"
-            : "missing",
+            : configured
+              ? "configured"
+              : "missing",
     message,
     updatedAt: text(nested.updated_at ?? nested.saved_at ?? nested.updatedAt) ?? null,
     activeSessionId:

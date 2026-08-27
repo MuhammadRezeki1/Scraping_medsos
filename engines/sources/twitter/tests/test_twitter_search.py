@@ -39,6 +39,13 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("kebakaran hutan", intent.concept_groups[0])
         self.assertEqual(intent.concept_groups[1], ("riau",))
 
+    def test_resolves_demo_alias_for_natural_multi_concept_query(self) -> None:
+        intent = resolve_twitter_query_intent("demonstrasi jakarta")
+        self.assertEqual(intent.kind, "MULTI_CONCEPT")
+        self.assertIn("demo", intent.concept_groups[0])
+        self.assertEqual(intent.concept_groups[1], ("jakarta",))
+        self.assertTrue(tweet_matches_intent(tweet("1", "Aksi demo Jakarta hari ini"), intent))
+
     def test_rejects_candidate_with_only_karhutla(self) -> None:
         intent = resolve_twitter_query_intent("karhutla riau")
         self.assertFalse(tweet_matches_intent(tweet("1", "Karhutla meluas di Kalimantan"), intent))

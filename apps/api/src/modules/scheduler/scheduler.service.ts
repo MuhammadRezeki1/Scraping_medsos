@@ -31,6 +31,12 @@ import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
+import {
+  schedulerExpandedQueries,
+  schedulerQueryTerms,
+  schedulerRequiredTermGroups,
+  type SchedulerQueryMode,
+} from "./scheduler-query";
 
 const priorityValue: Record<QueuePriority, number> = {
   LOWEST: 1,
@@ -2268,7 +2274,8 @@ export class SchedulerService {
         )
           .replace(/^#+/, "")
           .trim();
-        const requiredTermGroups = this.schedulerRequiredTermGroups(taskQuery, queryMode);
+        const requiredTermGroups = schedulerRequiredTermGroups(taskQuery, queryMode);
+        const expandedQueries = schedulerExpandedQueries(taskQuery, queryMode);
         params.query_mode = queryMode;
         if (requiredTermGroups.length > 0) {
           params.required_term_groups = requiredTermGroups;
@@ -2277,6 +2284,8 @@ export class SchedulerService {
         const taskUsesAnd = /\sAND\s/i.test(taskQuery);
         if ((queryMode === "all_terms" || taskUsesAnd) && taskQuery) {
           params.schedule_query = taskQuery;
+          params.dataset_keyword = taskQuery;
+          if (expandedQueries.length > 0) params.expanded_terms = expandedQueries;
           const engineQuery = taskQuery.replace(/\s+AND\s+/gi, " ").trim();
           if (normalized.platform === "instagram" || normalized.platform === "tiktok") {
             for (const key of ["keyword", "hashtag", "query", "search", "target"] as const) {
@@ -2285,6 +2294,13 @@ export class SchedulerService {
           }
         }
         const officialNews = normalized.platform === "news";
+        if (
+          normalized.platform === "instagram" ||
+          normalized.platform === "tiktok" ||
+          normalized.platform === "twitter"
+        ) {
+          params.session_concurrency = 2;
+        }
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";
         if (relevanceMode === "broad" && !officialNews) {
@@ -2421,9 +2437,7 @@ export class SchedulerService {
           ? { dateRangeMode: value.dateRangeMode }
           : {}),
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
-        // Schedule Report selalu menyelesaikan komentar untuk platform sosial
-        // sebelum analisis. News tetap dianalisis dari isi artikelnya.
-        includeTopComments: true,
+        includeTopComments: value.includeTopComments === true,
         commentLimits: this.commentLimits(value.commentLimits),
         commentSelectionStrategy:
           value.commentSelectionStrategy === "top_engagement" ||
@@ -2642,20 +2656,14 @@ export class SchedulerService {
     ].slice(0, 10);
   }
 
-  private schedulerQueryMode(
-    value: unknown,
-    queries: string[],
-  ): "single" | "all_terms" | "separate" {
+  private schedulerQueryMode(value: unknown, queries: string[]): SchedulerQueryMode {
     if (value === "single" || value === "all_terms" || value === "separate") return value;
     if (value !== undefined) throw new BadRequestException("Mode keyword scheduler tidak valid");
     if (queries.length > 1) return "separate";
-    return this.schedulerQueryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
+    return schedulerQueryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
   }
 
-  private validateSchedulerQueries(
-    mode: "single" | "all_terms" | "separate",
-    queries: string[],
-  ): void {
+  private validateSchedulerQueries(mode: SchedulerQueryMode, queries: string[]): void {
     if (queries.length === 0) throw new BadRequestException("Keyword scheduler wajib diisi");
     if (queries.some((query) => query.length < 2 || query.length > 300)) {
       throw new BadRequestException("Panjang setiap keyword scheduler harus 2-300 karakter");
@@ -2664,47 +2672,21 @@ export class SchedulerService {
       mode === "single" &&
       (queries.length !== 1 ||
         !/^\S+$/.test(queries[0]!) ||
-        this.schedulerQueryTerms(queries[0]!).length !== 1)
+        schedulerQueryTerms(queries[0]!).length !== 1)
     ) {
       throw new BadRequestException("Mode Single hanya menerima satu keyword tanpa spasi");
     }
     if (
       mode === "all_terms" &&
-      (queries.length !== 1 ||
-        !/\sAND\s/i.test(queries[0]!) ||
-        queries[0]!.split(/\s+AND\s+/i).some((term) => this.schedulerQueryTerms(term).length === 0))
+      (queries.length !== 1 || schedulerQueryTerms(queries[0]!).length < 2)
     ) {
-      throw new BadRequestException("Mode AND wajib memakai format: demonstrasi AND jakarta");
+      throw new BadRequestException("Mode AND membutuhkan minimal dua keyword tanpa koma");
     }
     if (mode === "separate" && queries.length < 2) {
       throw new BadRequestException(
         "Mode Terpisah membutuhkan minimal dua query yang dipisahkan koma",
       );
     }
-  }
-
-  private schedulerQueryTerms(query: string): string[] {
-    return [
-      ...new Set(
-        query
-          .toLocaleLowerCase("id-ID")
-          .normalize("NFKD")
-          .replace(/[^\p{L}\p{N}\s]/gu, " ")
-          .split(/\s+/)
-          .map((term) => term.trim())
-          .filter((term) => term.length >= 2 && term !== "and"),
-      ),
-    ].slice(0, 12);
-  }
-
-  private schedulerRequiredTermGroups(
-    query: string,
-    mode: "single" | "all_terms" | "separate",
-  ): string[][] {
-    const normalizedPhrase = this.schedulerQueryTerms(query).join(" ");
-    if (!normalizedPhrase) return [];
-    if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[normalizedPhrase]];
-    return this.schedulerQueryTerms(query).map((term) => [term]);
   }
 
   private platformQueries(value: unknown): Partial<Record<SourcePlatform, string[]>> {

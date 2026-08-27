@@ -35,11 +35,12 @@ function response(job, result = null) {
 function sessionResponse(payload) {
   const data = payload?.data ?? payload ?? {};
   const ready = data.valid === true;
+  const configured = data.exists === true;
   return {
     platform: "tiktok",
-    status: ready ? "ready" : "missing",
+    status: ready ? "ready" : configured ? "invalid" : "missing",
     ready,
-    sessionConfigured: data.exists === true,
+    sessionConfigured: configured,
     message: payload?.message ?? (ready ? "TikTok session ready" : "TikTok session missing"),
     activeSessionId: data.active_session_id ?? null,
     sessions: Array.isArray(data.sessions) ? data.sessions : [],
@@ -97,6 +98,7 @@ export function registerRoutes(app, service, runner) {
       return reply.code(422).send({ error: "actor and params are required" });
     }
     try {
+      await runner.assertReadySession();
       return reply.code(202).send(response(await service.start(actor, params)));
     } catch (error) {
       return reply.code(422).send({
