@@ -122,5 +122,5 @@ async def get_session_status() -> dict:
 
 
 @router.delete("/session")
-async def clear_session() -> dict:
-    return ok("Instagram cookie session cleared", cookie_session_service.clear())
+async def clear_session(session_id: str | None = Query(None)) -> dict:
+    return ok("Instagram cookie session cleared", cookie_session_service.clear(session_id))

@@ -1,20 +1,21 @@
 import type { SourcePlatform } from "./platform";
 
 export type EngineSessionKind =
-  | "cookies"
-  | "session-json"
-  | "account-db"
-  | "not-required"
-  | "unsupported";
+  "cookies" | "session-json" | "account-db" | "not-required" | "unsupported";
 
 export type EngineSessionState =
-  | "ready"
-  | "configured"
-  | "missing"
-  | "invalid"
-  | "unavailable"
-  | "not-required"
-  | "unsupported";
+  "ready" | "configured" | "missing" | "invalid" | "unavailable" | "not-required" | "unsupported";
+
+export interface EngineSessionEntry {
+  id: string;
+  label: string;
+  status: "ready" | "invalid" | "cooldown";
+  active: boolean;
+  updatedAt?: string | null;
+  lastUsedAt?: string | null;
+  cooldownUntil?: string | null;
+  failureCount?: number;
+}
 
 export interface EngineSessionStatus {
   platform: SourcePlatform;
@@ -25,6 +26,8 @@ export interface EngineSessionStatus {
   status: EngineSessionState;
   message: string;
   updatedAt?: string | null;
+  activeSessionId?: string | null;
+  sessions?: EngineSessionEntry[];
   details?: Record<string, unknown>;
 }
 
@@ -32,4 +35,8 @@ export interface EngineSessionUpdateRequest {
   kind?: EngineSessionKind;
   label?: string;
   payload: unknown;
+}
+
+export interface EngineSessionClearRequest {
+  sessionId?: string;
 }

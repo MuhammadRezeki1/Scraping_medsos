@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post } from "@nestjs/common";
 import { ApiOperation, ApiParam, ApiTags } from "@nestjs/swagger";
-import type { EngineSessionUpdateRequest } from "@sios/engine-contracts";
+import type { EngineSessionClearRequest, EngineSessionUpdateRequest } from "@sios/engine-contracts";
 import { EngineOrchestratorService } from "../../application/services/engine-orchestrator.service";
 import { CrawlEngineDto } from "./dto/crawl-engine.dto";
 
@@ -63,8 +63,8 @@ export class EngineController {
 
   @Post(":platform/session/clear")
   @ApiOperation({ summary: "Clear platform session material" })
-  clearSession(@Param("platform") platform: string) {
-    return this.orchestrator.clearSession(platform);
+  clearSession(@Param("platform") platform: string, @Body() request?: EngineSessionClearRequest) {
+    return this.orchestrator.clearSession(platform, request);
   }
 
   @Post(":platform/cancel/:jobId")

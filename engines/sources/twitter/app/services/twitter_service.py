@@ -209,6 +209,7 @@ def twitter_discovery_plan(
     lang: str = "id",
     since: str | None = None,
     until: str | None = None,
+    search_scope: str = "strict",
 ) -> list[TwitterDiscoveryQuery]:
     intent = resolve_twitter_query_intent(keyword)
     if not intent.phrase or not intent.concept_groups:
@@ -235,9 +236,12 @@ def twitter_discovery_plan(
     strict_and = _with_source_constraint(strict_and, source_constraint)
     alias_and = " AND ".join(_concept_expression(group) for group in intent.concept_groups)
     alias_and = _with_source_constraint(alias_and, source_constraint)
-    broad = raw_query if _BOOLEAN_SYNTAX_PATTERN.search(raw_query) else " OR ".join(
-        _quoted(group[0]) for group in intent.concept_groups
-    )
+    if _BOOLEAN_SYNTAX_PATTERN.search(raw_query):
+        broad = raw_query
+    elif intent.kind == "SINGLE_ENTITY" and len(_normalized_words(intent.phrase)) > 1:
+        broad = " ".join(_normalized_words(intent.phrase))
+    else:
+        broad = " OR ".join(_quoted(group[0]) for group in intent.concept_groups)
     broad = _with_source_constraint(broad, source_constraint)
 
     compact = re.sub(r"[^0-9A-Za-z_]+", "", intent.phrase).casefold()
@@ -253,6 +257,8 @@ def twitter_discovery_plan(
             stage_terms.append(("VALIDATED_ALIAS", alias_and))
 
     plan: list[TwitterDiscoveryQuery] = []
+    if search_scope.lower() == "broad":
+        plan.append(TwitterDiscoveryQuery("BROAD_PRIMARY", "STRICT", f"{broad} {suffixes['STRICT']}"))
     for variant in ("STRICT", "RELAXED"):
         for stage, term in stage_terms:
             plan.append(
@@ -277,8 +283,12 @@ def twitter_discovery_queries(
     lang: str = "id",
     since: str | None = None,
     until: str | None = None,
+    search_scope: str = "strict",
 ) -> list[str]:
-    return [item.query for item in twitter_discovery_plan(keyword, lang, since, until)]
+    return [
+        item.query
+        for item in twitter_discovery_plan(keyword, lang, since, until, search_scope)
+    ]
 
 
 def bounded_query_budgets(limit: int, query_count: int) -> list[int]:
@@ -320,8 +330,14 @@ def _contains_phrase(source: str, phrase: str) -> bool:
     return bool(normalized_phrase) and f" {normalized_phrase} " in normalized_source
 
 
-def tweet_matches_intent(tweet: dict[str, Any], intent: TwitterQueryIntent) -> bool:
+def tweet_matches_intent(
+    tweet: dict[str, Any],
+    intent: TwitterQueryIntent,
+    search_scope: str = "strict",
+) -> bool:
     source = _tweet_text(tweet)
+    if search_scope.lower() == "broad" and intent.kind == "SINGLE_ENTITY":
+        return all(_contains_phrase(source, word) for word in _normalized_words(intent.phrase))
     return all(any(_contains_phrase(source, term) for term in group) for group in intent.concept_groups)
 
 
@@ -432,6 +448,7 @@ class TwitterService:
         product: str = "Latest",
         since: str | None = None,
         until: str | None = None,
+        search_scope: str = "strict",
     ) -> list[dict[str, Any]]:
         result = await self.search_tweets_with_diagnostics(
             keyword=keyword,
@@ -440,6 +457,7 @@ class TwitterService:
             product=product,
             since=since,
             until=until,
+            search_scope=search_scope,
         )
         return result.items
 
@@ -451,15 +469,17 @@ class TwitterService:
         product: str = "Latest",
         since: str | None = None,
         until: str | None = None,
+        search_scope: str = "strict",
     ) -> TwitterSearchResult:
         started_at = time.monotonic()
         intent = resolve_twitter_query_intent(keyword)
-        query_plan = twitter_discovery_plan(keyword, lang, since, until)
+        query_plan = twitter_discovery_plan(keyword, lang, since, until, search_scope)
         cooldown_until = await self._search_queue_cooldown()
         if cooldown_until:
             diagnostics = {
                 "rawQuery": original_keyword_phrase(keyword),
                 "queryIntent": intent.kind,
+                "searchScope": search_scope,
                 "conceptGroups": [list(group) for group in intent.concept_groups],
                 "queryPlan": [],
                 "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
@@ -553,7 +573,7 @@ class TwitterService:
                     date_rejected += 1
                     query_date_rejected += 1
                     continue
-                if not tweet_matches_intent(normalized, intent):
+                if not tweet_matches_intent(normalized, intent, search_scope):
                     term_rejected += 1
                     query_term_rejected += 1
                     continue
@@ -591,6 +611,10 @@ class TwitterService:
             if len(qualified) >= limit:
                 stop_reason = "SUCCESS"
                 break
+            cooldown_until = await self._search_queue_cooldown()
+            if cooldown_until:
+                provider_reason = "PROVIDER_COOLDOWN"
+                break
             if total_raw >= safety_cap:
                 stop_reason = "SAFETY_CAP"
                 break
@@ -613,6 +637,7 @@ class TwitterService:
         diagnostics = {
             "rawQuery": original_keyword_phrase(keyword),
             "queryIntent": intent.kind,
+            "searchScope": search_scope,
             "conceptGroups": [list(group) for group in intent.concept_groups],
             "queryPlan": query_funnel,
             "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),

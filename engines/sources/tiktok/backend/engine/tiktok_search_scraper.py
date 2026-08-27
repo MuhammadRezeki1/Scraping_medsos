@@ -53,6 +53,10 @@ KEYWORD_SEARCH_BUDGET_SECONDS = max(
 )
 QUERY_GAP_MIN = max(0.5, float(os.getenv("TIKTOK_QUERY_GAP_MIN", "1.2")))
 QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "2.4")))
+CDP_FETCH_TIMEOUT_MS = min(
+    30_000,
+    max(5_000, int(os.getenv("TIKTOK_CDP_FETCH_TIMEOUT_MS", "15000"))),
+)
 
 DEFAULT_PRIORITY_MEDIA_ACCOUNTS = [
     "detikcom", "kompascom", "cnnindonesia", "tempodotco",
@@ -316,6 +320,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             return False
 
     def _wait_captcha(self, timeout: int = 120) -> bool:
+        if HEADLESS:
+            print(Fore.RED + "\nTikTok CAPTCHA terdeteksi pada browser headless.")
+            return False
         print(Fore.RED + "\n🛑 CAPTCHA! Selesaikan di browser. Anda punya " + str(timeout) + "s...")
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -330,14 +337,21 @@ class TikTokSearchScraper(TikTokWarmupMixin):
     # CDP HELPERS — semua request via in-browser fetch()
     # ════════════════════════════════════════════════════════════
 
-    def _cdp_get(self, path: str) -> Tuple[Optional[dict], int]:
+    def _cdp_get(
+        self,
+        path: str,
+        timeout_ms: int = CDP_FETCH_TIMEOUT_MS,
+    ) -> Tuple[Optional[dict], int]:
         """GET request via in-browser fetch (cookie otomatis ikut)."""
         try:
-            result = self.page.evaluate("""async (path) => {
+            result = self.page.evaluate("""async ({path, timeoutMs}) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs);
                 try {
                     const resp = await fetch(path, {
                         method: 'GET',
                         credentials: 'include',
+                        signal: controller.signal,
                         headers: {
                             'Accept': 'application/json, text/plain, */*',
                             'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8',
@@ -348,8 +362,10 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     return { status: resp.status, data: data };
                 } catch(e) {
                     return { status: 0, error: e.toString() };
+                } finally {
+                    clearTimeout(timer);
                 }
-            }""", path)
+            }""", {"path": path, "timeoutMs": timeout_ms})
             if not result:
                 return None, 0
             return result.get("data"), int(result.get("status", 0) or 0)
@@ -357,21 +373,45 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             print(Fore.YELLOW + f"   ⚠️  CDP GET error: {e}")
             return None, 0
 
-    def _cdp_get_with_retry(self, path: str, retries: int = MAX_RETRIES) -> Optional[dict]:
+    def _cdp_get_with_retry(
+        self,
+        path: str,
+        retries: int = MAX_RETRIES,
+        deadline: Optional[float] = None,
+    ) -> Optional[dict]:
         for attempt in range(retries + 1):
-            data, status = self._cdp_get(path)
+            remaining_ms = (
+                int((deadline - time.monotonic()) * 1000)
+                if deadline is not None
+                else CDP_FETCH_TIMEOUT_MS
+            )
+            if remaining_ms < 1_000:
+                return None
+            data, status = self._cdp_get(
+                path,
+                timeout_ms=min(CDP_FETCH_TIMEOUT_MS, remaining_ms),
+            )
             if status == 429 or status == 40:  # TikTok pakai status 40 untuk rate limit
                 print(Fore.YELLOW + f"   ⚠️  Rate limit ({status}), tunggu {RATE_LIMIT_WAIT}s...")
-                time.sleep(RATE_LIMIT_WAIT)
+                wait = float(RATE_LIMIT_WAIT)
+                if deadline is not None:
+                    wait = min(wait, max(0, deadline - time.monotonic()))
+                if wait <= 0:
+                    return None
+                time.sleep(wait)
                 continue
             if data is not None:
                 return data
             if self._detect_captcha():
                 if not self._wait_captcha():
-                    return None
+                    raise RuntimeError("TikTok CAPTCHA/verification memblokir session.")
                 continue
             if attempt < retries:
                 wait = RETRY_BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
+                if deadline is not None:
+                    wait = min(wait, max(0, deadline - time.monotonic()))
+                if wait <= 0:
+                    return None
                 print(Fore.YELLOW + f"   ↩️  Retry {attempt+1}/{retries} ({wait:.1f}s)...")
                 time.sleep(wait)
         return None
@@ -490,7 +530,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
     # ════════════════════════════════════════════════════════════
 
     def _fetch_via_search_api(
-        self, query: str, max_posts: int, search_type: str = "general"
+        self,
+        query: str,
+        max_posts: int,
+        search_type: str = "general",
+        deadline: Optional[float] = None,
     ) -> List[Dict]:
         """
         Fetch via TikTok search API.
@@ -504,6 +548,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         max_pages            = min(50, (max_posts // 10) + 5)
 
         while len(posts) < max_posts and page_num < max_pages:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             page_num += 1
             path = (
                 f"/api/search/item/full/"
@@ -514,7 +560,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 f"&aid=1988"
                 f"&app_language=id-ID"
             )
-            data = self._cdp_get_with_retry(path)
+            data = self._cdp_get_with_retry(path, deadline=deadline)
             if not data:
                 # Coba alternate endpoint
                 path2 = (
@@ -524,7 +570,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     f"&count=20"
                     f"&aid=1988"
                 )
-                data = self._cdp_get_with_retry(path2)
+                data = self._cdp_get_with_retry(path2, deadline=deadline)
                 if not data:
                     break
 
@@ -1175,7 +1221,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     break
                 print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
                 remaining = max(5, max_posts - trusted_count)
-                direct_posts = self._fetch_via_search_api(direct_query, remaining)
+                direct_posts = self._fetch_via_search_api(
+                    direct_query,
+                    remaining,
+                    deadline=search_deadline,
+                )
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
                 result["searched_sources"].append({
                     "query": direct_query[:80],

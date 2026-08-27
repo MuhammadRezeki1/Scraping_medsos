@@ -72,6 +72,38 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("#karhutlariau", plan[1].query)
         self.assertIn('"karhutla" AND "riau"', plan[2].query)
 
+    def test_broad_person_search_uses_unquoted_primary_query(self) -> None:
+        plan = twitter_discovery_plan(
+            "Haji Isam",
+            since="2026-08-24",
+            until="2026-08-25",
+            search_scope="broad",
+        )
+        self.assertEqual(plan[0].stage, "BROAD_PRIMARY")
+        self.assertIn("haji isam", plan[0].query)
+        self.assertNotIn('"Haji Isam"', plan[0].query)
+
+    def test_broad_person_matching_allows_non_adjacent_name_tokens(self) -> None:
+        intent = resolve_twitter_query_intent("Haji Isam")
+        candidate = tweet("1", "Haji kembali disorot; Isam memberi tanggapan")
+        self.assertFalse(tweet_matches_intent(candidate, intent, "strict"))
+        self.assertTrue(tweet_matches_intent(candidate, intent, "broad"))
+
+    async def test_broad_mode_spends_first_request_on_broad_primary(self) -> None:
+        service = self.service()
+        service._search_queue_cooldown = AsyncMock(return_value=None)
+        service._search_query = AsyncMock(
+            return_value=[tweet(str(index), f"Haji tokoh {index} Isam") for index in range(5)]
+        )
+
+        result = await service.search_tweets_with_diagnostics(
+            "Haji Isam", limit=5, search_scope="broad"
+        )
+
+        self.assertEqual(len(result.items), 5)
+        self.assertEqual(result.diagnostics["queryPlan"][0]["queryStage"], "BROAD_PRIMARY")
+        service._search_query.assert_awaited_once()
+
     async def test_provider_parser_failure_is_not_reported_as_empty_source(self) -> None:
         service = self.service()
         service._search_query = AsyncMock(

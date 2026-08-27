@@ -17,6 +17,7 @@ import os
 import sys
 import re
 import json
+import hashlib
 import time
 import uuid
 import atexit
@@ -29,7 +30,7 @@ import subprocess
 from datetime import datetime
 from typing import List, Optional, Any, Dict
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -249,6 +250,7 @@ class CheckpointVideoScrapeRequest(BaseModel):
 class CookieSaveRequest(BaseModel):
     cookies_json: str
     username: Optional[str] = ""
+    label: Optional[str] = ""
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1388,7 +1390,138 @@ def get_analytics():
 
 SESSION_DIR  = os.path.join(ENGINE_DIR, "session")
 SESSION_FILE = os.path.join(SESSION_DIR, "tt_session.json")
+SESSION_POOL_FILE = os.path.join(SESSION_DIR, "tt_session.pool.json")
 REQUIRED_COOKIES = {"sessionid"}
+
+
+def _tiktok_session_id(cookies: list[dict]) -> str:
+    identity = next(
+        (str(cookie.get("value") or "") for cookie in cookies if cookie.get("name") == "sessionid"),
+        json.dumps(cookies, sort_keys=True, ensure_ascii=False),
+    )
+    return f"tt-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _read_tiktok_pool() -> dict:
+    if os.path.isfile(SESSION_POOL_FILE):
+        try:
+            with open(SESSION_POOL_FILE, "r", encoding="utf-8") as file:
+                data = json.load(file)
+            if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    if os.path.isfile(SESSION_FILE):
+        try:
+            with open(SESSION_FILE, "r", encoding="utf-8") as file:
+                legacy = json.load(file)
+            cookies = legacy.get("cookies") if isinstance(legacy, dict) else None
+            if isinstance(cookies, list) and cookies:
+                session_id = _tiktok_session_id(cookies)
+                return {
+                    "version": 1,
+                    "active_session_id": session_id,
+                    "sessions": [{
+                        "id": session_id,
+                        "label": legacy.get("label") or legacy.get("username") or "Session lama",
+                        "username": legacy.get("username") or "",
+                        "saved_at": legacy.get("saved_at"),
+                        "cookies": cookies,
+                        "status": "ready",
+                        "failure_count": 0,
+                        "last_used_at": None,
+                    }],
+                }
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"version": 1, "active_session_id": None, "sessions": []}
+
+
+def _write_tiktok_pool(pool: dict) -> None:
+    os.makedirs(SESSION_DIR, exist_ok=True)
+    with open(SESSION_POOL_FILE, "w", encoding="utf-8") as file:
+        json.dump(pool, file, ensure_ascii=False, indent=2)
+
+
+def _tiktok_entry_ready(entry: dict) -> bool:
+    cookies = entry.get("cookies")
+    if not isinstance(cookies, list) or entry.get("status") == "invalid":
+        return False
+    names = {cookie.get("name") for cookie in cookies if isinstance(cookie, dict)}
+    if not REQUIRED_COOKIES.issubset(names):
+        return False
+    expiry = next(
+        (
+            cookie.get("expirationDate") or cookie.get("expires")
+            for cookie in cookies
+            if isinstance(cookie, dict) and cookie.get("name") == "sessionid"
+        ),
+        None,
+    )
+    try:
+        return expiry is None or float(expiry) <= 0 or float(expiry) > time.time()
+    except (TypeError, ValueError):
+        return True
+
+
+def _activate_tiktok_session(pool: dict, session_id: str) -> bool:
+    entry = next(
+        (
+            item
+            for item in pool.get("sessions", [])
+            if isinstance(item, dict) and item.get("id") == session_id and _tiktok_entry_ready(item)
+        ),
+        None,
+    )
+    if not entry:
+        return False
+    entry["last_used_at"] = datetime.now().isoformat()
+    pool["active_session_id"] = session_id
+    payload = {
+        "platform": "tiktok",
+        "session_id": session_id,
+        "label": entry.get("label"),
+        "username": entry.get("username") or "",
+        "note": "active_session_pool",
+        "saved_at": entry.get("saved_at"),
+        "cookies": entry.get("cookies") or [],
+    }
+    with open(SESSION_FILE, "w", encoding="utf-8") as file:
+        json.dump(payload, file, ensure_ascii=False, indent=2)
+    return True
+
+
+def _rotate_tiktok_session(pool: dict, failed_session_id: str | None = None) -> bool:
+    candidates = [
+        entry
+        for entry in pool.get("sessions", [])
+        if isinstance(entry, dict)
+        and entry.get("id") != failed_session_id
+        and _tiktok_entry_ready(entry)
+    ]
+    candidates.sort(key=lambda entry: str(entry.get("last_used_at") or ""))
+    if not candidates:
+        pool["active_session_id"] = None
+        return False
+    return _activate_tiktok_session(pool, str(candidates[0]["id"]))
+
+
+def _public_tiktok_sessions(pool: dict) -> list[dict]:
+    active_id = pool.get("active_session_id")
+    return [
+        {
+            "id": str(entry.get("id") or ""),
+            "label": str(entry.get("label") or "Session"),
+            "status": "ready" if _tiktok_entry_ready(entry) else "invalid",
+            "active": entry.get("id") == active_id,
+            "updated_at": entry.get("saved_at"),
+            "last_used_at": entry.get("last_used_at"),
+            "cooldown_until": entry.get("cooldown_until"),
+            "failure_count": int(entry.get("failure_count") or 0),
+        }
+        for entry in pool.get("sessions", [])
+        if isinstance(entry, dict)
+    ]
 
 
 @app.post("/api/cookies")
@@ -1416,32 +1549,60 @@ def save_cookies(req: CookieSaveRequest):
         if isinstance(c, dict) and "tiktok.com" in str(c.get("domain", "")).lower()
     ] or cookies
 
-    os.makedirs(SESSION_DIR, exist_ok=True)
-    payload = {
-        "platform":  "tiktok",
-        "username":  (req.username or "").lstrip("@"),
-        "note":      "saved_from_ui_settings",
-        "saved_at":  datetime.now().isoformat(),
-        "cookies":   tiktok_cookies,
+    pool = _read_tiktok_pool()
+    session_id = _tiktok_session_id(tiktok_cookies)
+    entry = {
+        "id": session_id,
+        "label": (req.label or "").strip() or (req.username or "").lstrip("@") or f"TikTok {len(pool['sessions']) + 1}",
+        "username": (req.username or "").lstrip("@"),
+        "saved_at": datetime.now().isoformat(),
+        "cookies": tiktok_cookies,
+        "status": "ready",
+        "failure_count": 0,
+        "last_used_at": None,
     }
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    pool["sessions"] = [
+        item for item in pool.get("sessions", [])
+        if isinstance(item, dict) and item.get("id") != session_id
+    ] + [entry]
+    _activate_tiktok_session(pool, session_id)
+    _write_tiktok_pool(pool)
 
     ok(f"🍪 {len(tiktok_cookies)} cookies tersimpan")
     return success({
         "saved":          True,
         "total_cookies":  len(tiktok_cookies),
         "has_sessionid":  "sessionid" in names,
+        "active_session_id": session_id,
+        "sessions": _public_tiktok_sessions(pool),
     }, f"{len(tiktok_cookies)} cookies tersimpan")
 
 
 @app.get("/api/cookies")
 def cookies_status():
-    if not os.path.isfile(SESSION_FILE):
-        return success({"valid": False, "exists": False}, "Belum ada cookie")
+    pool = _read_tiktok_pool()
+    active_id = pool.get("active_session_id")
+    active = next(
+        (entry for entry in pool.get("sessions", []) if isinstance(entry, dict) and entry.get("id") == active_id),
+        None,
+    )
+    if not active or not _tiktok_entry_ready(active):
+        if _rotate_tiktok_session(pool, str(active_id) if active_id else None):
+            active_id = pool.get("active_session_id")
+            active = next(
+                (entry for entry in pool.get("sessions", []) if isinstance(entry, dict) and entry.get("id") == active_id),
+                None,
+            )
+            _write_tiktok_pool(pool)
+        else:
+            return success({
+                "valid": False,
+                "exists": bool(pool.get("sessions")),
+                "active_session_id": None,
+                "sessions": _public_tiktok_sessions(pool),
+            }, "Belum ada cookie valid")
     try:
-        with open(SESSION_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = active or {}
         cookies = data.get("cookies", [])
         names = {c.get("name") for c in cookies}
 
@@ -1458,17 +1619,56 @@ def cookies_status():
             "username":           data.get("username", ""),
             "saved_at":           data.get("saved_at", ""),
             "sessionid_expiry":   sessionid_expiry,
+            "active_session_id": active_id,
+            "sessions": _public_tiktok_sessions(pool),
         }, "Cookie ditemukan")
     except Exception as e:
         return success({"valid": False, "exists": True, "error": str(e)}, "Cookie rusak")
 
 
 @app.delete("/api/cookies")
-def delete_cookies():
-    if os.path.isfile(SESSION_FILE):
+def delete_cookies(session_id: Optional[str] = Query(default=None)):
+    pool = _read_tiktok_pool()
+    before = len(pool.get("sessions", []))
+    if session_id:
+        pool["sessions"] = [
+            entry for entry in pool.get("sessions", [])
+            if not isinstance(entry, dict) or entry.get("id") != session_id
+        ]
+        if pool.get("active_session_id") == session_id:
+            _rotate_tiktok_session(pool, session_id)
+    else:
+        pool = {"version": 1, "active_session_id": None, "sessions": []}
+    if not pool.get("active_session_id") and os.path.isfile(SESSION_FILE):
         os.remove(SESSION_FILE)
-        return success({"deleted": True}, "Cookie dihapus")
-    return success({"deleted": False}, "Tidak ada cookie")
+    _write_tiktok_pool(pool)
+    return success({
+        "deleted": len(pool.get("sessions", [])) != before,
+        "active_session_id": pool.get("active_session_id"),
+        "sessions": _public_tiktok_sessions(pool),
+    }, "Cookie dihapus")
+
+
+@app.post("/api/cookies/rotate")
+def rotate_cookies():
+    pool = _read_tiktok_pool()
+    failed_id = pool.get("active_session_id")
+    for entry in pool.get("sessions", []):
+        if isinstance(entry, dict) and entry.get("id") == failed_id:
+            entry["status"] = "invalid"
+            entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
+            entry["invalidated_at"] = datetime.now().isoformat()
+            break
+    rotated = _rotate_tiktok_session(pool, str(failed_id) if failed_id else None)
+    _write_tiktok_pool(pool)
+    if rotated:
+        with _comment_worker_lock:
+            _stop_comment_worker()
+    return success({
+        "rotated": rotated,
+        "active_session_id": pool.get("active_session_id"),
+        "sessions": _public_tiktok_sessions(pool),
+    }, "Session dirotasi" if rotated else "Tidak ada session cadangan yang valid")
 
 
 # ════════════════════════════════════════════════════════════════

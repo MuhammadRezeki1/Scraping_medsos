@@ -41,6 +41,8 @@ function sessionResponse(payload) {
     ready,
     sessionConfigured: data.exists === true,
     message: payload?.message ?? (ready ? "TikTok session ready" : "TikTok session missing"),
+    activeSessionId: data.active_session_id ?? null,
+    sessions: Array.isArray(data.sessions) ? data.sessions : [],
     details: payload,
   };
 }
@@ -81,7 +83,9 @@ export function registerRoutes(app, service, runner) {
   app.delete("/session", async (request, reply) => {
     const authError = authorized(request);
     if (authError) return reply.code(authError.status).send({ error: authError.message });
-    await runner.clearSession();
+    const sessionId =
+      typeof request.query?.session_id === "string" ? request.query.session_id : undefined;
+    await runner.clearSession(sessionId);
     return reply.send(sessionResponse(await runner.sessionStatus()));
   });
 

@@ -4,6 +4,7 @@ import type {
   EngineJob,
   EngineJobResult,
   EngineSessionStatus,
+  EngineSessionClearRequest,
   EngineSessionUpdateRequest,
 } from "@sios/engine-contracts";
 import type { EngineDefinition } from "../../domain/engine/engine-definition";
@@ -20,6 +21,9 @@ export interface EngineClient {
     definition: EngineDefinition,
     request: EngineSessionUpdateRequest,
   ): Promise<EngineSessionStatus>;
-  clearSession(definition: EngineDefinition): Promise<EngineSessionStatus>;
+  clearSession(
+    definition: EngineDefinition,
+    request?: EngineSessionClearRequest,
+  ): Promise<EngineSessionStatus>;
   cancel(definition: EngineDefinition, jobId: string): Promise<EngineJob>;
 }

@@ -125,7 +125,17 @@ class PublicApiService:
             await db.refresh(job)
             if job.status == "cancelled":
                 return
-            self._raise_for_scraper_error(raw)
+            try:
+                self._raise_for_scraper_error(raw)
+            except RuntimeError as first_error:
+                if not self._is_session_error(str(first_error)) or not cookie_session_service.mark_blocked(str(first_error)):
+                    raise
+                raw = await instagram_scraping_engine.run(
+                    job.canonical_actor,
+                    job.params,
+                    job_uid=job.job_uid,
+                )
+                self._raise_for_scraper_error(raw)
             mapped = self._map_result(job.actor, raw)
             await self.results.create(
                 db,
@@ -280,14 +290,23 @@ class PublicApiService:
     def _raise_for_scraper_error(self, raw: dict[str, Any]) -> None:
         if isinstance(raw, dict) and raw.get("success") is False:
             message = raw.get("error") or raw.get("message") or "Instagram scraper returned success=false"
-            normalized = str(message).lower()
-            if any(
-                marker in normalized
-                for marker in ("verifikasi keamanan", "challenge", "feedback_required", "session ditolak")
-            ):
-                cookie_session_service.mark_blocked(str(message))
             prefix = "SOURCE_ERROR: " if raw.get("error_type") == "SOURCE_ERROR" else ""
             raise RuntimeError(f"{prefix}{message}" if prefix not in str(message) else str(message))
+
+    def _is_session_error(self, message: str) -> bool:
+        normalized = message.lower()
+        return any(
+            marker in normalized
+            for marker in (
+                "verifikasi keamanan",
+                "challenge",
+                "feedback_required",
+                "session ditolak",
+                "session expired",
+                "redirect ke login",
+                "login required",
+            )
+        )
 
     def _item_type(self, actor: str) -> str:
         if actor.startswith("profile"):

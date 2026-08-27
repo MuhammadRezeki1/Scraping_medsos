@@ -1,4 +1,8 @@
-import type { EngineSessionUpdateRequest, SourcePlatform } from "@sios/engine-contracts";
+import type {
+  EngineSessionClearRequest,
+  EngineSessionUpdateRequest,
+  SourcePlatform,
+} from "@sios/engine-contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { engineService } from "../services/engine.service";
 
@@ -42,7 +46,8 @@ export function useEngineSessions(workspaceId: string | null, selectedPlatform: 
   });
 
   const clearSession = useMutation({
-    mutationFn: () => engineService.clearSession(selectedPlatform),
+    mutationFn: (request: EngineSessionClearRequest = {}) =>
+      engineService.clearSession(selectedPlatform, request),
     onSuccess: invalidateSession,
   });
 

@@ -192,6 +192,7 @@ class TwitterJobRunner:
                 product=params.get("product", "Latest"),
                 since=params.get("since"),
                 until=params.get("until"),
+                search_scope=params.get("search_scope", "strict"),
             )
         if actor_id == "twitter_profile":
             profile = await self.twitter_service.get_profile(params["username"])

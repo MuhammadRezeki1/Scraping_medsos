@@ -4,6 +4,7 @@ export const DATASET_INCREMENTAL_OVERLAP_MS = 30 * 60 * 1000;
 export const DATASET_HARVEST_BATCH_SIZE = 50;
 export const DATASET_DIMINISHING_RATIO = 0.1;
 export const DATASET_DIMINISHING_ROUNDS = 2;
+export const DATASET_INTER_KEYWORD_COOLDOWN_MS = 30 * 1000;
 
 export const DATASET_PLATFORM_SAFETY_CAP = {
   instagram: 300,
@@ -149,4 +150,25 @@ export function effectivePriority(input: {
     : 0;
   const urgency = input.scheduleUrgent ? 300 : input.lifecycle === "BOOTSTRAPPING" ? 200 : 100;
   return urgency + Math.min(96, ageHours) + Math.min(5, Math.max(1, input.basePriority)) * 10;
+}
+
+export function datasetKeywordCooldownRemaining(input: {
+  previousKeywordId: string | null;
+  nextKeywordId: string;
+  previousFinishedAt: Date | null;
+  cooldownMs?: number;
+  now?: Date;
+}): number {
+  if (
+    !input.previousKeywordId ||
+    input.previousKeywordId === input.nextKeywordId ||
+    !input.previousFinishedAt
+  ) {
+    return 0;
+  }
+  const cooldownMs = Math.max(0, Math.trunc(input.cooldownMs ?? DATASET_INTER_KEYWORD_COOLDOWN_MS));
+  return Math.max(
+    0,
+    input.previousFinishedAt.getTime() + cooldownMs - (input.now ?? new Date()).getTime(),
+  );
 }

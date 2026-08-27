@@ -195,6 +195,15 @@ export class TikTokBridgeRunner {
   }
 
   async run(jobId, actor, params) {
+    try {
+      return await this.#runOnce(jobId, actor, params);
+    } catch (error) {
+      if (!sessionFailure(error) || !(await this.rotateSession())) throw error;
+      return this.#runOnce(jobId, actor, params);
+    }
+  }
+
+  async #runOnce(jobId, actor, params) {
     const definition = ACTORS[actor];
     if (!definition) throw new Error(`Unsupported TikTok actor: ${actor}`);
     const controller = new AbortController();
@@ -263,12 +272,19 @@ export class TikTokBridgeRunner {
       body: {
         cookies_json: JSON.stringify(cookies),
         username: typeof payload?.username === "string" ? payload.username : "",
+        label: typeof payload?.label === "string" ? payload.label : "",
       },
     });
   }
 
-  async clearSession() {
-    return this.#request("/api/cookies", { method: "DELETE" });
+  async clearSession(sessionId) {
+    const suffix = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+    return this.#request(`/api/cookies${suffix}`, { method: "DELETE" });
+  }
+
+  async rotateSession() {
+    const payload = await this.#request("/api/cookies/rotate", { method: "POST" });
+    return unwrap(payload)?.rotated === true;
   }
 
   async #pollJob(upstreamJobId, signal) {
@@ -360,6 +376,13 @@ export class TikTokBridgeRunner {
       );
     });
   }
+}
+
+function sessionFailure(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /session (?:expired|invalid|unhealthy)|redirect (?:ke |to )?login|login required|captcha|verify|verification/i.test(
+    message,
+  );
 }
 
 export { records };

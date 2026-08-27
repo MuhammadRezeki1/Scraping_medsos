@@ -7,6 +7,7 @@ import type {
   EngineJobResult,
   EngineRuntimeState,
   EngineSessionStatus,
+  EngineSessionClearRequest,
   EngineSessionUpdateRequest,
   SourcePlatform,
 } from "@sios/engine-contracts";
@@ -65,8 +66,11 @@ export const engineService = {
   ): Promise<EngineSessionStatus> =>
     api.post(`/engines/${platform}/session`, request, { timeout: 120000 }),
 
-  clearSession: (platform: SourcePlatform): Promise<EngineSessionStatus> =>
-    api.post(`/engines/${platform}/session/clear`, undefined, { timeout: 120000 }),
+  clearSession: (
+    platform: SourcePlatform,
+    request: EngineSessionClearRequest = {},
+  ): Promise<EngineSessionStatus> =>
+    api.post(`/engines/${platform}/session/clear`, request, { timeout: 120000 }),
 
   cancel: (platform: SourcePlatform, jobId: string): Promise<EngineJob> =>
     api.post(`/engines/${platform}/cancel/${encodeURIComponent(jobId)}`),

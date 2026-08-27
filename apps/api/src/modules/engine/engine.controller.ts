@@ -6,6 +6,7 @@ import { RequirePermissions } from "../../common/decorators/permissions.decorato
 import type { AuthenticatedUser } from "../../common/types/request-context";
 import {
   ConfigureEngineDto,
+  ClearEngineSessionDto,
   CreateEngineCredentialDto,
   CrawlEngineDto,
   UpsertEngineSessionDto,
@@ -74,8 +75,9 @@ export class EngineController {
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("platform") platform: string,
+    @Body() input: ClearEngineSessionDto,
   ) {
-    return this.service.clearSession(workspaceId, user.id, platform);
+    return this.service.clearSession(workspaceId, user.id, platform, input.sessionId);
   }
 
   @Post("integrations/credentials")

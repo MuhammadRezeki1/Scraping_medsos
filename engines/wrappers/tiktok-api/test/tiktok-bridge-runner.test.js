@@ -258,6 +258,42 @@ test("background session errors are surfaced as failed jobs", async () => {
   }
 });
 
+test("session failure rotates once and retries with the backup slot", async () => {
+  const originalFetch = globalThis.fetch;
+  let submissions = 0;
+  let rotated = false;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.endsWith("/api/cookies/rotate")) {
+      rotated = true;
+      return Response.json({ success: true, data: { rotated: true } });
+    }
+    if (target.includes("/api/jobs/")) {
+      return Response.json({
+        success: true,
+        data: rotated
+          ? { status: "done", result: { posts: [{ video_id: "backup-ok" }] } }
+          : {
+              status: "done",
+              result: { success: false, error: "Redirect ke login - session expired" },
+            },
+      });
+    }
+    submissions += 1;
+    return Response.json({ success: true, data: { job_id: `upstream-${submissions}` } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    const result = await runner.run("session-roll", "keyword_search", { keyword: "Haji Isam" });
+    assert.equal(rotated, true);
+    assert.equal(submissions, 2);
+    assert.equal(result.posts[0].video_id, "backup-ok");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("non-idempotent backend requests are never retried after transport failure", async () => {
   const originalFetch = globalThis.fetch;
   let attempts = 0;

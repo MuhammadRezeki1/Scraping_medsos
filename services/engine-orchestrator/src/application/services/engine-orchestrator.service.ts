@@ -7,6 +7,7 @@ import type {
   EngineJob,
   EngineJobResult,
   EngineSessionStatus,
+  EngineSessionClearRequest,
   EngineSessionUpdateRequest,
 } from "@sios/engine-contracts";
 import { getEngineActor, getEngineActors, isSourcePlatform } from "@sios/engine-contracts";
@@ -95,9 +96,15 @@ export class EngineOrchestratorService {
     );
   }
 
-  async clearSession(platform: string): Promise<EngineSessionStatus> {
+  async clearSession(
+    platform: string,
+    request?: EngineSessionClearRequest,
+  ): Promise<EngineSessionStatus> {
     const definition = this.registry.requireEnabled(platform);
-    return this.withSessionActors(definition.platform, await this.client.clearSession(definition));
+    return this.withSessionActors(
+      definition.platform,
+      await this.client.clearSession(definition, request),
+    );
   }
 
   async cancel(platform: string, jobId: string): Promise<EngineJob> {

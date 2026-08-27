@@ -6,6 +6,8 @@ import type {
   EngineJobResult,
   EngineJobStatus,
   EngineSessionStatus,
+  EngineSessionClearRequest,
+  EngineSessionEntry,
   EngineSessionUpdateRequest,
 } from "@sios/engine-contracts";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -174,6 +176,19 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
     nested.valid === true ||
     nested.session_file_valid === true;
   const explicitStatus = text(nested.status);
+  const sessions: EngineSessionEntry[] | undefined = Array.isArray(nested.sessions)
+    ? nested.sessions.filter(isRecord).map((session): EngineSessionEntry => ({
+        id: text(session.id) ?? "unknown",
+        label: text(session.label) ?? "Session",
+        status:
+          session.status === "invalid" || session.status === "cooldown" ? session.status : "ready",
+        active: session.active === true,
+        updatedAt: text(session.updated_at ?? session.updatedAt) ?? null,
+        lastUsedAt: text(session.last_used_at ?? session.lastUsedAt) ?? null,
+        cooldownUntil: text(session.cooldown_until ?? session.cooldownUntil) ?? null,
+        failureCount: number(session.failure_count ?? session.failureCount),
+      }))
+    : undefined;
   const message =
     text(data.message) ??
     text(nested.message) ??
@@ -195,6 +210,11 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
             : "missing",
     message,
     updatedAt: text(nested.updated_at ?? nested.saved_at ?? nested.updatedAt) ?? null,
+    activeSessionId:
+      text(nested.active_session_id ?? nested.activeSessionId) ??
+      sessions?.find((session) => session.active)?.id ??
+      null,
+    ...(sessions ? { sessions } : {}),
     details: isRecord(payload) ? payload : { data: payload },
   };
 }
@@ -357,7 +377,10 @@ export class HttpEngineClient implements EngineClient {
     );
   }
 
-  async clearSession(definition: EngineDefinition): Promise<EngineSessionStatus> {
+  async clearSession(
+    definition: EngineDefinition,
+    request?: EngineSessionClearRequest,
+  ): Promise<EngineSessionStatus> {
     if (definition.platform === "youtube" || definition.platform === "news") {
       return this.getSessionStatus(definition);
     }
@@ -372,7 +395,10 @@ export class HttpEngineClient implements EngineClient {
         message: "This engine does not expose a session manager endpoint yet.",
       };
     }
-    const path = definition.sessionClearPath ?? definition.sessionPath;
+    const basePath = definition.sessionClearPath ?? definition.sessionPath;
+    const path = request?.sessionId
+      ? `${basePath}?session_id=${encodeURIComponent(request.sessionId)}`
+      : basePath;
     return toSessionStatus(definition, await this.sessionRequest(definition, path, "DELETE"));
   }
 

@@ -1,6 +1,8 @@
 import hmac
+import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,56 @@ SESSION_ACCOUNT = "sios-cookie-session"
 def _session_path() -> Path:
     configured = os.getenv("TWITTER_SESSION_FILE", "data/twitter_session.json")
     return Path(configured)
+
+
+def _pool_path() -> Path:
+    return _session_path().with_suffix(".pool.json")
+
+
+def _session_id(cookies: list[dict[str, Any]]) -> str:
+    identity = next(
+        (str(cookie.get("value") or "") for cookie in cookies if cookie.get("name") == "auth_token"),
+        json.dumps(cookies, sort_keys=True, ensure_ascii=False),
+    )
+    return f"tw-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _account_session_id(account_name: str) -> str:
+    digest = hashlib.sha256(account_name.encode("utf-8")).hexdigest()[:12]
+    return f"tw-account-{digest}"
+
+
+def _read_pool() -> dict[str, Any]:
+    path = _pool_path()
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    cookies = _read()
+    if not cookies:
+        return {"version": 1, "sessions": []}
+    return {
+        "version": 1,
+        "sessions": [
+            {
+                "id": _session_id(cookies),
+                "label": "Session lama",
+                "account": SESSION_ACCOUNT,
+                "saved_at": None,
+                "cookies": cookies,
+                "failure_count": 0,
+            }
+        ],
+    }
+
+
+def _write_pool(pool: dict[str, Any]) -> None:
+    path = _pool_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(pool, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _authorize(x_api_key: str | None) -> None:
@@ -65,6 +117,7 @@ async def account_pool_summary() -> dict[str, Any]:
         "logged_in": sum(
             1 for account in accounts if bool(_account_value(account, "logged_in", False))
         ),
+        "accounts": accounts,
     }
 
 
@@ -77,11 +130,13 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
     pool_logged_in = 0
     pool_total = 0
     pool_error: str | None = None
+    account_rows: list[Any] = []
     try:
         pool = await account_pool_summary()
         pool_total = int(pool["total"])
         pool_active = int(pool["active"])
         pool_logged_in = int(pool["logged_in"])
+        account_rows = list(pool.get("accounts") or [])
         # A session file may survive an image restart while an older deployment put
         # the twscrape database outside the persistent volume. Repair it on read.
         if cookie_valid and pool_active == 0:
@@ -90,9 +145,52 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             pool_total = int(pool["total"])
             pool_active = int(pool["active"])
             pool_logged_in = int(pool["logged_in"])
+            account_rows = list(pool.get("accounts") or [])
     except Exception as exc:  # status must remain available during pool recovery
         pool_error = type(exc).__name__
     valid = pool_active > 0
+    accounts_by_name = {
+        str(_account_value(account, "username", "")): account for account in account_rows
+    }
+    session_pool = _read_pool()
+    sessions = []
+    managed_accounts: set[str] = set()
+    for entry in session_pool.get("sessions", []):
+        if not isinstance(entry, dict):
+            continue
+        account_name = str(entry.get("account") or "")
+        managed_accounts.add(account_name)
+        account = accounts_by_name.get(account_name)
+        active = bool(_account_value(account, "active", False)) if account is not None else False
+        sessions.append(
+            {
+                "id": str(entry.get("id") or ""),
+                "label": str(entry.get("label") or "Session"),
+                "status": "ready" if active else "invalid",
+                "active": active,
+                "updated_at": entry.get("saved_at"),
+                "last_used_at": _account_value(account, "last_used", None),
+                "cooldown_until": _account_value(account, "locks", None),
+                "failure_count": int(entry.get("failure_count") or 0),
+            }
+        )
+    for account_name, account in accounts_by_name.items():
+        if not account_name or account_name in managed_accounts:
+            continue
+        active = bool(_account_value(account, "active", False))
+        sessions.append(
+            {
+                "id": _account_session_id(account_name),
+                "label": "Session lama",
+                "status": "ready" if active else "invalid",
+                "active": active,
+                "updated_at": None,
+                "last_used_at": _account_value(account, "last_used", None),
+                "cooldown_until": _account_value(account, "locks", None),
+                "failure_count": 0,
+            }
+        )
+    active_session_id = next((item["id"] for item in sessions if item["active"]), None)
     return {
         "success": True,
         "data": {
@@ -108,6 +206,8 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             "account_pool_active": pool_active,
             "account_pool_logged_in": pool_logged_in,
             "account_pool_error": pool_error,
+            "active_session_id": active_session_id,
+            "sessions": sessions,
         },
     }
 
@@ -123,7 +223,10 @@ def _read() -> list[dict[str, Any]]:
         return []
 
 
-async def _sync_twscrape(cookies: list[dict[str, Any]]) -> None:
+async def _sync_twscrape(
+    cookies: list[dict[str, Any]],
+    account_name: str = SESSION_ACCOUNT,
+) -> None:
     from twscrape import API
     from twscrape.utils import parse_cookies
 
@@ -134,9 +237,9 @@ async def _sync_twscrape(cookies: list[dict[str, Any]]) -> None:
         raise ValueError(f"Missing required Twitter cookies: {', '.join(sorted(missing))}")
     Path(settings.TWITTER_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     api = API(settings.TWITTER_DB_PATH)
-    await api.pool.delete_accounts(SESSION_ACCOUNT)
-    await api.pool.add_account_cookies(SESSION_ACCOUNT, serialized)
-    account = await api.pool.get_account(SESSION_ACCOUNT)
+    await api.pool.delete_accounts(account_name)
+    await api.pool.add_account_cookies(account_name, serialized)
+    account = await api.pool.get_account(account_name)
     if account is None or not bool(account.active):
         raise RuntimeError("Twitter cookie account was stored but is not active")
 
@@ -154,8 +257,26 @@ async def save_session(
 ):
     _authorize(x_api_key)
     cookies = _normalize(payload)
+    pool = _read_pool()
+    session_id = _session_id(cookies)
+    account_name = f"sios-{session_id}"
+    label = (
+        str(payload.get("label") or "").strip() if isinstance(payload, dict) else ""
+    ) or f"Twitter {len(pool.get('sessions', [])) + 1}"
+    previous = next(
+        (
+            entry
+            for entry in pool.get("sessions", [])
+            if isinstance(entry, dict) and entry.get("id") == session_id
+        ),
+        None,
+    )
     try:
-        await _sync_twscrape(cookies)
+        await _sync_twscrape(cookies, account_name)
+        previous_account = str(previous.get("account") or "") if previous else ""
+        if previous_account and previous_account != account_name:
+            from twscrape import API
+            await API(settings.TWITTER_DB_PATH).pool.delete_accounts(previous_account)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -166,16 +287,63 @@ async def save_session(
     path = _session_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
+    sessions = [
+        entry
+        for entry in pool.get("sessions", [])
+        if isinstance(entry, dict) and entry.get("id") != session_id
+    ]
+    sessions.append(
+        {
+            "id": session_id,
+            "label": label,
+            "account": account_name,
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+            "cookies": cookies,
+            "failure_count": 0,
+        }
+    )
+    pool["sessions"] = sessions
+    _write_pool(pool)
     return await _status(cookies)
 
 
 @router.delete("/session")
-async def clear_session(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
+async def clear_session(
+    session_id: str | None = None,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+):
     _authorize(x_api_key)
-    path = _session_path()
-    if path.exists():
-        path.unlink()
+    pool = _read_pool()
+    entries = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+    removed = entries if not session_id else [entry for entry in entries if entry.get("id") == session_id]
+    remaining = [] if not session_id else [entry for entry in entries if entry.get("id") != session_id]
     from twscrape import API
     api = API(settings.TWITTER_DB_PATH)
-    await api.pool.delete_accounts(SESSION_ACCOUNT)
-    return await _status([])
+    accounts = await api.pool.get_all()
+    if session_id:
+        removed_account_names = {
+            str(entry.get("account") or SESSION_ACCOUNT) for entry in removed
+        }
+        removed_account_names.update(
+            str(_account_value(account, "username", ""))
+            for account in accounts
+            if _account_session_id(str(_account_value(account, "username", ""))) == session_id
+        )
+    else:
+        removed_account_names = {
+            str(_account_value(account, "username", "")) for account in accounts
+        }
+    for account_name in removed_account_names:
+        if not account_name:
+            continue
+        await api.pool.delete_accounts(account_name)
+    pool["sessions"] = remaining
+    _write_pool(pool)
+    path = _session_path()
+    if remaining:
+        next_cookies = remaining[0].get("cookies")
+        if isinstance(next_cookies, list):
+            path.write_text(json.dumps(next_cookies, ensure_ascii=False), encoding="utf-8")
+    elif path.exists():
+        path.unlink()
+    return await _status(_read())

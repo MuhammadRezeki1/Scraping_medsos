@@ -2,6 +2,7 @@
 
 import type {
   EngineSessionUpdateRequest,
+  EngineSessionEntry,
   EngineSessionKind,
   EngineSessionStatus,
   SourcePlatform,
@@ -28,12 +29,12 @@ const MAX_SESSION_JSON_CHARACTERS = 1_000_000;
 
 type SessionDialog =
   | { kind: "confirm-save"; request: EngineSessionUpdateRequest }
-  | { kind: "confirm-clear" }
+  | { kind: "confirm-clear"; sessionId?: string; label?: string }
   | { kind: "session-warning"; title: string; description: string }
   | { kind: "success"; title: string; description: string };
 
 function statusVariant(
-  status: EngineSessionStatus["status"],
+  status: EngineSessionStatus["status"] | EngineSessionEntry["status"],
 ): "success" | "warning" | "destructive" | "outline" {
   if (status === "ready" || status === "configured" || status === "not-required") return "success";
   if (status === "unsupported") return "outline";
@@ -90,6 +91,7 @@ export function EngineSessionManagerView() {
     [engines, selectedPlatform],
   );
   const session = sessionQuery.data;
+  const sessionSlots = session?.sessions ?? [];
   useEffect(() => {
     if (!session || (session.status !== "invalid" && session.status !== "missing")) return;
     const warningKey = `${selectedPlatform}:${session.status}:${session.updatedAt ?? "unknown"}`;
@@ -195,13 +197,15 @@ export function EngineSessionManagerView() {
       return;
     }
 
-    clearSession.mutate(undefined, {
+    clearSession.mutate(dialog.sessionId ? { sessionId: dialog.sessionId } : {}, {
       onSuccess: () => {
         resetInput();
         setDialog({
           kind: "success",
           title: "Session berhasil dihapus",
-          description: `Cookie session ${selectedEngine?.displayName ?? selectedPlatform} sudah dihapus dan tidak lagi dipakai oleh actor platform ini.`,
+          description: dialog.sessionId
+            ? `Slot ${dialog.label ?? "session"} sudah dihapus. Engine otomatis memakai slot valid berikutnya.`
+            : `Semua cookie session ${selectedEngine?.displayName ?? selectedPlatform} sudah dihapus.`,
         });
       },
       onError: () => setDialog(null),
@@ -305,6 +309,65 @@ export function EngineSessionManagerView() {
                 <Badge variant={statusVariant(session.status)}>{session.status}</Badge>
                 <Badge variant="info">{session.kind}</Badge>
                 <span className="text-muted-foreground">{session.message}</span>
+              </div>
+            ) : null}
+
+            {session?.required !== false && session?.supported !== false ? (
+              <div className="rounded-md border border-border p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-foreground">Slot session</p>
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Engine berpindah ke slot valid berikutnya saat session aktif ditolak.
+                    </p>
+                  </div>
+                  <Badge variant="info">{sessionSlots.length} slot</Badge>
+                </div>
+                {sessionSlots.length ? (
+                  <div className="mt-3 space-y-2">
+                    {sessionSlots.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-accent/30 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {entry.label}
+                            </span>
+                            <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
+                            {entry.active ? <Badge variant="info">aktif</Badge> : null}
+                          </div>
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {entry.failureCount ?? 0} kegagalan
+                            {entry.lastUsedAt
+                              ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
+                              : ""}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 shrink-0 text-destructive"
+                          title={`Hapus slot ${entry.label}`}
+                          aria-label={`Hapus slot ${entry.label}`}
+                          onClick={() =>
+                            setDialog({
+                              kind: "confirm-clear",
+                              sessionId: entry.id,
+                              label: entry.label,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-xs text-muted-foreground">Belum ada slot session.</p>
+                )}
               </div>
             ) : null}
 
@@ -418,7 +481,7 @@ export function EngineSessionManagerView() {
                   disabled={clearSession.isPending}
                 >
                   <Trash2 className="h-4 w-4" />
-                  Hapus Session
+                  Hapus Semua
                 </Button>
               ) : null}
               {sessionManageable ? (
@@ -428,7 +491,7 @@ export function EngineSessionManagerView() {
                   disabled={!canSubmit || updateSession.isPending}
                 >
                   <Upload className="h-4 w-4" />
-                  {updateSession.isPending ? "Menyimpan..." : "Simpan Session"}
+                  {updateSession.isPending ? "Menyimpan..." : "Tambah Session"}
                 </Button>
               ) : null}
             </div>
@@ -464,7 +527,9 @@ export function EngineSessionManagerView() {
           dialog?.kind === "confirm-save"
             ? `Cookie akan disimpan untuk ${selectedEngine?.displayName ?? selectedPlatform} dan digunakan oleh seluruh actor ID platform tersebut.`
             : dialog?.kind === "confirm-clear"
-              ? `Cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine. Actor yang membutuhkan login tidak dapat berjalan sampai session baru disimpan.`
+              ? dialog.sessionId
+                ? `Slot ${dialog.label ?? "session"} akan dihapus. Jika slot ini aktif, engine langsung berpindah ke slot valid berikutnya.`
+                : `Semua cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine.`
               : dialog?.kind === "session-warning"
                 ? dialog.description
                 : dialog?.kind === "success"

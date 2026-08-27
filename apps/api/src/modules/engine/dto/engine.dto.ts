@@ -99,6 +99,14 @@ export class UpsertEngineSessionDto {
   payload!: unknown;
 }
 
+export class ClearEngineSessionDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  sessionId?: string;
+}
+
 export class ExternalActorCrawlDto {
   @ApiProperty()
   @IsString()

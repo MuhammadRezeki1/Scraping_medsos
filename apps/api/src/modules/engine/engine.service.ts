@@ -307,6 +307,11 @@ export class EngineService {
       typeof metadata?.updatedAt === "string"
         ? metadata.updatedAt
         : (storedAt?.toISOString() ?? null);
+    const sessions = Array.isArray(metadata?.sessions)
+      ? (metadata.sessions as EngineSessionStatus["sessions"])
+      : undefined;
+    const activeSessionId =
+      typeof metadata?.activeSessionId === "string" ? metadata.activeSessionId : null;
     return {
       platform,
       supported: true,
@@ -320,6 +325,8 @@ export class EngineService {
           ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
           : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
       updatedAt,
+      activeSessionId,
+      ...(sessions ? { sessions } : {}),
       details: {
         runtimeStatus: "stopped",
         deferredValidation: true,
@@ -349,9 +356,11 @@ export class EngineService {
     return status;
   }
 
-  async clearSession(workspaceId: string, userId: string, platform: string) {
+  async clearSession(workspaceId: string, userId: string, platform: string, sessionId?: string) {
     await this.detail(workspaceId, platform);
-    const status = await this.orchestrator.clearSession(platform);
+    const status = await this.orchestrator.clearSession(platform, {
+      ...(sessionId ? { sessionId } : {}),
+    });
     await this.rememberSessionStatus(status);
     await this.record(workspaceId, userId, "engine.session.clear", platform);
     return status;
@@ -364,7 +373,9 @@ export class EngineService {
         kind: status.kind,
         lastKnownStatus: status.status,
         updatedAt: status.updatedAt ?? new Date().toISOString(),
-      });
+        activeSessionId: status.activeSessionId ?? null,
+        sessions: status.sessions ?? [],
+      } as unknown as Prisma.InputJsonValue);
     } catch (error) {
       this.logger.warn(
         `Gagal menyimpan metadata session ${status.platform}: ${

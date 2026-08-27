@@ -7,6 +7,7 @@ import type {
   EngineJob,
   EngineJobResult,
   EngineSessionStatus,
+  EngineSessionClearRequest,
   EngineSessionUpdateRequest,
 } from "@sios/engine-contracts";
 import { EngineRuntimeService } from "./engine-runtime.service";
@@ -99,11 +100,14 @@ export class EngineOrchestratorClient {
     );
   }
 
-  clearSession(platform: string): Promise<EngineSessionStatus> {
+  clearSession(
+    platform: string,
+    request?: EngineSessionClearRequest,
+  ): Promise<EngineSessionStatus> {
     return this.engineRequest(
       platform,
       `/api/v1/engines/${encodeURIComponent(platform)}/session/clear`,
-      { method: "POST" },
+      { method: "POST", body: request ?? {} },
       "session-clear",
     );
   }

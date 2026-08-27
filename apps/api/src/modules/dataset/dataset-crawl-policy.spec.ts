@@ -2,12 +2,37 @@ import {
   DATASET_HARVEST_BATCH_SIZE,
   DATASET_PLATFORM_SAFETY_CAP,
   adaptiveHarvestDecision,
+  datasetKeywordCooldownRemaining,
   effectivePriority,
   harvestRequestForRound,
   incrementalWatermark,
   initialBackfillDateKeys,
   jakartaDateKey,
 } from "./dataset-crawl-policy";
+
+describe("dataset inter-keyword cooldown", () => {
+  it("waits 30 seconds when the next keyword differs", () => {
+    expect(
+      datasetKeywordCooldownRemaining({
+        previousKeywordId: "keyword-a",
+        nextKeywordId: "keyword-b",
+        previousFinishedAt: new Date("2026-08-27T00:00:00.000Z"),
+        now: new Date("2026-08-27T00:00:12.000Z"),
+      }),
+    ).toBe(18_000);
+  });
+
+  it("does not delay another platform for the same keyword", () => {
+    expect(
+      datasetKeywordCooldownRemaining({
+        previousKeywordId: "keyword-a",
+        nextKeywordId: "keyword-a",
+        previousFinishedAt: new Date("2026-08-27T00:00:00.000Z"),
+        now: new Date("2026-08-27T00:00:01.000Z"),
+      }),
+    ).toBe(0);
+  });
+});
 
 describe("Dataset today-first crawl policy", () => {
   it("uses the Jakarta calendar day and backfills only the six preceding days", () => {

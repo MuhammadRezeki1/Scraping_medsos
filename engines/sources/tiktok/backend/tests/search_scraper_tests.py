@@ -47,6 +47,22 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertNotIn("perampasan", queries)
         self.assertLessEqual(len(queries), 5)
 
+    def test_cdp_fetch_has_a_browser_side_abort_timeout(self) -> None:
+        calls = []
+
+        class FakePage:
+            def evaluate(self, script, payload):
+                calls.append((script, payload))
+                return {"status": 200, "data": {"items": []}}
+
+        self.scraper.page = FakePage()
+        data, status = self.scraper._cdp_get("/api/search/item/full/")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"items": []})
+        self.assertIn("AbortController", calls[0][0])
+        self.assertGreaterEqual(calls[0][1]["timeoutMs"], 5_000)
+
 
 if __name__ == "__main__":
     unittest.main()

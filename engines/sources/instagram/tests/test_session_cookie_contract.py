@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+import tempfile
+from pathlib import Path
 
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -118,6 +120,38 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             x_instagram_admin_key="admin-key",
             settings=settings,
         )
+
+    def test_multiple_cookie_slots_roll_when_active_session_is_blocked(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-pool-") as directory:
+            session_file = Path(directory) / "ig_session.json"
+            service.session_path = lambda: session_file
+            first = exported_cookies()
+            second = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in second:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "654321%3Asecond-session"
+                if cookie["name"] == "ds_user_id":
+                    cookie["value"] = "654321"
+
+            service.save_raw_cookies({"cookies": first, "label": "IG satu"})
+            saved = service.save_raw_cookies({"cookies": second, "label": "IG dua"})
+
+            self.assertEqual(len(saved["sessions"]), 2)
+            self.assertEqual(
+                next(item["label"] for item in saved["sessions"] if item["active"]),
+                "IG dua",
+            )
+            self.assertTrue(service.mark_blocked("challenge required"))
+            rolled = service.status()
+            self.assertEqual(
+                next(item["label"] for item in rolled["sessions"] if item["active"]),
+                "IG satu",
+            )
+            self.assertEqual(
+                next(item["status"] for item in rolled["sessions"] if item["label"] == "IG dua"),
+                "invalid",
+            )
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ import { engineResultRecords } from "../engine/engine-result-normalizer";
 import {
   adaptiveHarvestDecision,
   crawlOperationKey,
+  datasetKeywordCooldownRemaining,
   effectivePriority,
   harvestRequestForRound,
   incrementalWatermark,
@@ -1926,10 +1927,57 @@ export class DatasetService {
     for (const { keyword } of scored) {
       const task = await this.planKeywordCrawlTask(workspaceId, keyword);
       if (!task) continue;
+      const cooldownRemaining = await this.interKeywordCooldownRemaining(
+        workspaceId,
+        keyword.id,
+        priorityKeywordIds,
+      );
+      if (cooldownRemaining > 0) {
+        this.logger.debug(
+          `Dataset keyword cooldown ${Math.ceil(cooldownRemaining / 1000)}s sebelum ${keyword.keyword}`,
+        );
+        return null;
+      }
       const dispatched = await this.runKeyword(workspaceId, userId, keyword.id, { task });
       return { keyword: keyword.keyword, ...dispatched };
     }
     return null;
+  }
+
+  private async interKeywordCooldownRemaining(
+    workspaceId: string,
+    nextKeywordId: string,
+    keywordIds: string[],
+  ): Promise<number> {
+    const latest = await this.prisma.engineJob.findFirst({
+      where: {
+        workspaceId,
+        finishedAt: { not: null },
+        status: {
+          in: [
+            JobStatus.COMPLETED,
+            JobStatus.PARTIAL_SUCCESS,
+            JobStatus.FAILED,
+            JobStatus.CANCELLED,
+          ],
+        },
+        OR: keywordIds.map((keywordId) => ({
+          input: { path: ["params", "dataset_keyword_id"], equals: keywordId },
+        })),
+      },
+      select: { input: true, finishedAt: true },
+      orderBy: { finishedAt: "desc" },
+    });
+    const configured = Number(process.env.DATASET_INTER_KEYWORD_COOLDOWN_MS ?? 30_000);
+    const cooldownMs = Number.isFinite(configured)
+      ? Math.min(5 * 60_000, Math.max(5_000, Math.trunc(configured)))
+      : 30_000;
+    return datasetKeywordCooldownRemaining({
+      previousKeywordId: datasetKeywordId(latest?.input) ?? null,
+      nextKeywordId,
+      previousFinishedAt: latest?.finishedAt ?? null,
+      cooldownMs,
+    });
   }
 
   async reconcileKeywordAliases(workspaceId: string): Promise<number> {
