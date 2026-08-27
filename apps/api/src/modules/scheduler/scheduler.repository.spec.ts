@@ -99,4 +99,43 @@ describe("SchedulerRepository", () => {
     ]);
     expect(preview.counts).toEqual({ instagram: 2, news: 1 });
   });
+
+  it("keeps master-topic labels out of scheduler query matching", async () => {
+    const findMany = jest.fn(async (input: Record<string, unknown>) => {
+      void input;
+      return [
+        {
+          id: "unrelated-post",
+          platform: "twitter",
+          official: true,
+          sourceUrl: "https://x.com/example/status/1",
+          thumbnailUrl: null,
+          authorDisplayName: "Example",
+          authorUsername: "example",
+          text: "Agenda ekonomi daerah dibahas hari ini",
+          postedAt: new Date("2026-08-27T05:00:00.000Z"),
+          likeCount: 1n,
+          commentCount: 0n,
+          viewCount: 10n,
+          shareCount: 0n,
+          keyword: { keyword: "ekonomi" },
+          masterTopic: { name: "Budie Arie" },
+        },
+      ];
+    });
+    const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
+
+    const preview = await repository.datasetPreviewForSchedule("workspace-1", {
+      queries: ["Budie AND Arie"],
+      platforms: ["twitter"],
+      dateFrom: "2026-08-25",
+      dateTo: "2026-08-27",
+      limitPerPlatform: 20,
+      queryMode: "all_terms",
+      relevanceMode: "strict",
+    });
+
+    expect(preview.total).toBe(0);
+    expect(JSON.stringify(findMany.mock.calls[0]?.[0]?.where)).not.toContain("masterTopic");
+  });
 });

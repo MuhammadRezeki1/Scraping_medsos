@@ -29,6 +29,7 @@ export interface DailyScheduleSlot {
 export interface EngineActorGroupSchedulerConfiguration {
   type: "engine_actor_group";
   searchType: "keyword" | "hashtag";
+  queryMode?: "single" | "all_terms" | "separate";
   relevanceMode?: "strict" | "broad";
   officialSources?: string[];
   query: string;

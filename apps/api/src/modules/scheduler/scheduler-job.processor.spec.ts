@@ -1574,6 +1574,34 @@ describe("SchedulerJobProcessor", () => {
     expect(matches).toBe(true);
   });
 
+  it("requires every term for an AND scheduler query", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const matches = (
+      processor as unknown as {
+        sourceMatchesScheduledQuery(
+          source: Record<string, unknown>,
+          query: string,
+          mode: "all_terms",
+        ): boolean;
+      }
+    ).sourceMatchesScheduledQuery.bind(processor);
+
+    expect(
+      matches(
+        { caption: "Demonstrasi berlangsung di Jakarta hari ini" },
+        "demonstrasi AND jakarta",
+        "all_terms",
+      ),
+    ).toBe(true);
+    expect(
+      matches(
+        { caption: "Demonstrasi berlangsung tertib" },
+        "demonstrasi AND jakarta",
+        "all_terms",
+      ),
+    ).toBe(false);
+  });
+
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),

@@ -227,6 +227,7 @@ export class SchedulerRepository {
       dateFrom?: string;
       dateTo?: string;
       limitPerPlatform: number;
+      queryMode?: "single" | "all_terms" | "separate";
       relevanceMode?: "strict" | "broad";
     },
   ) {
@@ -266,7 +267,6 @@ export class SchedulerRepository {
         OR: discoveryTerms.flatMap((term) => [
           { text: { contains: term, mode: "insensitive" as const } },
           { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
-          { masterTopic: { name: { contains: term, mode: "insensitive" as const } } },
         ]),
       },
       include: {
@@ -284,11 +284,14 @@ export class SchedulerRepository {
 
     const matches = candidates.flatMap((post) => {
       if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) return [];
-      const metadata = normalizeEntityText(
-        `${post.keyword?.keyword ?? ""} ${post.masterTopic?.name ?? ""}`,
-      );
-      const searchable = `${post.text} ${metadata}`;
+      const metadata = normalizeEntityText(post.keyword?.keyword ?? "");
+      const searchable = post.text;
       const matchedQueries = queries.filter((query, index) => {
+        if (options.queryMode === "single" || options.queryMode === "all_terms") {
+          const terms = this.queryTerms(query);
+          const normalizedText = ` ${this.normalizeSearchText(searchable)} `;
+          return terms.length > 0 && terms.every((term) => normalizedText.includes(` ${term} `));
+        }
         const profile = profiles.get(query);
         if (!profile) {
           const normalizedQuery = normalizedQueries[index] ?? "";
@@ -367,6 +370,16 @@ export class SchedulerRepository {
       .toLocaleLowerCase("id-ID")
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
+  }
+
+  private queryTerms(value: string): string[] {
+    return [
+      ...new Set(
+        this.normalizeSearchText(value)
+          .split(/\s+/)
+          .filter((term) => term.length >= 2 && term !== "and"),
+      ),
+    ];
   }
 
   findActiveExecution(workspaceId: string, schedulerId: string) {

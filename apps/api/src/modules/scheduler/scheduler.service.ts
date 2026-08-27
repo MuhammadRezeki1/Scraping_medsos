@@ -58,6 +58,7 @@ interface EngineActorSchedule {
 interface EngineActorGroupSchedule {
   type: "engine_actor_group";
   searchType?: "keyword" | "hashtag";
+  queryMode?: "single" | "all_terms" | "separate";
   relevanceMode?: "strict" | "broad";
   officialSources?: string[];
   query?: string;
@@ -206,6 +207,7 @@ export class SchedulerService {
         dateFrom: dateRange.from,
         dateTo: dateRange.to,
         limitPerPlatform: Math.max(1, configuration.targetPerPlatform),
+        ...(configuration.queryMode ? { queryMode: configuration.queryMode } : {}),
         ...(configuration.relevanceMode ? { relevanceMode: configuration.relevanceMode } : {}),
       });
       return {
@@ -2211,6 +2213,10 @@ export class SchedulerService {
       const excludedTerms = this.excludedTerms(value.excludedTerms);
       const platformQueries = this.platformQueries(value.platformQueries);
       const relevanceMode = normalizeRelevanceMode(value.relevanceMode);
+      const configuredQueries = this.schedulerQueries(value.queries, value.query, value.tasks);
+      const queryMode = this.schedulerQueryMode(value.queryMode, configuredQueries);
+      if (value.queryMode !== undefined)
+        this.validateSchedulerQueries(queryMode, configuredQueries);
       const requestedTarget = Number(value.targetPerPlatform);
       const explicitTargetPerKeyword =
         Number.isFinite(requestedTarget) && requestedTarget > 0
@@ -2239,13 +2245,45 @@ export class SchedulerService {
         if (!task || typeof task !== "object" || Array.isArray(task)) {
           throw new BadRequestException("Scheduler group actor task is invalid");
         }
-        const normalized = this.singleEngineConfiguration(
-          task as Record<string, unknown>,
-          timezone,
-        );
+        const rawTask = task as Record<string, unknown>;
+        const rawTaskParams = this.jsonRecord(rawTask.params);
+        const normalized = this.singleEngineConfiguration(rawTask, timezone);
         const minimumTarget = 1;
         const maximumTarget = 50;
         const params = { ...normalized.params };
+        const taskQuery = String(
+          rawTaskParams?.schedule_query ??
+            rawTaskParams?.keyword ??
+            rawTaskParams?.hashtag ??
+            rawTaskParams?.query ??
+            rawTaskParams?.search ??
+            rawTaskParams?.target ??
+            params.schedule_query ??
+            params.keyword ??
+            params.hashtag ??
+            params.query ??
+            params.search ??
+            params.target ??
+            "",
+        )
+          .replace(/^#+/, "")
+          .trim();
+        const requiredTermGroups = this.schedulerRequiredTermGroups(taskQuery, queryMode);
+        params.query_mode = queryMode;
+        if (requiredTermGroups.length > 0) {
+          params.required_term_groups = requiredTermGroups;
+          params.dataset_require_all_terms = true;
+        }
+        const taskUsesAnd = /\sAND\s/i.test(taskQuery);
+        if ((queryMode === "all_terms" || taskUsesAnd) && taskQuery) {
+          params.schedule_query = taskQuery;
+          const engineQuery = taskQuery.replace(/\s+AND\s+/gi, " ").trim();
+          if (normalized.platform === "instagram" || normalized.platform === "tiktok") {
+            for (const key of ["keyword", "hashtag", "query", "search", "target"] as const) {
+              if (params[key] !== undefined) params[key] = engineQuery;
+            }
+          }
+        }
         const officialNews = normalized.platform === "news";
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";
@@ -2278,25 +2316,24 @@ export class SchedulerService {
             );
           }
         }
-        const broadInstagramHashtag =
-          relevanceMode === "broad" && normalized.platform === "instagram";
-        if (broadInstagramHashtag) {
+        const instagramHashtag =
+          normalized.platform === "instagram" &&
+          (relevanceMode === "broad" || queryMode === "all_terms" || taskUsesAnd);
+        if (instagramHashtag) {
           const rawQuery = String(
-            params.schedule_query ??
-              params.keyword ??
+            params.keyword ??
               params.hashtag ??
               params.query ??
               params.search ??
               params.target ??
+              params.schedule_query ??
               "",
           ).trim();
           const hashtag = normalizePlatformSearchQuery("instagram", rawQuery, "hashtag");
           if (!hashtag) {
-            throw new BadRequestException(
-              "Keyword Instagram Umum tidak dapat dibentuk menjadi hashtag",
-            );
+            throw new BadRequestException("Keyword Instagram tidak dapat dibentuk menjadi hashtag");
           }
-          params.schedule_query = rawQuery.replace(/^#+/, "").trim();
+          params.schedule_query = taskQuery || rawQuery.replace(/^#+/, "").trim();
           params.hashtag = hashtag;
           params.include_top = true;
           params.include_recent = true;
@@ -2316,7 +2353,7 @@ export class SchedulerService {
         }
         return {
           ...normalized,
-          ...(broadInstagramHashtag ? { actor: "hashtag_search" } : {}),
+          ...(instagramHashtag ? { actor: "hashtag_search" } : {}),
           params: {
             ...params,
             ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
@@ -2365,27 +2402,13 @@ export class SchedulerService {
         ...(value.searchType === "keyword" || value.searchType === "hashtag"
           ? { searchType: value.searchType }
           : {}),
+        ...(value.queryMode !== undefined ? { queryMode } : {}),
         relevanceMode,
         ...(relevanceMode === "strict" ? { officialSources: [...ALL_OFFICIAL_MEDIA_IDS] } : {}),
         ...(typeof value.query === "string" && value.query.trim()
           ? { query: value.query.trim() }
           : {}),
-        ...(Array.isArray(value.queries)
-          ? {
-              queries: [
-                ...new Set(
-                  value.queries
-                    .filter(
-                      (query): query is string =>
-                        typeof query === "string" && query.trim().length >= 2,
-                    )
-                    .flatMap((query) => query.split(","))
-                    .map((query) => query.trim())
-                    .filter(Boolean),
-                ),
-              ].slice(0, 10),
-            }
-          : {}),
+        queries: configuredQueries,
         ...(typeof value.context === "string" && value.context.trim()
           ? { context: value.context.trim() }
           : {}),
@@ -2586,6 +2609,102 @@ export class SchedulerService {
         }),
       ),
     ];
+  }
+
+  private schedulerQueries(rawQueries: unknown, rawQuery: unknown, rawTasks: unknown): string[] {
+    const supplied = Array.isArray(rawQueries)
+      ? rawQueries
+      : typeof rawQuery === "string"
+        ? [rawQuery]
+        : Array.isArray(rawTasks)
+          ? rawTasks.flatMap((task) => {
+              const record = this.jsonRecord(task);
+              const params = this.jsonRecord(record?.params);
+              const query =
+                params?.schedule_query ??
+                params?.keyword ??
+                params?.hashtag ??
+                params?.query ??
+                params?.search ??
+                params?.target;
+              return typeof query === "string" ? [query] : [];
+            })
+          : [];
+    return [
+      ...new Map(
+        supplied
+          .filter((query): query is string => typeof query === "string")
+          .flatMap((query) => query.split(","))
+          .map((query) => query.trim().replace(/^#+/, ""))
+          .filter(Boolean)
+          .map((query) => [query.toLocaleLowerCase("id-ID"), query]),
+      ).values(),
+    ].slice(0, 10);
+  }
+
+  private schedulerQueryMode(
+    value: unknown,
+    queries: string[],
+  ): "single" | "all_terms" | "separate" {
+    if (value === "single" || value === "all_terms" || value === "separate") return value;
+    if (value !== undefined) throw new BadRequestException("Mode keyword scheduler tidak valid");
+    if (queries.length > 1) return "separate";
+    return this.schedulerQueryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
+  }
+
+  private validateSchedulerQueries(
+    mode: "single" | "all_terms" | "separate",
+    queries: string[],
+  ): void {
+    if (queries.length === 0) throw new BadRequestException("Keyword scheduler wajib diisi");
+    if (queries.some((query) => query.length < 2 || query.length > 300)) {
+      throw new BadRequestException("Panjang setiap keyword scheduler harus 2-300 karakter");
+    }
+    if (
+      mode === "single" &&
+      (queries.length !== 1 ||
+        !/^\S+$/.test(queries[0]!) ||
+        this.schedulerQueryTerms(queries[0]!).length !== 1)
+    ) {
+      throw new BadRequestException("Mode Single hanya menerima satu keyword tanpa spasi");
+    }
+    if (
+      mode === "all_terms" &&
+      (queries.length !== 1 ||
+        !/\sAND\s/i.test(queries[0]!) ||
+        queries[0]!.split(/\s+AND\s+/i).some((term) => this.schedulerQueryTerms(term).length === 0))
+    ) {
+      throw new BadRequestException("Mode AND wajib memakai format: demonstrasi AND jakarta");
+    }
+    if (mode === "separate" && queries.length < 2) {
+      throw new BadRequestException(
+        "Mode Terpisah membutuhkan minimal dua query yang dipisahkan koma",
+      );
+    }
+  }
+
+  private schedulerQueryTerms(query: string): string[] {
+    return [
+      ...new Set(
+        query
+          .toLocaleLowerCase("id-ID")
+          .normalize("NFKD")
+          .replace(/[^\p{L}\p{N}\s]/gu, " ")
+          .split(/\s+/)
+          .map((term) => term.trim())
+          .filter((term) => term.length >= 2 && term !== "and"),
+      ),
+    ].slice(0, 12);
+  }
+
+  private schedulerRequiredTermGroups(
+    query: string,
+    mode: "single" | "all_terms" | "separate",
+  ): string[][] {
+    const normalizedPhrase = this.schedulerQueryTerms(query).join(" ");
+    if (!normalizedPhrase) return [];
+    if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[normalizedPhrase]];
+    return this.schedulerQueryTerms(query).map((term) => [term]);
   }
 
   private platformQueries(value: unknown): Partial<Record<SourcePlatform, string[]>> {

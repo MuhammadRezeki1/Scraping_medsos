@@ -231,6 +231,7 @@ export interface SchedulerQueueMessage {
     params?: Record<string, unknown>;
     priority?: number;
     searchType?: "keyword" | "hashtag";
+    queryMode?: "single" | "all_terms" | "separate";
     relevanceMode?: "strict" | "broad";
     query?: string;
     queries?: string[];
@@ -741,6 +742,7 @@ export class SchedulerJobProcessor {
             platform,
             query,
             queryOrder.length,
+            this.queryMode(message),
           ) >= target
         );
       });
@@ -767,7 +769,7 @@ export class SchedulerJobProcessor {
         const querySources = preloadedSources.filter(
           (source) =>
             String(source.platform ?? "") === platform &&
-            this.sourceMatchesScheduledQuery(source, query),
+            this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)),
         );
         // Compatibility fallback for isolated processor tests that only pass
         // aggregate counts. Runtime always passes the concrete source list.
@@ -777,6 +779,7 @@ export class SchedulerJobProcessor {
           platform,
           query,
           queryOrder.length,
+          this.queryMode(message),
         );
         const hasReusableCoverage = availableForQuery >= target;
         if (matchingTasks.length > 0 && hasReusableCoverage) {
@@ -791,6 +794,7 @@ export class SchedulerJobProcessor {
                       candidate,
                       query,
                       queryOrder.length,
+                      this.queryMode(message),
                     ) > 0,
                 ).length;
           await this.updateMissionProgress(message.workspaceId, message.executionId, {
@@ -863,7 +867,7 @@ export class SchedulerJobProcessor {
         let twitterExpansionComplete = false;
         for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
           const querySources = stored.filter((source) =>
-            this.sourceAttributedToQuery(source, logicalQuery),
+            this.sourceAttributedToQuery(source, logicalQuery, this.queryMode(message)),
           );
           const counts = querySources.reduce<Record<string, number>>((totals, source) => {
             const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
@@ -932,6 +936,7 @@ export class SchedulerJobProcessor {
                 platform,
                 logicalQuery,
                 queryOrder.length,
+                this.queryMode(message),
               ) >= configuredTarget
             ) {
               continue;
@@ -1006,7 +1011,7 @@ export class SchedulerJobProcessor {
           if (!dispatched) break;
           stored = await this.datasetSourcesForSchedule(message, queryOrder);
           const expandedQuerySources = stored.filter((source) =>
-            this.sourceAttributedToQuery(source, logicalQuery),
+            this.sourceAttributedToQuery(source, logicalQuery, this.queryMode(message)),
           );
           const expandedCounts = expandedQuerySources.reduce<Record<string, number>>(
             (totals, source) => {
@@ -2667,7 +2672,12 @@ export class SchedulerJobProcessor {
     const eligible = this.limitSourcesForSchedule(message, queries, sources).filter((source) => {
       const platform = String(source.platform ?? "").toLocaleLowerCase();
       if (!enabledPlatforms.has(platform)) return false;
-      if (!queries.some((query) => this.sourceAttributedToQuery(source, query))) return false;
+      if (
+        !queries.some((query) =>
+          this.sourceAttributedToQuery(source, query, this.queryMode(message)),
+        )
+      )
+        return false;
       const sourceText = ` ${normalizeEntityText(this.sourceSearchText(source))} `;
       if (excludedTerms.some((term) => sourceText.includes(` ${term} `))) return false;
       const postedAt = new Date(String(source.postedAt ?? ""));
@@ -2800,7 +2810,8 @@ export class SchedulerJobProcessor {
           : [];
         return (
           matchedQueries.includes(normalizedQuery) ||
-          (matchedQueries.length === 0 && this.sourceMatchesScheduledQuery(source, query))
+          (matchedQueries.length === 0 &&
+            this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)))
         );
       });
       // Coverage is a keyword allocation metric. A deduplicated URL that is
@@ -2940,11 +2951,12 @@ export class SchedulerJobProcessor {
     platform: string,
     query: string,
     queryCount: number,
+    mode: "single" | "all_terms" | "separate" = "separate",
   ): number {
     const concrete = sources.filter(
       (source) =>
         String(source.platform ?? "") === platform &&
-        this.sourceMatchesScheduledQuery(source, query),
+        this.sourceMatchesScheduledQuery(source, query, mode),
     ).length;
     if (concrete > 0) return concrete;
     if (queryCount !== 1) return 0;
@@ -3038,6 +3050,19 @@ export class SchedulerJobProcessor {
     return [...new Set(jobs.map((job) => job.query.trim().replace(/^#+/, "")).filter(Boolean))];
   }
 
+  private queryMode(message: SchedulerQueueMessage): "single" | "all_terms" | "separate" {
+    if (message.configuration.type === "engine_actor_group") {
+      const configured = message.configuration.queryMode;
+      if (configured === "single" || configured === "all_terms" || configured === "separate") {
+        return configured;
+      }
+      const queries = this.queries(message, []);
+      if (queries.length > 1) return "separate";
+      return this.queryTerms(queries[0] ?? "").length > 1 ? "all_terms" : "single";
+    }
+    return "single";
+  }
+
   private mergeMatchedQueries(left: unknown, right: unknown): string[] {
     const values = [...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]
       .map((value) => String(value).trim())
@@ -3050,12 +3075,21 @@ export class SchedulerJobProcessor {
     return [...unique.values()];
   }
 
-  private sourceMatchesScheduledQuery(source: Record<string, unknown>, query: string): boolean {
+  private sourceMatchesScheduledQuery(
+    source: Record<string, unknown>,
+    query: string,
+    mode: "single" | "all_terms" | "separate" = "separate",
+  ): boolean {
     const normalizedQuery = normalizeEntityText(query);
     if (!normalizedQuery) return false;
     const sourceText = this.sourceSearchText(source);
     if (!sourceText.trim()) return false;
     const normalizedSource = normalizeEntityText(sourceText);
+    if (mode === "single" || mode === "all_terms") {
+      const terms = this.queryTerms(query);
+      const paddedSource = ` ${normalizedSource} `;
+      return terms.length > 0 && terms.every((term) => paddedSource.includes(` ${term} `));
+    }
     const compactQuery = normalizedQuery.replace(/\s+/g, "");
     const compactSource = normalizedSource.replace(/\s+/g, "");
     // Acronyms are frequently returned with editorial spacing (for example
@@ -3075,13 +3109,29 @@ export class SchedulerJobProcessor {
     return false;
   }
 
-  private sourceAttributedToQuery(source: Record<string, unknown>, query: string): boolean {
+  private queryTerms(value: string): string[] {
+    return [
+      ...new Set(
+        normalizeEntityText(value)
+          .split(/\s+/)
+          .map((term) => term.trim())
+          .filter((term) => term.length >= 2 && term !== "and"),
+      ),
+    ];
+  }
+
+  private sourceAttributedToQuery(
+    source: Record<string, unknown>,
+    query: string,
+    mode: "single" | "all_terms" | "separate" = "separate",
+  ): boolean {
     const normalizedQuery = normalizeEntityText(query);
     const matchedQueries = Array.isArray(source.matchedQueries)
       ? source.matchedQueries.map((candidate) => normalizeEntityText(String(candidate)))
       : [];
     return (
-      matchedQueries.includes(normalizedQuery) || this.sourceMatchesScheduledQuery(source, query)
+      matchedQueries.includes(normalizedQuery) ||
+      this.sourceMatchesScheduledQuery(source, query, mode)
     );
   }
 
@@ -3112,7 +3162,7 @@ export class SchedulerJobProcessor {
         // actually discusses the issue. Always validate the content itself
         // with the same matcher used by comment eligibility.
         const matchedQueries = configuredQueries.filter((query) =>
-          this.sourceMatchesScheduledQuery(source, query),
+          this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)),
         );
         const broadSocial =
           message.configuration.relevanceMode === "broad" &&

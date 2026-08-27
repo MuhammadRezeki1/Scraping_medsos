@@ -84,7 +84,7 @@ const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
-const SCHEDULER_DRAFT_VERSION = 2;
+const SCHEDULER_DRAFT_VERSION = 3;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
   "Tanggal selesai berada setelah hari ini menurut kalender WIB. Pilih hari ini atau tanggal sebelumnya.";
@@ -96,6 +96,7 @@ interface SchedulerFormDraft {
   name: string;
   triggerType: TriggerType;
   searchType: SearchType;
+  queryMode: QueryMode;
   relevanceMode: RelevanceMode;
   selectedOfficialMedia: string[];
   queryText: string;
@@ -126,6 +127,7 @@ function isExtractiveFallbackSentiment(value: string): boolean {
 }
 
 type SearchType = "keyword" | "hashtag";
+type QueryMode = "single" | "all_terms" | "separate";
 type RelevanceMode = "strict" | "broad";
 type TriggerType = CreateSchedulerInput["triggerType"];
 
@@ -391,6 +393,43 @@ function parseQueries(value: string) {
   ];
 }
 
+function queryTerms(value: string) {
+  return [
+    ...new Set(
+      value
+        .toLocaleLowerCase("id-ID")
+        .normalize("NFKD")
+        .replace(/[^\p{L}\p{N}\s]/gu, " ")
+        .split(/\s+/)
+        .filter((term) => term.length >= 2 && term !== "and"),
+    ),
+  ];
+}
+
+function queryModeError(value: string, mode: QueryMode): string | null {
+  const queries = parseQueries(value);
+  if (queries.length === 0) return "Keyword wajib diisi";
+  if (
+    mode === "single" &&
+    (queries.length !== 1 || !/^\S+$/.test(queries[0]!) || queryTerms(queries[0]!).length !== 1)
+  ) {
+    return "Mode Single hanya menerima satu keyword tanpa spasi";
+  }
+  if (
+    mode === "all_terms" &&
+    (queries.length !== 1 ||
+      !/\sAND\s/i.test(queries[0]!) ||
+      queries[0]!.split(/\s+AND\s+/i).some((term) => queryTerms(term).length === 0))
+  ) {
+    return "Mode AND wajib memakai format: demonstrasi AND jakarta";
+  }
+  if (mode === "separate" && queries.length < 2) {
+    return "Mode Terpisah membutuhkan minimal dua query yang dipisahkan koma";
+  }
+  if (queries.length > 10) return "Maksimal 10 query";
+  return null;
+}
+
 function socialRecommendationQueries(recommendation: SearchTermRecommendation) {
   const queues = [
     recommendation.platformQueries.instagram,
@@ -444,6 +483,7 @@ function dateWindow(dateFrom: string, dateTo: string) {
 function taskForPlatform(
   platform: SourcePlatform,
   searchType: SearchType,
+  queryMode: QueryMode,
   query: string,
   maxItems: number,
   dateFrom: string,
@@ -452,8 +492,10 @@ function taskForPlatform(
   relevanceMode: RelevanceMode,
   officialMediaIds: string[],
 ): EngineActorTask {
-  const keyword = query.trim();
-  const hashtag = normalizeHashtag(query);
+  const logicalQuery = query.trim();
+  const hasAndOperator = /\sAND\s/i.test(logicalQuery);
+  const keyword = logicalQuery.replace(/\s+AND\s+/gi, " ").trim();
+  const hashtag = normalizeHashtag(keyword);
   const queryWithHash = `#${hashtag}`;
   // Target pada form adalah target PER PLATFORM, bukan dibagi ke semua platform.
   const limit = clampSchedulerPostLimit(maxItems);
@@ -484,6 +526,8 @@ function taskForPlatform(
     lookback_days: window.days,
     date_from: window.since,
     date_to: window.to,
+    schedule_query: logicalQuery,
+    query_mode: queryMode,
     relevance_mode: relevanceMode,
     media_only: platform === "news" || relevanceMode === "strict",
     ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),
@@ -492,7 +536,7 @@ function taskForPlatform(
   };
 
   if (platform === "instagram") {
-    return searchType === "hashtag" || relevanceMode === "broad"
+    return searchType === "hashtag" || relevanceMode === "broad" || queryMode === "all_terms"
       ? {
           type: "engine_actor",
           platform,
@@ -501,7 +545,6 @@ function taskForPlatform(
           params: {
             hashtag,
             max_posts: limit,
-            schedule_query: keyword,
             sort: "top",
             include_top: true,
             include_recent: true,
@@ -565,7 +608,7 @@ function taskForPlatform(
       actor: "twitter_search_tweets",
       mode: "async",
       params: {
-        keyword: searchType === "hashtag" ? queryWithHash : keyword,
+        keyword: searchType === "hashtag" ? queryWithHash : hasAndOperator ? logicalQuery : keyword,
         lang: "id",
         limit,
         product: "Latest",
@@ -584,7 +627,11 @@ function taskForPlatform(
       platform,
       actor: "keyword_search",
       mode: "async",
-      params: { keyword, max_articles: limit, ...dateParams },
+      params: {
+        keyword: hasAndOperator ? logicalQuery : keyword,
+        max_articles: limit,
+        ...dateParams,
+      },
       priority,
       timezone,
     };
@@ -611,6 +658,7 @@ function taskForPlatform(
 function buildGroupConfiguration(
   platforms: SourcePlatform[],
   searchType: SearchType,
+  queryMode: QueryMode,
   queries: string[],
   maxItems: number,
   lookbackDays: LookbackDays,
@@ -629,9 +677,14 @@ function buildGroupConfiguration(
   relevanceMode: RelevanceMode,
   officialMediaIds: string[],
 ): SchedulerConfiguration {
+  const effectiveRequiredTermGroups =
+    queryMode === "all_terms"
+      ? queryTerms(queries[0] ?? "").map((term) => [term])
+      : requiredTermGroups;
   return {
     type: "engine_actor_group",
     searchType,
+    queryMode,
     relevanceMode,
     ...(relevanceMode === "strict" ? { officialSources: [...ALL_OFFICIAL_MEDIA_IDS] } : {}),
     query: queries.join(", "),
@@ -641,7 +694,9 @@ function buildGroupConfiguration(
     dateFrom,
     dateTo,
     context: context.trim(),
-    ...(requiredTermGroups.length > 0 ? { requiredTermGroups } : {}),
+    ...(effectiveRequiredTermGroups.length > 0
+      ? { requiredTermGroups: effectiveRequiredTermGroups }
+      : {}),
     ...(excludedTerms.length > 0 ? { excludedTerms } : {}),
     ...(platformQueries ? { platformQueries } : {}),
     ...(recommendationSourceUrl.trim()
@@ -660,6 +715,7 @@ function buildGroupConfiguration(
         taskForPlatform(
           platform,
           searchType,
+          queryMode,
           query,
           platformTarget,
           dateFrom,
@@ -748,6 +804,7 @@ export function SchedulerView() {
   const [name, setName] = useState("");
   const [triggerType, setTriggerType] = useState<TriggerType>("CRON");
   const [searchType, setSearchType] = useState<SearchType>("keyword");
+  const [queryMode, setQueryMode] = useState<QueryMode>("single");
   const [relevanceMode, setRelevanceMode] = useState<RelevanceMode>("strict");
   const [selectedOfficialMedia, setSelectedOfficialMedia] = useState<string[]>([
     ...ALL_OFFICIAL_MEDIA_IDS,
@@ -791,7 +848,8 @@ export function SchedulerView() {
     onSuccess: (result) => {
       setRecommendation(result);
       setSearchType("keyword");
-      setQueryText(socialRecommendationQueries(result).join("\n"));
+      setQueryMode("separate");
+      setQueryText(socialRecommendationQueries(result).join(", "));
       if (
         !analysisContext.trim() ||
         analysisContext ===
@@ -822,6 +880,11 @@ export function SchedulerView() {
         setName(typeof draft.name === "string" ? draft.name : "");
         setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
         setSearchType(draft.searchType === "hashtag" ? "hashtag" : "keyword");
+        setQueryMode(
+          draft.queryMode === "all_terms" || draft.queryMode === "separate"
+            ? draft.queryMode
+            : "single",
+        );
         setRelevanceMode(draft.relevanceMode === "broad" ? "broad" : "strict");
         setSelectedOfficialMedia(
           Array.isArray(draft.selectedOfficialMedia)
@@ -894,6 +957,7 @@ export function SchedulerView() {
       name,
       triggerType,
       searchType,
+      queryMode,
       relevanceMode,
       selectedOfficialMedia,
       queryText,
@@ -921,6 +985,7 @@ export function SchedulerView() {
     name,
     triggerType,
     searchType,
+    queryMode,
     relevanceMode,
     selectedOfficialMedia,
     queryText,
@@ -1007,6 +1072,7 @@ export function SchedulerView() {
     setName("");
     setTriggerType("CRON");
     setSearchType("keyword");
+    setQueryMode("single");
     setRelevanceMode("strict");
     setSelectedOfficialMedia([...ALL_OFFICIAL_MEDIA_IDS]);
     setQueryText("prabowo");
@@ -1054,6 +1120,15 @@ export function SchedulerView() {
     setName(item.name);
     setTriggerType(item.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
     setSearchType(configuration.searchType ?? "keyword");
+    const configuredQueries = configuration.queries ?? [configuration.query];
+    setQueryMode(
+      configuration.queryMode ??
+        (configuredQueries.length > 1
+          ? "separate"
+          : queryTerms(configuredQueries[0] ?? "").length > 1
+            ? "all_terms"
+            : "single"),
+    );
     setRelevanceMode(configuration.relevanceMode ?? "strict");
     setSelectedOfficialMedia(
       configuration.officialSources?.length
@@ -1108,8 +1183,7 @@ export function SchedulerView() {
     const normalizedQueries = parseQueries(queryText);
     if (
       !name.trim() ||
-      normalizedQueries.length === 0 ||
-      normalizedQueries.length > 10 ||
+      queryModeError(queryText, queryMode) !== null ||
       selectedPlatforms.length === 0
     ) {
       return;
@@ -1130,6 +1204,7 @@ export function SchedulerView() {
       configuration: buildGroupConfiguration(
         selectedPlatforms,
         searchType,
+        queryMode,
         normalizedQueries,
         maxItems,
         lookbackDays,
@@ -1171,8 +1246,7 @@ export function SchedulerView() {
   const canSubmit =
     Boolean(
       name.trim() &&
-      parseQueries(queryText).length > 0 &&
-      parseQueries(queryText).length <= 10 &&
+      queryModeError(queryText, queryMode) === null &&
       selectedPlatforms.length > 0 &&
       Boolean(dateFrom) &&
       Boolean(dateTo) &&
@@ -1410,6 +1484,7 @@ export function SchedulerView() {
                     const nextType = e.target.value as SearchType;
                     setSearchType(nextType);
                     if (nextType === "hashtag") {
+                      if (queryMode === "all_terms") setQueryMode("single");
                       setSelectedPlatforms((current) =>
                         current.filter((platform) => platform !== "news"),
                       );
@@ -1425,12 +1500,43 @@ export function SchedulerView() {
                 </p>
               </div>
 
+              {searchType === "keyword" ? (
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                    Mode Keyword
+                  </Label>
+                  <div className="grid grid-cols-3 rounded-md border border-input bg-background p-1">
+                    {(
+                      [
+                        ["single", "Single"],
+                        ["all_terms", "AND"],
+                        ["separate", "Terpisah"],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <Button
+                        key={mode}
+                        type="button"
+                        variant={queryMode === mode ? "default" : "ghost"}
+                        size="sm"
+                        className="h-8 rounded-sm text-xs"
+                        onClick={() => {
+                          setQueryMode(mode);
+                          setRecommendation(null);
+                        }}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="space-y-1.5">
                 <Label
                   htmlFor="scheduler-relevance-mode"
                   className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
                 >
-                  Filter Relevansi
+                  Cakupan Sumber
                 </Label>
                 <select
                   id="scheduler-relevance-mode"
@@ -1440,12 +1546,11 @@ export function SchedulerView() {
                   }
                   className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 >
-                  <option value="strict">Media Resmi — seluruh sumber terverifikasi</option>
-                  <option value="broad">Umum — akun publik non-media</option>
+                  <option value="strict">Media Resmi - seluruh sumber terverifikasi</option>
+                  <option value="broad">Umum - seluruh akun publik</option>
                 </select>
                 <p className="font-sans text-[11px] text-muted-foreground">
-                  Media Resmi hanya memakai penerbit terverifikasi. Umum mengecualikan akun media
-                  yang dikenali; keduanya tetap wajib cocok keyword dan rentang tanggal.
+                  Pilihan ini mengatur sumber akun. Aturan kecocokan keyword mengikuti mode di atas.
                 </p>
               </div>
 
@@ -1487,14 +1592,27 @@ export function SchedulerView() {
                     setQueryText(e.target.value);
                     setRecommendation(null);
                   }}
-                  placeholder="prabowo, gibran, program makan gratis"
+                  placeholder={
+                    queryMode === "single"
+                      ? "prabowo"
+                      : queryMode === "all_terms"
+                        ? "demonstrasi AND jakarta"
+                        : "demonstrasi AND jakarta, prabowo"
+                  }
                   rows={2}
                   maxLength={1000}
                   className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                 />
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-sans text-muted-foreground">
-                    Spasi digabung menjadi satu hashtag Instagram. Pisahkan query hanya dengan koma.
+                  <span
+                    className={`font-sans ${queryModeError(queryText, queryMode) ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {queryModeError(queryText, queryMode) ??
+                      (queryMode === "single"
+                        ? "Satu keyword tanpa spasi."
+                        : queryMode === "all_terms"
+                          ? "Semua keyword dalam query wajib muncul."
+                          : "Setiap query dipisahkan koma dan memiliki hasil masing-masing.")}
                   </span>
                   <span
                     className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}

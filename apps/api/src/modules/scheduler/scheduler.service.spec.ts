@@ -453,6 +453,76 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("validates and persists the three scheduler keyword modes", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          queryMode?: string;
+          queries?: string[];
+          tasks: Array<{ params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration.bind(service);
+    const task = (keyword: string) => ({
+      type: "engine_actor",
+      platform: "twitter",
+      actor: "twitter_search_tweets",
+      mode: "async",
+      params: { keyword, limit: 20 },
+    });
+    const instagramTask = (keyword: string) => ({
+      type: "engine_actor",
+      platform: "instagram",
+      actor: "keyword_search",
+      mode: "async",
+      params: { keyword, max_posts: 20 },
+    });
+
+    expect(() =>
+      engineConfiguration({
+        type: "engine_actor_group",
+        queryMode: "single",
+        queries: ["prabowo mbg"],
+        tasks: [task("prabowo mbg")],
+      }),
+    ).toThrow("Mode Single hanya menerima satu keyword tanpa spasi");
+
+    const andMode = engineConfiguration({
+      type: "engine_actor_group",
+      queryMode: "all_terms",
+      queries: ["demonstrasi AND jakarta"],
+      tasks: [instagramTask("demonstrasi AND jakarta"), task("demonstrasi AND jakarta")],
+    });
+    expect(andMode).toMatchObject({
+      queryMode: "all_terms",
+      queries: ["demonstrasi AND jakarta"],
+    });
+    expect(andMode.tasks[0]).toMatchObject({
+      actor: "hashtag_search",
+      params: {
+        hashtag: "demonstrasijakarta",
+        schedule_query: "demonstrasi AND jakarta",
+      },
+    });
+    expect(andMode.tasks[1]?.params).toMatchObject({
+      query_mode: "all_terms",
+      required_term_groups: [["demonstrasi"], ["jakarta"]],
+      dataset_require_all_terms: true,
+    });
+
+    const separateMode = engineConfiguration({
+      type: "engine_actor_group",
+      queryMode: "separate",
+      queries: ["demonstrasi AND jakarta", "prabowo"],
+      tasks: [task("demonstrasi AND jakarta"), task("prabowo")],
+    });
+    expect(separateMode).toMatchObject({
+      queryMode: "separate",
+      queries: ["demonstrasi AND jakarta", "prabowo"],
+    });
+  });
+
   it("defaults scheduler comments to engagement and preserves the latest-comments option", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const engineConfiguration = (
