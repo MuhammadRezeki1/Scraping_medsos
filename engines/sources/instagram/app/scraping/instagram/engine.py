@@ -20,6 +20,9 @@ from urllib.parse import urlparse
 from app.core.config import get_settings
 
 
+MAX_PARALLEL_SESSION_WORKERS = 5
+
+
 class InstagramScrapingEngine:
     _COMMENT_ACTORS = {
         "post_comments", "post_comments_only", "post_comments_with_replies",
@@ -54,11 +57,26 @@ class InstagramScrapingEngine:
         if self._shutting_down:
             raise RuntimeError("Instagram scraping engine is shutting down")
         try:
-            concurrency = max(1, min(2, int(params.get("session_concurrency") or 1)))
+            concurrency = max(
+                1,
+                min(
+                    MAX_PARALLEL_SESSION_WORKERS,
+                    int(params.get("session_concurrency") or 1),
+                ),
+            )
         except (TypeError, ValueError):
             concurrency = 1
-        if actor in {"hashtag_search", "keyword_search"} and concurrency > 1:
-            return await self._run_parallel_search(actor, params, job_uid=job_uid)
+        use_all_sessions = params.get("use_all_sessions") is True
+        if actor in {"hashtag_search", "keyword_search"} and (
+            concurrency > 1 or use_all_sessions
+        ):
+            return await self._run_parallel_search(
+                actor,
+                params,
+                job_uid=job_uid,
+                concurrency=concurrency,
+                use_all_sessions=use_all_sessions,
+            )
         return await self._run_process(actor, params, job_uid=job_uid)
 
     async def _run_process(
@@ -137,10 +155,18 @@ class InstagramScrapingEngine:
         params: dict[str, Any],
         *,
         job_uid: str | None,
+        concurrency: int | None = None,
+        use_all_sessions: bool = False,
     ) -> dict[str, Any]:
         from app.application.instagram.session_cookies import cookie_session_service
 
-        sessions = cookie_session_service.prepare_parallel_sessions(2)
+        worker_limit = max(
+            1,
+            min(MAX_PARALLEL_SESSION_WORKERS, int(concurrency or 1)),
+        )
+        sessions = cookie_session_service.prepare_parallel_sessions(
+            None if use_all_sessions else worker_limit
+        )
         if len(sessions) < 2:
             return await self._run_process(actor, params, job_uid=job_uid)
 
@@ -174,15 +200,18 @@ class InstagramScrapingEngine:
             lane_key = f"{job_uid or 'instagram-search'}:lane-{index + 1}"
             calls.append((session["id"], lane_actor, lane_params | {"_job_uid": lane_key}))
 
-        outcomes = await asyncio.gather(
-            *(
-                self._run_process(
+        semaphore = asyncio.Semaphore(worker_limit)
+
+        async def run_lane(lane_actor: str, lane_params: dict[str, Any]) -> dict[str, Any]:
+            async with semaphore:
+                return await self._run_process(
                     lane_actor,
                     lane_params,
                     job_uid=str(lane_params.pop("_job_uid")),
                 )
-                for _, lane_actor, lane_params in calls
-            ),
+
+        outcomes = await asyncio.gather(
+            *(run_lane(lane_actor, lane_params) for _, lane_actor, lane_params in calls),
             return_exceptions=True,
         )
         successful: list[dict[str, Any]] = []
@@ -197,7 +226,13 @@ class InstagramScrapingEngine:
                 successful.append(outcome)
         if not successful:
             raise RuntimeError(errors[0] if errors else "Semua session Instagram gagal")
-        return self._merge_parallel_search_results(successful, total, len(sessions), errors)
+        return self._merge_parallel_search_results(
+            successful,
+            total,
+            len(sessions),
+            errors,
+            worker_limit,
+        )
 
     @staticmethod
     def _is_session_failure(message: str) -> bool:
@@ -220,6 +255,7 @@ class InstagramScrapingEngine:
         limit: int,
         lanes: int,
         errors: list[str],
+        max_concurrent_lanes: int | None = None,
     ) -> dict[str, Any]:
         merged = dict(results[0])
         items: list[dict[str, Any]] = []
@@ -251,6 +287,7 @@ class InstagramScrapingEngine:
             "requested_lanes": lanes,
             "successful_lanes": len(results),
             "failed_lanes": len(errors),
+            "max_concurrent_lanes": max_concurrent_lanes or lanes,
         }
         return merged
 

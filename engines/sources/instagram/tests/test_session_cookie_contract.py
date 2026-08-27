@@ -121,7 +121,7 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             settings=settings,
         )
 
-    def test_multiple_cookie_slots_roll_when_active_session_is_blocked(self) -> None:
+    def test_multiple_cookie_slots_roll_when_default_session_is_blocked(self) -> None:
         service = CookieSessionService()
         with tempfile.TemporaryDirectory(prefix="omega-instagram-pool-") as directory:
             session_file = Path(directory) / "ig_session.json"
@@ -139,13 +139,13 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
 
             self.assertEqual(len(saved["sessions"]), 2)
             self.assertEqual(
-                next(item["label"] for item in saved["sessions"] if item["active"]),
+                next(item["label"] for item in saved["sessions"] if item["default"]),
                 "IG dua",
             )
             self.assertTrue(service.mark_blocked("challenge required"))
             rolled = service.status()
             self.assertEqual(
-                next(item["label"] for item in rolled["sessions"] if item["active"]),
+                next(item["label"] for item in rolled["sessions"] if item["default"]),
                 "IG satu",
             )
             self.assertEqual(
@@ -153,26 +153,31 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
                 "invalid",
             )
 
-    def test_parallel_slots_get_isolated_session_files(self) -> None:
+    def test_all_parallel_slots_get_isolated_session_files(self) -> None:
         service = CookieSessionService()
         with tempfile.TemporaryDirectory(prefix="omega-instagram-lanes-") as directory:
             session_file = Path(directory) / "ig_session.json"
             service.session_path = lambda: session_file
-            first = exported_cookies()
-            second = [dict(cookie) for cookie in exported_cookies()]
-            for cookie in second:
-                if cookie["name"] == "sessionid":
-                    cookie["value"] = "654321%3Asecond-session"
-                if cookie["name"] == "ds_user_id":
-                    cookie["value"] = "654321"
-            service.save_raw_cookies({"cookies": first, "label": "IG satu"})
-            service.save_raw_cookies({"cookies": second, "label": "IG dua"})
+            for index in range(6):
+                user_id = str(700000 + index)
+                cookies = [dict(cookie) for cookie in exported_cookies()]
+                for cookie in cookies:
+                    if cookie["name"] == "sessionid":
+                        cookie["value"] = f"{user_id}%3Asession-{index}"
+                    if cookie["name"] == "ds_user_id":
+                        cookie["value"] = user_id
+                service.save_raw_cookies({"cookies": cookies, "label": f"IG {index + 1}"})
 
-            lanes = service.prepare_parallel_sessions(2)
+            lanes = service.prepare_parallel_sessions()
 
-            self.assertEqual(len(lanes), 2)
-            self.assertNotEqual(lanes[0]["path"], lanes[1]["path"])
+            self.assertEqual(len(lanes), 6)
+            self.assertEqual(len({lane["path"] for lane in lanes}), 6)
             self.assertTrue(all(Path(lane["path"]).is_file() for lane in lanes))
+            self.assertTrue(all(item["active"] for item in service.status()["sessions"]))
+            self.assertEqual(
+                sum(1 for item in service.status()["sessions"] if item["default"]),
+                1,
+            )
 
 
 if __name__ == "__main__":

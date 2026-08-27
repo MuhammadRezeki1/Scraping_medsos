@@ -11,6 +11,7 @@ export interface EngineSessionEntry {
   label: string;
   status: "ready" | "invalid" | "cooldown";
   active: boolean;
+  default?: boolean;
   updatedAt?: string | null;
   lastUsedAt?: string | null;
   cooldownUntil?: string | null;

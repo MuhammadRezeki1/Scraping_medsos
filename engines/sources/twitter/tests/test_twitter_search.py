@@ -90,6 +90,13 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("haji isam", plan[0].query)
         self.assertNotIn('"Haji Isam"', plan[0].query)
 
+    def test_single_keyword_plan_has_five_distinct_session_tasks(self) -> None:
+        plan = twitter_discovery_plan("BEMUI")
+
+        self.assertGreaterEqual(len(plan), 5)
+        self.assertEqual(len({item.query.casefold() for item in plan}), len(plan))
+        self.assertIn("RAW_DISCOVERY", [item.stage for item in plan])
+
     def test_broad_person_matching_allows_non_adjacent_name_tokens(self) -> None:
         intent = resolve_twitter_query_intent("Haji Isam")
         candidate = tweet("1", "Haji kembali disorot; Isam memberi tanggapan")
@@ -136,6 +143,34 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(maximum_active, 2)
         self.assertEqual(result.diagnostics["sessionConcurrency"], 2)
+
+    async def test_five_sessions_execute_simple_keyword_variants_concurrently(self) -> None:
+        service = self.service()
+        service._search_queue_cooldown = AsyncMock(return_value=None)
+        active = 0
+        maximum_active = 0
+
+        async def search(query: str, limit: int, product: str):
+            nonlocal active, maximum_active
+            del query, limit, product
+            active += 1
+            maximum_active = max(maximum_active, active)
+            await __import__("asyncio").sleep(0.01)
+            active -= 1
+            return []
+
+        service._search_query = AsyncMock(side_effect=search)
+        result = await service.search_tweets_with_diagnostics(
+            "BEMUI",
+            limit=10,
+            search_scope="broad",
+            session_concurrency=5,
+            use_all_sessions=True,
+        )
+
+        self.assertEqual(maximum_active, 5)
+        self.assertEqual(result.diagnostics["sessionConcurrency"], 5)
+        self.assertTrue(result.diagnostics["useAllSessions"])
 
     async def test_provider_parser_failure_is_not_reported_as_empty_source(self) -> None:
         service = self.service()

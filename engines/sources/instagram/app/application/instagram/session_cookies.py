@@ -239,7 +239,7 @@ class CookieSessionService:
         )
         return False
 
-    def prepare_parallel_sessions(self, limit: int = 2) -> list[dict[str, str]]:
+    def prepare_parallel_sessions(self, limit: int | None = None) -> list[dict[str, str]]:
         pool = self._load_pool()
         active_id = pool.get("active_session_id")
         sessions = [
@@ -255,7 +255,8 @@ class CookieSessionService:
         )
         prepared: list[dict[str, str]] = []
         used_at = datetime.now().isoformat()
-        for entry in sessions[: max(1, min(int(limit), 2))]:
+        selected = sessions if limit is None else sessions[: max(1, int(limit))]
+        for entry in selected:
             session_id = str(entry.get("id"))
             lane_dir = self.session_path().parent / "lanes" / session_id
             lane_dir.mkdir(parents=True, exist_ok=True)
@@ -353,7 +354,8 @@ class CookieSessionService:
                 "id": str(entry.get("id")),
                 "label": str(entry.get("label") or "Session"),
                 "status": "ready" if self._entry_ready(entry) else "invalid",
-                "active": entry.get("id") == active_id,
+                "active": self._entry_ready(entry),
+                "default": entry.get("id") == active_id,
                 "updated_at": entry.get("saved_at"),
                 "last_used_at": entry.get("last_used_at"),
                 "cooldown_until": entry.get("cooldown_until"),

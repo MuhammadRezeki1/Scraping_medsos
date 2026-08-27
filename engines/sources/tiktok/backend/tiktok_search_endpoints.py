@@ -91,6 +91,7 @@ class SearchHashtagRequest(BaseModel):
     keyword: str = ""
     expanded_terms: list[str] = []
     session_concurrency: int = 1
+    use_all_sessions: bool = False
 
 class SearchKeywordRequest(BaseModel):
     keyword: str
@@ -99,6 +100,7 @@ class SearchKeywordRequest(BaseModel):
     official_media_accounts: list[str] = []
     expanded_terms: list[str] = []
     session_concurrency: int = 1
+    use_all_sessions: bool = False
 
 class DeepHashtagRequest(BaseModel):
     hashtag: str
@@ -360,7 +362,10 @@ with TikTokSearchScraper() as scraper:
     )
 
 
-def _parallel_session_lanes(limit: int) -> list[dict[str, str]]:
+MAX_PARALLEL_SESSION_WORKERS = 5
+
+
+def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
     pool_path = os.path.join(ENGINE_DIR, "session", "tt_session.pool.json")
     with _SESSION_POOL_LOCK:
         try:
@@ -382,7 +387,8 @@ def _parallel_session_lanes(limit: int) -> list[dict[str, str]]:
         )
         lanes: list[dict[str, str]] = []
         used_at = datetime.now().isoformat()
-        for entry in sessions[: max(1, min(int(limit), 2))]:
+        selected = sessions if limit is None else sessions[: max(1, int(limit))]
+        for entry in selected:
             session_id = str(entry.get("id") or "")
             lane_dir = os.path.join(ENGINE_DIR, "session", "lanes", _sanitize(session_id))
             os.makedirs(lane_dir, exist_ok=True)
@@ -497,7 +503,13 @@ def _mark_lane_invalid(session_id: str, message: str) -> None:
             return
 
 
-def _merge_parallel_results(results: list[dict], limit: int, lanes: int, errors: list[str]) -> dict:
+def _merge_parallel_results(
+    results: list[dict],
+    limit: int,
+    lanes: int,
+    errors: list[str],
+    max_concurrent_lanes: int,
+) -> dict:
     merged = dict(results[0])
     posts: list[dict] = []
     seen: set[str] = set()
@@ -526,6 +538,7 @@ def _merge_parallel_results(results: list[dict], limit: int, lanes: int, errors:
         "requested_lanes": lanes,
         "successful_lanes": len(results),
         "failed_lanes": len(errors),
+        "max_concurrent_lanes": max_concurrent_lanes,
     }
     return merged
 
@@ -539,8 +552,13 @@ def _run_parallel_search(
     official_media_accounts: list[str],
     expanded_terms: list[str],
     session_concurrency: int,
+    use_all_sessions: bool = False,
 ) -> dict:
-    lanes = _parallel_session_lanes(session_concurrency)
+    worker_limit = max(
+        1,
+        min(MAX_PARALLEL_SESSION_WORKERS, int(session_concurrency or 1)),
+    )
+    lanes = _parallel_session_lanes(None if use_all_sessions else worker_limit)
     if len(lanes) < 2:
         if hashtag:
             return _run_search_hashtag(hashtag, max_posts)
@@ -568,7 +586,10 @@ def _run_parallel_search(
 
     successful: list[dict] = []
     errors: list[str] = []
-    with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="tiktok-session") as executor:
+    with ThreadPoolExecutor(
+        max_workers=min(worker_limit, len(lanes)),
+        thread_name_prefix="tiktok-session",
+    ) as executor:
         futures = {
             executor.submit(run_lane, index, lane): lane
             for index, lane in enumerate(lanes)
@@ -587,7 +608,13 @@ def _run_parallel_search(
                     _mark_lane_invalid(lane["id"], message)
     if not successful:
         raise RuntimeError(errors[0] if errors else "Semua session TikTok gagal")
-    return _merge_parallel_results(successful, max_posts, len(lanes), errors)
+    return _merge_parallel_results(
+        successful,
+        max_posts,
+        len(lanes),
+        errors,
+        min(worker_limit, len(lanes)),
+    )
 
 # ============================================================================
 # CSV
@@ -668,6 +695,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
                 official_media_accounts=[],
                 expanded_terms=req.expanded_terms,
                 session_concurrency=req.session_concurrency,
+                use_all_sessions=req.use_all_sessions,
             )
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -693,6 +721,7 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 official_media_accounts=req.official_media_accounts,
                 expanded_terms=req.expanded_terms,
                 session_concurrency=req.session_concurrency,
+                use_all_sessions=req.use_all_sessions,
             )
         if result.get("success"):
             fn = f"tt_search_kw_{_sanitize(req.keyword)[:40]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"

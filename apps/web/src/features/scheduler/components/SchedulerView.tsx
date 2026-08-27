@@ -84,6 +84,7 @@ const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
+const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
 const SCHEDULER_DRAFT_VERSION = 3;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
@@ -549,7 +550,12 @@ function taskForPlatform(
     dataset_keyword: logicalQuery,
     query_mode: queryMode,
     ...(expandedTerms.length > 0 ? { expanded_terms: expandedTerms } : {}),
-    ...(platform === "news" ? {} : { session_concurrency: 2 }),
+    ...(platform === "news"
+      ? {}
+      : {
+          session_concurrency: SCHEDULER_SOCIAL_SESSION_CONCURRENCY,
+          use_all_sessions: true,
+        }),
     relevance_mode: relevanceMode,
     media_only: platform === "news" || relevanceMode === "strict",
     ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),

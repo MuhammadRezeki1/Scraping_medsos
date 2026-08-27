@@ -176,6 +176,7 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
         status:
           session.status === "invalid" || session.status === "cooldown" ? session.status : "ready",
         active: session.active === true,
+        ...(typeof session.default === "boolean" ? { default: session.default } : {}),
         updatedAt: text(session.updated_at ?? session.updatedAt) ?? null,
         lastUsedAt: text(session.last_used_at ?? session.lastUsedAt) ?? null,
         cooldownUntil: text(session.cooldown_until ?? session.cooldownUntil) ?? null,

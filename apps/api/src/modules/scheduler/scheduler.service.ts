@@ -50,6 +50,7 @@ const priorityValue: Record<QueuePriority, number> = {
 // synthesis. Live runs are typically much closer to ten minutes than the old
 // two-minute placeholder, especially when a provider request needs one retry.
 const SCHEDULER_REPORT_ETA_MS = 10 * 60_000;
+const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
 
 interface EngineActorSchedule {
   type: "engine_actor";
@@ -2305,7 +2306,8 @@ export class SchedulerService {
           normalized.platform === "tiktok" ||
           normalized.platform === "twitter"
         ) {
-          params.session_concurrency = 2;
+          params.session_concurrency = SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
+          params.use_all_sessions = true;
         }
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";

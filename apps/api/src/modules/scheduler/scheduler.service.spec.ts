@@ -514,14 +514,16 @@ describe("SchedulerService", () => {
         schedule_query: "demonstrasi jakarta",
         dataset_keyword: "demonstrasi jakarta",
         expanded_terms: ["demo jakarta"],
-        session_concurrency: 2,
+        session_concurrency: 5,
+        use_all_sessions: true,
       },
     });
     expect(andMode.tasks[1]?.params).toMatchObject({
       query_mode: "all_terms",
       required_term_groups: [["demonstrasi", "demo"], ["jakarta"]],
       dataset_require_all_terms: true,
-      session_concurrency: 2,
+      session_concurrency: 5,
+      use_all_sessions: true,
     });
 
     const separateMode = engineConfiguration({

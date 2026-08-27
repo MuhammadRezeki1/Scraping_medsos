@@ -17,7 +17,8 @@ const ACTORS = {
         : {}),
       ...(params.session_concurrency === undefined
         ? {}
-        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 2) }),
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
+      ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
     }),
   },
   hashtag_search: {
@@ -31,7 +32,8 @@ const ACTORS = {
         : {}),
       ...(params.session_concurrency === undefined
         ? {}
-        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 2) }),
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
+      ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
     }),
   },
   deep_keyword_search: {

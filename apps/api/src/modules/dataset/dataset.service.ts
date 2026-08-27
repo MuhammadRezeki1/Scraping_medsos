@@ -80,7 +80,7 @@ const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 const RATE_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const SESSION_PROBE_INTERVAL_MS = 60 * 1000;
-const DATASET_SOCIAL_SESSION_CONCURRENCY = 2;
+const DATASET_SOCIAL_SESSION_CONCURRENCY = 5;
 const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
@@ -1514,7 +1514,12 @@ export class DatasetService {
         dataset_conflicting_context_terms: this.collectorConflictingContextTerms(keyword.keyword),
         dataset_require_all_terms: collectionSpec.relevanceMode === "strict",
         expanded_terms: searchTerms,
-        ...(platform === "news" ? {} : { session_concurrency: DATASET_SOCIAL_SESSION_CONCURRENCY }),
+        ...(platform === "news"
+          ? {}
+          : {
+              session_concurrency: DATASET_SOCIAL_SESSION_CONCURRENCY,
+              use_all_sessions: true,
+            }),
         // Relevance and source ownership are separate concerns. Strict social
         // searches still collect public creators; the required term groups
         // enforce topic precision after discovery.

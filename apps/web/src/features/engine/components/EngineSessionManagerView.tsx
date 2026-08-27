@@ -318,7 +318,8 @@ export function EngineSessionManagerView() {
                   <div>
                     <p className="text-xs font-semibold text-foreground">Slot session</p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Engine berpindah ke slot valid berikutnya saat session aktif ditolak.
+                      Semua slot ready ikut scraping keyword. Maksimal lima slot berjalan bersamaan;
+                      slot berikutnya tetap diproses dalam job yang sama.
                     </p>
                   </div>
                   <Badge variant="info">{sessionSlots.length} slot</Badge>
@@ -336,7 +337,10 @@ export function EngineSessionManagerView() {
                               {entry.label}
                             </span>
                             <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
-                            {entry.active ? <Badge variant="info">aktif</Badge> : null}
+                            {entry.status === "ready" ? (
+                              <Badge variant="info">aktif scrape</Badge>
+                            ) : null}
+                            {entry.default ? <Badge variant="outline">default</Badge> : null}
                           </div>
                           <p className="mt-1 text-[11px] text-muted-foreground">
                             {entry.failureCount ?? 0} kegagalan

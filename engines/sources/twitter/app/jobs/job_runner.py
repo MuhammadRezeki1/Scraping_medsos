@@ -194,6 +194,7 @@ class TwitterJobRunner:
                 until=params.get("until"),
                 search_scope=params.get("search_scope", "strict"),
                 session_concurrency=params.get("session_concurrency", 1),
+                use_all_sessions=params.get("use_all_sessions", False),
             )
         if actor_id == "twitter_profile":
             profile = await self.twitter_service.get_profile(params["username"])

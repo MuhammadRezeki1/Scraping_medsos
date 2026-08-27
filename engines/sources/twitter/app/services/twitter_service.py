@@ -266,6 +266,8 @@ def twitter_discovery_plan(
             plan.append(
                 TwitterDiscoveryQuery(stage, variant, f"{term} {suffixes[variant]}")
             )
+    if raw_query:
+        plan.append(TwitterDiscoveryQuery("RAW_DISCOVERY", "UNFILTERED", raw_query))
     plan.extend(
         TwitterDiscoveryQuery("BROAD_FALLBACK", variant, f"{broad} {suffixes[variant]}")
         for variant in ("STRICT", "RELAXED")
@@ -452,6 +454,7 @@ class TwitterService:
         until: str | None = None,
         search_scope: str = "strict",
         session_concurrency: int = 1,
+        use_all_sessions: bool = False,
     ) -> list[dict[str, Any]]:
         result = await self.search_tweets_with_diagnostics(
             keyword=keyword,
@@ -462,6 +465,7 @@ class TwitterService:
             until=until,
             search_scope=search_scope,
             session_concurrency=session_concurrency,
+            use_all_sessions=use_all_sessions,
         )
         return result.items
 
@@ -475,6 +479,7 @@ class TwitterService:
         until: str | None = None,
         search_scope: str = "strict",
         session_concurrency: int = 1,
+        use_all_sessions: bool = False,
     ) -> TwitterSearchResult:
         started_at = time.monotonic()
         intent = resolve_twitter_query_intent(keyword)
@@ -522,7 +527,7 @@ class TwitterService:
         stop_reason: str | None = None
         safety_cap = max(limit, min(2_000, limit * max(4, len(query_plan))))
 
-        parallelism = max(1, min(2, int(session_concurrency or 1)))
+        parallelism = max(1, min(5, int(session_concurrency or 1)))
         query_cursor = 0
         while query_cursor < len(query_plan):
             remaining_seconds = DISCOVERY_TOTAL_TIMEOUT_SECONDS - (
@@ -661,6 +666,7 @@ class TwitterService:
             "conceptGroups": [list(group) for group in intent.concept_groups],
             "queryPlan": query_funnel,
             "sessionConcurrency": parallelism,
+            "useAllSessions": bool(use_all_sessions),
             "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
             "totalDiscoveryBudgetMs": round(DISCOVERY_TOTAL_TIMEOUT_SECONDS * 1000),
             "rawFetched": total_raw,

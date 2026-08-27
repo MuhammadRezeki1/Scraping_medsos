@@ -129,6 +129,28 @@ test("keyword search forwards the existing general-search and official-source co
   }
 });
 
+test("keyword search forwards the complete session-pool controls", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedBody;
+  globalThis.fetch = async (_url, options = {}) => {
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("all-sessions", "keyword_search", {
+      keyword: "Gempa NTT",
+      session_concurrency: 9,
+      use_all_sessions: true,
+    });
+    assert.equal(submittedBody.session_concurrency, 5);
+    assert.equal(submittedBody.use_all_sessions, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("search candidate pools scale with the requested result limit up to 500", async () => {
   const originalFetch = globalThis.fetch;
   const submittedBodies = [];

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import asyncio
 import multiprocessing
 import sys
 import time
@@ -47,6 +48,41 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_call.args[0], "keyword_search")
         self.assertEqual(second_call.args[1]["keyword"], "demo jakarta")
         self.assertEqual(result["session_parallel"]["successful_lanes"], 2)
+
+    async def test_all_sessions_run_in_waves_of_five(self) -> None:
+        engine = InstagramScrapingEngine()
+        active = 0
+        maximum_active = 0
+
+        async def run_process(*_args, **_kwargs):
+            nonlocal active, maximum_active
+            active += 1
+            maximum_active = max(maximum_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return {"posts": []}
+
+        engine._run_process = AsyncMock(side_effect=run_process)
+        sessions = [
+            {"id": f"ig-{index}", "path": f"session-{index}.json"}
+            for index in range(6)
+        ]
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=sessions,
+        ):
+            result = await engine._run_parallel_search(
+                "keyword_search",
+                {"keyword": "Gempa NTT", "max_posts": 60},
+                job_uid="ig-all",
+                concurrency=5,
+                use_all_sessions=True,
+            )
+
+        self.assertEqual(engine._run_process.await_count, 6)
+        self.assertEqual(maximum_active, 5)
+        self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
+        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 5)
 
     async def test_cancel_terminates_active_scraper_process(self) -> None:
         engine = InstagramScrapingEngine()
