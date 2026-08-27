@@ -6,6 +6,13 @@ export const DATASET_DIMINISHING_RATIO = 0.1;
 export const DATASET_DIMINISHING_ROUNDS = 2;
 export const DATASET_INTER_KEYWORD_COOLDOWN_MS = 30 * 1000;
 
+export const DATASET_MANUAL_COLLECTION_POOL = {
+  instagram: 200,
+  tiktok: 120,
+  twitter: 120,
+  news: 120,
+} as const;
+
 export const DATASET_PLATFORM_SAFETY_CAP = {
   instagram: 300,
   tiktok: 300,

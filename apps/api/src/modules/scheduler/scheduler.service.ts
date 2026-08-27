@@ -79,10 +79,14 @@ interface EngineActorGroupSchedule {
   platformQueries?: Partial<Record<SourcePlatform, string[]>>;
   recommendationSourceUrl?: string;
   includeTopComments?: boolean;
+  topCommentsLimit?: number;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
   commentSelectionStrategy?:
     "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
   scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
+  recurrenceMode?: "daily" | "weekly" | "monthly";
+  scheduleWeekdays?: number[];
+  scheduleMonthlyDay?: number;
   tasks: EngineActorSchedule[];
   timezone: string;
   targetPerPlatform: number;
@@ -1308,9 +1312,11 @@ export class SchedulerService {
         throw new BadRequestException("Cron expression is required");
       }
       try {
+        const cronParts = input.cronExpression.trim().split(/\s+/);
+        const cronSuffix = cronParts.length === 5 ? cronParts.slice(2).join(" ") : "* * *";
         const expressions =
           input.scheduleTimes && input.scheduleTimes.length > 0
-            ? input.scheduleTimes.map((slot) => `${slot.minute} ${slot.hour} * * *`)
+            ? input.scheduleTimes.map((slot) => `${slot.minute} ${slot.hour} ${cronSuffix}`)
             : [input.cronExpression];
         return expressions
           .map((expression) =>
@@ -2387,31 +2393,9 @@ export class SchedulerService {
       if (value.dateRangeMode === "custom" && !dateRange) {
         throw new BadRequestException("Rentang tanggal custom wajib diisi");
       }
-      const normalizedTasks = dateRange
-        ? tasks.map((task) => {
-            const from = this.parseDateOnly(dateRange.from, "Tanggal mulai");
-            const to = this.parseDateOnly(dateRange.to, "Tanggal selesai");
-            const inclusiveDays = Math.max(
-              1,
-              Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1,
-            );
-            const until = new Date(to);
-            until.setUTCDate(until.getUTCDate() + 1);
-            return {
-              ...task,
-              params: {
-                ...task.params,
-                date_from: dateRange.from,
-                date_to: dateRange.to,
-                lookback_days: inclusiveDays,
-                days: inclusiveDays,
-                ...(task.platform === "twitter"
-                  ? { since: dateRange.from, until: until.toISOString().slice(0, 10) }
-                  : {}),
-              },
-            };
-          })
-        : tasks;
+      // The date range is a Dataset Center/report filter. Engine actors collect
+      // a reusable broad pool and must not be narrowed to the current report window.
+      const normalizedTasks = tasks;
       const recommendationSourceUrl = this.optionalPublicUrl(value.recommendationSourceUrl);
       return {
         type: "engine_actor_group",
@@ -2438,6 +2422,10 @@ export class SchedulerService {
           : {}),
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
         includeTopComments: value.includeTopComments === true,
+        topCommentsLimit: Math.min(
+          10,
+          Math.max(1, Math.trunc(Number(value.topCommentsLimit) || 10)),
+        ),
         commentLimits: this.commentLimits(value.commentLimits),
         commentSelectionStrategy:
           value.commentSelectionStrategy === "top_engagement" ||
@@ -2446,6 +2434,12 @@ export class SchedulerService {
             ? value.commentSelectionStrategy
             : "top_engagement",
         scheduleTimes: this.scheduleTimes(value.scheduleTimes),
+        recurrenceMode:
+          value.recurrenceMode === "weekly" || value.recurrenceMode === "monthly"
+            ? value.recurrenceMode
+            : "daily",
+        scheduleWeekdays: this.scheduleWeekdays(value.scheduleWeekdays),
+        scheduleMonthlyDay: this.scheduleMonthlyDay(value.scheduleMonthlyDay),
         tasks: normalizedTasks,
         targetPerPlatform:
           explicitTargetPerKeyword ??
@@ -2762,6 +2756,18 @@ export class SchedulerService {
       throw new BadRequestException("Waktu jadwal harian tidak valid atau duplikat");
     }
     return unique.sort((left, right) => left.hour - right.hour || left.minute - right.minute);
+  }
+
+  private scheduleWeekdays(value: unknown): number[] {
+    if (!Array.isArray(value)) return [];
+    return [
+      ...new Set(value.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)),
+    ].sort((left, right) => left - right);
+  }
+
+  private scheduleMonthlyDay(value: unknown): number {
+    const day = Math.trunc(Number(value));
+    return Number.isFinite(day) ? Math.min(28, Math.max(1, day)) : 1;
   }
 
   private scheduleTimesFromConfiguration(

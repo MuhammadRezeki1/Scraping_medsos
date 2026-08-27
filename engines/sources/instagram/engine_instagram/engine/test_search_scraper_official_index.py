@@ -9,6 +9,46 @@ from search_scraper import InstagramSearchScraper
 
 
 class InstagramOfficialIndexFallbackTest(unittest.TestCase):
+    def test_dataset_corpus_collects_each_hashtag_once_with_bounded_budget(self):
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper._ensure_ready = MagicMock()
+        scraper._collect_priority_media_profile_posts = MagicMock(return_value=[])
+        scraper._topsearch = MagicMock(return_value={"hashtags": [], "users": []})
+
+        def collect_hashtag(tag, *, max_posts, **_kwargs):
+            return {
+                "posts": [
+                    {
+                        "media_id": f"{tag}-{index}",
+                        "shortcode": f"{tag}-{index}",
+                        "owner_username": f"creator-{index}",
+                        "caption": f"Gempa NTT #{tag}",
+                        "hashtag": tag,
+                        "taken_at": int(time.time()),
+                    }
+                    for index in range(max_posts)
+                ]
+            }
+
+        scraper._collect_hashtag_posts = MagicMock(side_effect=collect_hashtag)
+
+        with patch("builtins.print"):
+            result = scraper._legacy_search_keyword_hashtags(
+                "gempa ntt",
+                max_posts=100,
+                max_hashtags=2,
+                media_only=False,
+                result_limit=100,
+                preserve_unfiltered=True,
+            )
+
+        self.assertEqual(len(result["posts"]), 100)
+        self.assertEqual(scraper._collect_hashtag_posts.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["max_posts"] for call in scraper._collect_hashtag_posts.call_args_list],
+            [50, 50],
+        )
+
     def test_dataset_corpus_keeps_combined_hashtag_with_zero_engagement(self):
         scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
         scraper._ensure_ready = MagicMock()

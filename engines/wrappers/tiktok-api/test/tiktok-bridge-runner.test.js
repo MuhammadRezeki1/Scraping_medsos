@@ -160,7 +160,7 @@ test("search candidate pools scale with the requested result limit up to 500", a
   }
 });
 
-test("strict all-concept searches keep the requested candidate limit", async () => {
+test("all-concept searches honor the explicit Dataset Center collection pool", async () => {
   const originalFetch = globalThis.fetch;
   let submittedBody;
   globalThis.fetch = async (_url, options = {}) => {
@@ -173,9 +173,10 @@ test("strict all-concept searches keep the requested candidate limit", async () 
     await runner.run("strict-keyword", "keyword_search", {
       keyword: "demonstrasi jakarta",
       max_posts: 30,
+      discovery_candidate_limit: 120,
       dataset_require_all_terms: true,
     });
-    assert.equal(submittedBody.max_posts, 30);
+    assert.equal(submittedBody.max_posts, 120);
   } finally {
     globalThis.fetch = originalFetch;
   }

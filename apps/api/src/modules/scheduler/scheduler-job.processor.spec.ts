@@ -117,12 +117,12 @@ describe("SchedulerJobProcessor", () => {
       adaptiveGeneralCandidatePoolLimit(50, "twitter", { keyword: "isu publik" }),
     ).toBeLessThanOrEqual(500);
     expect([1, 2, 3, 4, 5, 6].map(twitterGeneralCandidatePoolLimit)).toEqual([
-      50, 100, 150, 200, 250, 250,
+      120, 120, 120, 120, 120, 120,
     ]);
     expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
   });
 
-  it("does not inflate the Instagram pool for strict all-concept queries", () => {
+  it("keeps the full collection pool for all-concept queries", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withGeneralCandidatePool(
@@ -163,10 +163,68 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(tasks[0]?.params).toMatchObject({
-      max_posts: 30,
+      max_posts: 200,
+      schedule_output_limit: 30,
+      dataset_collection_limit: 200,
       asre_requested_output: 30,
-      asre_initial_pool_size: 30,
-      asre_candidate_pool_limit: 30,
+      asre_initial_pool_size: 200,
+      asre_candidate_pool_limit: 200,
+      preserve_unfiltered: true,
+    });
+  });
+
+  it("links Schedule tasks to the matching Dataset Center keyword", async () => {
+    const findMany = jest
+      .fn()
+      .mockResolvedValue([
+        { id: "keyword-gempa", keyword: "Gempa NTT", masterTopicId: "topic-bencana" },
+      ]);
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      { datasetKeyword: { findMany } } as never,
+    );
+    const linked = await (
+      processor as unknown as {
+        withDatasetKeywordContext(
+          value: SchedulerQueueMessage,
+          tasks: Array<{
+            type: "engine_actor";
+            platform: "instagram";
+            actor: string;
+            mode: "async";
+            params: Record<string, unknown>;
+          }>,
+        ): Promise<Array<{ params: Record<string, unknown> }>>;
+      }
+    ).withDatasetKeywordContext(
+      {
+        ...message,
+        configuration: { type: "engine_actor_group", tasks: [] },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "hashtag_search",
+          mode: "async",
+          params: { hashtag: "gempantt", dataset_keyword: "Gempa NTT" },
+        },
+      ],
+    );
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: message.workspaceId }),
+      }),
+    );
+    expect(linked[0]?.params).toMatchObject({
+      dataset_keyword: "Gempa NTT",
+      dataset_keyword_id: "keyword-gempa",
+      master_topic_id: "topic-bencana",
+      crawl_mode: "SCHEDULE_REFRESH",
+      dataset_cycle_day: `schedule-${message.executionId}`,
     });
   });
 
@@ -305,24 +363,18 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(3);
+    expect(twitterCalls).toHaveLength(2);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
-      limit: 50,
+      limit: 120,
       asre_requested_output: 10,
       asre_candidate_pool_round: 1,
     });
     expect(twitterCalls[1]?.[1].params).toMatchObject({
-      limit: 100,
+      limit: 120,
       asre_adaptive_recovery: true,
       asre_candidate_pool_round: 2,
     });
-    expect(twitterCalls[2]?.[1].params).toMatchObject({
-      limit: 150,
-      asre_adaptive_recovery: true,
-      asre_candidate_pool_round: 3,
-    });
     expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: 0 });
-    expect(twitterCalls[2]?.[0]).toMatchObject({ maxRetries: 0 });
   });
 
   it("does not expand Twitter when the initial pool already has a healthy buffer", async () => {
@@ -398,7 +450,7 @@ describe("SchedulerJobProcessor", () => {
       (call) => call[1].platform === "twitter",
     );
     expect(twitterCalls).toHaveLength(1);
-    expect(twitterCalls[0]?.[1].params.limit).toBe(50);
+    expect(twitterCalls[0]?.[1].params.limit).toBe(120);
   });
 
   it("continues expansion for material improvement and stops for diminishing returns", () => {
@@ -446,7 +498,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("stops Twitter expansion at 250 and ranks low-engagement relevant posts after strong posts", async () => {
+  it("stops Twitter expansion at 120 and ranks low-engagement relevant posts after strong posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -539,7 +591,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([50, 100, 150, 200, 250]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([120, 120]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
@@ -2141,7 +2193,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("recomputes the inclusive seven-day window from the current UTC+7 date", () => {
+  it("removes the Schedule date window from engine collection tasks", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-04T03:00:00.000Z"));
     try {
       const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
@@ -2169,25 +2221,14 @@ describe("SchedulerJobProcessor", () => {
         },
       ]);
 
-      expect(tasks[0]?.params).toEqual(
-        expect.objectContaining({
-          date_from: "2026-07-29",
-          date_to: "2026-08-04",
-          lookback_days: 7,
-        }),
-      );
-      expect(tasks[1]?.params).toEqual(
-        expect.objectContaining({
-          since: "2026-07-29",
-          until: "2026-08-05",
-        }),
-      );
+      expect(tasks[0]?.params).toEqual({ keyword: "TNI", collection_window: "all_available" });
+      expect(tasks[1]?.params).toEqual({ keyword: "TNI", collection_window: "all_available" });
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it("keeps a custom source window unchanged until the engine task", () => {
+  it("keeps a custom source window only in Schedule selection", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const customMessage: SchedulerQueueMessage = {
       ...message,
@@ -2213,17 +2254,21 @@ describe("SchedulerJobProcessor", () => {
         platform: "twitter",
         actor: "twitter_search_tweets",
         mode: "async",
-        params: { keyword: "prabowo" },
+        params: {
+          keyword: "prabowo",
+          date_from: "2026-08-01",
+          date_to: "2026-08-09",
+          lookback_days: 9,
+          days: 9,
+          since: "2026-08-01",
+          until: "2026-08-10",
+        },
       },
     ]);
 
-    expect(tasks[0]?.params).toMatchObject({
-      date_from: "2026-08-01",
-      date_to: "2026-08-09",
-      lookback_days: 9,
-      days: 9,
-      since: "2026-08-01",
-      until: "2026-08-10",
+    expect(tasks[0]?.params).toEqual({
+      keyword: "prabowo",
+      collection_window: "all_available",
     });
   });
 
@@ -2800,7 +2845,7 @@ describe("SchedulerJobProcessor", () => {
     expect(reports.create).toHaveBeenCalledTimes(1);
   });
 
-  it("publishes the mission plan before Dataset Center preflight and fails cleanly", async () => {
+  it("publishes the mission plan before collector preemption and fails cleanly", async () => {
     const execution = {
       id: message.executionId,
       status: JobStatus.RUNNING,
@@ -2813,18 +2858,18 @@ describe("SchedulerJobProcessor", () => {
       updateMissionProgress: jest.fn(async () => undefined),
       markExecutionFailed: jest.fn(async () => undefined),
     };
-    const datasets = {
-      prepareScheduleDataset: jest.fn(async () => {
-        throw new Error("Dataset preflight unavailable");
-      }),
+    const prisma = {
+      engineJob: {
+        findMany: jest.fn(async () => {
+          throw new Error("Collector preemption unavailable");
+        }),
+      },
     };
     const processor = new SchedulerJobProcessor(
       repository as never,
       {} as never,
       {} as never,
-      undefined,
-      undefined,
-      datasets as never,
+      prisma as never,
     );
 
     await processor.process(message);
@@ -2840,14 +2885,14 @@ describe("SchedulerJobProcessor", () => {
       { desired: { tiktok: 1 } },
     );
     expect(repository.updateMissionProgress.mock.invocationCallOrder[0]).toBeLessThan(
-      datasets.prepareScheduleDataset.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+      prisma.engineJob.findMany.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
     );
     expect(repository.markExecutionFailed).toHaveBeenCalledWith(
       message.workspaceId,
       message.schedulerId,
       message.executionId,
       message.queueId,
-      "Dataset preflight unavailable",
+      "Collector preemption unavailable",
       expect.any(Number),
       message.recurring,
     );

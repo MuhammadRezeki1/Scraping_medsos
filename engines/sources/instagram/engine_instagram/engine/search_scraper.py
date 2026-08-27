@@ -2059,7 +2059,11 @@ class InstagramSearchScraper:
             )
             fallback_tags = chosen if not media_only or len(agg) < trusted_target else []
             if not media_only and fallback_tags:
-                batch_size = max(1, int(os.getenv("INSTAGRAM_CANDIDATE_BATCH_SIZE", "20")))
+                batch_size = (
+                    final_limit
+                    if preserve_unfiltered
+                    else max(1, int(os.getenv("INSTAGRAM_CANDIDATE_BATCH_SIZE", "20")))
+                )
                 configured_candidate_cap = max(
                     final_limit,
                     int(os.getenv("INSTAGRAM_MAX_CANDIDATES", "500")),

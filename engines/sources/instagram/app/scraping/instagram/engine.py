@@ -733,6 +733,8 @@ class InstagramScrapingEngine:
     def _date_range(self, params: dict[str, Any]) -> tuple[str, str]:
         date_from = str(params.get("date_from") or params.get("dateFrom") or "").strip()
         date_to = str(params.get("date_to") or params.get("dateTo") or "").strip()
+        if str(params.get("collection_window") or "").strip().lower() == "all_available":
+            return date_from or "2000-01-01", date_to or datetime.now(timezone.utc).date().isoformat()
         lookback_days = self._bounded_int(
             params.get("lookback_days") or params.get("lookbackDays"),
             default=30,

@@ -5,7 +5,7 @@ import { Clock3, X, Check, Plus, Pencil, Save } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
 import type { DailyScheduleSlot } from "../types/scheduler.types";
 
-export type FrequencyMode = "custom";
+export type FrequencyMode = "daily" | "weekly" | "monthly";
 
 const MAX_DAILY_SCHEDULE_SLOTS = 3;
 
@@ -14,6 +14,10 @@ interface SchedulePresetsProps {
   onSlotsChange: (slots: DailyScheduleSlot[]) => void;
   frequencyMode: FrequencyMode;
   onFrequencyModeChange: (mode: FrequencyMode) => void;
+  scheduleWeekdays: number[];
+  onScheduleWeekdaysChange: (days: number[]) => void;
+  scheduleMonthlyDay: number;
+  onScheduleMonthlyDayChange: (day: number) => void;
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
   onTriggerTypeChange: (type: "CRON" | "INTERVAL" | "MANUAL") => void;
   intervalMinutes: number;
@@ -23,7 +27,12 @@ interface SchedulePresetsProps {
 export function SchedulePresets({
   selectedSlots,
   onSlotsChange,
+  frequencyMode,
   onFrequencyModeChange,
+  scheduleWeekdays,
+  onScheduleWeekdaysChange,
+  scheduleMonthlyDay,
+  onScheduleMonthlyDayChange,
   triggerType,
   onTriggerTypeChange,
   intervalMinutes,
@@ -52,7 +61,6 @@ export function SchedulePresets({
   };
 
   const toggleHourChip = (hour: number) => {
-    onFrequencyModeChange("custom");
     if (selectedSlots.some((slot) => slot.hour === hour)) {
       updateSlots(selectedSlots.filter((slot) => slot.hour !== hour));
     } else {
@@ -66,7 +74,6 @@ export function SchedulePresets({
   };
 
   const removeSlot = (slot: DailyScheduleSlot) => {
-    onFrequencyModeChange("custom");
     if (editingSlot?.hour === slot.hour && editingSlot.minute === slot.minute) {
       setEditingSlot(null);
       setTimeError(null);
@@ -79,7 +86,6 @@ export function SchedulePresets({
   };
 
   const openTimeEditor = (slot?: DailyScheduleSlot) => {
-    onFrequencyModeChange("custom");
     setEditingSlot(slot ?? null);
     setTimeError(null);
 
@@ -105,7 +111,6 @@ export function SchedulePresets({
       return;
     }
 
-    onFrequencyModeChange("custom");
     const remainingSlots = editingSlot
       ? selectedSlots.filter(
           (slot) => slot.hour !== editingSlot.hour || slot.minute !== editingSlot.minute,
@@ -194,6 +199,78 @@ export function SchedulePresets({
       {/* CRON MODE: CUSTOM SCHEDULE, MAXIMUM THREE DAILY SLOTS */}
       {triggerType === "CRON" && (
         <div className="space-y-5 border-t border-border pt-4">
+          <div className="space-y-3">
+            <span className="font-mono text-xs font-bold uppercase text-foreground">
+              Pola Pengulangan
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ["daily", "Setiap hari"],
+                  ["weekly", "Hari tertentu"],
+                  ["monthly", "Tanggal bulanan"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onFrequencyModeChange(mode)}
+                  className={`h-10 rounded-md border px-3 font-mono text-xs font-semibold ${
+                    frequencyMode === mode
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-muted-foreground hover:border-primary/50"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {frequencyMode === "weekly" ? (
+              <div className="grid grid-cols-7 gap-2">
+                {["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"].map((label, day) => {
+                  const checked = scheduleWeekdays.includes(day);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() =>
+                        onScheduleWeekdaysChange(
+                          checked
+                            ? scheduleWeekdays.filter((value) => value !== day)
+                            : [...scheduleWeekdays, day].sort((left, right) => left - right),
+                        )
+                      }
+                      className={`h-9 rounded-md border font-mono text-xs font-bold ${
+                        checked
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {frequencyMode === "monthly" ? (
+              <label className="flex items-center gap-3 text-xs text-muted-foreground">
+                <span>Tanggal setiap bulan</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={scheduleMonthlyDay}
+                  onChange={(event) =>
+                    onScheduleMonthlyDayChange(
+                      Math.min(28, Math.max(1, Math.trunc(Number(event.target.value) || 1))),
+                    )
+                  }
+                  className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm"
+                />
+              </label>
+            ) : null}
+          </div>
           <div className="space-y-2">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
               Jadwal Kustom
@@ -401,6 +478,25 @@ export function SchedulePresets({
             <span className="font-mono text-xs text-muted-foreground">
               Jalan otomatis setiap {intervalMinutes} menit
             </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { label: "Setiap hari", minutes: 1_440 },
+              { label: "Setiap 7 hari", minutes: 10_080 },
+            ].map((preset) => (
+              <button
+                key={preset.minutes}
+                type="button"
+                onClick={() => onIntervalMinutesChange(preset.minutes)}
+                className={`h-9 rounded-md border px-3 font-mono text-xs font-semibold ${
+                  intervalMinutes === preset.minutes
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border text-muted-foreground hover:border-primary/50"
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
         </div>
       )}

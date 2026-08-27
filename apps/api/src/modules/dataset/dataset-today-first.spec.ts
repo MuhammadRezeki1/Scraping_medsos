@@ -104,7 +104,13 @@ describe("DatasetService today-first orchestration", () => {
           value: typeof keyword,
           platform: "instagram",
           options: { forceNewCycle: boolean },
-        ): Promise<{ dateFrom: string; dateTo: string; cycle: string; operationKey: string }>;
+        ): Promise<{
+          dateFrom: string;
+          dateTo: string;
+          cycle: string;
+          operationKey: string;
+          requested: number;
+        }>;
       }
     ).defaultKeywordCrawlTask.bind(service);
 
@@ -119,9 +125,33 @@ describe("DatasetService today-first orchestration", () => {
       dateFrom: shiftDateKey(jakartaDateKey(), -1),
       dateTo: jakartaDateKey(),
       cycle: expect.stringContaining("manual"),
+      requested: 200,
     });
     expect(second.cycle).toBe(first.cycle);
     expect(second.operationKey).toBe(first.operationKey);
+  });
+
+  it.each([
+    ["instagram", 200],
+    ["tiktok", 120],
+    ["twitter", 120],
+    ["news", 120],
+  ] as const)("uses the bounded manual Play pool for %s", async (platform, requested) => {
+    const { service } = serviceFor("ACTIVE");
+    const manualTask = (
+      service as unknown as {
+        defaultKeywordCrawlTask(
+          workspaceId: string,
+          value: typeof keyword,
+          selectedPlatform: typeof platform,
+          options: { forceNewCycle: boolean },
+        ): Promise<{ requested: number }>;
+      }
+    ).defaultKeywordCrawlTask.bind(service);
+
+    await expect(
+      manualTask("workspace-1", keyword, platform, { forceNewCycle: true }),
+    ).resolves.toMatchObject({ requested });
   });
 
   it("moves to the first historical day only after every today platform is terminal", async () => {

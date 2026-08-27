@@ -36,9 +36,15 @@ import {
 
 const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
-const TWITTER_GENERAL_INITIAL_POOL = 50;
+const SCHEDULER_COLLECTION_POOL: Partial<Record<SourcePlatform, number>> = {
+  instagram: 200,
+  tiktok: 120,
+  twitter: 120,
+  news: 120,
+};
+const TWITTER_GENERAL_INITIAL_POOL = 120;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
-const TWITTER_GENERAL_MAX_POOL = 250;
+const TWITTER_GENERAL_MAX_POOL = 120;
 const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
 const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
 
@@ -248,10 +254,14 @@ export interface SchedulerQueueMessage {
     requiredTermGroups?: string[][];
     excludedTerms?: string[];
     includeTopComments?: boolean;
+    topCommentsLimit?: number;
     targetPerPlatform?: number;
     commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
     commentSelectionStrategy?:
       "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
+    recurrenceMode?: "daily" | "weekly" | "monthly";
+    scheduleWeekdays?: number[];
+    scheduleMonthlyDay?: number;
     tasks?: {
       type: "engine_actor";
       platform: SourcePlatform;
@@ -351,12 +361,10 @@ export class SchedulerJobProcessor {
         })
         .catch(() => undefined);
 
-      if (!this.datasets) await this.preemptAutomaticCollectorJobs(message);
-      await this.datasets?.prepareScheduleDataset(
-        message.workspaceId,
-        message.userId,
-        message.configuration,
-      );
+      // A manual/scheduled mission owns the platform lanes while it runs.
+      // Any lower-priority automatic collector is cancelled first, preventing
+      // duplicate keyword crawls and session contention during the mission.
+      await this.preemptAutomaticCollectorJobs(message);
 
       const preloadedSources = this.prisma
         ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(() => [])
@@ -682,13 +690,16 @@ export class SchedulerJobProcessor {
     // Scheduler keywords are authoritative user input. A phrase separated by
     // spaces remains one query; only comma-separated entries created by the
     // scheduler form become separate queries. Do not auto-expand variants.
-    const tasks = this.withGeneralCandidatePool(
+    const tasks = await this.withDatasetKeywordContext(
       message,
-      this.withDynamicDateWindow(
+      this.withGeneralCandidatePool(
         message,
-        this.withInstagramGeneralHashtags(
+        this.withDynamicDateWindow(
           message,
-          this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+          this.withInstagramGeneralHashtags(
+            message,
+            this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+          ),
         ),
       ),
     );
@@ -1142,19 +1153,17 @@ export class SchedulerJobProcessor {
     message: SchedulerQueueMessage,
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
-    const relevanceMode = message.configuration.relevanceMode === "broad" ? "broad" : "strict";
-    if (relevanceMode !== "broad") return tasks;
-
     return tasks.map((task) => {
       const params: Record<string, unknown> = {
         ...task.params,
-        relevance_mode: relevanceMode,
+        collection_relevance_mode: "broad",
+        relevance_mode: "broad",
         media_only: task.platform === "news",
       };
       delete params.exclude_official_media;
 
-      // Mode Umum searches all relevant accounts. Stale strict source lists
-      // must not silently turn it back into the official-only pipeline.
+      // Collection stays broad. Relevance mode belongs to Dataset Center
+      // selection, after the reusable raw pool has been persisted.
       if (task.platform !== "news") {
         delete params.official_media_source_ids;
         delete params.official_media_accounts;
@@ -1171,13 +1180,11 @@ export class SchedulerJobProcessor {
     message: SchedulerQueueMessage,
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
-    if (message.configuration.relevanceMode !== "broad") return tasks;
     const configuredTarget = Math.max(
       1,
       Math.min(50, Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)) || 1),
     );
     return tasks.map((task) => {
-      if (task.platform !== "instagram" && task.platform !== "twitter") return task;
       const target = Math.max(
         1,
         Math.min(
@@ -1189,27 +1196,76 @@ export class SchedulerJobProcessor {
           ),
         ),
       );
-      const adaptivePoolLimit = adaptiveGeneralCandidatePoolLimit(
-        target,
-        task.platform,
-        task.params,
-      );
-      const candidatePoolLimit =
-        task.params.dataset_require_all_terms === true ? target : adaptivePoolLimit;
-      const boundedCandidatePoolLimit =
-        task.platform === "twitter" ? twitterGeneralCandidatePoolLimit(1) : candidatePoolLimit;
+      const candidatePoolLimit = SCHEDULER_COLLECTION_POOL[task.platform] ?? 120;
       const params: Record<string, unknown> = {
         ...task.params,
+        schedule_output_limit: target,
+        dataset_collection_limit: candidatePoolLimit,
         asre_requested_output: target,
-        asre_initial_pool_size: boundedCandidatePoolLimit,
-        asre_candidate_pool_limit: boundedCandidatePoolLimit,
+        asre_initial_pool_size: candidatePoolLimit,
+        asre_candidate_pool_limit: candidatePoolLimit,
         asre_candidate_pool_round: 1,
       };
+      if (task.platform === "news") params.max_articles = candidatePoolLimit;
+      else if (task.platform === "twitter") params.limit = candidatePoolLimit;
+      else params.max_posts = candidatePoolLimit;
       if (task.platform === "instagram") {
-        params.max_posts = boundedCandidatePoolLimit;
-        params.recent_pages = Math.min(8, Math.max(5, Math.ceil(boundedCandidatePoolLimit / 50)));
-      } else params.limit = boundedCandidatePoolLimit;
+        params.recent_pages = Math.min(8, Math.max(5, Math.ceil(candidatePoolLimit / 50)));
+        // The scheduler persists the raw corpus and applies date/relevance filters
+        // from Dataset Center. Keep each parallel lane bounded to its harvest budget.
+        params.preserve_unfiltered = true;
+      }
+      if (task.platform === "tiktok") params.discovery_candidate_limit = candidatePoolLimit;
       return { ...task, params };
+    });
+  }
+
+  private async withDatasetKeywordContext(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): Promise<SchedulerActorTask[]> {
+    if (!this.prisma || message.configuration.type !== "engine_actor_group") return tasks;
+    const keywordRepository = (
+      this.prisma as unknown as {
+        datasetKeyword?: { findMany?: PrismaService["datasetKeyword"]["findMany"] };
+      }
+    ).datasetKeyword;
+    if (typeof keywordRepository?.findMany !== "function") return tasks;
+    const queries = [
+      ...new Set(
+        tasks
+          .map((task) => String(task.params.dataset_keyword ?? this.queryFromParams(task.params)))
+          .map((query) => query.trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (queries.length === 0) return tasks;
+    const keywords = await keywordRepository.findMany({
+      where: {
+        workspaceId: message.workspaceId,
+        deletedAt: null,
+        OR: queries.map((keyword) => ({ keyword: { equals: keyword, mode: "insensitive" } })),
+      },
+      select: { id: true, keyword: true, masterTopicId: true },
+    });
+    const byKeyword = new Map(
+      keywords.map((keyword) => [normalizeEntityText(keyword.keyword), keyword]),
+    );
+    return tasks.map((task) => {
+      const query = String(task.params.dataset_keyword ?? this.queryFromParams(task.params)).trim();
+      const keyword = byKeyword.get(normalizeEntityText(query));
+      if (!keyword) return task;
+      return {
+        ...task,
+        params: {
+          ...task.params,
+          dataset_keyword_id: keyword.id,
+          master_topic_id: keyword.masterTopicId,
+          crawl_mode: "SCHEDULE_REFRESH",
+          dataset_cycle_day: `schedule-${message.executionId}`,
+          dataset_operation_key: `schedule:${message.executionId}:${task.platform}`,
+        },
+      };
     });
   }
 
@@ -1300,49 +1356,14 @@ export class SchedulerJobProcessor {
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
     if (message.configuration.type !== "engine_actor_group") return tasks;
-
-    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
-      ? Number(message.configuration.lookbackDays)
-      : 7;
-    const configuredFrom = message.configuration.dateFrom;
-    const configuredTo = message.configuration.dateTo;
-    const hasConfiguredWindow = Boolean(
-      configuredFrom &&
-      configuredTo &&
-      /^\d{4}-\d{2}-\d{2}$/.test(configuredFrom) &&
-      /^\d{4}-\d{2}-\d{2}$/.test(configuredTo),
-    );
-    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
-    const fallbackTo = nowWib.toISOString().slice(0, 10);
-    nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
-    const dateFrom = hasConfiguredWindow ? configuredFrom! : nowWib.toISOString().slice(0, 10);
-    const dateTo = hasConfiguredWindow ? configuredTo! : fallbackTo;
-    const windowDays = hasConfiguredWindow
-      ? Math.max(
-          1,
-          Math.round(
-            (new Date(`${dateTo}T00:00:00.000Z`).getTime() -
-              new Date(`${dateFrom}T00:00:00.000Z`).getTime()) /
-              86_400_000,
-          ) + 1,
-        )
-      : lookbackDays;
-    const twitterUntil = new Date(`${dateTo}T00:00:00.000Z`);
-    twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
-
-    return tasks.map((task) => ({
-      ...task,
-      params: {
-        ...task.params,
-        date_from: dateFrom,
-        date_to: dateTo,
-        lookback_days: windowDays,
-        days: windowDays,
-        ...(task.platform === "twitter"
-          ? { since: dateFrom, until: twitterUntil.toISOString().slice(0, 10) }
-          : {}),
-      },
-    }));
+    return tasks.map((task) => {
+      const params = { ...task.params };
+      for (const key of ["date_from", "date_to", "lookback_days", "days", "since", "until"]) {
+        delete params[key];
+      }
+      params.collection_window = "all_available";
+      return { ...task, params };
+    });
   }
 
   private async executeTask(
@@ -1967,6 +1988,7 @@ export class SchedulerJobProcessor {
         this.mergeReportSources(freshSources, storedSources),
       ),
       this.scheduledCommentSelectionStrategy(message),
+      this.scheduledTopCommentsLimit(message),
     );
     let generated;
     if (typeof databaseAnalyzer === "function") {
@@ -3861,7 +3883,11 @@ export class SchedulerJobProcessor {
           viewsCount: Number(post.viewCount),
           commentsCount: Number(post.commentCount),
           sharesCount: Number(post.shareCount),
-          topComments: this.finalTopComments(post.comments, commentSelectionStrategy),
+          topComments: this.finalTopComments(
+            post.comments,
+            commentSelectionStrategy,
+            this.scheduledTopCommentsLimit(message),
+          ),
         });
       }
     }
@@ -3928,6 +3954,7 @@ export class SchedulerJobProcessor {
     workspaceId: string,
     sources: Array<Record<string, unknown>>,
     commentSelectionStrategy: CommentSelectionStrategy = "top_engagement",
+    topCommentsLimit = FINAL_TOP_COMMENT_LIMIT,
   ): Promise<Array<Record<string, unknown>>> {
     if (!this.prisma) return sources;
     const urls = sources.map((source) => String(source.url ?? "")).filter(Boolean);
@@ -3997,7 +4024,7 @@ export class SchedulerJobProcessor {
         ),
         topComments:
           post.comments.length > 0
-            ? this.finalTopComments(post.comments, commentSelectionStrategy)
+            ? this.finalTopComments(post.comments, commentSelectionStrategy, topCommentsLimit)
             : source.topComments,
       };
     });
@@ -4024,6 +4051,7 @@ export class SchedulerJobProcessor {
       metadata: Prisma.JsonValue | null;
     }>,
     strategy: CommentSelectionStrategy = "top_engagement",
+    selectedLimit = FINAL_TOP_COMMENT_LIMIT,
   ): Array<Record<string, unknown>> {
     const selection = selectComments(
       comments.map((comment) => ({
@@ -4037,7 +4065,7 @@ export class SchedulerJobProcessor {
       {
         strategy,
         maxCandidates: COMMENT_CANDIDATE_LIMIT,
-        selectedLimit: FINAL_TOP_COMMENT_LIMIT,
+        selectedLimit: Math.min(FINAL_TOP_COMMENT_LIMIT, Math.max(1, Math.trunc(selectedLimit))),
       },
     );
     return selection.selected.map((comment) => ({
@@ -4051,6 +4079,13 @@ export class SchedulerJobProcessor {
       selectionStrategy: strategy,
       selectionCategories: comment.categories,
     }));
+  }
+
+  private scheduledTopCommentsLimit(message: SchedulerQueueMessage): number {
+    return Math.min(
+      FINAL_TOP_COMMENT_LIMIT,
+      Math.max(1, Math.trunc(Number(message.configuration.topCommentsLimit) || 10)),
+    );
   }
 
   private validDate(value: unknown, fallback: Date, endOfDay = false): Date {

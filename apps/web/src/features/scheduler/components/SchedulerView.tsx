@@ -110,11 +110,14 @@ interface SchedulerFormDraft {
   dateFrom: string;
   dateTo: string;
   includeTopComments: boolean;
+  topCommentsLimit: number;
   commentLimits: CommentBudgets;
   commentSelectionStrategy: CommentSelectionStrategy;
   scheduleTimes: DailyScheduleSlot[];
   intervalMinutes: number;
   frequencyMode: FrequencyMode;
+  scheduleWeekdays: number[];
+  scheduleMonthlyDay: number;
 }
 
 function schedulerDraftKey(workspaceId: string) {
@@ -521,7 +524,6 @@ function taskForPlatform(
   const limit = clampSchedulerPostLimit(maxItems);
   const priority = 3;
   const timezone = "Asia/Jakarta";
-  const window = dateWindow(dateFrom, dateTo);
   const effectiveOfficialMediaIds =
     relevanceMode === "strict" ? [...ALL_OFFICIAL_MEDIA_IDS] : officialMediaIds;
   const selectedMedia =
@@ -543,9 +545,6 @@ function taskForPlatform(
         }
       : {};
   const dateParams = {
-    lookback_days: window.days,
-    date_from: window.since,
-    date_to: window.to,
     schedule_query: logicalQuery,
     dataset_keyword: logicalQuery,
     query_mode: queryMode,
@@ -571,7 +570,6 @@ function taskForPlatform(
             sort: "top",
             include_top: true,
             include_recent: true,
-            days: window.days,
             ...dateParams,
           },
           priority,
@@ -588,7 +586,6 @@ function taskForPlatform(
             max_hashtags: 3,
             per_hashtag_pages: 1,
             include_recent: true,
-            days: window.days,
             ...dateParams,
           },
           priority,
@@ -603,7 +600,7 @@ function taskForPlatform(
           platform,
           actor: "hashtag_search",
           mode: "async",
-          params: { hashtag, max_posts: limit, days: window.days, ...dateParams },
+          params: { hashtag, max_posts: limit, ...dateParams },
           priority,
           timezone,
         }
@@ -616,7 +613,6 @@ function taskForPlatform(
             keyword,
             max_posts: limit,
             max_hashtags: 5,
-            days: window.days,
             ...dateParams,
           },
           priority,
@@ -635,8 +631,6 @@ function taskForPlatform(
         lang: "id",
         limit,
         product: "Latest",
-        since: window.since,
-        until: window.until,
         ...dateParams,
       },
       priority,
@@ -690,9 +684,13 @@ function buildGroupConfiguration(
   dateTo: string,
   context: string,
   includeTopComments: boolean,
+  topCommentsLimit: number,
   commentLimits: Record<"instagram" | "tiktok" | "twitter", number>,
   commentSelectionStrategy: CommentSelectionStrategy,
   scheduleTimes: DailyScheduleSlot[],
+  recurrenceMode: FrequencyMode,
+  scheduleWeekdays: number[],
+  scheduleMonthlyDay: number,
   requiredTermGroups: string[][],
   excludedTerms: string[],
   platformQueries: SearchTermRecommendation["platformQueries"] | undefined,
@@ -726,10 +724,14 @@ function buildGroupConfiguration(
       ? { recommendationSourceUrl: recommendationSourceUrl.trim() }
       : {}),
     includeTopComments,
+    topCommentsLimit,
     commentSelectionStrategy,
     targetPerPlatform: clampSchedulerPostLimit(maxItems),
     commentLimits,
     scheduleTimes,
+    recurrenceMode,
+    scheduleWeekdays,
+    scheduleMonthlyDay,
     tasks: platforms.flatMap((platform) => {
       const platformTarget = clampSchedulerPostLimit(maxItems);
       const platformTerms =
@@ -852,6 +854,7 @@ export function SchedulerView() {
   const [dateFrom, setDateFrom] = useState(initialDateWindow.from);
   const [dateTo, setDateTo] = useState(initialDateWindow.to);
   const [includeTopComments, setIncludeTopComments] = useState(true);
+  const [topCommentsLimit, setTopCommentsLimit] = useState(10);
   const [commentLimits, setCommentLimits] = useState<CommentBudgets>({
     ...DEFAULT_COMMENT_BUDGETS,
   });
@@ -863,7 +866,9 @@ export function SchedulerView() {
     { hour: 20, minute: 0 },
   ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
-  const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("custom");
+  const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("daily");
+  const [scheduleWeekdays, setScheduleWeekdays] = useState<number[]>([1]);
+  const [scheduleMonthlyDay, setScheduleMonthlyDay] = useState(1);
   const [todayLimitErrorOpen, setTodayLimitErrorOpen] = useState(false);
   const draftHydratedWorkspaceRef = useRef<string | null>(null);
   const recommendationMutation = useMutation({
@@ -943,6 +948,9 @@ export function SchedulerView() {
         setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
         setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
         setIncludeTopComments(draft.includeTopComments !== false);
+        setTopCommentsLimit(
+          Math.min(10, Math.max(1, Math.trunc(Number(draft.topCommentsLimit) || 10))),
+        );
         setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
         setCommentSelectionStrategy(schedulerCommentStrategy(draft.commentSelectionStrategy));
         setScheduleTimes(
@@ -957,7 +965,13 @@ export function SchedulerView() {
         setIntervalMinutes(
           Number.isFinite(draft.intervalMinutes) ? Number(draft.intervalMinutes) : 60,
         );
-        setFrequencyMode("custom");
+        setFrequencyMode(
+          draft.frequencyMode === "weekly" || draft.frequencyMode === "monthly"
+            ? draft.frequencyMode
+            : "daily",
+        );
+        setScheduleWeekdays(Array.isArray(draft.scheduleWeekdays) ? draft.scheduleWeekdays : [1]);
+        setScheduleMonthlyDay(Math.min(28, Math.max(1, Number(draft.scheduleMonthlyDay) || 1)));
       } catch {
         window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
       }
@@ -994,11 +1008,14 @@ export function SchedulerView() {
       dateFrom,
       dateTo,
       includeTopComments,
+      topCommentsLimit,
       commentLimits,
       commentSelectionStrategy,
       scheduleTimes,
       intervalMinutes,
       frequencyMode,
+      scheduleWeekdays,
+      scheduleMonthlyDay,
     };
     window.localStorage.setItem(schedulerDraftKey(activeWorkspaceId), JSON.stringify(draft));
   }, [
@@ -1022,11 +1039,14 @@ export function SchedulerView() {
     dateFrom,
     dateTo,
     includeTopComments,
+    topCommentsLimit,
     commentLimits,
     commentSelectionStrategy,
     scheduleTimes,
     intervalMinutes,
     frequencyMode,
+    scheduleWeekdays,
+    scheduleMonthlyDay,
   ]);
 
   const allItems = useMemo(() => query.data ?? [], [query.data]);
@@ -1114,6 +1134,7 @@ export function SchedulerView() {
     setDateFrom(nextWindow.from);
     setDateTo(nextWindow.to);
     setIncludeTopComments(true);
+    setTopCommentsLimit(10);
     setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS });
     setCommentSelectionStrategy("top_engagement");
     setScheduleTimes([
@@ -1122,7 +1143,9 @@ export function SchedulerView() {
       { hour: 20, minute: 0 },
     ]);
     setIntervalMinutes(60);
-    setFrequencyMode("custom");
+    setFrequencyMode("daily");
+    setScheduleWeekdays([1]);
+    setScheduleMonthlyDay(1);
   };
 
   const clearSchedulerDraft = () => {
@@ -1181,6 +1204,7 @@ export function SchedulerView() {
     setDateFrom(configuration.dateFrom);
     setDateTo(configuration.dateTo);
     setIncludeTopComments(configuration.includeTopComments === true);
+    setTopCommentsLimit(Math.min(10, Math.max(1, Number(configuration.topCommentsLimit) || 10)));
     setCommentLimits({
       instagram: Math.min(
         COMMENT_BUDGET_CAPS.instagram,
@@ -1197,7 +1221,11 @@ export function SchedulerView() {
     });
     setCommentSelectionStrategy(schedulerCommentStrategy(configuration.commentSelectionStrategy));
     setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 3));
-    setFrequencyMode("custom");
+    setFrequencyMode(configuration.recurrenceMode ?? "daily");
+    setScheduleWeekdays(
+      configuration.scheduleWeekdays?.length ? configuration.scheduleWeekdays : [1],
+    );
+    setScheduleMonthlyDay(configuration.scheduleMonthlyDay ?? 1);
     setShowCreate(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -1212,10 +1240,20 @@ export function SchedulerView() {
       return;
     }
     if (!dateFrom || !dateTo || dateFrom > dateTo || dateTo > jakartaCalendarDate()) return;
-    if (triggerType === "CRON" && scheduleTimes.length === 0) return;
+    if (
+      triggerType === "CRON" &&
+      (scheduleTimes.length === 0 || (frequencyMode === "weekly" && scheduleWeekdays.length === 0))
+    )
+      return;
+    const cronSuffix =
+      frequencyMode === "weekly"
+        ? `* * ${scheduleWeekdays.join(",")}`
+        : frequencyMode === "monthly"
+          ? `${scheduleMonthlyDay} * *`
+          : "* * *";
     const cronExpression =
       triggerType === "CRON"
-        ? `${scheduleTimes[0]!.minute} ${scheduleTimes[0]!.hour} * * *`
+        ? `${scheduleTimes[0]!.minute} ${scheduleTimes[0]!.hour} ${cronSuffix}`
         : undefined;
 
     const input: CreateSchedulerInput = {
@@ -1236,9 +1274,13 @@ export function SchedulerView() {
         dateTo,
         analysisContext,
         can("report.comments.enrich") && includeTopComments,
+        topCommentsLimit,
         commentLimits,
         commentSelectionStrategy,
         scheduleTimes,
+        frequencyMode,
+        scheduleWeekdays,
+        scheduleMonthlyDay,
         recommendation?.requiredTermGroups ?? [],
         recommendation?.excludedTerms ?? [],
         recommendation?.platformQueries,
@@ -1276,7 +1318,8 @@ export function SchedulerView() {
       dateFrom <= dateTo &&
       dateTo <= jakartaCalendarDate(),
     ) &&
-    (triggerType !== "CRON" || scheduleTimes.length > 0);
+    (triggerType !== "CRON" ||
+      (scheduleTimes.length > 0 && (frequencyMode !== "weekly" || scheduleWeekdays.length > 0)));
 
   const confirmationContent = schedulerConfirmationContent(confirmation);
   const confirmSchedulerAction = () => {
@@ -1897,11 +1940,26 @@ export function SchedulerView() {
                     onChange={(e) => setIncludeTopComments(e.target.checked)}
                     className="h-4 w-4 rounded border-border accent-primary"
                   />
-                  <span>Analisis 10 Komentar Prioritas</span>
+                  <span>Tampilkan komentar teratas</span>
                 </label>
 
                 {includeTopComments && (
                   <div className="space-y-4 border-t border-border pt-4">
+                    <label className="flex items-center gap-3 text-xs text-muted-foreground">
+                      <span>Jumlah komentar ditampilkan per posting</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={topCommentsLimit}
+                        onChange={(event) =>
+                          setTopCommentsLimit(
+                            Math.min(10, Math.max(1, Math.trunc(Number(event.target.value) || 1))),
+                          )
+                        }
+                        className="h-9 w-20 font-mono"
+                      />
+                    </label>
                     <fieldset className="space-y-2">
                       <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
                         Strategi Pemilihan
@@ -2086,6 +2144,10 @@ export function SchedulerView() {
             onSlotsChange={setScheduleTimes}
             frequencyMode={frequencyMode}
             onFrequencyModeChange={setFrequencyMode}
+            scheduleWeekdays={scheduleWeekdays}
+            onScheduleWeekdaysChange={setScheduleWeekdays}
+            scheduleMonthlyDay={scheduleMonthlyDay}
+            onScheduleMonthlyDayChange={setScheduleMonthlyDay}
             triggerType={triggerType}
             onTriggerTypeChange={setTriggerType}
             intervalMinutes={intervalMinutes}

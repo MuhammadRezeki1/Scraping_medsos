@@ -44,6 +44,7 @@ import {
   adaptiveHarvestDecision,
   crawlOperationKey,
   datasetKeywordCooldownRemaining,
+  DATASET_MANUAL_COLLECTION_POOL,
   effectivePriority,
   harvestRequestForRound,
   incrementalWatermark,
@@ -2476,7 +2477,9 @@ export class DatasetService {
       cycle,
       operationKey,
       round: 1,
-      requested: harvestRequestForRound(platform, 1),
+      requested: options.forceNewCycle
+        ? DATASET_MANUAL_COLLECTION_POOL[platform]
+        : harvestRequestForRound(platform, 1),
       priority: mode === "TODAY_INITIAL" || mode === "SCHEDULE_REFRESH" ? 5 : 3,
       watermark: mode === "TODAY_INITIAL" ? null : incrementalWatermark(latest?.postedAt ?? null),
     };

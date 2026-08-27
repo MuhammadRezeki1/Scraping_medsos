@@ -44,10 +44,14 @@ export interface EngineActorGroupSchedulerConfiguration {
   platformQueries?: Partial<Record<SourcePlatform, string[]>>;
   recommendationSourceUrl?: string;
   includeTopComments?: boolean;
+  topCommentsLimit?: number;
   commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
   commentSelectionStrategy?:
     "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
   scheduleTimes?: DailyScheduleSlot[] | undefined;
+  recurrenceMode?: "daily" | "weekly" | "monthly";
+  scheduleWeekdays?: number[];
+  scheduleMonthlyDay?: number;
   tasks: EngineActorTask[];
   timezone: string;
   targetPerPlatform?: number;

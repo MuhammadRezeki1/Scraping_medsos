@@ -1013,11 +1013,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                       <Button
                         size="icon"
                         variant="ghost"
-                        title={
-                          keyword.status === "COMPLETED"
-                            ? "Mulai siklus baru"
-                            : "Jalankan platform berikutnya"
-                        }
+                        title="Jalankan semua platform untuk keyword ini"
                         disabled={Boolean(keyword.activeJob) || runKeyword.isPending}
                         onClick={() => runKeyword.mutate(keyword.id)}
                       >

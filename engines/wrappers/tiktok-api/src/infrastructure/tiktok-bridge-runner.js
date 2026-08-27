@@ -154,7 +154,6 @@ function boundedDecimal(value, fallback, minimum, maximum) {
 
 function discoveryPoolLimit(params) {
   const requested = boundedNumber(params.max_posts, 60, 1, 500);
-  if (params.dataset_require_all_terms === true) return requested;
   const fallback = Math.min(500, Math.max(20, requested * 4));
   return boundedNumber(params.discovery_candidate_limit, fallback, requested, 500);
 }
