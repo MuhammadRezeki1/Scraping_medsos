@@ -449,6 +449,7 @@ class TwitterService:
         since: str | None = None,
         until: str | None = None,
         search_scope: str = "strict",
+        session_concurrency: int = 1,
     ) -> list[dict[str, Any]]:
         result = await self.search_tweets_with_diagnostics(
             keyword=keyword,
@@ -458,6 +459,7 @@ class TwitterService:
             since=since,
             until=until,
             search_scope=search_scope,
+            session_concurrency=session_concurrency,
         )
         return result.items
 
@@ -470,6 +472,7 @@ class TwitterService:
         since: str | None = None,
         until: str | None = None,
         search_scope: str = "strict",
+        session_concurrency: int = 1,
     ) -> TwitterSearchResult:
         started_at = time.monotonic()
         intent = resolve_twitter_query_intent(keyword)
@@ -517,90 +520,105 @@ class TwitterService:
         stop_reason: str | None = None
         safety_cap = max(limit, min(2_000, limit * max(4, len(query_plan))))
 
-        for planned in query_plan:
-            query_started_at = time.monotonic()
+        parallelism = max(1, min(2, int(session_concurrency or 1)))
+        query_cursor = 0
+        while query_cursor < len(query_plan):
             remaining_seconds = DISCOVERY_TOTAL_TIMEOUT_SECONDS - (
                 time.monotonic() - started_at
             )
             if remaining_seconds <= 0:
                 stop_reason = "TIME_BUDGET_EXCEEDED"
                 break
-            budget = min(limit, safety_cap - total_raw)
-            if budget <= 0:
+            remaining_raw_budget = safety_cap - total_raw
+            if remaining_raw_budget <= 0:
                 stop_reason = "SAFETY_CAP"
                 break
-            timeout_seconds = effective_query_timeout_seconds(budget, remaining_seconds)
-            timed_out = False
-            try:
-                tweets = await asyncio.wait_for(
-                    self._search_query(planned.query, budget, product),
-                    timeout=timeout_seconds,
-                )
-            except TimeoutError:
-                tweets = []
-                timed_out = True
-                timed_out_count += 1
-                # SearchTimeline can become locked after the preflight check.
-                # Re-check before trying a broader query so a provider cooldown
-                # is parked instead of spending another full query timeout.
-                cooldown_until = await self._search_queue_cooldown()
-                if cooldown_until:
-                    provider_reason = "PROVIDER_COOLDOWN"
-            except Exception as error:
-                provider_reason = _provider_failure_reason(error)
-                if provider_reason is None:
-                    raise
-                tweets = []
-            duplicates = 0
-            unique_added = 0
-            query_date_rejected = 0
-            query_term_rejected = 0
-            query_qualified = 0
-            total_raw += len(tweets)
-            for tweet in tweets:
-                identities = tweet_identities(tweet)
-                if identities & seen:
-                    duplicates += 1
-                    duplicate_rejected += 1
-                    continue
-                seen.update(identities)
-                unique_added += 1
-                normalized = object_to_dict(tweet)
-                if not normalized:
-                    continue
-                total_normalized += 1
-                if not tweet_matches_date(normalized, since, until):
-                    date_rejected += 1
-                    query_date_rejected += 1
-                    continue
-                if not tweet_matches_intent(normalized, intent, search_scope):
-                    term_rejected += 1
-                    query_term_rejected += 1
-                    continue
-                qualified.append(normalized)
-                query_qualified += 1
-                if len(qualified) >= limit:
-                    break
-            query_funnel.append(
-                {
-                    "queryStage": planned.stage,
-                    "queryVariant": planned.variant,
-                    "normalizedQuery": planned.query,
-                    "budget": budget,
-                    "perQueryTimeoutMs": round(timeout_seconds * 1000),
-                    "remainingBudgetMs": round(max(0, remaining_seconds) * 1000),
-                    "rawFetched": len(tweets),
-                    "normalizedCount": unique_added,
-                    "dateRejectedCount": query_date_rejected,
-                    "duplicateRejectedCount": duplicates,
-                    "multiConceptRejectedCount": query_term_rejected,
-                    "qualifiedCount": query_qualified,
-                    "timedOut": timed_out,
-                    "providerCooldown": provider_reason == "PROVIDER_COOLDOWN",
-                    "sourceExhausted": not timed_out and provider_reason is None and len(tweets) == 0,
-                    "durationMs": round((time.monotonic() - query_started_at) * 1000, 2),
-                }
+            batch = query_plan[query_cursor : query_cursor + parallelism]
+            query_cursor += len(batch)
+            per_query_budget = max(
+                1,
+                min(
+                    limit if parallelism == 1 else (limit + len(batch) - 1) // len(batch),
+                    max(1, remaining_raw_budget // len(batch)),
+                ),
             )
+            timeout_seconds = effective_query_timeout_seconds(
+                per_query_budget,
+                remaining_seconds,
+            )
+
+            async def execute(planned: TwitterDiscoveryQuery):
+                query_started_at = time.monotonic()
+                try:
+                    tweets = await asyncio.wait_for(
+                        self._search_query(planned.query, per_query_budget, product),
+                        timeout=timeout_seconds,
+                    )
+                    return planned, tweets, False, None, query_started_at
+                except TimeoutError:
+                    return planned, [], True, None, query_started_at
+                except Exception as error:
+                    reason = _provider_failure_reason(error)
+                    if reason is None:
+                        raise
+                    return planned, [], False, reason, query_started_at
+
+            batch_results = await asyncio.gather(*(execute(planned) for planned in batch))
+            for planned, tweets, timed_out, query_reason, query_started_at in batch_results:
+                if timed_out:
+                    timed_out_count += 1
+                if query_reason:
+                    provider_reason = query_reason
+                duplicates = 0
+                unique_added = 0
+                query_date_rejected = 0
+                query_term_rejected = 0
+                query_qualified = 0
+                total_raw += len(tweets)
+                for tweet in tweets:
+                    identities = tweet_identities(tweet)
+                    if identities & seen:
+                        duplicates += 1
+                        duplicate_rejected += 1
+                        continue
+                    seen.update(identities)
+                    unique_added += 1
+                    normalized = object_to_dict(tweet)
+                    if not normalized:
+                        continue
+                    total_normalized += 1
+                    if not tweet_matches_date(normalized, since, until):
+                        date_rejected += 1
+                        query_date_rejected += 1
+                        continue
+                    if not tweet_matches_intent(normalized, intent, search_scope):
+                        term_rejected += 1
+                        query_term_rejected += 1
+                        continue
+                    qualified.append(normalized)
+                    query_qualified += 1
+                    if len(qualified) >= limit:
+                        break
+                query_funnel.append(
+                    {
+                        "queryStage": planned.stage,
+                        "queryVariant": planned.variant,
+                        "normalizedQuery": planned.query,
+                        "budget": per_query_budget,
+                        "perQueryTimeoutMs": round(timeout_seconds * 1000),
+                        "remainingBudgetMs": round(max(0, remaining_seconds) * 1000),
+                        "rawFetched": len(tweets),
+                        "normalizedCount": unique_added,
+                        "dateRejectedCount": query_date_rejected,
+                        "duplicateRejectedCount": duplicates,
+                        "multiConceptRejectedCount": query_term_rejected,
+                        "qualifiedCount": query_qualified,
+                        "timedOut": timed_out,
+                        "providerCooldown": query_reason == "PROVIDER_COOLDOWN",
+                        "sourceExhausted": not timed_out and query_reason is None and len(tweets) == 0,
+                        "durationMs": round((time.monotonic() - query_started_at) * 1000, 2),
+                    }
+                )
             if provider_reason in {
                 "SESSION_REQUIRED",
                 "RATE_LIMITED",
@@ -640,6 +658,7 @@ class TwitterService:
             "searchScope": search_scope,
             "conceptGroups": [list(group) for group in intent.concept_groups],
             "queryPlan": query_funnel,
+            "sessionConcurrency": parallelism,
             "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
             "totalDiscoveryBudgetMs": round(DISCOVERY_TOTAL_TIMEOUT_SECONDS * 1000),
             "rawFetched": total_raw,

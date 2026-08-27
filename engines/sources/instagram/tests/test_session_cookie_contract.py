@@ -153,6 +153,27 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
                 "invalid",
             )
 
+    def test_parallel_slots_get_isolated_session_files(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-lanes-") as directory:
+            session_file = Path(directory) / "ig_session.json"
+            service.session_path = lambda: session_file
+            first = exported_cookies()
+            second = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in second:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "654321%3Asecond-session"
+                if cookie["name"] == "ds_user_id":
+                    cookie["value"] = "654321"
+            service.save_raw_cookies({"cookies": first, "label": "IG satu"})
+            service.save_raw_cookies({"cookies": second, "label": "IG dua"})
+
+            lanes = service.prepare_parallel_sessions(2)
+
+            self.assertEqual(len(lanes), 2)
+            self.assertNotEqual(lanes[0]["path"], lanes[1]["path"])
+            self.assertTrue(all(Path(lane["path"]).is_file() for lane in lanes))
+
 
 if __name__ == "__main__":
     unittest.main()

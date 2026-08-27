@@ -210,9 +210,14 @@ describe("DatasetService keyword lifecycle", () => {
 
     await service.startKeyword("workspace-1", "user-1", keyword.id);
 
-    expect(runKeyword).toHaveBeenCalledWith("workspace-1", "user-1", keyword.id, {
-      forceNewCycle: true,
-    });
+    expect(runKeyword).toHaveBeenCalledTimes(4);
+    for (const platform of ["instagram", "tiktok", "twitter", "news"]) {
+      expect(runKeyword).toHaveBeenCalledWith("workspace-1", "user-1", keyword.id, {
+        forceNewCycle: true,
+        platform,
+        allowConcurrent: true,
+      });
+    }
     expect(saveState).toHaveBeenCalledWith(
       expect.objectContaining({
         update: {

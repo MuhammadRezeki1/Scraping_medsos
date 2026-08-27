@@ -29,6 +29,9 @@ function loadDotEnv(filePath = ".env") {
 }
 
 loadDotEnv();
+if (isWindows && process.env.DATABASE_URL?.includes("host.docker.internal")) {
+  process.env.DATABASE_URL = process.env.DATABASE_URL.replace("host.docker.internal", "127.0.0.1");
+}
 process.env.NODE_ENV = process.env.SIOS_LOCAL_NODE_ENV ?? "development";
 
 const services = [

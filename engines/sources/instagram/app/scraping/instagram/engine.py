@@ -53,6 +53,21 @@ class InstagramScrapingEngine:
             return self._placeholder(actor, params)
         if self._shutting_down:
             raise RuntimeError("Instagram scraping engine is shutting down")
+        try:
+            concurrency = max(1, min(2, int(params.get("session_concurrency") or 1)))
+        except (TypeError, ValueError):
+            concurrency = 1
+        if actor in {"hashtag_search", "keyword_search"} and concurrency > 1:
+            return await self._run_parallel_search(actor, params, job_uid=job_uid)
+        return await self._run_process(actor, params, job_uid=job_uid)
+
+    async def _run_process(
+        self,
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None = None,
+    ) -> dict[str, Any]:
         # Scraper lama memakai Playwright sinkron. Future executor tidak dapat
         # menghentikan thread yang sudah berjalan, sehingga cancel sebelumnya
         # hanya mengubah status DB dan browser tetap hidup. Proses terisolasi
@@ -104,11 +119,136 @@ class InstagramScrapingEngine:
 
     async def cancel(self, job_uid: str) -> bool:
         with self._process_lock:
-            process = self._active_processes.get(job_uid)
-        if not process:
+            processes = [
+                (key, process)
+                for key, process in self._active_processes.items()
+                if key == job_uid or key.startswith(f"{job_uid}:lane-")
+            ]
+        if not processes:
             return False
-        await self._terminate_process(job_uid, process)
+        await asyncio.gather(
+            *(self._terminate_process(key, process) for key, process in processes)
+        )
         return True
+
+    async def _run_parallel_search(
+        self,
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None,
+    ) -> dict[str, Any]:
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        sessions = cookie_session_service.prepare_parallel_sessions(2)
+        if len(sessions) < 2:
+            return await self._run_process(actor, params, job_uid=job_uid)
+
+        total = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=500)
+        per_lane = max(1, (total + len(sessions) - 1) // len(sessions))
+        expanded = [
+            str(value).strip()
+            for value in (params.get("expanded_terms") or [])
+            if str(value).strip()
+        ]
+        calls: list[tuple[str, str, dict[str, Any]]] = []
+        for index, session in enumerate(sessions):
+            lane_actor = actor
+            lane_params = dict(params)
+            lane_params["session_concurrency"] = 1
+            lane_params["max_posts"] = per_lane
+            lane_params["issue_requested_results"] = per_lane
+            lane_params["_session_file"] = session["path"]
+            lane_params["_session_lane"] = session["id"]
+            if actor == "hashtag_search" and index > 0:
+                lane_actor = "keyword_search"
+                lane_params["keyword"] = str(
+                    params.get("dataset_keyword") or params.get("keyword") or params.get("hashtag") or ""
+                ).strip()
+            elif actor == "keyword_search" and index < len(expanded):
+                lane_params["keyword"] = expanded[index]
+            lane_key = f"{job_uid or 'instagram-search'}:lane-{index + 1}"
+            calls.append((session["id"], lane_actor, lane_params | {"_job_uid": lane_key}))
+
+        outcomes = await asyncio.gather(
+            *(
+                self._run_process(
+                    lane_actor,
+                    lane_params,
+                    job_uid=str(lane_params.pop("_job_uid")),
+                )
+                for _, lane_actor, lane_params in calls
+            ),
+            return_exceptions=True,
+        )
+        successful: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for (session_id, _, _), outcome in zip(calls, outcomes):
+            if isinstance(outcome, BaseException):
+                message = str(outcome)
+                errors.append(message)
+                if self._is_session_failure(message):
+                    cookie_session_service.mark_session_blocked(session_id, message)
+            else:
+                successful.append(outcome)
+        if not successful:
+            raise RuntimeError(errors[0] if errors else "Semua session Instagram gagal")
+        return self._merge_parallel_search_results(successful, total, len(sessions), errors)
+
+    @staticmethod
+    def _is_session_failure(message: str) -> bool:
+        normalized = message.lower()
+        return any(
+            marker in normalized
+            for marker in (
+                "challenge",
+                "feedback_required",
+                "login required",
+                "redirect ke login",
+                "session expired",
+                "session_challenged",
+            )
+        )
+
+    @staticmethod
+    def _merge_parallel_search_results(
+        results: list[dict[str, Any]],
+        limit: int,
+        lanes: int,
+        errors: list[str],
+    ) -> dict[str, Any]:
+        merged = dict(results[0])
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for result in results:
+            candidates = result.get("posts") or result.get("items") or result.get("results") or []
+            for item in candidates if isinstance(candidates, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                identity = str(
+                    item.get("post_id")
+                    or item.get("id")
+                    or item.get("shortcode")
+                    or item.get("url")
+                    or ""
+                )
+                if identity and identity in seen:
+                    continue
+                if identity:
+                    seen.add(identity)
+                items.append(item)
+                if len(items) >= limit:
+                    break
+            if len(items) >= limit:
+                break
+        merged["posts"] = items
+        merged["total_fetched"] = len(items)
+        merged["session_parallel"] = {
+            "requested_lanes": lanes,
+            "successful_lanes": len(results),
+            "failed_lanes": len(errors),
+        }
+        return merged
 
     async def _terminate_process(self, job_uid: str, process: BaseProcess) -> None:
         if process.is_alive():
@@ -480,12 +620,19 @@ class InstagramScrapingEngine:
 
     @contextmanager
     def _fast_scraper_env(self):
+        session_file = str(
+            Path(
+                os.getenv("SESSION_FILE")
+                or get_settings().instagram_session_file
+            ).resolve()
+        )
         fast_values = {
             "IG_SKIP_WARMUP": "true",
             "IG_FAST_SEARCH": "true",
             "IG_FAST_POST": "true",
-            "SESSION_FILE": str(Path(get_settings().instagram_session_file).resolve()),
-            "SESSION_DIR": str(Path(get_settings().instagram_session_file).resolve().parent),
+            "SESSION_FILE": session_file,
+            "SESSION_DIR": str(Path(session_file).parent),
+            "SEARCH_PROFILE_DIR": os.getenv("SEARCH_PROFILE_DIR", "chrome_profile_search"),
         }
         old_values = {key: os.environ.get(key) for key in fast_values}
         os.environ.update(fast_values)
@@ -631,6 +778,13 @@ def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None
     """Entry point yang picklable untuk multiprocessing mode spawn."""
     if os.name == "posix":
         os.setsid()
+    session_file = str(params.pop("_session_file", "") or "").strip()
+    session_lane = str(params.pop("_session_lane", "") or "").strip()
+    if session_file:
+        os.environ["SESSION_FILE"] = session_file
+        os.environ["SESSION_DIR"] = str(Path(session_file).resolve().parent)
+    if session_lane:
+        os.environ["SEARCH_PROFILE_DIR"] = f"chrome_profile_search_lane_{session_lane}"
     engine = InstagramScrapingEngine()
     try:
         outcome: tuple[str, Any] = ("ok", engine._run_sync(actor, params))

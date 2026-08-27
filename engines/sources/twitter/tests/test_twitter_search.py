@@ -104,6 +104,32 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.diagnostics["queryPlan"][0]["queryStage"], "BROAD_PRIMARY")
         service._search_query.assert_awaited_once()
 
+    async def test_two_sessions_execute_two_query_variants_concurrently(self) -> None:
+        service = self.service()
+        service._search_queue_cooldown = AsyncMock(return_value=None)
+        active = 0
+        maximum_active = 0
+
+        async def search(query: str, limit: int, product: str):
+            nonlocal active, maximum_active
+            del query, limit, product
+            active += 1
+            maximum_active = max(maximum_active, active)
+            await __import__("asyncio").sleep(0.01)
+            active -= 1
+            return []
+
+        service._search_query = AsyncMock(side_effect=search)
+        result = await service.search_tweets_with_diagnostics(
+            "Demonstrasi Jakarta",
+            limit=2,
+            search_scope="broad",
+            session_concurrency=2,
+        )
+
+        self.assertEqual(maximum_active, 2)
+        self.assertEqual(result.diagnostics["sessionConcurrency"], 2)
+
     async def test_provider_parser_failure_is_not_reported_as_empty_source(self) -> None:
         service = self.service()
         service._search_query = AsyncMock(
@@ -265,6 +291,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(actor)
         self.assertEqual(actor.input_schema["since"]["format"], "date")
         self.assertEqual(actor.input_schema["until"]["format"], "date")
+        self.assertEqual(actor.input_schema["search_scope"]["default"], "strict")
         self.assertEqual(actor.output_schema, {"type": "tweet_list"})
 
     def test_distributes_one_bounded_pool_across_queries(self) -> None:

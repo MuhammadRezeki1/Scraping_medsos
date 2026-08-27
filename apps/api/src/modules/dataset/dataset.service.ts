@@ -79,6 +79,7 @@ const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 const RATE_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const SESSION_PROBE_INTERVAL_MS = 60 * 1000;
+const DATASET_SOCIAL_SESSION_CONCURRENCY = 2;
 const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
   ["karhutla", ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"]],
   [
@@ -1149,18 +1150,49 @@ export class DatasetService {
         nextCrawlAt: new Date(),
       },
     });
-    const result = await this.runKeyword(workspaceId, userId, id, {
-      forceNewCycle: true,
-    });
+    const dispatched: Array<Awaited<ReturnType<DatasetService["runKeyword"]>>> = [];
+    const failures: Array<{ platform: DatasetKeywordPlatform; message: string }> = [];
+    for (const platform of DATASET_KEYWORD_PLATFORMS) {
+      try {
+        dispatched.push(
+          await this.runKeyword(workspaceId, userId, id, {
+            forceNewCycle: true,
+            platform,
+            allowConcurrent: true,
+          }),
+        );
+      } catch (error) {
+        failures.push({
+          platform,
+          message: error instanceof Error ? error.message : "Collector dispatch gagal",
+        });
+      }
+    }
+    if (dispatched.length === 0) {
+      throw new ServiceUnavailableException(
+        failures.map((failure) => `${failure.platform}: ${failure.message}`).join("; "),
+      );
+    }
     await this.audit?.record({
       workspaceId,
       userId,
       action: "dataset.keyword.start",
       resource: "dataset-keyword",
       resourceId: id,
-      metadata: { keyword: keyword.keyword, restartedCycle: true },
+      metadata: {
+        keyword: keyword.keyword,
+        restartedCycle: true,
+        parallelPlatforms: dispatched.map((item) => item.platform),
+        failures,
+      },
     });
-    return result;
+    return {
+      keywordId: id,
+      parallel: true,
+      sessionConcurrency: DATASET_SOCIAL_SESSION_CONCURRENCY,
+      dispatched,
+      failures,
+    };
   }
 
   async deleteKeyword(workspaceId: string, userId: string, id: string) {
@@ -1357,6 +1389,7 @@ export class DatasetService {
       forceNewCycle?: boolean;
       platform?: DatasetPlatform;
       task?: DatasetCrawlTask;
+      allowConcurrent?: boolean;
     } = {},
   ) {
     const keyword = await this.prisma.datasetKeyword.findFirst({
@@ -1383,7 +1416,7 @@ export class DatasetService {
       },
       select: { id: true },
     });
-    if (activeJob) {
+    if (activeJob && options.allowConcurrent !== true) {
       throw new ConflictException("Keyword masih memiliki job aktif");
     }
     const manualPlatform =
@@ -1412,6 +1445,7 @@ export class DatasetService {
             DatasetKeywordStatus.WAITING,
             DatasetKeywordStatus.RETRY,
             DatasetKeywordStatus.COMPLETED,
+            ...(options.allowConcurrent === true ? [DatasetKeywordStatus.RUNNING] : []),
           ],
         },
       },
@@ -1477,6 +1511,7 @@ export class DatasetService {
         dataset_conflicting_context_terms: this.collectorConflictingContextTerms(keyword.keyword),
         dataset_require_all_terms: collectionSpec.relevanceMode === "strict",
         expanded_terms: searchTerms,
+        ...(platform === "news" ? {} : { session_concurrency: DATASET_SOCIAL_SESSION_CONCURRENCY }),
         // Relevance and source ownership are separate concerns. Strict social
         // searches still collect public creators; the required term groups
         // enforce topic precision after discovery.
@@ -1517,7 +1552,7 @@ export class DatasetService {
         }
         // Keep strict TikTok discovery bounded. Date and required-concept
         // validation still happen in the shared result normalizer.
-        if (platform === "tiktok" && collectionSpec.relevanceMode === "strict") {
+        if (platform === "tiktok") {
           params.discovery_candidate_limit = plannedTask.requested;
         }
       }

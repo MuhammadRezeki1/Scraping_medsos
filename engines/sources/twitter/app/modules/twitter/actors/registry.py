@@ -90,6 +90,8 @@ ACTOR_REGISTRY: dict[str, ActorDefinition] = {
             "product": {"type": "enum", "required": False, "default": "Latest", "values": ["Latest", "Top", "Media"]},
             "since": {"type": "string", "required": False, "format": "date"},
             "until": {"type": "string", "required": False, "format": "date"},
+            "session_concurrency": {"type": "integer", "required": False, "default": 1, "min": 1, "max": 2},
+            "search_scope": {"type": "enum", "required": False, "default": "strict", "values": ["strict", "broad"]},
         },
         output_schema={"type": "tweet_list"},
         allowed_fields=TWEET_FIELDS,

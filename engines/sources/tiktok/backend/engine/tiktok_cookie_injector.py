@@ -5,8 +5,10 @@ import time
 from typing import List, Dict, Optional
 
 _FILE_DIR = os.path.dirname(os.path.abspath(__file__))
-SESSION_DIR = os.path.join(_FILE_DIR, "session")
-SESSION_FILE = os.path.join(SESSION_DIR, "tt_session.json")
+SESSION_FILE = os.path.abspath(
+    os.getenv("TIKTOK_SESSION_FILE") or os.path.join(_FILE_DIR, "session", "tt_session.json")
+)
+SESSION_DIR = os.path.dirname(SESSION_FILE)
 REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}  # perkuat requirement
 PREFERRED_COOKIES = {"tt_csrf_token", "sid_tt", "tt_chain_token"}
 

@@ -13,6 +13,12 @@ const ACTORS = {
       max_posts: discoveryPoolLimit(params),
       media_only: typeof params.media_only === "boolean" ? params.media_only : true,
       official_media_accounts: optionalList(params.official_media_accounts),
+      ...(Array.isArray(params.expanded_terms)
+        ? { expanded_terms: optionalList(params.expanded_terms) }
+        : {}),
+      ...(params.session_concurrency === undefined
+        ? {}
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 2) }),
     }),
   },
   hashtag_search: {
@@ -20,6 +26,13 @@ const ACTORS = {
     body: (params) => ({
       hashtag: requiredText(params, "hashtag").replace(/^#/, ""),
       max_posts: discoveryPoolLimit(params),
+      keyword: typeof params.keyword === "string" ? params.keyword.trim() : "",
+      ...(Array.isArray(params.expanded_terms)
+        ? { expanded_terms: optionalList(params.expanded_terms) }
+        : {}),
+      ...(params.session_concurrency === undefined
+        ? {}
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 2) }),
     }),
   },
   deep_keyword_search: {

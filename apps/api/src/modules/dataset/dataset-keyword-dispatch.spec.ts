@@ -127,6 +127,7 @@ describe("DatasetService keyword dispatch", () => {
         actor: "hashtag_search",
         params: expect.objectContaining({
           max_posts: 50,
+          session_concurrency: 2,
           discovery_candidate_limit: 50,
           relevance_mode: "strict",
           hashtag: "pertamina",
@@ -239,6 +240,7 @@ describe("DatasetService keyword dispatch", () => {
             ]),
             dataset_require_all_terms: true,
             media_only: false,
+            session_concurrency: 2,
           }),
         }),
       );

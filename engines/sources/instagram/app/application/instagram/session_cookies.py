@@ -204,14 +204,21 @@ class CookieSessionService:
     def mark_blocked(self, message: str) -> bool:
         pool = self._load_pool()
         active_id = pool.get("active_session_id")
+        return self.mark_session_blocked(str(active_id) if active_id else None, message)
+
+    def mark_session_blocked(self, session_id: str | None, message: str) -> bool:
+        pool = self._load_pool()
+        active_id = pool.get("active_session_id")
         for entry in pool.get("sessions", []):
-            if isinstance(entry, dict) and entry.get("id") == active_id:
+            if isinstance(entry, dict) and entry.get("id") == session_id:
                 entry["status"] = "invalid"
                 entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
                 entry["last_error"] = message
                 entry["invalidated_at"] = datetime.now().isoformat()
                 break
-        rotated = self._activate_next(pool, str(active_id) if active_id else None)
+        rotated = True
+        if session_id == active_id:
+            rotated = self._activate_next(pool, session_id)
         self._save_pool(pool)
         if rotated:
             self.clear_health()
@@ -231,6 +238,47 @@ class CookieSessionService:
             encoding="utf-8",
         )
         return False
+
+    def prepare_parallel_sessions(self, limit: int = 2) -> list[dict[str, str]]:
+        pool = self._load_pool()
+        active_id = pool.get("active_session_id")
+        sessions = [
+            entry
+            for entry in pool.get("sessions", [])
+            if isinstance(entry, dict) and self._entry_ready(entry)
+        ]
+        sessions.sort(
+            key=lambda entry: (
+                0 if entry.get("id") == active_id else 1,
+                str(entry.get("last_used_at") or ""),
+            )
+        )
+        prepared: list[dict[str, str]] = []
+        used_at = datetime.now().isoformat()
+        for entry in sessions[: max(1, min(int(limit), 2))]:
+            session_id = str(entry.get("id"))
+            lane_dir = self.session_path().parent / "lanes" / session_id
+            lane_dir.mkdir(parents=True, exist_ok=True)
+            lane_file = lane_dir / "ig_session.json"
+            lane_file.write_text(
+                json.dumps(
+                    {
+                        "saved_at": entry.get("saved_at"),
+                        "label": entry.get("label"),
+                        "session_id": session_id,
+                        "user_id": entry.get("user_id"),
+                        "cookie_count": len(entry.get("cookies") or []),
+                        "cookies": entry.get("cookies") or [],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            entry["last_used_at"] = used_at
+            prepared.append({"id": session_id, "path": str(lane_file)})
+        self._save_pool(pool)
+        return prepared
 
     def clear_health(self) -> None:
         path = self.health_path()
