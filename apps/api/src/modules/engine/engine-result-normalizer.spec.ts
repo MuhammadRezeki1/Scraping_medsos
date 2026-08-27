@@ -605,6 +605,53 @@ describe("engine result normalizer", () => {
     expect(normalized.records).toBe(1);
   });
 
+  it("requires the primary keyword concept for a broad dataset corpus", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "instagram",
+        result: {
+          posts: [
+            {
+              media_id: "jhonlin",
+              caption: "Program sosial Jhonlin Group untuk warga Tanah Bumbu",
+              taken_at: "2026-08-27T03:00:00.000Z",
+            },
+            {
+              media_id: "generic-social",
+              caption: "Gotong royong memperkuat hubungan sosial warga",
+              taken_at: "2026-08-27T04:00:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "jhonlin",
+          relevance_mode: "broad",
+          preserve_unfiltered: true,
+          dataset_require_all_terms: false,
+          required_term_groups: [["jhonlin"]],
+          date_from: "2026-08-27",
+          date_to: "2026-08-27",
+          max_posts: 50,
+        },
+      },
+    ) as {
+      records: number;
+      result: { posts: Array<{ media_id: string }> };
+      relevanceFilter: { corpusRankingBypassed: boolean; strict: boolean };
+    };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.media_id)).toEqual(["jhonlin"]);
+    expect(normalized.relevanceFilter).toMatchObject({
+      strict: false,
+      corpusRankingBypassed: true,
+      requiredTermGroups: [["jhonlin"]],
+    });
+  });
+
   it("does not treat the discovery hashtag as evidence in every dataset post", () => {
     const normalized = normalizeEngineResult(
       {

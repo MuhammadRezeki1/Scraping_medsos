@@ -29,6 +29,20 @@ describe("DatasetService keyword lifecycle", () => {
     updatedAt: new Date(),
   };
 
+  it("does not use a generic master topic as a collector search lane", () => {
+    const service = new DatasetService({} as never, {} as never, {} as never, {} as never);
+    const internals = service as unknown as {
+      collectorSearchTerms(keyword: string): string[];
+    };
+
+    expect(internals.collectorSearchTerms("jhonlin")).toEqual(["jhonlin"]);
+    expect(internals.collectorSearchTerms("Demonstrasi Jakarta")).toEqual([
+      "Demonstrasi Jakarta",
+      "demonstrasi",
+      "jakarta",
+    ]);
+  });
+
   it("persists a pause before cancelling only automatic collector jobs", async () => {
     const paused = {
       ...keyword,

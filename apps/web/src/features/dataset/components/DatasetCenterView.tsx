@@ -775,8 +775,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   aria-label="Mode relevansi keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Umum - relevansi luas</option>
-                  <option value="strict">Umum - semua konsep wajib</option>
+                  <option value="broad">Luas - konsep utama wajib</option>
+                  <option value="strict">Ketat - semua konsep wajib</option>
                 </select>
                 <Button
                   onClick={() => createKeyword.mutate()}
@@ -839,8 +839,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   aria-label="Edit mode relevansi keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Umum - relevansi luas</option>
-                  <option value="strict">Umum - semua konsep wajib</option>
+                  <option value="broad">Luas - konsep utama wajib</option>
+                  <option value="strict">Ketat - semua konsep wajib</option>
                 </select>
                 <select
                   value={editingKeyword.priority}
@@ -1169,15 +1169,16 @@ function keywordSourceFilterMeta(mode: "strict" | "broad"): {
 } {
   if (mode === "strict") {
     return {
-      label: "Umum",
+      label: "Ketat",
       description:
         "Mengambil akun publik resmi maupun acak; setiap konsep keyword wajib muncul secara relevan.",
       className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
     };
   }
   return {
-    label: "Umum",
-    description: "Mengambil posting publik umum yang relevan dengan keyword.",
+    label: "Luas",
+    description:
+      "Mengambil posting publik yang memuat konsep utama keyword; konsep tambahan memperluas pencarian.",
     className: "border-sky-500/30 bg-sky-500/10 text-sky-300",
   };
 }

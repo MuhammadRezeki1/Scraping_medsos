@@ -1473,7 +1473,7 @@ export class DatasetService {
           : useCompactHashtag
             ? "hashtag_search"
             : "keyword_search";
-      const searchTerms = this.collectorSearchTerms(keyword.keyword, keyword.masterTopic.name);
+      const searchTerms = this.collectorSearchTerms(keyword.keyword);
       const params: Record<string, unknown> = {
         keyword: keyword.keyword,
         search_scope: collectionSpec.relevanceMode,
@@ -3658,7 +3658,6 @@ export class DatasetService {
           typeof nextFilter.search === "string" && nextFilter.search.trim()
             ? nextFilter.search
             : analysisLabel,
-          analysis.masterTopic?.name ?? "",
         );
         const report = await this.reports.create(workspaceId, analysis.createdBy, {
           investigationId: investigation.id,
@@ -4372,12 +4371,12 @@ export class DatasetService {
     });
   }
 
-  private collectorSearchTerms(keyword: string, topicName: string): string[] {
+  private collectorSearchTerms(keyword: string): string[] {
     const normalizedKeyword = this.normalizeText(keyword);
     const tokens = normalizedKeyword.split(" ").filter((token) => token.length >= 3);
     return [
       ...new Set(
-        [keyword.trim(), ...tokens, topicName.trim()]
+        [keyword.trim(), ...tokens]
           .map((term) => term.replace(/\s+/g, " ").trim())
           .filter((term) => term.length >= 3),
       ),

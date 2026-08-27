@@ -3883,13 +3883,15 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
         datasetContextTerms,
         datasetConflictingContextTerms,
       )
-    : preserveUnfiltered
-      ? dateFiltered
-      : dynamicEntityProfile !== null
+    : preserveUnfiltered && requiredTermGroups.length > 0
+      ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
+      : preserveUnfiltered
         ? dateFiltered
-        : requiredTermGroups.length > 0 || excludedTerms.length > 0
-          ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
-          : dateFiltered;
+        : dynamicEntityProfile !== null
+          ? dateFiltered
+          : requiredTermGroups.length > 0 || excludedTerms.length > 0
+            ? filterByRelevance(dateFiltered, requiredTermGroups, excludedTerms, policy)
+            : dateFiltered;
   const entityFiltered = preserveUnfiltered
     ? relevanceFiltered
     : evidenceResolutionEnabled
@@ -3970,7 +3972,20 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
               corpusRankingBypassed: true,
             },
           }
-        : { relevanceFilter: { bypassed: true, reason: "dataset-corpus" } }
+        : requiredTermGroups.length > 0
+          ? {
+              relevanceFilter: {
+                requiredTermGroups,
+                excludedTerms,
+                strict: false,
+                minimumGroupMatches: policy.minimumGroupMatches,
+                anchorRequired: policy.anchorRequired,
+                mandatoryGroupIndexes: policy.mandatoryGroupIndexes,
+                source: explicitRequiredTermGroups.length > 0 ? "explicit" : "automatic",
+                corpusRankingBypassed: true,
+              },
+            }
+          : { relevanceFilter: { bypassed: true, reason: "dataset-corpus" } }
       : {}),
     ...(dynamicEntityProfile !== null
       ? {
