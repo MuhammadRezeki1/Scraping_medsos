@@ -70,6 +70,66 @@ function number(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
+/**
+ * Count records in the different result envelopes returned by the engines.
+ *
+ * Some actor responses wrap the actual collection several levels deep (for
+ * example Instagram returns `[ { item: { posts: [...] } } ]`). Counting only
+ * the outer array makes the API report `1` even though dozens of records are
+ * present. We deliberately select one canonical collection per envelope so
+ * aliases such as News `items`/`articles` are not double-counted.
+ */
+const recordCollectionKeys = ["posts", "items", "tweets", "videos", "articles", "results"] as const;
+const recordEnvelopeKeys = ["result", "item", "data"] as const;
+const recordIdentityKeys = [
+  "id",
+  "post_id",
+  "tweet_id",
+  "video_id",
+  "article_id",
+  "shortcode",
+  "url",
+  "permalink",
+  "text",
+  "caption",
+  "title",
+] as const;
+
+function looksLikeRecord(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    recordIdentityKeys.some((key) => value[key] !== undefined && value[key] !== null)
+  );
+}
+
+function countResultRecords(value: unknown, depth = 0): number {
+  if (depth > 8 || value === null || value === undefined) return 0;
+
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 0;
+    // A collection of actual records is already the canonical count. Do not
+    // recurse into each record because records can contain media/entity arrays.
+    if (value.some(looksLikeRecord)) return value.length;
+    for (const entry of value) {
+      const nested = countResultRecords(entry, depth + 1);
+      if (nested > 0) return nested;
+    }
+    return value.length;
+  }
+
+  if (!isRecord(value)) return 0;
+
+  for (const key of recordCollectionKeys) {
+    const collection = value[key];
+    if (Array.isArray(collection)) return collection.length;
+  }
+  for (const key of recordEnvelopeKeys) {
+    const nested = countResultRecords(value[key], depth + 1);
+    if (nested > 0) return nested;
+  }
+  return 0;
+}
+
 function status(value: unknown): EngineJobStatus {
   const candidate = text(value)?.toLowerCase();
   const aliases: Record<string, EngineJobStatus> = {
@@ -139,11 +199,12 @@ function toResult(definition: EngineDefinition, jobId: string, payload: unknown)
       : [];
   const resolvedJobId = text(data.job_uid) ?? text(data.job_id) ?? text(data.jobId) ?? jobId;
   const resolvedStatus = status(data.status);
+  const inferredRecords = countResultRecords(result);
   const response: EngineJobResult = {
     platform: definition.platform,
     jobId: resolvedJobId,
     status: resolvedStatus === "unknown" ? "completed" : resolvedStatus,
-    records: number(data.total_items ?? data.records) || items.length,
+    records: inferredRecords || number(data.total_items ?? data.records) || items.length,
     result,
     retrievedAt: new Date().toISOString(),
   };

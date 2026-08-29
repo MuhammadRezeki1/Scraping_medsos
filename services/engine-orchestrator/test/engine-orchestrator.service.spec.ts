@@ -588,6 +588,68 @@ describe("EngineOrchestratorService", () => {
     }
   });
 
+  it("counts nested actor collections instead of the wrapper envelope", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            job_id: "ig_nested_result",
+            status: "completed",
+            // Instagram's actor response is wrapped in a one-element array.
+            result: [
+              {
+                item: {
+                  posts: [
+                    { shortcode: "one", caption: "kopi dari hati" },
+                    { shortcode: "two", caption: "kopi dari hati" },
+                    { shortcode: "three", caption: "kopi dari hati" },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    try {
+      const result = await new HttpEngineClient().getResult(definition, "ig_nested_result");
+
+      assert.equal(result.records, 3);
+      assert.equal(Array.isArray(result.result), true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("uses one canonical collection when an engine exposes aliases", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            job_id: "news_alias_result",
+            status: "completed",
+            result: {
+              items: [{ id: "n1" }, { id: "n2" }],
+              articles: [{ id: "n1" }, { id: "n2" }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    try {
+      const result = await new HttpEngineClient().getResult(definition, "news_alias_result");
+
+      assert.equal(result.records, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("preserves unavailable health details from a 503 response", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
