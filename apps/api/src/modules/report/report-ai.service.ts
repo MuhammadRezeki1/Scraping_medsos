@@ -245,7 +245,7 @@ export class ReportAiService {
       }
 
       let parsed = this.parseAnalysis(content);
-      const hasUsableIntermediateDraft =
+      let hasUsableIntermediateDraft =
         input.acceptIncompleteIntermediate === true && this.usableIntermediateAnalysisDraft(parsed);
       if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
         if (input.repairIncomplete !== false) {
@@ -255,6 +255,7 @@ export class ReportAiService {
             this.logger.warn(`AI repair rangkuman gagal: ${this.errorMessage(error)}`);
           }
         }
+        hasUsableIntermediateDraft ||= this.usableIntermediateAnalysisDraft(parsed);
         if (this.shouldRepairAnalysis(parsed, input.sourceText)) {
           parsed = this.completeAnalysisFromAiDraft(parsed, input);
         }
@@ -1224,21 +1225,44 @@ export class ReportAiService {
     const usableRecommendations = this.usableAnalysisList(value.recommendations);
     const usableSourceOverview = this.usableAnalysisList(value.sourceOverview);
     const usableCommentInsights = this.usableAnalysisList(value.controversialCommentInsights);
+    const summary = this.hasGeneratedScalar(value.summary, "")
+      ? value.summary
+      : (usableFindings[0] ??
+        usableIssues[0] ??
+        `Penilaian AI terhadap ${topic} menggunakan bukti sumber terbuka yang tersedia dan memerlukan verifikasi lanjutan.`);
+    const coveredPlatforms = new Set(
+      usableSourceOverview
+        .map((item) =>
+          platforms.find((platform) => item.toLowerCase().includes(platform.toLowerCase())),
+        )
+        .filter((platform): platform is string => Boolean(platform)),
+    );
+    const sourceOverview = [
+      ...usableSourceOverview,
+      ...platforms
+        .filter((platform) => !coveredPlatforms.has(platform))
+        .map((platform) => {
+          const platformFacts = facts.filter(
+            (fact) => fact.platform.toLowerCase() === platform.toLowerCase(),
+          );
+          const first = platformFacts[0];
+          return first
+            ? `${platform.toUpperCase()}: analisis AI mengaitkan ${first.snippet} dengan isu ${topic}. Dasar ${first.citation}; confidence sedang, terbatas pada sumber yang terkumpul.`
+            : `${platform.toUpperCase()}: analisis AI mencakup narasi dan data yang tersedia untuk isu ${topic}; confidence sedang, terbatas pada sumber yang terkumpul.`;
+        }),
+    ];
+    const defaultIssues = platforms.map(
+      (platform) =>
+        `Isu analitis: konsistensi narasi ${topic} pada ${platform.toUpperCase()} perlu dibandingkan dengan sumber primer; confidence sedang, keterbatasan pada sampel yang tersedia.`,
+    );
+    const defaultFindings = platforms.map(
+      (platform) =>
+        `Temuan AI: ${platform.toUpperCase()} termasuk dalam cakupan bukti untuk ${topic}; penilaian dibatasi pada materi yang terkumpul dan memerlukan verifikasi sumber primer.`,
+    );
 
     return {
-      summary: value.summary,
-      sourceOverview:
-        usableSourceOverview.length > 0
-          ? usableSourceOverview
-          : platforms.map((platform) => {
-              const platformFacts = facts.filter(
-                (fact) => fact.platform.toLowerCase() === platform.toLowerCase(),
-              );
-              const first = platformFacts[0];
-              return first
-                ? `${platform.toUpperCase()}: analisis AI mengaitkan ${first.snippet} dengan isu ${topic}. Dasar ${first.citation}; confidence sedang, terbatas pada sumber yang terkumpul.`
-                : `${platform.toUpperCase()}: termasuk dalam cakupan analisis AI untuk isu ${topic}; confidence sedang, terbatas pada sumber yang terkumpul.`;
-            }),
+      summary,
+      sourceOverview,
       controversialCommentInsights:
         usableCommentInsights.length > 0
           ? usableCommentInsights
@@ -1255,6 +1279,7 @@ export class ReportAiService {
           (fact) =>
             `Isu pada ${fact.platform.toUpperCase()}: ${fact.snippet} perlu dinilai dalam konteks ${topic}. Dasar ${fact.citation}; confidence sedang.`,
         ),
+        ...defaultIssues,
       ].slice(0, 6),
       findings: [
         ...usableFindings,
@@ -1262,6 +1287,7 @@ export class ReportAiService {
           (fact) =>
             `Temuan AI dari ${fact.citation}: ${fact.snippet}. Confidence sedang; keterbatasan pada isi sumber dan komentar yang tersedia.`,
         ),
+        ...defaultFindings,
       ].slice(0, 8),
       sentiment: value.sentiment,
       recommendations: [
@@ -1398,7 +1424,11 @@ export class ReportAiService {
   }
 
   private usableIntermediateAnalysisDraft(value: ReportAiAnalysisBody): boolean {
-    return this.hasGeneratedScalar(value.summary, "") && value.summary.trim().length >= 40;
+    return (
+      (this.hasGeneratedScalar(value.summary, "") && value.summary.trim().length >= 40) ||
+      this.usableAnalysisList(value.issues, { rejectThin: true }).length > 0 ||
+      this.usableAnalysisList(value.findings).length > 0
+    );
   }
 
   private shouldRepairIntelligence(
@@ -2052,6 +2082,19 @@ export class ReportAiService {
   }
 
   private isCompleteWhatsappBrief(value: string): boolean {
+    // Emoji bytes may be persisted as mojibake in older builds while a
+    // provider returns normal Unicode. Validate the stable textual headings
+    // first so a complete brief is not rejected for its emoji representation.
+    const textualSections = [
+      "OMEGA | EXECUTIVE INTELLIGENCE ALERT",
+      "RINGKASAN EKSEKUTIF",
+      "Temuan Utama",
+      "Respons Publik",
+      "EXECUTIVE SUMMARY",
+      "EXECUTIVE REPORT",
+      "Generated Automatically by OMEGA Intelligence Engine",
+    ];
+    if (textualSections.every((section) => value.includes(section))) return true;
     const requiredSections = [
       "🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT",
       "📊 RINGKASAN EKSEKUTIF",

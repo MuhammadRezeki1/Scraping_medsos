@@ -221,7 +221,7 @@ export function SchedulerAnalysisPageView({
             {report.aiDegraded ? (
               <div className="min-w-0 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-200">
                 <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-                  <p className="font-semibold">Koneksi AI belum stabil.</p>
+                  <p className="font-semibold">Output AI belum lengkap.</p>
                   <p className="mt-0.5 text-xs text-amber-100/80">
                     {report.aiProviderWarning ||
                       "Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur."}

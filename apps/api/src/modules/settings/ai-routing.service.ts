@@ -505,6 +505,20 @@ export class AiRoutingService {
       existing.name = "Provider VPS (environment)";
       existing.baseUrl = baseUrl;
       existing.managedBy = "environment";
+      // Runtime success updates can persist the environment route without a
+      // discovery snapshot. Keep the selected env combo visible and
+      // selectable in AI Routing until the next explicit sync.
+      if (existing.combo && (!existing.availableCombos || existing.availableCombos.length === 0)) {
+        existing.availableCombos = [existing.combo];
+      }
+      if (existing.combo && existing.lastTestStatus === "healthy") {
+        existing.comboHealth ??= {};
+        existing.comboHealth[existing.combo] ??= {
+          status: "healthy",
+          ...(existing.lastTestAt ? { checkedAt: existing.lastTestAt } : {}),
+          message: existing.lastTestMessage ?? "Inferensi laporan berhasil",
+        };
+      }
       return routes;
     }
     const now = new Date().toISOString();
