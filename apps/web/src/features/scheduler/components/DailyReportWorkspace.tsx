@@ -54,16 +54,21 @@ export function DailyReportWorkspace({
   detail,
   schedulerId,
   executionId,
+  configuredQuery,
 }: {
   detail: SchedulerExecutionDetail;
   schedulerId: string;
   executionId: string;
+  configuredQuery?: string;
 }) {
   const report = detail.dailyReport;
   const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [subject, setSubject] = useState<SubjectFilter>("all");
-  const [period, setPeriod] = useState<PeriodFilter>("30d");
+  // A scrape-only execution has no report date window yet. Show its complete
+  // collected corpus immediately; once a report exists retain the normal 30d
+  // default used by the report view.
+  const [period, setPeriod] = useState<PeriodFilter>(report ? "30d" : "all");
   const [query, setQuery] = useState("");
   const [fromTime, setFromTime] = useState("00:00");
   const [toTime, setToTime] = useState("23:59");
@@ -72,9 +77,22 @@ export function DailyReportWorkspace({
   const [pageSize, setPageSize] = useState(12);
   const [copied, setCopied] = useState(false);
 
-  const sources = useMemo(() => (report?.sources ?? []).map(normalizeSource), [report?.sources]);
+  const sources = useMemo(() => {
+    if (report?.sources?.length) return report.sources.map(normalizeSource);
+    return detail.jobs.flatMap((job) => jobSources(job, configuredQuery)).map(normalizeSource);
+  }, [configuredQuery, detail.jobs, report?.sources]);
+  const configuredQueries = useMemo(() => {
+    const fromReport = report?.queries ?? [];
+    if (fromReport.length > 0) return uniqueLabels(fromReport);
+    // During scrape-only runs the execution has no daily report yet. Use the
+    // scheduler's configured query as the authoritative subject instead of
+    // exposing provider-specific targets (for example an Instagram hashtag
+    // slug) as separate keyword tabs.
+    if (configuredQuery) return uniqueLabels(configuredQuery.split(","));
+    return uniqueLabels(detail.jobs.map((job) => cleanJobTarget(job.target)).filter(Boolean));
+  }, [configuredQuery, detail.jobs, report?.queries]);
   const subjects = useMemo(() => {
-    const configured = uniqueLabels(report?.queries ?? []);
+    const configured = configuredQueries;
     return [
       {
         key: "all",
@@ -89,7 +107,7 @@ export function DailyReportWorkspace({
         icon: UserRound,
       })),
     ];
-  }, [report?.queries]);
+  }, [configuredQueries]);
   const configuredSubjectKeys = useMemo(
     () => subjects.filter(({ key }) => key !== "all").map(({ key }) => key),
     [subjects],
@@ -173,8 +191,9 @@ export function DailyReportWorkspace({
         <div>
           <h5 className="text-base font-bold text-foreground">Dataset Pantau Harian</h5>
           <p className="mt-1 text-xs text-muted-foreground">
-            Postingan hasil eksekusi terpilih sesuai filter schedule, lengkap dengan komentar
-            teratas.
+            {report
+              ? "Postingan hasil eksekusi terpilih sesuai filter schedule, lengkap dengan komentar teratas."
+              : "Hasil scrape ditampilkan per platform terlebih dahulu. Analisa AI akan muncul setelah dijalankan."}
           </p>
         </div>
         {report ? (
@@ -222,7 +241,9 @@ export function DailyReportWorkspace({
               Buka Laporan Analisis
             </Link>
           </div>
-        ) : null}
+        ) : (
+          <Badge variant="info">Scrape selesai · AI belum dijalankan</Badge>
+        )}
       </div>
 
       {subjects.length > 2 ? (
@@ -571,6 +592,202 @@ function Metric({
       <span className="mt-0.5 block text-[10px]">{label}</span>
     </span>
   );
+}
+
+type JobRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JobRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function firstValue(record: JobRecord, keys: string[]): unknown {
+  for (const key of keys) {
+    const value = record[key];
+    if (value !== undefined && value !== null && value !== "") return value;
+  }
+  return undefined;
+}
+
+function textValue(record: JobRecord, keys: string[]): string {
+  const value = firstValue(record, keys);
+  return typeof value === "string" ? value.trim() : value === undefined ? "" : String(value);
+}
+
+function nestedNumber(record: JobRecord, keys: string[]): number {
+  const value = firstValue(record, keys);
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number(value.replace(/[^\d.-]/g, ""));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function sourceDate(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const milliseconds = value < 10_000_000_000 ? value * 1_000 : value;
+    return new Date(milliseconds).toISOString();
+  }
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return "";
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const numeric = Number(text);
+    const milliseconds = numeric < 10_000_000_000 ? numeric * 1_000 : numeric;
+    return new Date(milliseconds).toISOString();
+  }
+  return Number.isFinite(Date.parse(text)) ? text : "";
+}
+
+function looksLikePost(value: JobRecord): boolean {
+  return [
+    "tweet_id",
+    "post_id",
+    "video_id",
+    "shortcode",
+    "url",
+    "permalink",
+    "caption",
+    "rawContent",
+    "content",
+    "title",
+  ].some((key) => value[key] !== undefined && value[key] !== null);
+}
+
+function flattenJobRecord(value: JobRecord): JobRecord {
+  for (const key of ["raw", "post", "video", "tweet", "content", "item"]) {
+    if (isRecord(value[key])) return { ...value, ...value[key] };
+  }
+  return value;
+}
+
+function collectJobRecords(value: unknown, depth = 0): JobRecord[] {
+  if (depth > 8 || value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value.flatMap((item) => collectJobRecords(item, depth + 1));
+  if (!isRecord(value)) return [];
+  const flattened = flattenJobRecord(value);
+  if (looksLikePost(flattened)) return [flattened];
+  // Some providers wrap their payload as `{ item: { posts: [...] } }`.
+  // Inspect the flattened item as well as the outer envelope so those posts
+  // are available before AI/report generation (not only after a daily report).
+  for (const key of ["tweets", "posts", "videos", "items", "results", "data", "result"]) {
+    const nested = flattened[key];
+    if (nested !== undefined) {
+      const records = collectJobRecords(nested, depth + 1);
+      if (records.length > 0) return records;
+    }
+  }
+  return [];
+}
+
+function cleanJobTarget(target: string): string {
+  return String(target ?? "")
+    .replace(/\s+-filter:\S+/gi, "")
+    .trim();
+}
+
+function jobSources(
+  job: SchedulerExecutionDetail["jobs"][number],
+  configuredQuery?: string,
+): DailySource[] {
+  const query = String(configuredQuery || cleanJobTarget(job.target)).trim();
+  const records = collectJobRecords(job.result);
+  const seen = new Set<string>();
+  return records.flatMap((raw) => {
+    const record = flattenJobRecord(raw);
+    const url = textValue(record, [
+      "url",
+      "post_url",
+      "tweet_url",
+      "video_url",
+      "permalink",
+      "webVideoUrl",
+      "source_url",
+    ]);
+    const id = textValue(record, ["tweet_id", "post_id", "video_id", "shortcode", "id"]);
+    const identity = url || id;
+    if (!identity || seen.has(identity)) return [];
+    seen.add(identity);
+    const author = firstValue(record, ["author", "user", "owner"]);
+    const authorRecord = isRecord(author) ? author : undefined;
+    const stats = isRecord(record.stats)
+      ? record.stats
+      : isRecord(record.engagement)
+        ? record.engagement
+        : record;
+    return [
+      {
+        platform: job.platform,
+        query,
+        matchedQueries: query ? [query] : [],
+        author: authorRecord
+          ? textValue(authorRecord, [
+              "display_name",
+              "displayname",
+              "full_name",
+              "name",
+              "username",
+            ])
+          : textValue(record, ["author_name", "display_name", "displayname", "username"]),
+        caption: textValue(record, [
+          "caption",
+          "rawContent",
+          "content",
+          "full_text",
+          "text",
+          "description",
+          "title",
+        ]),
+        url,
+        imageUrl:
+          textValue(record, [
+            "imageUrl",
+            "image_url",
+            "thumbnail",
+            "thumbnail_url",
+            "display_url",
+            "media_url",
+          ]) ||
+          (authorRecord ? textValue(authorRecord, ["profile_pic_url", "profileImageUrl"]) : ""),
+        postedAt: sourceDate(
+          firstValue(record, [
+            "created_at",
+            "date",
+            "posted_at",
+            "published_at",
+            "publish_date",
+            "taken_at_iso",
+            "taken_at",
+            "timestamp",
+            "create_time_iso",
+            "create_time",
+          ]),
+        ),
+        likesCount: nestedNumber(stats, ["like_count", "likes_count", "likes", "likeCount"]),
+        viewsCount: nestedNumber(stats, [
+          "view_count",
+          "views_count",
+          "views",
+          "viewCount",
+          "play_count",
+        ]),
+        commentsCount: nestedNumber(stats, [
+          "comment_count",
+          "comments_count",
+          "comments",
+          "reply_count",
+          "replyCount",
+        ]),
+        sharesCount: nestedNumber(stats, [
+          "share_count",
+          "shares_count",
+          "shares",
+          "retweet_count",
+          "retweetCount",
+        ]),
+        topComments: [],
+      },
+    ];
+  });
 }
 
 function normalizeSource(source: DailySource) {

@@ -205,6 +205,20 @@ function requestedLimit(input: unknown): number | null {
   return null;
 }
 
+/**
+ * Schedule collection is a corpus harvest, not an engagement-qualified feed.
+ * The scheduler marks these requests with schedule_output_limit so the final
+ * report can apply its own platform/query/date filters after ingestion.
+ */
+function requestedScheduleInclusive(input: unknown): boolean {
+  if (!isRecord(input) || !isRecord(input.params)) return false;
+  const value = input.params.schedule_output_limit;
+  return (
+    (typeof value === "number" && Number.isFinite(value) && value > 0) ||
+    input.params.crawl_mode === "SCHEDULE_REFRESH"
+  );
+}
+
 function requestedActor(input: unknown): string {
   return isRecord(input) && typeof input.actor === "string" ? input.actor : "";
 }
@@ -3201,6 +3215,7 @@ function filterDeduplicateAndRank(
   language: string,
   preferPriorityMedia = true,
   finalTarget: number | null = null,
+  inclusiveSelection = false,
   depth = 0,
 ): unknown {
   if (depth > 8) return value;
@@ -3237,21 +3252,25 @@ function filterDeduplicateAndRank(
       const accepted = cohortScored.filter(
         (item) => !useGeneralPlatformRanking || passesGeneralRelevance(item, entityPhrase),
       );
-      const sorted = accepted.sort((left, right) => {
-        if (!preferPriorityMedia) return score(right) - score(left);
-        if (useGeneralPlatformRanking) return compareGeneralCandidates(left, right);
-        const finalDifference = Number(right.final_score ?? 0) - Number(left.final_score ?? 0);
-        if (finalDifference !== 0) return finalDifference;
-        for (const keys of [
-          ["view_count", "views", "play_count"],
-          ["comment_count", "comments_count"],
-          ["like_count", "likes", "likes_count"],
-        ]) {
-          const difference = nestedNumeric(right, keys) - nestedNumeric(left, keys);
-          if (difference !== 0) return difference;
-        }
-        return (contentDate(right)?.getTime() ?? 0) - (contentDate(left)?.getTime() ?? 0);
-      });
+      // Schedule collection keeps provider order. Ranking belongs to the
+      // Dataset Center/report selection layer, not the Twitter scrape itself.
+      const sorted = inclusiveSelection
+        ? accepted
+        : accepted.sort((left, right) => {
+            if (!preferPriorityMedia) return score(right) - score(left);
+            if (useGeneralPlatformRanking) return compareGeneralCandidates(left, right);
+            const finalDifference = Number(right.final_score ?? 0) - Number(left.final_score ?? 0);
+            if (finalDifference !== 0) return finalDifference;
+            for (const keys of [
+              ["view_count", "views", "play_count"],
+              ["comment_count", "comments_count"],
+              ["like_count", "likes", "likes_count"],
+            ]) {
+              const difference = nestedNumeric(right, keys) - nestedNumeric(left, keys);
+              if (difference !== 0) return difference;
+            }
+            return (contentDate(right)?.getTime() ?? 0) - (contentDate(left)?.getTime() ?? 0);
+          });
       const identities = new Set<string>();
       const fingerprints = new Set<string>();
       const ranked = sorted.filter((item) => {
@@ -3270,13 +3289,12 @@ function filterDeduplicateAndRank(
       const selected = mediaOnly ? priorityMedia : ranked;
       if (!useGeneralPlatformRanking) return selected;
       const qualifiedSelection =
-        platform === "twitter" && relevanceMode === "broad"
+        platform === "twitter" && relevanceMode === "broad" && !inclusiveSelection
           ? selected.filter(passesTwitterSelectionGate)
           : selected;
-      return selectWithCreatorDiversity(
-        qualifiedSelection,
-        finalTarget ?? qualifiedSelection.length,
-      );
+      return inclusiveSelection
+        ? qualifiedSelection.slice(0, finalTarget ?? qualifiedSelection.length)
+        : selectWithCreatorDiversity(qualifiedSelection, finalTarget ?? qualifiedSelection.length);
     }
     return value.map((item) =>
       filterDeduplicateAndRank(
@@ -3291,6 +3309,7 @@ function filterDeduplicateAndRank(
         language,
         preferPriorityMedia,
         finalTarget,
+        inclusiveSelection,
         depth + 1,
       ),
     );
@@ -3311,6 +3330,7 @@ function filterDeduplicateAndRank(
         language,
         preferPriorityMedia,
         finalTarget,
+        inclusiveSelection,
         depth + 1,
       );
       if (Array.isArray(ranked[key]))
@@ -3936,6 +3956,7 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
             language,
             true,
             limit,
+            requestedScheduleInclusive(input),
           )
         : entityFiltered;
   const cappedResult =

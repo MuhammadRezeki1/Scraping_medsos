@@ -2257,6 +2257,55 @@ describe("engine result normalizer", () => {
     });
   });
 
+  it("keeps low-engagement Twitter evidence for Schedule collection", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "twitter",
+        result: {
+          tweets: [
+            {
+              tweet_id: "schedule-twitter-1",
+              content: "Sungai Siak menjadi perhatian warga Pekanbaru hari ini",
+              created_at: "2026-08-29T04:30:00.000Z",
+              lang: "id",
+              author: { username: "laporan-riau" },
+              stats: { like_count: 0, reply_count: 0, retweet_count: 0, view_count: 12 },
+            },
+            {
+              tweet_id: "schedule-twitter-2",
+              content: "Pemantauan kualitas air Sungai Siak terus dilakukan",
+              created_at: "2026-08-28T04:30:00.000Z",
+              lang: "id",
+              author: { username: "info-riau" },
+              stats: { like_count: 1, reply_count: 0, retweet_count: 0, view_count: 35 },
+            },
+          ],
+        },
+      },
+      {
+        actor: "twitter_search_tweets",
+        params: {
+          keyword: "Sungai Siak",
+          schedule_query: "Sungai Siak",
+          schedule_output_limit: 5,
+          asre_requested_output: 5,
+          limit: 120,
+          relevance_mode: "broad",
+          media_only: false,
+          dataset_require_all_terms: true,
+          required_term_groups: [["sungai"], ["siak"]],
+          date_from: "2026-08-01",
+          date_to: "2026-08-30",
+        },
+      },
+    ) as { records: number; result: { tweets: Array<{ tweet_id: string }> } };
+
+    expect(normalized.records).toBe(2);
+    const ids = normalized.result.tweets.map((tweet) => tweet.tweet_id);
+    expect(ids).toEqual(expect.arrayContaining(["schedule-twitter-1", "schedule-twitter-2"]));
+    expect(ids[0]).toBe("schedule-twitter-1");
+  });
+
   it("applies a soft creator diversity penalty without banning strong repeated accounts", () => {
     const candidates = [
       ...Array.from({ length: 20 }, (_, index) => ({

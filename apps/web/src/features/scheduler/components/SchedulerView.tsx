@@ -2784,6 +2784,7 @@ export function SchedulerDetail({
         workspaceId={workspaceId}
         schedulerId={item.id}
         readOnly={readOnly}
+        configuredQuery={query}
       />
     </div>
   );
@@ -2930,10 +2931,12 @@ function SchedulerExecutionResults({
   workspaceId,
   schedulerId,
   readOnly,
+  configuredQuery,
 }: {
   workspaceId: string;
   schedulerId: string;
   readOnly: boolean;
+  configuredQuery?: string;
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -3095,13 +3098,11 @@ function SchedulerExecutionResults({
           ) : detailQuery.data ? (
             <div className="space-y-4">
               <MissionTransparency mission={detailQuery.data.mission} />
-              {!detailQuery.data.dailyReport ? (
-                <IncrementalPlatformResults jobs={detailQuery.data.jobs} />
-              ) : null}
               <DailyReportWorkspace
                 detail={detailQuery.data}
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
+                {...(configuredQuery ? { configuredQuery } : {})}
               />
             </div>
           ) : (
@@ -3411,36 +3412,6 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
             <span>{event.event}</span>
             <time className="shrink-0 font-mono text-muted-foreground">{event.timestampWib}</time>
           </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function IncrementalPlatformResults({ jobs }: { jobs: SchedulerExecutionDetail["jobs"] }) {
-  const completed = jobs.filter(
-    (job) => ["completed", "partial_success"].includes(job.status) && job.records > 0,
-  );
-  if (completed.length === 0) return null;
-
-  return (
-    <section className="space-y-4 rounded-lg border border-primary/30 bg-primary/5 p-4">
-      <div>
-        <h4 className="font-mono text-sm font-bold">Hasil Masuk Real-time</h4>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Setiap platform langsung tampil setelah worker platform tersebut selesai; tidak menunggu
-          seluruh mission.
-        </p>
-      </div>
-      <div className="space-y-4">
-        {completed.map((job) => (
-          <article key={job.id} className="space-y-3 rounded-md border border-border bg-card p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <strong className="font-mono text-xs">{platformLabel(job.platform)}</strong>
-              <Badge variant="success">{job.records} posting</Badge>
-            </div>
-            <EngineResultView result={job} compact showTechnicalJson={false} />
-          </article>
         ))}
       </div>
     </section>

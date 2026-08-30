@@ -480,17 +480,21 @@ export class SchedulerJobProcessor {
       }
       const operationalFailedJobs =
         failed.length + this.scheduledCommentFailureCount(latestExecution.engineJobs);
-      const reportSources = await this.createDailyAnalysisReport(
-        message,
-        jobs,
-        outcome.commentReferences,
-        operationalFailedJobs,
-      );
+      // Manual operator runs are collection refreshes only. Keep the freshly
+      // scraped corpus available for review without entering the AI phase.
+      const reportSources = message.manualRun
+        ? []
+        : await this.createDailyAnalysisReport(
+            message,
+            jobs,
+            outcome.commentReferences,
+            operationalFailedJobs,
+          );
       if (await this.isExecutionCancelled(message)) return;
       const finalSources = reportSources.length > 0 ? reportSources : reconciledSources;
       // The report snapshot is the final Schedule selection. It can be more
       // complete than the earlier validation read when Dataset Center
-      // ingestion finishes during AI/report generation.
+      // ingestion finishes during AI/report generation (or scrape-only sync).
       const actualCounts =
         finalSources.length > 0
           ? this.selectedPlatformCoverage(configuredPlatforms, finalSources)
@@ -602,7 +606,7 @@ export class SchedulerJobProcessor {
         Date.now() - startedAt.getTime(),
         message.recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.COMPLETED,
         [
-          `Engine jobs, comment enrichment, and analysis completed: ${completed
+          `${message.manualRun ? "Engine scrape completed (AI skipped)" : "Engine jobs, comment enrichment, and analysis completed"}: ${completed
             .map((job) => `${job.platform}:${job.records}`)
             .join(", ")}`,
           `Dataset Center: ${storedSources.length} posting`,
@@ -1135,16 +1139,18 @@ export class SchedulerJobProcessor {
       }
     }
 
-    // Collection is completed for every configured platform first. Comment
-    // enrichment then runs as one explicit phase before analysis and the
-    // executive report, so platform switching cannot leave a report half built.
-    commentReferences.push(
-      ...(await this.enrichScheduledComments(
-        message,
-        pendingCommentSearchReferences,
-        pendingCommentStoredSources,
-      )),
-    );
+    // Collection is completed for every configured platform first. Manual
+    // operator runs are intentionally scrape-only, so comments and analysis
+    // are deferred until a later report/refresh action.
+    if (!message.manualRun) {
+      commentReferences.push(
+        ...(await this.enrichScheduledComments(
+          message,
+          pendingCommentSearchReferences,
+          pendingCommentStoredSources,
+        )),
+      );
+    }
 
     return { jobs, commentReferences };
   }
