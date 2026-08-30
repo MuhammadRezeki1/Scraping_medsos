@@ -79,7 +79,10 @@ export function DailyReportWorkspace({
 
   const sources = useMemo(() => {
     if (report?.sources?.length) return report.sources.map(normalizeSource);
-    return detail.jobs.flatMap((job) => jobSources(job, configuredQuery)).map(normalizeSource);
+    const searchSources = detail.jobs
+      .filter((job) => !isCommentJob(job))
+      .flatMap((job) => jobSources(job, configuredQuery));
+    return mergeLiveComments(searchSources, detail.jobs).map(normalizeSource);
   }, [configuredQuery, detail.jobs, report?.sources]);
   const configuredQueries = useMemo(() => {
     const fromReport = report?.queries ?? [];
@@ -613,6 +616,26 @@ function textValue(record: JobRecord, keys: string[]): string {
   return typeof value === "string" ? value.trim() : value === undefined ? "" : String(value);
 }
 
+function nestedTextValue(record: JobRecord, keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (isRecord(value)) {
+      const nested = textValue(value, [
+        "display_name",
+        "displayName",
+        "full_name",
+        "username",
+        "screen_name",
+        "nickname",
+        "name",
+      ]);
+      if (nested) return nested;
+    }
+  }
+  return "";
+}
+
 function nestedNumber(record: JobRecord, keys: string[]): number {
   const value = firstValue(record, keys);
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -651,6 +674,114 @@ function looksLikePost(value: JobRecord): boolean {
     "content",
     "title",
   ].some((key) => value[key] !== undefined && value[key] !== null);
+}
+
+function isCommentJob(job: SchedulerExecutionDetail["jobs"][number]): boolean {
+  return /comment|repl(?:y|ies)/i.test(String(job.actor ?? ""));
+}
+
+function looksLikeComment(value: JobRecord): boolean {
+  return ["text", "comment", "content", "body", "full_text"].some(
+    (key) => typeof value[key] === "string" && String(value[key]).trim().length > 0,
+  );
+}
+
+function collectCommentRecords(value: unknown, depth = 0): JobRecord[] {
+  if (depth > 10 || value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value.flatMap((item) => collectCommentRecords(item, depth + 1));
+  if (!isRecord(value)) return [];
+  if (looksLikeComment(value)) return [value];
+  for (const key of [
+    "topComments",
+    "top_comments",
+    "comments",
+    "replies",
+    "items",
+    "results",
+    "data",
+    "result",
+    "item",
+  ]) {
+    const nested = value[key];
+    if (nested === undefined) continue;
+    const records = collectCommentRecords(nested, depth + 1);
+    if (records.length > 0) return records;
+  }
+  return [];
+}
+
+function canonicalSourceUrl(value: string): string {
+  return value
+    .trim()
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "")
+    .toLocaleLowerCase();
+}
+
+function mergeLiveComments(
+  sources: DailySource[],
+  jobs: SchedulerExecutionDetail["jobs"],
+): DailySource[] {
+  const merged = sources.map((source) => ({
+    ...source,
+    topComments: Array.isArray(source.topComments) ? [...source.topComments] : [],
+  }));
+  const sourceByKey = new Map<string, number>(
+    merged
+      .map(
+        (source, index) =>
+          [
+            `${normalizePlatform(source.platform)}|${canonicalSourceUrl(source.url)}`,
+            index,
+          ] as const,
+      )
+      .filter(([key]) => !key.endsWith("|")),
+  );
+
+  for (const job of jobs) {
+    if (!isCommentJob(job)) continue;
+    const records = collectCommentRecords(job.result);
+    if (records.length === 0) continue;
+    const parentUrl =
+      textValue(records[0] ?? {}, ["parentPostUrl", "parent_post_url", "post_url", "url"]) ||
+      String(job.target ?? "").trim();
+    if (!parentUrl) continue;
+    const key = `${normalizePlatform(job.platform)}|${canonicalSourceUrl(parentUrl)}`;
+    const comments = records
+      .map((record) => ({
+        author: nestedTextValue(record, [
+          "author",
+          "username",
+          "screen_name",
+          "display_name",
+          "nickname",
+          "user",
+        ]),
+        text: textValue(record, ["text", "comment", "content", "body", "full_text"]),
+        likes: nestedNumber(record, [
+          "likes",
+          "like_count",
+          "likes_count",
+          "favorite_count",
+          "digg_count",
+        ]),
+      }))
+      .filter((comment) => comment.text);
+    if (comments.length === 0) continue;
+    const index = sourceByKey.get(key);
+    if (index === undefined) continue;
+    const source = merged[index];
+    if (!source) continue;
+    const existing = new Set(
+      source.topComments.map((comment) => `${comment.author}|${comment.text}`),
+    );
+    source.topComments = [
+      ...source.topComments,
+      ...comments.filter((comment) => !existing.has(`${comment.author}|${comment.text}`)),
+    ].slice(0, 10);
+    source.commentsCount = Math.max(source.commentsCount, records.length);
+  }
+  return merged;
 }
 
 function flattenJobRecord(value: JobRecord): JobRecord {
@@ -814,9 +945,10 @@ function normalizeSource(source: DailySource) {
             .map((value) => value.trim())
             .filter(Boolean)
         : [],
-    topComments: Array.isArray(source.topComments)
-      ? source.topComments.filter((comment) => Number(comment.likes) > 0).slice(0, 10)
-      : [],
+    // Keep zero-like comments visible while the comment worker is collecting;
+    // a newly fetched comment is still useful evidence even before likes are
+    // available from the provider.
+    topComments: Array.isArray(source.topComments) ? source.topComments.slice(0, 10) : [],
   };
 }
 
