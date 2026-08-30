@@ -67,6 +67,12 @@ export function DailyReportWorkspace({
 }) {
   const report = detail.dailyReport;
   const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
+  const executionStatus = String(detail.status ?? "").toLocaleLowerCase();
+  const scrapeStatusLabel = ["created", "queued", "waiting"].includes(executionStatus)
+    ? "Menunggu scrape · menampilkan data awal Dataset Center"
+    : ["running", "retry", "retrying"].includes(executionStatus)
+      ? "Scrape sedang berjalan · hasil diperbarui otomatis"
+      : "Scrape selesai · AI belum dijalankan";
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [subject, setSubject] = useState<SubjectFilter>("all");
   // A scrape-only execution has no report date window yet. Show its complete
@@ -265,7 +271,7 @@ export function DailyReportWorkspace({
             </Link>
           </div>
         ) : (
-          <Badge variant="info">Scrape selesai · AI belum dijalankan</Badge>
+          <Badge variant="info">{scrapeStatusLabel}</Badge>
         )}
       </div>
 

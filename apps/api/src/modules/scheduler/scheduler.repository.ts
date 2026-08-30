@@ -258,33 +258,43 @@ export class SchedulerRepository {
 
     const from = options.dateFrom ? new Date(`${options.dateFrom}T00:00:00.000+07:00`) : undefined;
     const to = options.dateTo ? new Date(`${options.dateTo}T23:59:59.999+07:00`) : undefined;
-    const candidates = await this.prisma.datasetPost.findMany({
-      where: {
-        workspaceId,
-        ...(options.relevanceMode === "strict" ? { official: true } : {}),
-        archivedAt: null,
-        platform: { in: platforms },
-        sourceUrl: { not: null },
-        ...(from || to
-          ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
-          : {}),
-        OR: discoveryTerms.flatMap((term) => [
-          { text: { contains: term, mode: "insensitive" as const } },
-          { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
-        ]),
-      },
-      include: {
-        keyword: { select: { keyword: true } },
-        masterTopic: { select: { name: true } },
-      },
-      orderBy: [
-        { likeCount: "desc" },
-        { commentCount: "desc" },
-        { viewCount: "desc" },
-        { postedAt: "desc" },
-      ],
-      take: 500,
-    });
+    // Fetch a bounded candidate window per platform. A single engagement-
+    // ordered window let social posts occupy all 500 rows before News (whose
+    // engagement metrics are commonly zero), making a queued schedule show
+    // News=0 even when matching articles already existed in Dataset Center.
+    const candidates = (
+      await Promise.all(
+        platforms.map((platform) =>
+          this.prisma.datasetPost.findMany({
+            where: {
+              workspaceId,
+              ...(options.relevanceMode === "strict" ? { official: true } : {}),
+              archivedAt: null,
+              platform,
+              sourceUrl: { not: null },
+              ...(from || to
+                ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+                : {}),
+              OR: discoveryTerms.flatMap((term) => [
+                { text: { contains: term, mode: "insensitive" as const } },
+                { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
+              ]),
+            },
+            include: {
+              keyword: { select: { keyword: true } },
+              masterTopic: { select: { name: true } },
+            },
+            orderBy: [
+              { likeCount: "desc" },
+              { commentCount: "desc" },
+              { viewCount: "desc" },
+              { postedAt: "desc" },
+            ],
+            take: 500,
+          }),
+        ),
+      )
+    ).flat();
 
     const matches = candidates.flatMap((post) => {
       if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) return [];
