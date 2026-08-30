@@ -86,10 +86,11 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
   }
 
   async applyConcurrency(concurrency: number): Promise<void> {
-    const safe = Math.min(32, Math.max(1, Math.trunc(concurrency)));
-    process.env.SCHEDULER_QUEUE_CONCURRENCY = String(safe);
-    if (this.rabbitChannel) await this.rabbitChannel.prefetch(safe);
-    this.logger.log(`Scheduler queue concurrency applied: ${safe}`);
+    const requested = Math.min(32, Math.max(1, Math.trunc(concurrency)));
+    if (this.rabbitChannel) await this.rabbitChannel.prefetch(1);
+    this.logger.log(
+      `Scheduler queue concurrency requested ${requested}; mission execution remains serialized at 1`,
+    );
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -189,8 +190,10 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
     if (!message) return;
     try {
       const payload = JSON.parse(message.content.toString("utf8")) as SchedulerQueueMessage;
-      await this.waitForQueuePermission(payload.workspaceId);
-      await this.processor.process(payload);
+      await this.withExecutionLease(async () => {
+        await this.waitForQueuePermission(payload.workspaceId);
+        await this.processor.process(payload);
+      });
       this.safeAck(channel, message);
     } catch (error) {
       this.logger.error(
@@ -199,6 +202,54 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
         }`,
       );
       this.safeNack(channel, message);
+    }
+  }
+
+  private async withExecutionLease<T>(operation: () => Promise<T>): Promise<T> {
+    const key = "sios:scheduler:mission-execution";
+    const token = randomUUID();
+    const ttlMs = 60_000;
+    let acquired = false;
+    while (!this.shuttingDown) {
+      await this.ensureRedis();
+      acquired = (await this.redis.set(key, token, "PX", ttlMs, "NX")) === "OK";
+      if (acquired) break;
+      await this.delay(750);
+    }
+    if (!acquired) {
+      throw new ServiceUnavailableException(
+        "Scheduler queue stopped before mission lease acquired",
+      );
+    }
+
+    const renewal = setInterval(
+      () => {
+        void this.redis
+          .eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+            1,
+            key,
+            token,
+            String(ttlMs),
+          )
+          .catch(() => undefined);
+      },
+      Math.floor(ttlMs / 3),
+    );
+    renewal.unref();
+
+    try {
+      return await operation();
+    } finally {
+      clearInterval(renewal);
+      await this.redis
+        .eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          key,
+          token,
+        )
+        .catch(() => undefined);
     }
   }
 
@@ -279,7 +330,6 @@ export class QueueInfrastructureService implements OnApplicationBootstrap, OnMod
   }
 
   private prefetchCount(): number {
-    const configured = Number(process.env.SCHEDULER_QUEUE_CONCURRENCY ?? 1);
-    return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : 1;
+    return 1;
   }
 }

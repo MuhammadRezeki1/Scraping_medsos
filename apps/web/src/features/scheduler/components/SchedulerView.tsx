@@ -141,10 +141,19 @@ function clampSchedulerPostLimit(value: number): number {
 
 function missionTaskLabel(task: string): string {
   return task
+    .replace(/Misi selesai dengan cakupan parsial/giu, "Misi selesai")
     .replace(
       /\s*(?:\u00c2?\u00b7\s*)?Batch\s+\d+\s*\u00c2?\u00b7\s*\d+\/\d+\s+kandidat(?:\s*\(\d+\s+selesai\))?/iu,
       "",
     )
+    .trim();
+}
+
+function missionTimelineLabel(event: string): string {
+  return event
+    .replace(/\s*(?:dengan\s+)?cakupan\s+parsial\b/giu, "")
+    .replace(/\s+partial\b/giu, "")
+    .replace(/\s{2,}/g, " ")
     .trim();
 }
 
@@ -2441,13 +2450,11 @@ export function SchedulerView() {
                             {item.activeMission.platforms.map((platform) => (
                               <Badge key={platform.platform} variant="outline">
                                 {platformLabel(platform.platform)}{" "}
-                                {platform.status === "completed"
+                                {platform.status === "completed" || platform.status === "partial"
                                   ? "✓"
-                                  : platform.status === "partial"
-                                    ? "!"
-                                    : platform.status === "running"
-                                      ? "↻"
-                                      : "○"}{" "}
+                                  : platform.status === "running"
+                                    ? "↻"
+                                    : "○"}{" "}
                                 {platform.records}/{platform.target}
                                 {platform.etaSeconds > 0
                                   ? ` · ${missionEta(platform.etaSeconds)}`
@@ -3423,7 +3430,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
         <p className="font-mono text-xs font-bold">Collection Timeline · UTC+7</p>
         {mission.timeline.map((event, index) => (
           <div key={`${event.event}-${index}`} className="flex justify-between gap-3 text-xs">
-            <span>{event.event}</span>
+            <span>{missionTimelineLabel(event.event)}</span>
             <time className="shrink-0 font-mono text-muted-foreground">{event.timestampWib}</time>
           </div>
         ))}
