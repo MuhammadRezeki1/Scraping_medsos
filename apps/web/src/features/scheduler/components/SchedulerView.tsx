@@ -2687,6 +2687,10 @@ export function SchedulerDetail({
       ? (configuration.queries ?? [configuration.query]).filter(Boolean).join(", ")
       : String(configuration.params.keyword ?? configuration.params.hashtag ?? "Parameter actor");
   const platforms = [...new Set(tasks.map((task) => task.platform))];
+  const maxPostsPerPlatform =
+    configuration.type === "engine_actor_group"
+      ? Math.min(50, Math.max(1, Math.trunc(Number(configuration.targetPerPlatform ?? 50))))
+      : 50;
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
@@ -2785,6 +2789,7 @@ export function SchedulerDetail({
         schedulerId={item.id}
         readOnly={readOnly}
         configuredQuery={query}
+        maxPostsPerPlatform={maxPostsPerPlatform}
         {...(item.datasetPreview?.items?.length
           ? { preloadedSources: item.datasetPreview.items }
           : {})}
@@ -2936,12 +2941,14 @@ function SchedulerExecutionResults({
   readOnly,
   configuredQuery,
   preloadedSources,
+  maxPostsPerPlatform,
 }: {
   workspaceId: string;
   schedulerId: string;
   readOnly: boolean;
   configuredQuery?: string;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
+  maxPostsPerPlatform?: number | undefined;
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -3108,6 +3115,7 @@ function SchedulerExecutionResults({
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}
+                maxPostsPerPlatform={maxPostsPerPlatform}
                 {...(preloadedSources?.length ? { preloadedSources } : {})}
               />
             </div>

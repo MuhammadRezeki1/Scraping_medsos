@@ -56,12 +56,14 @@ export function DailyReportWorkspace({
   executionId,
   configuredQuery,
   preloadedSources,
+  maxPostsPerPlatform = 50,
 }: {
   detail: SchedulerExecutionDetail;
   schedulerId: string;
   executionId: string;
   configuredQuery?: string;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
+  maxPostsPerPlatform?: number | undefined;
 }) {
   const report = detail.dailyReport;
   const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
@@ -89,8 +91,19 @@ export function DailyReportWorkspace({
       ...(detail.liveSources ?? []),
       ...(report?.sources ?? []),
     ]);
-    return mergeLiveComments(availableSources, detail.jobs).map(normalizeSource);
-  }, [configuredQuery, detail.jobs, detail.liveSources, preloadedSources, report?.sources]);
+    const cappedSources = capPlatformSources(
+      mergeLiveComments(availableSources, detail.jobs),
+      maxPostsPerPlatform,
+    );
+    return cappedSources.map(normalizeSource);
+  }, [
+    configuredQuery,
+    detail.jobs,
+    detail.liveSources,
+    maxPostsPerPlatform,
+    preloadedSources,
+    report?.sources,
+  ]);
   const configuredQueries = useMemo(() => {
     const fromReport = report?.queries ?? [];
     if (fromReport.length > 0) return uniqueLabels(fromReport);
@@ -771,6 +784,18 @@ function mergeDailySources(sources: DailySource[]): DailySource[] {
   return [...merged.values()];
 }
 
+function capPlatformSources(sources: DailySource[], requestedLimit: number): DailySource[] {
+  const limit = Math.min(50, Math.max(1, Math.trunc(Number(requestedLimit) || 50)));
+  const counts = new Map<string, number>();
+  return sources.filter((source) => {
+    const platform = normalizePlatform(source.platform);
+    const count = counts.get(platform) ?? 0;
+    if (count >= limit) return false;
+    counts.set(platform, count + 1);
+    return true;
+  });
+}
+
 function mergeLiveComments(
   sources: DailySource[],
   jobs: SchedulerExecutionDetail["jobs"],
@@ -853,7 +878,16 @@ function collectJobRecords(value: unknown, depth = 0): JobRecord[] {
   // Some providers wrap their payload as `{ item: { posts: [...] } }`.
   // Inspect the flattened item as well as the outer envelope so those posts
   // are available before AI/report generation (not only after a daily report).
-  for (const key of ["tweets", "posts", "videos", "items", "results", "data", "result"]) {
+  for (const key of [
+    "tweets",
+    "posts",
+    "videos",
+    "articles",
+    "items",
+    "results",
+    "data",
+    "result",
+  ]) {
     const nested = flattened[key];
     if (nested !== undefined) {
       const records = collectJobRecords(nested, depth + 1);
