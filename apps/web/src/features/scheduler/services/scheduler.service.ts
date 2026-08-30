@@ -255,6 +255,7 @@ function normalizeExecutionDetail(response: SchedulerExecutionDetail): Scheduler
     analysisHistory: Array.isArray(response.analysisHistory)
       ? response.analysisHistory.map(normalizeDailyReport)
       : [],
+    liveSources: Array.isArray(response.liveSources) ? response.liveSources : [],
   };
 }
 

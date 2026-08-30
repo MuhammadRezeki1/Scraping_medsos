@@ -278,4 +278,5 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
   jobs: SchedulerExecutionResultJob[];
   dailyReport: SchedulerDailyReport | null;
   analysisHistory: SchedulerDailyReport[];
+  liveSources?: SchedulerDailyReport["sources"];
 }

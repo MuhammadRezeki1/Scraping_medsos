@@ -2785,6 +2785,9 @@ export function SchedulerDetail({
         schedulerId={item.id}
         readOnly={readOnly}
         configuredQuery={query}
+        {...(item.datasetPreview?.items?.length
+          ? { preloadedSources: item.datasetPreview.items }
+          : {})}
       />
     </div>
   );
@@ -2932,11 +2935,13 @@ function SchedulerExecutionResults({
   schedulerId,
   readOnly,
   configuredQuery,
+  preloadedSources,
 }: {
   workspaceId: string;
   schedulerId: string;
   readOnly: boolean;
   configuredQuery?: string;
+  preloadedSources?: SchedulerExecutionDetail["liveSources"];
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -3103,6 +3108,7 @@ function SchedulerExecutionResults({
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}
+                {...(preloadedSources?.length ? { preloadedSources } : {})}
               />
             </div>
           ) : (

@@ -655,10 +655,12 @@ export class SchedulerService {
         this.hydrateDailyReportSources(workspaceId, this.serializeDailyReport(report)),
       ),
     );
+    const liveSources = await this.executionLiveSources(workspaceId, execution.engineJobs);
     return {
       ...this.serializeExecution(execution),
       dailyReport: reportHistory[0] ?? null,
       analysisHistory: reportHistory,
+      liveSources,
       jobs: execution.engineJobs.map((job) => {
         const normalizedOutput = normalizeEngineResult(job.output, job.input);
         const output = this.jsonRecord(normalizedOutput);
@@ -680,6 +682,68 @@ export class SchedulerService {
         };
       }),
     };
+  }
+
+  private async executionLiveSources(
+    workspaceId: string,
+    jobs: Array<{
+      target: string;
+      input: Prisma.JsonValue;
+      engine: { platform: string };
+    }>,
+  ): Promise<unknown[]> {
+    const references = jobs.flatMap((job) => {
+      const input = this.jsonRecord(job.input);
+      const actor = String(input?.actor ?? "");
+      const taskKey = String(input?.schedulerTaskKey ?? "");
+      if (!/comments|replies/i.test(actor) && !taskKey.startsWith("scheduler-comment:")) {
+        return [];
+      }
+      const params = this.jsonRecord(input?.params);
+      const selection = this.jsonRecord(input?.commentSelection);
+      const datasetPostId = String(params?.dataset_post_id ?? "").trim();
+      const url = String(
+        params?.post_url ??
+          params?.reel_url ??
+          params?.tweet_url ??
+          params?.url ??
+          job.target ??
+          "",
+      ).trim();
+      if (!datasetPostId && !url) return [];
+      return [
+        {
+          ...(datasetPostId ? { datasetPostId } : {}),
+          platform: job.engine.platform,
+          query: String(selection?.keyword ?? ""),
+          matchedQueries: selection?.keyword ? [String(selection.keyword)] : [],
+          author: "",
+          caption: "",
+          url,
+          imageUrl: "",
+          postedAt: "",
+          likesCount: 0,
+          viewsCount: 0,
+          commentsCount: 0,
+          sharesCount: 0,
+          topComments: [],
+        },
+      ];
+    });
+    if (references.length === 0) return [];
+    const unique = references.filter((source, index, values) => {
+      const identity = String(source.datasetPostId ?? "") || this.canonicalSourceUrl(source.url);
+      return (
+        identity.length > 0 &&
+        values.findIndex(
+          (candidate) =>
+            (String(candidate.datasetPostId ?? "") || this.canonicalSourceUrl(candidate.url)) ===
+            identity,
+        ) === index
+      );
+    });
+    const hydrated = await this.hydrateDailyReportSources(workspaceId, { sources: unique }, true);
+    return hydrated.sources;
   }
 
   async removeExecution(
@@ -1002,6 +1066,7 @@ export class SchedulerService {
   private async hydrateDailyReportSources<T extends { sources: unknown[] }>(
     workspaceId: string,
     report: T,
+    includeUnlikedComments = false,
   ): Promise<T> {
     const sources = report.sources
       .map((source) => this.jsonRecord(source))
@@ -1086,7 +1151,7 @@ export class SchedulerService {
           );
         });
         const likedStoredComments = post.comments
-          .filter((comment) => Number(comment.likeCount) > 0)
+          .filter((comment) => includeUnlikedComments || Number(comment.likeCount) > 0)
           .slice(0, 10);
         return {
           ...source,

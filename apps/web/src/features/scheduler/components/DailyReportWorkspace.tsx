@@ -55,11 +55,13 @@ export function DailyReportWorkspace({
   schedulerId,
   executionId,
   configuredQuery,
+  preloadedSources,
 }: {
   detail: SchedulerExecutionDetail;
   schedulerId: string;
   executionId: string;
   configuredQuery?: string;
+  preloadedSources?: SchedulerExecutionDetail["liveSources"];
 }) {
   const report = detail.dailyReport;
   const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
@@ -78,12 +80,17 @@ export function DailyReportWorkspace({
   const [copied, setCopied] = useState(false);
 
   const sources = useMemo(() => {
-    if (report?.sources?.length) return report.sources.map(normalizeSource);
     const searchSources = detail.jobs
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
-    return mergeLiveComments(searchSources, detail.jobs).map(normalizeSource);
-  }, [configuredQuery, detail.jobs, report?.sources]);
+    const availableSources = mergeDailySources([
+      ...(preloadedSources ?? []),
+      ...searchSources,
+      ...(detail.liveSources ?? []),
+      ...(report?.sources ?? []),
+    ]);
+    return mergeLiveComments(availableSources, detail.jobs).map(normalizeSource);
+  }, [configuredQuery, detail.jobs, detail.liveSources, preloadedSources, report?.sources]);
   const configuredQueries = useMemo(() => {
     const fromReport = report?.queries ?? [];
     if (fromReport.length > 0) return uniqueLabels(fromReport);
@@ -716,6 +723,52 @@ function canonicalSourceUrl(value: string): string {
     .replace(/[?#].*$/, "")
     .replace(/\/+$/, "")
     .toLocaleLowerCase();
+}
+
+function mergeDailySources(sources: DailySource[]): DailySource[] {
+  const merged = new Map<string, DailySource>();
+  for (const [index, source] of sources.entries()) {
+    const identity = canonicalSourceUrl(source.url) || String(source.datasetPostId ?? "").trim();
+    const key = identity ? `${normalizePlatform(source.platform)}|${identity}` : `source:${index}`;
+    const current = merged.get(key);
+    if (!current) {
+      merged.set(key, {
+        ...source,
+        topComments: Array.isArray(source.topComments) ? [...source.topComments] : [],
+      });
+      continue;
+    }
+    const comments = [...current.topComments, ...(source.topComments ?? [])];
+    const seenComments = new Set<string>();
+    const matchedQueries =
+      source.matchedQueries && source.matchedQueries.length > 0
+        ? source.matchedQueries
+        : (current.matchedQueries ?? []);
+    merged.set(key, {
+      ...current,
+      ...source,
+      query: source.query || current.query,
+      matchedQueries,
+      author: source.author || current.author,
+      caption: source.caption || current.caption,
+      url: source.url || current.url,
+      imageUrl: source.imageUrl || current.imageUrl,
+      postedAt: source.postedAt || current.postedAt,
+      likesCount: Math.max(current.likesCount, source.likesCount),
+      viewsCount: Math.max(current.viewsCount, source.viewsCount),
+      commentsCount: Math.max(current.commentsCount, source.commentsCount),
+      sharesCount: Math.max(current.sharesCount, source.sharesCount),
+      topComments: comments
+        .filter((comment) => {
+          const identity = `${comment.author}|${comment.text}`;
+          if (seenComments.has(identity)) return false;
+          seenComments.add(identity);
+          return true;
+        })
+        .slice(0, 10),
+    });
+  }
+  return [...merged.values()];
 }
 
 function mergeLiveComments(

@@ -2295,6 +2295,99 @@ describe("SchedulerService", () => {
     expect((detail.jobs[0]?.result as { posts: unknown[] }).posts).toHaveLength(20);
   });
 
+  it("exposes cached social posts and comments while a schedule is still in comment stage", async () => {
+    const repository = {
+      findById: jest.fn(async () => ({ id: "scheduler-1", workspaceId: "workspace-1" })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-comments",
+        status: JobStatus.RUNNING,
+        attempt: 1,
+        startedAt: new Date("2026-07-28T06:00:00.000Z"),
+        finishedAt: null,
+        durationMs: null,
+        errorMessage: null,
+        createdAt: new Date("2026-07-28T06:00:00.000Z"),
+        engineJobs: [
+          {
+            id: "comment-job-1",
+            externalJobId: "comment-upstream-1",
+            status: JobStatus.COMPLETED,
+            target: "https://www.tiktok.com/@demo/video/1",
+            input: {
+              actor: "video_comments",
+              schedulerTaskKey: "scheduler-comment:execution-comments:tiktok:1",
+              params: {
+                post_url: "https://www.tiktok.com/@demo/video/1",
+                dataset_post_id: "dataset-post-1",
+              },
+              commentSelection: { keyword: "demo" },
+            },
+            output: { records: 1 },
+            errorMessage: null,
+            engine: { platform: "tiktok", name: "TikTok Engine" },
+            startedAt: new Date("2026-07-28T06:01:00.000Z"),
+            finishedAt: new Date("2026-07-28T06:02:00.000Z"),
+            createdAt: new Date("2026-07-28T06:01:00.000Z"),
+            updatedAt: new Date("2026-07-28T06:02:00.000Z"),
+          },
+        ],
+      })),
+      dailyReportForExecution: jest.fn(async () => null),
+      dailySourceDatasetPosts: jest.fn(async () => [
+        {
+          id: "dataset-post-1",
+          platform: "tiktok",
+          sourceUrl: "https://www.tiktok.com/@demo/video/1",
+          thumbnailUrl: null,
+          metadata: null,
+          postedAt: new Date("2026-07-28T05:00:00.000Z"),
+          authorDisplayName: "Demo",
+          authorUsername: "demo",
+          text: "Posting demo",
+          likeCount: 5n,
+          commentCount: 1n,
+          viewCount: 20n,
+          shareCount: 1n,
+          keyword: { keyword: "demo" },
+          masterTopic: null,
+          comments: [
+            {
+              authorDisplayName: "Komentator",
+              authorUsername: "commentator",
+              text: "Komentar live",
+              likeCount: 0n,
+              replyCount: 0n,
+              postedAt: new Date("2026-07-28T05:30:00.000Z"),
+            },
+          ],
+        },
+      ]),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.executionDetail(
+      "workspace-1",
+      "scheduler-1",
+      "execution-comments",
+    );
+
+    expect(detail.liveSources).toEqual([
+      expect.objectContaining({
+        datasetPostId: "dataset-post-1",
+        platform: "tiktok",
+        caption: "Posting demo",
+        topComments: [
+          expect.objectContaining({ author: "Komentator", text: "Komentar live", likes: 0 }),
+        ],
+      }),
+    ]);
+  });
+
   it("deletes only a canceled execution history without deleting its dataset", async () => {
     const repository = {
       findById: jest.fn(async () => ({
