@@ -545,6 +545,26 @@ describe("SchedulerService", () => {
       use_all_sessions: true,
     });
 
+    const tiktokMode = engineConfiguration({
+      type: "engine_actor_group",
+      queryMode: "all_terms",
+      targetPerPlatform: 50,
+      queries: ["Prabowo Keracunan Program MBG"],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "Prabowo Keracunan Program MBG", max_posts: 50 },
+        },
+      ],
+    });
+    expect(tiktokMode.tasks[0]?.params).toMatchObject({
+      session_concurrency: 1,
+      use_all_sessions: false,
+    });
+
     const separateMode = engineConfiguration({
       type: "engine_actor_group",
       queryMode: "separate",

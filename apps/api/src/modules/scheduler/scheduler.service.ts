@@ -2469,8 +2469,9 @@ export class SchedulerService {
           normalized.platform === "tiktok" ||
           normalized.platform === "twitter"
         ) {
-          params.session_concurrency = SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
-          params.use_all_sessions = true;
+          params.session_concurrency =
+            normalized.platform === "tiktok" ? 1 : SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
+          params.use_all_sessions = normalized.platform !== "tiktok";
         }
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";

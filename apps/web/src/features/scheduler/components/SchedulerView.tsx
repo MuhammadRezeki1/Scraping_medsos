@@ -570,12 +570,14 @@ function taskForPlatform(
     dataset_keyword: logicalQuery,
     query_mode: queryMode,
     ...(expandedTerms.length > 0 ? { expanded_terms: expandedTerms } : {}),
-    ...(platform === "news"
-      ? {}
-      : {
-          session_concurrency: SCHEDULER_SOCIAL_SESSION_CONCURRENCY,
-          use_all_sessions: true,
-        }),
+    ...(platform === "tiktok"
+      ? { session_concurrency: 1, use_all_sessions: false }
+      : platform === "news"
+        ? {}
+        : {
+            session_concurrency: SCHEDULER_SOCIAL_SESSION_CONCURRENCY,
+            use_all_sessions: true,
+          }),
     relevance_mode: relevanceMode,
     media_only: platform === "news" || relevanceMode === "strict",
     ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),
