@@ -31,7 +31,7 @@ def session(session_id: str) -> dict:
     }
 
 
-class TikTokParallelSessionTests(unittest.TestCase):
+class TikTokSessionRollingTests(unittest.TestCase):
     def test_prepares_all_isolated_lanes_and_rolls_invalid_default_slot(self) -> None:
         with tempfile.TemporaryDirectory(prefix="omega-tiktok-lanes-") as directory:
             engine_dir = Path(directory)
@@ -62,7 +62,7 @@ class TikTokParallelSessionTests(unittest.TestCase):
             active = json.loads((session_dir / "tt_session.json").read_text(encoding="utf-8"))
             self.assertEqual(active["session_id"], "tt-1")
 
-    def test_all_sessions_run_in_waves_of_five(self) -> None:
+    def test_all_sessions_run_sequentially_for_rolling_fallback(self) -> None:
         lanes = [
             {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}
             for index in range(6)
@@ -99,9 +99,9 @@ class TikTokParallelSessionTests(unittest.TestCase):
             )
 
         self.assertEqual(calls, 6)
-        self.assertEqual(maximum_active, 5)
+        self.assertEqual(maximum_active, 1)
         self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
-        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 5)
+        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 1)
 
     def test_lane_environment_is_written_before_scraper_import(self) -> None:
         script = """

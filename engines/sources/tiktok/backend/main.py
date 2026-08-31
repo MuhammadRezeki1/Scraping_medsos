@@ -1480,8 +1480,7 @@ def _activate_tiktok_session(pool: dict, session_id: str) -> bool:
     payload = {
         "platform": "tiktok",
         "session_id": session_id,
-        "label": entry.get("label"),
-        "username": entry.get("username") or "",
+        "username": entry.get("username") or entry.get("label") or "",
         "note": "active_session_pool",
         "saved_at": entry.get("saved_at"),
         "cookies": entry.get("cookies") or [],
@@ -1511,7 +1510,7 @@ def _public_tiktok_sessions(pool: dict) -> list[dict]:
     return [
         {
             "id": str(entry.get("id") or ""),
-            "label": str(entry.get("label") or "Session"),
+            "username": str(entry.get("username") or entry.get("label") or "Session"),
             "status": "ready" if _tiktok_entry_ready(entry) else "invalid",
             "active": _tiktok_entry_ready(entry),
             "default": entry.get("id") == active_id,

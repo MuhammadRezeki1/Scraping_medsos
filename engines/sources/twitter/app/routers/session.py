@@ -56,6 +56,7 @@ def _read_pool() -> dict[str, Any]:
             {
                 "id": _session_id(cookies),
                 "label": "Session lama",
+                "username": "",
                 "account": SESSION_ACCOUNT,
                 "saved_at": None,
                 "cookies": cookies,
@@ -165,7 +166,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         sessions.append(
             {
                 "id": str(entry.get("id") or ""),
-                "label": str(entry.get("label") or "Session"),
+                "username": str(entry.get("username") or entry.get("label") or "Session"),
                 "status": "ready" if active else "invalid",
                 "active": active,
                 "updated_at": entry.get("saved_at"),
@@ -181,7 +182,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         sessions.append(
             {
                 "id": _account_session_id(account_name),
-                "label": "Session lama",
+                "username": "Session lama",
                 "status": "ready" if active else "invalid",
                 "active": active,
                 "updated_at": None,
@@ -260,9 +261,14 @@ async def save_session(
     pool = _read_pool()
     session_id = _session_id(cookies)
     account_name = f"sios-{session_id}"
+    supplied_username = (
+        str(payload.get("username") or "").strip().lstrip("@")
+        if isinstance(payload, dict)
+        else ""
+    )
     label = (
         str(payload.get("label") or "").strip() if isinstance(payload, dict) else ""
-    ) or f"Twitter {len(pool.get('sessions', [])) + 1}"
+    ) or supplied_username or f"Twitter {len(pool.get('sessions', [])) + 1}"
     previous = next(
         (
             entry
@@ -296,6 +302,7 @@ async def save_session(
         {
             "id": session_id,
             "label": label,
+            "username": supplied_username,
             "account": account_name,
             "saved_at": datetime.now(timezone.utc).isoformat(),
             "cookies": cookies,

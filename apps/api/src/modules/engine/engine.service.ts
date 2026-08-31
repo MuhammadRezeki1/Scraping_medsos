@@ -343,9 +343,10 @@ export class EngineService {
     input: UpsertEngineSessionDto,
   ) {
     await this.detail(workspaceId, platform);
+    const username = input.username?.trim();
     const status = await this.orchestrator.updateSession(platform, {
       ...(input.kind ? { kind: input.kind } : {}),
-      ...(input.label ? { label: input.label } : {}),
+      ...(username ? { username } : {}),
       payload: input.payload,
     });
     await this.rememberSessionStatus(status);

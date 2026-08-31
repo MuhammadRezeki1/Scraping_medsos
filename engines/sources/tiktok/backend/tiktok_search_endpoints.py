@@ -17,7 +17,6 @@ import json
 import time
 import traceback
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import List, Optional, Any
 
@@ -442,7 +441,7 @@ def _lane_env(lane: dict[str, str]) -> dict[str, str]:
     return {
         "TIKTOK_SESSION_FILE": lane["session_file"],
         "TIKTOK_SEARCH_PROFILE_DIR": lane["profile_dir"],
-        # Two Chromium lanes share the container CPU conservatively.
+        # The rolling scheduler runs one Chromium lane at a time.
         "TIKTOK_BROWSER_CPU_HINT": "1",
         "TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS": "150",
         "TIKTOK_MAX_PRIORITY_QUERIES": "2",
@@ -535,6 +534,7 @@ def _merge_parallel_results(
     merged["posts"] = posts
     merged["total_fetched"] = len(posts)
     merged["session_parallel"] = {
+        "mode": "rolling",
         "requested_lanes": lanes,
         "successful_lanes": len(results),
         "failed_lanes": len(errors),
@@ -575,6 +575,9 @@ def _run_parallel_search(
         env = _lane_env(lane)
         if hashtag and index == 0:
             return _run_search_hashtag(hashtag, per_lane, env)
+        # Expanded terms retain the existing candidate-recall behavior.  They
+        # are executed sequentially, so a rotated session never runs beside
+        # another TikTok session.
         lane_keyword = terms[min(index, len(terms) - 1)] or hashtag
         return _run_search_keyword(
             lane_keyword,
@@ -584,28 +587,24 @@ def _run_parallel_search(
             env,
         )
 
+    # TikTok uses one browser/session at a time. Running multiple Chromium
+    # lanes concurrently makes the platform see an aggressive burst and can
+    # invalidate otherwise healthy cookies. Lanes are therefore tried in
+    # order; when a lane fails with a session error it is invalidated and the
+    # next ready lane takes over (rolling fallback).
     successful: list[dict] = []
     errors: list[str] = []
-    with ThreadPoolExecutor(
-        max_workers=min(worker_limit, len(lanes)),
-        thread_name_prefix="tiktok-session",
-    ) as executor:
-        futures = {
-            executor.submit(run_lane, index, lane): lane
-            for index, lane in enumerate(lanes)
-        }
-        for future in as_completed(futures):
-            lane = futures[future]
-            try:
-                result = future.result()
-                if result.get("success") is False:
-                    raise RuntimeError(str(result.get("error") or "TikTok lane gagal"))
-                successful.append(result)
-            except Exception as error:
-                message = str(error)
-                errors.append(message)
-                if _session_failure(message):
-                    _mark_lane_invalid(lane["id"], message)
+    for index, lane in enumerate(lanes):
+        try:
+            result = run_lane(index, lane)
+            if result.get("success") is False:
+                raise RuntimeError(str(result.get("error") or "TikTok lane gagal"))
+            successful.append(result)
+        except Exception as error:
+            message = str(error)
+            errors.append(message)
+            if _session_failure(message):
+                _mark_lane_invalid(lane["id"], message)
     if not successful:
         raise RuntimeError(errors[0] if errors else "Semua session TikTok gagal")
     return _merge_parallel_results(
@@ -613,7 +612,7 @@ def _run_parallel_search(
         max_posts,
         len(lanes),
         errors,
-        min(worker_limit, len(lanes)),
+        1,
     )
 
 # ============================================================================

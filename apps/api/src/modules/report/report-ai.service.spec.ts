@@ -816,10 +816,11 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT");
+    expect(result.text).toContain("🛡️ O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN");
     expect(result.text).toContain("Makanan Bergizi Gratis");
-    expect(result.text).toContain("Assessment\n🟡 Perlu Review Analis");
-    expect(result.text).toContain("🤖 Generated Automatically by OMEGA Intelligence Engine");
+    expect(result.text).toContain("Dampak dan Arah Perkembangan");
+    expect(result.text).toContain("Saran Tindakan");
+    expect(result.text).not.toContain("Generated Automatically");
     expect(result.text).not.toContain("Ringkas laporan eksekutif");
     expect(result.text.length).toBeLessThanOrEqual(1600);
   });
@@ -841,7 +842,7 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("🛡️ OMEGA | EXECUTIVE INTELLIGENCE ALERT");
+    expect(result.text).toContain("🛡️ O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN");
     expect(result.text).not.toContain("SOCIAL_COMMENT");
     expect(result.text).not.toContain("datasetPostId");
     expect(result.text).not.toContain("source=");
@@ -933,8 +934,8 @@ describe("ReportAiService", () => {
     expect(result.degraded).toBe(true);
     expect(result.model).toBe("local-structured-fallback");
     expect(result.providerWarning).toContain("terpotong atau tidak lengkap");
-    expect(result.text).toContain("📄 EXECUTIVE REPORT");
-    expect(result.text).toContain("🤖 Generated Automatically by OMEGA Intelligence Engine");
+    expect(result.text).toContain("LAPORAN LENGKAP");
+    expect(result.text).not.toContain("Generated Automatically");
   });
 
   it("retries an incomplete WhatsApp brief and records success only after validation", async () => {

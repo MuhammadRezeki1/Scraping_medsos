@@ -100,11 +100,6 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
         : 0),
     0,
   );
-  const postsWithComments = report.sources.filter(
-    (source) =>
-      Array.isArray(source.topComments) &&
-      source.topComments.some((comment) => Number(comment.likes) > 0),
-  ).length;
   const coverageCount = Math.max(report.sourceCount, report.sources.length);
   const coverage =
     platformCounts.length > 0
@@ -134,9 +129,10 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   );
   const publicResponse = semanticUnique(
     [
-      commentCoverageStatement(availableComments, postsWithComments, report.sources.length),
       framingStatement(report),
-      ...editorialCandidates(report.controversialCommentInsights, 3),
+      ...editorialCandidates(report.controversialCommentInsights, 3).filter(
+        (item) => !isCommentCoverageDisclosure(item),
+      ),
     ],
     [],
     3,
@@ -186,18 +182,7 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     20,
   );
   const actions = actionTexts.map((action) => buildPriorityAction(action, rationaleEvidence));
-  const conclusion = semanticUnique(
-    [
-      firstAvailable(report.executiveSummary, report.summary),
-      [report.situationOverview, ...(report.keyJudgments ?? [])].filter(Boolean).join(" "),
-      [report.threatAssessment, report.impactAssessment].filter(Boolean).join(" "),
-      [report.outlook, ...(report.priorityActions ?? report.recommendations)]
-        .filter(Boolean)
-        .join(" "),
-    ].flatMap((value) => executiveParagraphs(value, 1, 175)),
-    [],
-    4,
-  );
+  const conclusion = buildExecutiveConclusion(report, platformCounts);
 
   const document = new PdfDocument(sanitizeExecutiveText(report.title) || issue);
   document.executivePage({
@@ -220,6 +205,8 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     title: "Matriks Ringkas Korpus",
     platforms: platformOverview,
   });
+
+  document.pageBreak();
   document.section({
     title: "Metrik Engagement Kunci",
     insights: topEngagementInsights(report.sources),
@@ -233,7 +220,6 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
       {
         title: "Dinamika Percakapan",
         paragraphs: situation,
-        platforms: platformOverview,
         insights: narratives,
       },
       { title: "Sentimen dan Framing", paragraphs: publicResponse },
@@ -246,8 +232,8 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
         implication,
       },
       { title: "Tindakan Prioritas", actions },
-      { title: "Kesimpulan Eksekutif", paragraphs: conclusion },
     ],
+    [{ title: "Kesimpulan Eksekutif", paragraphs: conclusion }],
   ];
 
   for (const pageSections of pages) {
@@ -255,13 +241,6 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     if (visible.length === 0) continue;
     document.pageBreak();
     visible.forEach((section) => document.section(section));
-  }
-
-  for (const { platform } of platformCounts) {
-    const sources = report.sources.filter(
-      (source) => source.platform.toLocaleLowerCase("id-ID") === platform,
-    );
-    document.sourceAppendix(platformLabel(platform), sources);
   }
 
   return document.toBlob();
@@ -299,21 +278,60 @@ function framingStatement(report: ExecutivePdfInput): string {
   return framing ? `Framing utama: ${framing}` : "";
 }
 
-function commentCoverageStatement(
-  availableComments: number,
-  postsWithComments: number,
-  totalSources: number,
-): string {
-  if (availableComments === 0) {
-    return "Komentar publik belum tersedia. Pembacaan respons publik dibatasi pada framing posting dan pemberitaan yang terkumpul.";
-  }
-  if (availableComments === 1) {
-    return `Satu komentar publik tersedia dari ${postsWithComments} postingan. Pembacaan respons publik bersifat indikatif dan tidak mewakili keseluruhan audiens.`;
-  }
-  if (postsWithComments < totalSources) {
-    return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan. Sebagian postingan tidak menyediakan komentar sehingga interpretasi tetap bersifat terbatas.`;
-  }
-  return `${availableComments} komentar publik tersedia pada ${postsWithComments} postingan untuk mendukung pembacaan respons publik.`;
+function isCommentCoverageDisclosure(value: string): boolean {
+  return /\b(?:\d[\d.,]*|satu)\s+komentar\s+publik\b|\bsebagian\s+postingan\s+tidak\s+menyediakan\s+komentar\b|\bpembacaan\s+respons\s+publik\s+(?:bersifat|dibatasi)\b/i.test(
+    value,
+  );
+}
+
+function buildExecutiveConclusion(
+  report: ExecutivePdfInput,
+  platformCounts: Array<{ platform: string; count: number }>,
+): [string, string] {
+  const platforms = platformCounts.map(({ platform }) => platformLabel(platform));
+  const platformText = joinIndonesian(platforms) || "seluruh kanal yang dipantau";
+  const crossPlatformSummary = conclusionStatement(
+    firstAvailable(report.situationOverview, report.executiveSummary, report.summary),
+    125,
+  );
+  const finalAssessment = conclusionStatement(
+    firstAvailable(
+      report.outlook,
+      [report.impactAssessment, report.threatAssessment].filter(Boolean).join(" "),
+      report.executiveSummary,
+    ),
+    125,
+  );
+
+  return [
+    `Secara lintas platform, pembahasan pada ${platformText} menunjukkan pola yang saling melengkapi. ${crossPlatformSummary || `Seluruh kanal memperlihatkan dinamika utama yang telah dijelaskan pada bagian awal laporan mengenai ${sanitizeExecutiveText(report.queries.join(" & ") || report.title)}.`}`,
+    `Kesimpulannya, ${lowercaseFirst(finalAssessment || "perkembangan isu perlu ditangani secara terukur dengan mengacu pada temuan, framing utama, dampak, dan risiko yang telah diuraikan dalam laporan ini.")}`,
+  ];
+}
+
+function conclusionStatement(value: string, maximumWords: number): string {
+  const sentences = sanitizeExecutiveText(value)
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter(
+      (sentence) =>
+        sentence.length >= 28 &&
+        !isCommentCoverageDisclosure(sentence) &&
+        !/\b\d[\d.,]*\s+(?:postingan|post|komentar|artikel|entri|sumber|materi|platform)\b/i.test(
+          sentence,
+        ),
+    );
+  return limitWords(sentences.slice(0, 3).join(" "), maximumWords);
+}
+
+function joinIndonesian(values: string[]): string {
+  if (values.length <= 1) return values[0] ?? "";
+  if (values.length === 2) return `${values[0]} dan ${values[1]}`;
+  return `${values.slice(0, -1).join(", ")}, dan ${values.at(-1)}`;
+}
+
+function lowercaseFirst(value: string): string {
+  return value ? `${value.charAt(0).toLocaleLowerCase("id-ID")}${value.slice(1)}` : value;
 }
 
 function hasSectionContent(section: ReportSection) {
@@ -775,19 +793,25 @@ class PdfDocument {
   }) {
     this.classification = input.classification;
     this.rect(0, 0, this.pageWidth, this.pageHeight, "0.035 0.12 0.20");
-    this.textAt("O.M.E.G.A. | OSINT INTELLIGENCE", 188, 670, 10.5, true, "0.10 0.67 0.91");
-    this.textAt("LAPORAN OSINT", 153, 610, 28, true, "1 1 1");
+    this.centeredTextAt("O.M.E.G.A. | OSINT INTELLIGENCE", 670, 10.5, true, "0.10 0.67 0.91");
+    this.centeredTextAt("LAPORAN OSINT", 610, 28, true, "1 1 1");
     this.y = 568;
-    this.paragraph(input.issue.toLocaleUpperCase("id-ID"), 24, true, "1 1 1", 28);
-    this.rect(185, this.y - 2, 225, 2, "0.10 0.67 0.91");
+    this.coverIssue(input.issue);
+    this.rect((this.pageWidth - 300) / 2, this.y - 2, 300, 2, "0.10 0.67 0.91");
     this.y -= 34;
-    this.paragraph(this.title, 11, false, "0.84 0.89 0.93", 16);
+    this.centeredParagraph(this.title, 11, false, "0.84 0.89 0.93", 16, 430);
     this.y -= 20;
     this.coverMetadata("PERIODE DATA", input.period, 70, 282, 145);
     this.coverMetadata("TANGGAL LAPORAN", input.reportDate, 225, 282, 145);
     this.coverMetadata("CAKUPAN", input.coverage, 380, 282, 145);
-    this.textAt(input.classification, 262, 125, 9, true, "0.90 0.71 0.16");
-    this.textAt("Dokumen analitis berbasis sumber terbuka", 194, 98, 8.2, false, "0.72 0.80 0.86");
+    this.centeredTextAt(input.classification, 125, 9, true, "0.90 0.71 0.16");
+    this.centeredTextAt(
+      "Dokumen analitis berbasis sumber terbuka",
+      98,
+      8.2,
+      false,
+      "0.72 0.80 0.86",
+    );
   }
 
   sourceAppendix(platform: string, sources: ExecutivePdfSource[]) {
@@ -901,12 +925,59 @@ class PdfDocument {
 
   private coverMetadata(label: string, value: string, x: number, y: number, width: number) {
     this.rect(x, y, width, 66, "0.055 0.20 0.31", "0.13 0.38 0.52");
-    this.textAt(label, x + 10, y + 45, 7.3, true, "0.74 0.84 0.90");
+    this.centeredTextAt(label, y + 45, 7.3, true, "0.74 0.84 0.90", x, width);
     this.wrap(value, 8.2, width - 20)
       .slice(0, 3)
       .forEach((line, index) =>
-        this.textAt(line, x + 10, y + 28 - index * 10, 8.2, false, "1 1 1"),
+        this.centeredTextAt(line, y + 28 - index * 10, 8.2, false, "1 1 1", x, width),
       );
+  }
+
+  private coverIssue(value: string) {
+    const normalized = normalizePdfText(value).toLocaleUpperCase("id-ID");
+    const size = normalized.length <= 28 ? 24 : normalized.length <= 55 ? 21 : 18;
+    this.centeredParagraph(normalized, size, true, "1 1 1", size + 5, 430);
+  }
+
+  private centeredParagraph(
+    value: string,
+    size: number,
+    bold: boolean,
+    color: string,
+    lineHeight: number,
+    width: number,
+  ) {
+    const lines = this.wrap(value, size, width);
+    for (const line of lines) {
+      this.centeredTextAt(line, this.y, size, bold, color);
+      this.y -= lineHeight;
+    }
+  }
+
+  private centeredTextAt(
+    value: string,
+    y: number,
+    size: number,
+    bold: boolean,
+    color: string,
+    containerX = 0,
+    containerWidth = this.pageWidth,
+  ) {
+    const textWidth = this.estimatedTextWidth(value, size, bold);
+    const x = containerX + Math.max(0, (containerWidth - textWidth) / 2);
+    this.textAt(value, x, y, size, bold, color);
+  }
+
+  private estimatedTextWidth(value: string, size: number, bold: boolean) {
+    const normalized = normalizePdfText(value);
+    const units = [...normalized].reduce((total, character) => {
+      if (character === " ") return total + 0.28;
+      if (/[ilI1|.,:;]/.test(character)) return total + 0.27;
+      if (/[mwMW@%]/.test(character)) return total + 0.82;
+      if (/[A-Z0-9]/.test(character)) return total + 0.61;
+      return total + 0.5;
+    }, 0);
+    return units * size * (bold ? 1.03 : 1);
   }
 
   private sourceRow(source: ExecutivePdfSource, index: number) {

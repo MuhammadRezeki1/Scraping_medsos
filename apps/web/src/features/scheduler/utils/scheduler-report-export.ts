@@ -1,4 +1,4 @@
-import { saveExecutiveReportPdf } from "../../report/utils/report-pdf";
+import { sanitizeExecutiveText, saveExecutiveReportPdf } from "../../report/utils/report-pdf";
 import type { SchedulerDailyReport } from "../types/scheduler.types";
 
 export function saveSchedulerExecutivePdf(report: SchedulerDailyReport): void {
@@ -28,10 +28,6 @@ export function buildSchedulerWhatsAppBrief(
 ): string {
   const issue = cleanInline(report.queries.filter(Boolean).join(" & ") || report.title);
   const period = sourcePeriod(report);
-  const extractionWindow = dateTimeWindow(
-    input.executionStartedAt ?? report.processingMetrics.queuedAt,
-    input.executionFinishedAt ?? report.processingMetrics.reportFinishedAt ?? report.updatedAt,
-  );
   const findings = uniqueItems(
     report.keyJudgments.length > 0
       ? report.keyJudgments
@@ -51,21 +47,20 @@ export function buildSchedulerWhatsAppBrief(
   );
 
   const lines = [
-    "*SUMMARY LAPORAN OSINT INTELLIGENCE O.M.E.G.A.*",
-    `*ISU ${issue.toLocaleUpperCase("id-ID")}*`,
-    `*Periode Data:* ${period}`,
-    `*Waktu Penarikan Data:* ${extractionWindow}`,
-    `*Tanggal Laporan:* ${formatDate(report.updatedAt)}`,
+    "*O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN*",
+    `*Isu:* ${issue}`,
+    `*Periode Pantauan:* ${period}`,
+    `*Diperbarui:* ${formatDate(report.updatedAt)}`,
     "",
-    "*1. Gambaran Situasi*",
+    "*1. Situasi Utama*",
     cleanParagraph(report.executiveSummary || report.summary || report.context),
     "",
     "*2. Narasi dan Temuan Utama*",
     ...(findings.length > 0
       ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
-      : ["Belum ada temuan utama yang terstruktur."]),
+      : ["Belum ada temuan utama yang cukup kuat untuk diringkas."]),
     "",
-    "*3. Suara Publik dari Komentar*",
+    "*3. Respons Publik*",
     ...(commentInsights.length > 0
       ? commentInsights.map((item) => `- ${cleanParagraph(item)}`)
       : []),
@@ -75,13 +70,15 @@ export function buildSchedulerWhatsAppBrief(
         ? ["Belum ada komentar substantif yang dapat diringkas."]
         : []),
     "",
-    "*4. Perkembangan yang Perlu Dipantau*",
-    cleanParagraph(report.outlook || report.impactAssessment),
+    "*4. Dampak dan Arah Perkembangan*",
+    cleanParagraph(
+      [report.impactAssessment, report.outlook].filter(Boolean).join(" ") || report.summary,
+    ),
     "",
-    "*5. Rekomendasi*",
+    "*5. Saran Tindakan*",
     ...(recommendations.length > 0
       ? recommendations.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
-      : ["Belum ada rekomendasi terstruktur."]),
+      : ["Belum ada saran tindakan yang cukup kuat dari bahan yang tersedia."]),
     "",
     `Laporan lengkap: ${input.origin}/schedulers/${encodeURIComponent(
       input.schedulerId,
@@ -102,10 +99,6 @@ function sourcePeriod(report: SchedulerDailyReport): string {
   )}`;
 }
 
-function dateTimeWindow(from: string | null | undefined, to: string | null | undefined): string {
-  return `${formatDateTime(from)} - ${formatDateTime(to)}`;
-}
-
 function formatDate(value: string): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "Tanggal tidak tersedia";
@@ -115,21 +108,6 @@ function formatDate(value: string): string {
     year: "numeric",
     timeZone: "Asia/Jakarta",
   }).format(parsed);
-}
-
-function formatDateTime(value: string | null | undefined): string {
-  if (!value) return "waktu tidak tersedia";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "waktu tidak tersedia";
-  return `${new Intl.DateTimeFormat("id-ID", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: "Asia/Jakarta",
-  }).format(parsed)} WIB`;
 }
 
 function platformLabel(value: string): string {
@@ -170,7 +148,9 @@ function isReadableNarrative(value: string): boolean {
   const cleaned = cleanInline(value, 1_200);
   return (
     cleaned.length >= 20 &&
-    !/\b(?:batchId|status=success|entri analisis terstruktur)\b/i.test(cleaned) &&
+    !/\b(?:batchId|status=success|entri analisis terstruktur|partial|parsial|validator|validasi\s+(?:sumber|data|hasil|proses|teknis)|degraded|model\s+ai|sistem|otomatis|audit\s+teknis|engagement|posting(?:an)?\s+tertinggi)\b/i.test(
+      cleaned,
+    ) &&
     !/(?:belum (?:ada|tersedia).*komentar|komentar.*belum (?:ada|tersedia))/i.test(cleaned)
   );
 }
@@ -192,12 +172,14 @@ function cleanParagraph(value: string): string {
 }
 
 function cleanInline(value: string, maximum = 180): string {
-  const cleaned = value
-    .replace(/<[^>]*>/g, " ")
-    .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069]/g, "")
-    .replace(/[*_~`]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = sanitizeExecutiveText(
+    value
+      .replace(/<[^>]*>/g, " ")
+      .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069]/g, "")
+      .replace(/[*_~`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
   if (cleaned.length <= maximum) return cleaned;
   return `${cleaned.slice(0, maximum - 3).trimEnd()}...`;
 }

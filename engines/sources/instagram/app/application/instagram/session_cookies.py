@@ -87,9 +87,15 @@ class CookieSessionService:
             return None
         return {
             "id": self._session_id(cookies),
-            "label": str(data.get("label") or data.get("user_id") or "Session lama"),
+            "label": str(
+                data.get("label")
+                or data.get("username")
+                or data.get("user_id")
+                or "Session lama"
+            ),
             "saved_at": data.get("saved_at") or datetime.now().isoformat(),
             "user_id": data.get("user_id") or self.extract_user_id(cookies),
+            "username": str(data.get("username") or "").strip().lstrip("@"),
             "cookies": cookies,
             "status": "ready",
             "failure_count": 0,
@@ -140,7 +146,7 @@ class CookieSessionService:
         pool["active_session_id"] = session_id
         active_payload = {
             "saved_at": entry.get("saved_at"),
-            "label": entry.get("label"),
+            "username": entry.get("username") or entry.get("label") or entry.get("user_id"),
             "session_id": session_id,
             "user_id": entry.get("user_id"),
             "cookie_count": len(entry.get("cookies") or []),
@@ -173,16 +179,22 @@ class CookieSessionService:
 
         pool = self._load_pool()
         session_id = self._session_id(cookies)
+        supplied_username = (
+            str(payload.get("username") or "").strip().lstrip("@")
+            if isinstance(payload, dict)
+            else ""
+        )
         label = (
             str(payload.get("label") or "").strip()
             if isinstance(payload, dict)
             else ""
-        ) or user_id or f"Instagram {len(pool['sessions']) + 1}"
+        ) or supplied_username or user_id or f"Instagram {len(pool['sessions']) + 1}"
         session_payload = {
             "id": session_id,
             "label": label,
             "saved_at": datetime.now().isoformat(),
             "user_id": user_id,
+            "username": supplied_username,
             "cookies": cookies,
             "status": "invalid" if expired else "ready",
             "failure_count": 0,
@@ -265,7 +277,7 @@ class CookieSessionService:
                 json.dumps(
                     {
                         "saved_at": entry.get("saved_at"),
-                        "label": entry.get("label"),
+                        "username": entry.get("username") or entry.get("label") or entry.get("user_id"),
                         "session_id": session_id,
                         "user_id": entry.get("user_id"),
                         "cookie_count": len(entry.get("cookies") or []),
@@ -352,7 +364,12 @@ class CookieSessionService:
         return [
             {
                 "id": str(entry.get("id")),
-                "label": str(entry.get("label") or "Session"),
+                "username": str(
+                    entry.get("username")
+                    or entry.get("label")
+                    or entry.get("user_id")
+                    or "Session"
+                ),
                 "status": "ready" if self._entry_ready(entry) else "invalid",
                 "active": self._entry_ready(entry),
                 "default": entry.get("id") == active_id,

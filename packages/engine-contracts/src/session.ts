@@ -8,7 +8,9 @@ export type EngineSessionState =
 
 export interface EngineSessionEntry {
   id: string;
-  label: string;
+  username: string;
+  /** @deprecated Use username. Kept only for older engine responses. */
+  label?: string;
   status: "ready" | "invalid" | "cooldown";
   active: boolean;
   default?: boolean;
@@ -34,6 +36,9 @@ export interface EngineSessionStatus {
 
 export interface EngineSessionUpdateRequest {
   kind?: EngineSessionKind;
+  /** Optional account username used only to identify the cookie slot. */
+  username?: string;
+  /** @deprecated Use username. Kept only for older callers. */
   label?: string;
   payload: unknown;
 }

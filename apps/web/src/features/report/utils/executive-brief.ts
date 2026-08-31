@@ -20,7 +20,7 @@ export interface ExecutiveBriefInput {
 }
 
 const TECHNICAL_TEXT =
-  /\b(?:scrap(?:er|ing)|crawler|engine|api|endpoint|database|pipeline|job\s*id|provider\s+warning|confidence(?:\s+(?:score|level))?|hasil_pro_kontra|ranking\s+engine|review\s+manual\s+(?:pada\s+)?(?:data|materi)|data\s+terstruktur)\b/i;
+  /\b(?:scrap(?:er|ing)|crawler|engine|api|endpoint|database|basis\s+data|pipeline|job\s*id|provider\s+warning|confidence(?:\s+(?:score|level))?|hasil_pro_kontra|ranking\s+engine|review\s+manual\s+(?:pada\s+)?(?:data|materi)|data\s+terstruktur|partial|parsial|validator|validasi\s+(?:sumber|data|hasil|proses|teknis)|degrad(?:ed|asi)|batch\s*id|model\s+ai|sistem|otomatis|audit\s+teknis)\b/i;
 
 function concise(value: string, maxLength: number): string {
   const withoutMarkup = value
@@ -62,7 +62,7 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
   const commentCount = validCount(input.commentCount);
 
   const lines = [
-    "🛡️ *OMEGA | BRIEF INTELIJEN EKSEKUTIF*",
+    "🛡️ *O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN*",
     "*RAHASIA*",
     "",
     `*Topik:* ${issue}`,
@@ -70,7 +70,7 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     `*Cakupan:* ${coverageLine(socialCount, newsCount, commentCount)}`,
     "",
     "━━━━━━━━━━━━━━━━━━",
-    "*RINGKASAN EKSEKUTIF*",
+    "*SITUASI UTAMA*",
     "━━━━━━━━━━━━━━━━━━",
     "",
     ...executiveSummary,
@@ -81,10 +81,10 @@ export function buildExecutiveWhatsAppBrief(input: ExecutiveBriefInput): string 
     "*FRAMING UTAMA*",
     framingLine(input),
     "",
-    "*TINDAKAN PRIORITAS*",
+    "*SARAN TINDAKAN*",
     ...actions.map((item, index) => `${index + 1}. ${item}`),
     "",
-    "_OMEGA - Executive Intelligence_",
+    "_O.M.E.G.A._",
   ];
 
   return collapseBlankLines(lines).join("\n").trim();
