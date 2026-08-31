@@ -22,7 +22,13 @@ function Get-BrokenAssets {
   # routes while another route still looks healthy. Check every critical shell
   # entry point, including Dataset Center, so a partial manifest mismatch is
   # detected and repaired automatically.
-  $criticalRoutes = @("/engines", "/dataset-center", "/schedulers", "/analysis-workflow")
+  $criticalRoutes = @(
+    "/engines",
+    "/engine-sessions",
+    "/dataset-center",
+    "/schedulers",
+    "/analysis-workflow"
+  )
   $assets = @()
   foreach ($route in $criticalRoutes) {
     $page = Invoke-WebRequest `
