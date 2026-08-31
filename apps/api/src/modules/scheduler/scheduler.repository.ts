@@ -116,6 +116,24 @@ export class SchedulerRepository {
     });
   }
 
+  listTimingCandidates(workspaceId: string, excludeId?: string) {
+    return this.prisma.scheduler.findMany({
+      where: {
+        workspaceId,
+        deletedAt: null,
+        triggerType: SchedulerTriggerType.CRON,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        triggerType: true,
+        cronExpression: true,
+        configuration: true,
+      },
+    });
+  }
+
   findInvestigation(workspaceId: string, id: string) {
     return this.prisma.investigation.findFirst({
       where: { id, workspaceId, deletedAt: null },

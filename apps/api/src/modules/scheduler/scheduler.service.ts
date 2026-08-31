@@ -489,6 +489,24 @@ export class SchedulerService {
       this.engineConfiguration(scheduler.configuration),
       scheduler.createdAt,
     );
+    const timingCandidatesLoader = (
+      this.repository as SchedulerRepository & {
+        listTimingCandidates?: SchedulerRepository["listTimingCandidates"];
+      }
+    ).listTimingCandidates;
+    if (timingCandidatesLoader) {
+      const timingCandidates = await timingCandidatesLoader.call(this.repository, workspaceId, id);
+      this.assertScheduleSpacing(
+        {
+          id,
+          name: scheduler.name,
+          triggerType: scheduler.triggerType,
+          cronExpression: scheduler.cronExpression,
+          configuration,
+        },
+        timingCandidates,
+      );
+    }
     const recurring =
       scheduler.triggerType === SchedulerTriggerType.CRON ||
       scheduler.triggerType === SchedulerTriggerType.INTERVAL;
