@@ -1325,7 +1325,12 @@ export class SchedulerJobProcessor {
     message: SchedulerQueueMessage,
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
-    if (message.configuration.relevanceMode !== "broad") return tasks;
+    if (
+      message.configuration.relevanceMode !== "broad" ||
+      message.configuration.queryMode === "all_terms"
+    ) {
+      return tasks;
+    }
 
     return tasks.flatMap((task) => {
       if (task.platform !== "instagram") return [task];

@@ -586,7 +586,11 @@ function taskForPlatform(
   };
 
   if (platform === "instagram") {
-    return searchType === "hashtag" || relevanceMode === "broad" || queryMode === "all_terms"
+    // Natural AND must remain a keyword search. Flattening a phrase such as
+    // "Prabowo Keracunan Program MBG" into one hashtag produces a tag that
+    // usually does not exist and makes every retry fail before relevance
+    // filtering can enforce the required terms.
+    return searchType === "hashtag" || (relevanceMode === "broad" && queryMode !== "all_terms")
       ? {
           type: "engine_actor",
           platform,
