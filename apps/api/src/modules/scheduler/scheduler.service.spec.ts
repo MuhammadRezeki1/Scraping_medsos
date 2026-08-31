@@ -2110,6 +2110,39 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("shows scraped coverage on the scheduler card without replacing final dataset counts", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          datasets: Record<string, number>;
+          platforms: Array<{ platform: string; records: number; target: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-twitter-scraped",
+      status: JobStatus.COMPLETED,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: {
+        desired: { twitter: 30 },
+        actual: { twitter: 9 },
+      },
+      progressState: {
+        datasets: { twitter: 9 },
+        scrapedDatasets: { twitter: 30 },
+      },
+      engineJobs: [],
+    });
+
+    expect(mission.datasets).toEqual({ twitter: 30 });
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({ platform: "twitter", records: 30, target: 30 }),
+    ]);
+  });
+
   it("uses the terminal persisted dataset count for legacy flat target plans", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-23T03:12:42.000Z");

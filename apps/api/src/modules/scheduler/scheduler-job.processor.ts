@@ -504,6 +504,31 @@ export class SchedulerJobProcessor {
                 Math.max(0, Math.trunc(Number(counts[platform] ?? 0))),
               ]),
             );
+      // Keep the scrape coverage separate from the final report selection.
+      // The scheduler card must reflect what each engine returned (summed per
+      // keyword, capped at the requested amount), while the report may select
+      // fewer records after relevance, date, and deduplication rules.
+      const scrapedCounts = this.scrapedKeywordCoverage(
+        message,
+        jobs,
+        preloadedSources,
+        preloadedCounts,
+      );
+      const boundedActualCounts = Object.fromEntries(
+        configuredPlatforms.map((platform) => [
+          platform,
+          Math.min(
+            Math.max(0, Math.trunc(Number(desiredTargets[platform] ?? 0))),
+            Math.max(0, Math.trunc(Number(actualCounts[platform] ?? 0))),
+          ),
+        ]),
+      );
+      for (const platform of configuredPlatforms) {
+        scrapedCounts[platform] = Math.max(
+          scrapedCounts[platform] ?? 0,
+          boundedActualCounts[platform] ?? 0,
+        );
+      }
       const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
       const commentCoverage = this.scheduledCommentCoverage(
@@ -547,6 +572,7 @@ export class SchedulerJobProcessor {
             currentTask: "Misi selesai dengan cakupan parsial",
             worker: "Completed",
             datasets: actualCounts,
+            scrapedDatasets: scrapedCounts,
             retryCount: 0,
             synchronizedAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
@@ -592,6 +618,7 @@ export class SchedulerJobProcessor {
           currentTask: "Misi selesai",
           worker: "Completed",
           datasets: actualCounts,
+          scrapedDatasets: scrapedCounts,
           retryCount: 0,
           synchronizedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -826,6 +853,12 @@ export class SchedulerJobProcessor {
             currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai Dataset Center (${availableForQuery}/${target}; tanpa scrape ulang)`,
             worker: "Dataset Center",
             datasets: preloadedCounts,
+            scrapedDatasets: this.scrapedKeywordCoverage(
+              message,
+              jobs,
+              preloadedSources,
+              preloadedCounts,
+            ),
             updatedAt: new Date().toISOString(),
           });
           if (platform !== "news") {
@@ -849,6 +882,19 @@ export class SchedulerJobProcessor {
           const job = await this.executeTask(message, task, existingJobs);
           jobs.push(job);
           platformJobs.push(job);
+          await this.updateMissionProgress(message.workspaceId, message.executionId, {
+            currentPlatform: platform,
+            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query}`,
+            worker: `${platform}-engine`,
+            datasets: preloadedCounts,
+            scrapedDatasets: this.scrapedKeywordCoverage(
+              message,
+              jobs,
+              preloadedSources,
+              preloadedCounts,
+            ),
+            updatedAt: new Date().toISOString(),
+          });
         }
 
         const searchReferences = platformJobs
@@ -1583,6 +1629,46 @@ export class SchedulerJobProcessor {
     }
     const selected = new Set((message.configuration.tasks ?? []).map((task) => task.platform));
     return order.filter((platform) => selected.has(platform));
+  }
+
+  private scrapedKeywordCoverage(
+    message: SchedulerQueueMessage,
+    jobs: SchedulerManagedJob[],
+    preloadedSources: Array<Record<string, unknown>>,
+    preloadedCounts: Record<string, number>,
+  ): Record<string, number> {
+    const queries = this.queries(message, jobs);
+    const target = this.scheduledQueryTarget(message);
+    const mode = this.queryMode(message);
+    return Object.fromEntries(
+      this.configuredPlatforms(message).map((platform) => {
+        const total = queries.reduce((sum, query) => {
+          const normalizedQuery = normalizeEntityText(query);
+          const jobRecords = jobs
+            .filter(
+              (job) =>
+                job.platform === platform &&
+                normalizeEntityText(job.query.replace(/\s+-filter:retweets$/i, "")) ===
+                  normalizedQuery,
+            )
+            .reduce((max, job) => Math.max(max, Math.max(0, Math.trunc(job.records))), 0);
+          const cachedRecords = preloadedSources.filter(
+            (source) =>
+              String(source.platform ?? "").toLocaleLowerCase() === platform &&
+              this.sourceAttributedToQuery(source, query, mode),
+          ).length;
+          // Isolated/legacy queue payloads may not include source rows. The
+          // aggregate cache count is safe as a fallback only for one query;
+          // separate queries must never duplicate that aggregate count.
+          const aggregateFallback =
+            queries.length === 1
+              ? Math.max(0, Math.trunc(Number(preloadedCounts[platform] ?? 0)))
+              : 0;
+          return sum + Math.min(target, Math.max(jobRecords, cachedRecords, aggregateFallback));
+        }, 0);
+        return [platform, total];
+      }),
+    );
   }
 
   private isAcceptedTerminalResult(job: SchedulerManagedJob): boolean {

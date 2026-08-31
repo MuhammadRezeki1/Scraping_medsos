@@ -21,6 +21,28 @@ describe("classifyEngineFailure", () => {
     expect(classifyEngineFailure(message)?.code).toBe("session_required");
   });
 
+  it("recognizes TikTok CAPTCHA verification as a session failure", () => {
+    expect(classifyEngineFailure("TikTok CAPTCHA/verification memblokir session.")).toEqual(
+      expect.objectContaining({
+        code: "session_required",
+        retryable: false,
+        requiresSessionUpdate: true,
+      }),
+    );
+  });
+
+  it("recognizes TikTok upstream HTTP 422 as a session failure", () => {
+    expect(
+      classifyEngineFailure("tiktok engine request failed: upstream returned HTTP 422"),
+    ).toEqual(
+      expect.objectContaining({
+        code: "session_required",
+        retryable: false,
+        requiresSessionUpdate: true,
+      }),
+    );
+  });
+
   it.each([
     "Semua strategy gagal. Hashtag mungkin tidak ada, diblokir, atau sesi perlu di-refresh.",
     "cookie mungkin expired",

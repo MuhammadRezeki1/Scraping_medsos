@@ -11,7 +11,11 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (!message?.trim()) return null;
 
   const explicitSessionFailure =
-    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|unauthori[sz]ed|invalid cookie|cookie.*expired|no active accounts?|account.*inactive|checkpoint|challenge|verifikasi keamanan|security verification/i.test(
+    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|unauthori[sz]ed|invalid cookie|cookie.*expired|no active accounts?|account.*inactive|checkpoint|challenge|verifikasi keamanan|security verification|captcha|captcha\/verification|memblokir session/i.test(
+      message,
+    );
+  const tiktokSessionRejected =
+    /tiktok.*(?:upstream returned )?http\s*422|tiktok.*\b422\b.*(?:session|cookie|captcha|verification)/i.test(
       message,
     );
   const ambiguousSessionSuggestion =
@@ -19,7 +23,7 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
       message,
     );
   if (
-    explicitSessionFailure &&
+    (explicitSessionFailure || tiktokSessionRejected) &&
     (!ambiguousSessionSuggestion ||
       /checkpoint|challenge|verifikasi keamanan|security verification|unauthori[sz]ed/i.test(
         message,

@@ -1577,6 +1577,7 @@ export class SchedulerService {
     const normalizeOutputs = options.normalizeOutputs !== false;
     const persistedProgress = this.jsonRecord(execution.progressState);
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
+    const persistedScrapedDatasets = this.jsonRecord(persistedProgress?.scrapedDatasets);
     const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
     const persistedCommentLimits = this.jsonRecord(persistedCommentPlan?.limits);
     const persistedCommentCoverage = this.jsonRecord(persistedProgress?.commentCoverage);
@@ -1663,16 +1664,22 @@ export class SchedulerService {
       // Recovery jobs for the same keyword expand candidates and must not be
       // summed. Distinct keyword jobs are additive coverage slots.
       const engineRecords = [...recordsByQuery.values()].reduce((sum, records) => sum + records, 0);
-      const datasetRecords = Number(persistedDatasets?.[platform] ?? 0);
+      const datasetRecords = Number(
+        persistedScrapedDatasets?.[platform] ?? persistedDatasets?.[platform] ?? 0,
+      );
+      const scrapedRecord = Number(persistedScrapedDatasets?.[platform]);
+      const hasScrapedRecord = Number.isFinite(scrapedRecord);
       const validatedRecords = Number(actualTargets?.[platform]);
-      const observedRecords = Number.isFinite(validatedRecords)
-        ? Math.max(0, Math.trunc(validatedRecords))
-        : executionTerminal && Number.isFinite(datasetRecords)
-          ? Math.max(0, Math.trunc(datasetRecords))
-          : Math.max(
-              engineRecords,
-              Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
-            );
+      const observedRecords = hasScrapedRecord
+        ? Math.max(0, Math.trunc(scrapedRecord))
+        : Number.isFinite(validatedRecords)
+          ? Math.max(0, Math.trunc(validatedRecords))
+          : executionTerminal && Number.isFinite(datasetRecords)
+            ? Math.max(0, Math.trunc(datasetRecords))
+            : Math.max(
+                engineRecords,
+                Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
+              );
       const plannedTarget = Number(desiredTargets?.[platform]);
       const target =
         Number.isFinite(plannedTarget) && plannedTarget > 0 ? Math.trunc(plannedTarget) : 1;

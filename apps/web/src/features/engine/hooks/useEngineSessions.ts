@@ -20,7 +20,11 @@ export function useEngineSessions(workspaceId: string | null, selectedPlatform: 
     queryKey: ["workspace", workspaceId, "engine-session", selectedPlatform],
     queryFn: () => engineService.getSessionStatus(selectedPlatform),
     enabled: Boolean(workspaceId && selectedPlatform),
-    refetchInterval: 15000,
+    // Session failures can occur while a scheduler job is running. Refresh
+    // quickly enough that CAPTCHA/expired-cookie warnings match the backend
+    // state instead of remaining green for another 15 seconds.
+    refetchInterval: 5000,
+    refetchIntervalInBackground: true,
   });
 
   const actorsQuery = useQuery({

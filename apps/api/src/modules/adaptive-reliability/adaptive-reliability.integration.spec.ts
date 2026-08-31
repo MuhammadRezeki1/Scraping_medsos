@@ -64,6 +64,29 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
     expect(classifyScrapingFailure("HTTP 429 too many requests").code).toBe("RATE_LIMIT");
   });
 
+  it("stops retrying TikTok CAPTCHA and upstream 422 session failures", () => {
+    expect(classifyScrapingFailure("TikTok CAPTCHA/verification memblokir session.")).toEqual({
+      code: "LOGIN_REQUIRED",
+      retryable: false,
+      platformOffline: false,
+    });
+    expect(
+      classifyScrapingFailure("tiktok engine request failed: upstream returned HTTP 422"),
+    ).toEqual({
+      code: "LOGIN_REQUIRED",
+      retryable: false,
+      platformOffline: false,
+    });
+  });
+
+  it("does not invalidate a TikTok session for an ordinary transport outage", () => {
+    expect(classifyScrapingFailure("TikTok session worker temporarily unavailable")).toEqual({
+      code: "NETWORK_ERROR",
+      retryable: true,
+      platformOffline: true,
+    });
+  });
+
   it("Adaptive Target retries only the platform that is below its own target", () => {
     const additions = redistributeAdaptiveTarget(
       { instagram: 2, tiktok: 5, twitter: 5, news: 5 },

@@ -9,6 +9,19 @@ export interface ClassifiedFailure {
 export function classifyScrapingFailure(value: unknown): ClassifiedFailure {
   const message = value instanceof Error ? value.message : String(value ?? "");
   const normalized = message.toLocaleLowerCase();
+  // TikTok reports an expired/blocked cookie as either a CAPTCHA message or
+  // an upstream 422. These are session problems, not transient transport
+  // failures; retrying the same request only repeats the block and delays the
+  // operator notification.
+  if (
+    /tiktok.*(?:captcha|verification|verifikasi)/.test(normalized) ||
+    /tiktok.*(?:session|cookie).*(?:422|block|blokir|invalid|expired|required|reject|ditolak|memblokir)/.test(
+      normalized,
+    ) ||
+    /tiktok.*(?:upstream returned )?http\s*422/.test(normalized)
+  ) {
+    return { code: ScrapingFailureCode.LOGIN_REQUIRED, retryable: false, platformOffline: false };
+  }
   if (/429|rate.?limit|too many requests/.test(normalized)) {
     return { code: ScrapingFailureCode.RATE_LIMIT, retryable: true, platformOffline: false };
   }
@@ -28,10 +41,18 @@ export function classifyScrapingFailure(value: unknown): ClassifiedFailure {
     return { code: ScrapingFailureCode.API_CHANGED, retryable: false, platformOffline: false };
   }
   if (/account not found|user not found|\b404\b.*profile/.test(normalized)) {
-    return { code: ScrapingFailureCode.ACCOUNT_NOT_FOUND, retryable: false, platformOffline: false };
+    return {
+      code: ScrapingFailureCode.ACCOUNT_NOT_FOUND,
+      retryable: false,
+      platformOffline: false,
+    };
   }
   if (/selector.*not found|selector_not_found/.test(normalized)) {
-    return { code: ScrapingFailureCode.SELECTOR_NOT_FOUND, retryable: true, platformOffline: false };
+    return {
+      code: ScrapingFailureCode.SELECTOR_NOT_FOUND,
+      retryable: true,
+      platformOffline: false,
+    };
   }
   if (/dom.*changed|dom_changed/.test(normalized)) {
     return { code: ScrapingFailureCode.DOM_CHANGED, retryable: true, platformOffline: false };

@@ -35,6 +35,66 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("sums separate keyword scrape coverage without double-counting retries", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      scrapedKeywordCoverage(
+        value: SchedulerQueueMessage,
+        jobs: Array<{
+          jobId: string;
+          registryJobId: string;
+          platform: string;
+          actor: string;
+          query: string;
+          status: string;
+          records: number;
+        }>,
+        sources: Array<Record<string, unknown>>,
+        counts: Record<string, number>,
+      ): Record<string, number>;
+    };
+    const separateMessage: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queryMode: "separate",
+        queries: ["Polemik Data Desil", "Bansos Tidak Tepat Sasaran"],
+        targetPerPlatform: 30,
+        tasks: (["instagram", "tiktok"] as const).map((platform) => ({
+          type: "engine_actor" as const,
+          platform,
+          actor: "keyword_search",
+          mode: "async" as const,
+          params: {},
+        })),
+      },
+    };
+    const managedJob = (platform: string, query: string, records: number, suffix: string) => ({
+      jobId: `job-${suffix}`,
+      registryJobId: `registry-${suffix}`,
+      platform,
+      actor: "keyword_search",
+      query,
+      status: "completed",
+      records,
+    });
+
+    expect(
+      internals.scrapedKeywordCoverage(
+        separateMessage,
+        [
+          managedJob("instagram", "Polemik Data Desil", 30, "ig-1"),
+          managedJob("instagram", "Polemik Data Desil", 15, "ig-retry"),
+          managedJob("instagram", "Bansos Tidak Tepat Sasaran", 22, "ig-2"),
+          managedJob("tiktok", "Polemik Data Desil", 30, "tt-1"),
+          managedJob("tiktok", "Bansos Tidak Tepat Sasaran", 30, "tt-2"),
+        ],
+        [],
+        {},
+      ),
+    ).toEqual({ instagram: 52, tiktok: 60 });
+  });
+
   it("enforces all-account broad discovery while keeping News media mode", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
