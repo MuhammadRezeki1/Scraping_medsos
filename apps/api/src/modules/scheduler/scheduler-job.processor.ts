@@ -1336,21 +1336,8 @@ export class SchedulerJobProcessor {
           task.params.query ??
           "",
       ).trim();
-      const requiredGroups = Array.isArray(task.params.required_term_groups)
-        ? task.params.required_term_groups
-            .map((group) =>
-              Array.isArray(group)
-                ? group.find(
-                    (term): term is string => typeof term === "string" && term.trim().length > 0,
-                  )
-                : null,
-            )
-            .filter((term): term is string => typeof term === "string")
-        : [];
-      const hashtagAnd = message.configuration.queryMode === "all_terms";
-      const queries = (
-        hashtagAnd && requiredGroups.length > 0 ? requiredGroups : rawQuery.split(",")
-      )
+      const queries = rawQuery
+        .split(",")
         .map((query) => query.trim())
         .filter(Boolean);
       if (queries.length === 0) return [task];
@@ -1359,10 +1346,7 @@ export class SchedulerJobProcessor {
         const hashtag = normalizePlatformSearchQuery("instagram", query, "hashtag");
         const params: Record<string, unknown> = {
           ...task.params,
-          // Hashtag AND collects candidates from each term separately, while
-          // schedule_query and required_term_groups retain the original AND
-          // expression for the final relevance filter.
-          schedule_query: (hashtagAnd ? rawQuery : query).replace(/^#+/, "").trim(),
+          schedule_query: query.replace(/^#+/, "").trim(),
           hashtag,
           include_top: true,
           include_recent: true,

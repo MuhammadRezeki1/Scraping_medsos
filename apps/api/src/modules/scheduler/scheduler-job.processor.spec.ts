@@ -341,68 +341,6 @@ describe("SchedulerJobProcessor", () => {
     expect(tasks[0]?.params).not.toHaveProperty("keyword");
   });
 
-  it("expands Instagram Natural AND into hashtag seeds and preserves the AND query", () => {
-    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
-    const internals = processor as unknown as {
-      withInstagramGeneralHashtags(
-        value: SchedulerQueueMessage,
-        tasks: Array<{
-          type: "engine_actor";
-          platform: "instagram";
-          actor: string;
-          mode: "async";
-          params: Record<string, unknown>;
-        }>,
-      ): Array<{ actor: string; params: Record<string, unknown> }>;
-    };
-    const scheduleQuery = "Prabowo Keracunan Program MBG";
-
-    const tasks = internals.withInstagramGeneralHashtags(
-      {
-        ...message,
-        configuration: {
-          type: "engine_actor_group",
-          relevanceMode: "broad",
-          queryMode: "all_terms",
-          tasks: [],
-        },
-      },
-      [
-        {
-          type: "engine_actor",
-          platform: "instagram",
-          actor: "hashtag_search",
-          mode: "async",
-          params: {
-            hashtag: "prabowokeracunanprogrammbg",
-            schedule_query: scheduleQuery,
-            required_term_groups: [["prabowo"], ["keracunan"], ["program"], ["mbg"]],
-            max_posts: 50,
-          },
-        },
-      ],
-    );
-
-    expect(tasks).toHaveLength(4);
-    expect(tasks.map((task) => task.params.hashtag)).toEqual([
-      "prabowo",
-      "keracunan",
-      "program",
-      "mbg",
-    ]);
-    expect(tasks).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          actor: "hashtag_search",
-          params: expect.objectContaining({
-            schedule_query: scheduleQuery,
-            required_term_groups: [["prabowo"], ["keracunan"], ["program"], ["mbg"]],
-          }),
-        }),
-      ]),
-    );
-  });
-
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
