@@ -168,8 +168,20 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
         return this.state(supported);
       }
 
-      this.states.set(supported, "starting");
+      // Compose files may be managed by another stack (for example the
+      // production aggregate compose project) while runtime automation is
+      // enabled in the API environment. Probe the configured engine endpoint
+      // before `docker compose up`; otherwise a healthy adapter that already
+      // owns the host port is mistaken for stopped and a duplicate container
+      // fails with "port is already allocated".
       const group = RUNTIME_GROUPS[supported];
+      if (await this.isHealthy(group.healthUrl)) {
+        this.states.set(supported, "running");
+        this.touch(supported);
+        return this.state(supported);
+      }
+
+      this.states.set(supported, "starting");
       this.logger.log(`Starting ${supported} engine (${reason})`);
       try {
         await this.runDocker([
@@ -383,6 +395,15 @@ export class EngineRuntimeService implements OnModuleInit, OnModuleDestroy {
       };
       void check();
     });
+  }
+
+  private async isHealthy(url: string): Promise<boolean> {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+      return response.status >= 200 && response.status < 500;
+    } catch {
+      return false;
+    }
   }
 
   private runDocker(args: string[]): Promise<string> {
