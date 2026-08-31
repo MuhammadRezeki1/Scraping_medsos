@@ -157,7 +157,11 @@ export class SchedulerService {
         dataFilter: this.safeSchedulerDataFilter(scheduler.configuration),
         activeMission: latestExecution
           ? {
-              ...this.serializeExecution(latestExecution).mission,
+              // The list view only needs progress metadata. Parsing every
+              // persisted engine result here made the scheduler page wait on
+              // large JSON payloads; the full normalization remains available
+              // on the detail/results endpoints.
+              ...this.missionProgress(latestExecution, { normalizeOutputs: false }),
               type: typeof payload?.missionType === "string" ? payload.missionType : "scheduled",
               priority:
                 typeof payload?.missionPriority === "string" ? payload.missionPriority : "HIGH",
@@ -1548,25 +1552,29 @@ export class SchedulerService {
     };
   }
 
-  private missionProgress(execution: {
-    id: string;
-    status: JobStatus;
-    startedAt: Date | null;
-    finishedAt: Date | null;
-    createdAt: Date;
-    plannedTargets?: Prisma.JsonValue | null;
-    engineJobs: Array<{
+  private missionProgress(
+    execution: {
+      id: string;
       status: JobStatus;
-      input: Prisma.JsonValue;
-      output: Prisma.JsonValue | null;
       startedAt: Date | null;
       finishedAt: Date | null;
       createdAt: Date;
-      updatedAt: Date;
-      engine: { platform: string; name: string };
-    }>;
-    progressState?: Prisma.JsonValue | null;
-  }) {
+      plannedTargets?: Prisma.JsonValue | null;
+      engineJobs: Array<{
+        status: JobStatus;
+        input: Prisma.JsonValue;
+        output: Prisma.JsonValue | null;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+        createdAt: Date;
+        updatedAt: Date;
+        engine: { platform: string; name: string };
+      }>;
+      progressState?: Prisma.JsonValue | null;
+    },
+    options: { normalizeOutputs?: boolean } = {},
+  ) {
+    const normalizeOutputs = options.normalizeOutputs !== false;
     const persistedProgress = this.jsonRecord(execution.progressState);
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
     const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
@@ -1647,7 +1655,9 @@ export class SchedulerService {
           .replace(/^#+/, "")
           .toLocaleLowerCase("id-ID");
         const key = query || `job:${job.engine.name}`;
-        const records = engineResultRecords(normalizeEngineResult(job.output, job.input));
+        const records = normalizeOutputs
+          ? engineResultRecords(normalizeEngineResult(job.output, job.input))
+          : 0;
         recordsByQuery.set(key, Math.max(recordsByQuery.get(key) ?? 0, records));
       }
       // Recovery jobs for the same keyword expand candidates and must not be
