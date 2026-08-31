@@ -29,7 +29,7 @@ import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
 import { copyText } from "../../report/utils/executive-brief";
-import type { SchedulerExecutionDetail } from "../types/scheduler.types";
+import type { SchedulerDisplayFilter, SchedulerExecutionDetail } from "../types/scheduler.types";
 import {
   buildSchedulerWhatsAppBrief,
   saveSchedulerExecutivePdf,
@@ -57,6 +57,7 @@ export function DailyReportWorkspace({
   configuredQuery,
   preloadedSources,
   maxPostsPerPlatform = 50,
+  displayFilters,
 }: {
   detail: SchedulerExecutionDetail;
   schedulerId: string;
@@ -64,6 +65,7 @@ export function DailyReportWorkspace({
   configuredQuery?: string;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
+  displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
 }) {
   const report = detail.dailyReport;
   const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
@@ -87,7 +89,7 @@ export function DailyReportWorkspace({
   const [pageSize, setPageSize] = useState(12);
   const [copied, setCopied] = useState(false);
 
-  const sources = useMemo(() => {
+  const sources = useMemo<ReturnType<typeof normalizeSource>[]>(() => {
     const searchSources = detail.jobs
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
@@ -97,15 +99,30 @@ export function DailyReportWorkspace({
       ...(detail.liveSources ?? []),
       ...(report?.sources ?? []),
     ]);
-    const cappedSources = capPlatformSources(
-      mergeLiveComments(availableSources, detail.jobs),
-      maxPostsPerPlatform,
-    );
-    return cappedSources.map(normalizeSource);
+    const visibleSources = mergeLiveComments(availableSources, detail.jobs)
+      .map(normalizeSource)
+      .filter((source) => {
+        const filter = displayFilters?.[source.platform.toLowerCase()];
+        return (
+          (!filter?.minLikes || source.likesCount >= filter.minLikes) &&
+          (!filter?.minComments || source.commentsCount >= filter.minComments) &&
+          (!filter?.minViews || source.viewsCount >= filter.minViews) &&
+          (!filter?.minShares || source.sharesCount >= filter.minShares)
+        );
+      });
+    const counts = new Map<string, number>();
+    return visibleSources.filter((source) => {
+      const key = source.platform;
+      const count = counts.get(key) ?? 0;
+      if (count >= maxPostsPerPlatform) return false;
+      counts.set(key, count + 1);
+      return true;
+    });
   }, [
     configuredQuery,
     detail.jobs,
     detail.liveSources,
+    displayFilters,
     maxPostsPerPlatform,
     preloadedSources,
     report?.sources,
@@ -788,18 +805,6 @@ function mergeDailySources(sources: DailySource[]): DailySource[] {
     });
   }
   return [...merged.values()];
-}
-
-function capPlatformSources(sources: DailySource[], requestedLimit: number): DailySource[] {
-  const limit = Math.min(50, Math.max(1, Math.trunc(Number(requestedLimit) || 50)));
-  const counts = new Map<string, number>();
-  return sources.filter((source) => {
-    const platform = normalizePlatform(source.platform);
-    const count = counts.get(platform) ?? 0;
-    if (count >= limit) return false;
-    counts.set(platform, count + 1);
-    return true;
-  });
 }
 
 function mergeLiveComments(

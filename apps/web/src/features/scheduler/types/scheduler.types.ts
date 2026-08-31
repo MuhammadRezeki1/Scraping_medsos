@@ -26,6 +26,13 @@ export interface DailyScheduleSlot {
   minute: number;
 }
 
+export interface SchedulerDisplayFilter {
+  minLikes?: number;
+  minComments?: number;
+  minViews?: number;
+  minShares?: number;
+}
+
 export interface EngineActorGroupSchedulerConfiguration {
   type: "engine_actor_group";
   searchType: "keyword" | "hashtag";
@@ -52,6 +59,8 @@ export interface EngineActorGroupSchedulerConfiguration {
   recurrenceMode?: "daily" | "weekly" | "monthly";
   scheduleWeekdays?: number[];
   scheduleMonthlyDay?: number;
+  scheduleMonthlyDays?: number[];
+  displayFilters?: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>;
   tasks: EngineActorTask[];
   timezone: string;
   targetPerPlatform?: number;

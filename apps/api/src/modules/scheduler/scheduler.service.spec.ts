@@ -451,6 +451,22 @@ describe("SchedulerService", () => {
     expect(() => engineConfiguration({ ...base, commentLimits: { instagram: 0 } })).toThrow(
       "Batas kandidat komentar harus bilangan 1-200",
     );
+    expect(() =>
+      engineConfiguration({
+        ...base,
+        scheduleMonthlyDays: Array.from({ length: 11 }, (_, i) => i + 1),
+      }),
+    ).toThrow("Maksimal 10 tanggal bulanan");
+    expect(() =>
+      engineConfiguration({ ...base, displayFilters: { instagram: { minLikes: -1 } } }),
+    ).toThrow("Nilai filter engagement");
+    expect(
+      engineConfiguration({
+        ...base,
+        recurrenceMode: "monthly",
+        scheduleMonthlyDays: [1, 10, 31],
+      }),
+    ).toMatchObject({ scheduleMonthlyDays: [1, 10, 31], scheduleMonthlyDay: 1 });
   });
 
   it("validates and persists the three scheduler keyword modes", () => {
@@ -469,22 +485,22 @@ describe("SchedulerService", () => {
       platform: "twitter",
       actor: "twitter_search_tweets",
       mode: "async",
-      params: { keyword, limit: 20 },
+      params: { keyword, limit: 30 },
     });
     const instagramTask = (keyword: string) => ({
       type: "engine_actor",
       platform: "instagram",
       actor: "keyword_search",
       mode: "async",
-      params: { keyword, max_posts: 20 },
+      params: { keyword, max_posts: 30 },
     });
 
     expect(() =>
       engineConfiguration({
         type: "engine_actor_group",
         queryMode: "single",
-        queries: ["prabowo mbg"],
-        tasks: [task("prabowo mbg")],
+        queries: ["Jokowi Presiden"],
+        tasks: [task("Jokowi Presiden")],
       }),
     ).toThrow("Mode Single hanya menerima satu keyword tanpa spasi");
 
@@ -492,35 +508,38 @@ describe("SchedulerService", () => {
       engineConfiguration({
         type: "engine_actor_group",
         queryMode: "all_terms",
-        queries: ["demonstrasi"],
-        tasks: [task("demonstrasi")],
+        queries: ["Prabowo"],
+        tasks: [task("Prabowo")],
       }),
     ).toThrow("Mode AND membutuhkan minimal dua keyword tanpa koma");
 
     const andMode = engineConfiguration({
       type: "engine_actor_group",
       queryMode: "all_terms",
-      queries: ["demonstrasi jakarta"],
-      tasks: [instagramTask("demonstrasi jakarta"), task("demonstrasi jakarta")],
+      targetPerPlatform: 30,
+      queries: ["Prabowo Keracunan Program MBG"],
+      tasks: [
+        instagramTask("Prabowo Keracunan Program MBG"),
+        task("Prabowo Keracunan Program MBG"),
+      ],
     });
     expect(andMode).toMatchObject({
       queryMode: "all_terms",
-      queries: ["demonstrasi jakarta"],
+      queries: ["Prabowo Keracunan Program MBG"],
     });
     expect(andMode.tasks[0]).toMatchObject({
       actor: "hashtag_search",
       params: {
-        hashtag: "demonstrasijakarta",
-        schedule_query: "demonstrasi jakarta",
-        dataset_keyword: "demonstrasi jakarta",
-        expanded_terms: ["demo jakarta"],
+        hashtag: "prabowokeracunanprogrammbg",
+        schedule_query: "Prabowo Keracunan Program MBG",
+        dataset_keyword: "Prabowo Keracunan Program MBG",
         session_concurrency: 5,
         use_all_sessions: true,
       },
     });
     expect(andMode.tasks[1]?.params).toMatchObject({
       query_mode: "all_terms",
-      required_term_groups: [["demonstrasi", "demo"], ["jakarta"]],
+      required_term_groups: [["prabowo"], ["keracunan"], ["program"], ["mbg"]],
       dataset_require_all_terms: true,
       session_concurrency: 5,
       use_all_sessions: true,
@@ -529,13 +548,68 @@ describe("SchedulerService", () => {
     const separateMode = engineConfiguration({
       type: "engine_actor_group",
       queryMode: "separate",
-      queries: ["demonstrasi jakarta", "prabowo"],
-      tasks: [task("demonstrasi jakarta"), task("prabowo")],
+      targetPerPlatform: 30,
+      queries: ["Polemik Data Desil", "Bansos Tidak Tepat Sasaran"],
+      tasks: [task("Polemik Data Desil"), task("Bansos Tidak Tepat Sasaran")],
     });
     expect(separateMode).toMatchObject({
       queryMode: "separate",
-      queries: ["demonstrasi jakarta", "prabowo"],
+      queries: ["Polemik Data Desil", "Bansos Tidak Tepat Sasaran"],
     });
+    const singleMode = engineConfiguration({
+      type: "engine_actor_group",
+      queryMode: "single",
+      targetPerPlatform: 30,
+      queries: ["Jokowi"],
+      tasks: [task("Jokowi")],
+    });
+    expect(singleMode).toMatchObject({
+      queryMode: "single",
+      queries: ["Jokowi"],
+      targetPerPlatform: 30,
+    });
+    expect(singleMode.tasks[0]?.params.limit).toBe(30);
+  });
+
+  it("builds cron recurrence from the selected weekly and monthly dates", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as { engineConfiguration: (input: unknown) => unknown }
+    ).engineConfiguration.bind(service);
+    const cronExpression = (
+      service as unknown as {
+        scheduleCronExpression: (
+          trigger: SchedulerTriggerType,
+          cron: string,
+          config: unknown,
+        ) => string;
+      }
+    ).scheduleCronExpression.bind(service);
+    const common = {
+      type: "engine_actor_group",
+      scheduleTimes: [{ hour: 8, minute: 0 }],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "Jokowi", limit: 30 },
+        },
+      ],
+    };
+    const weekly = engineConfiguration({
+      ...common,
+      recurrenceMode: "weekly",
+      scheduleWeekdays: [1, 3],
+    });
+    const monthly = engineConfiguration({
+      ...common,
+      recurrenceMode: "monthly",
+      scheduleMonthlyDays: [1, 10, 31],
+    });
+    expect(cronExpression(SchedulerTriggerType.CRON, "0 8 * * *", weekly)).toBe("0 8 * * 1,3");
+    expect(cronExpression(SchedulerTriggerType.CRON, "0 8 * * *", monthly)).toBe("0 8 1,10,31 * *");
   });
 
   it("respects the scheduler comment enrichment toggle", () => {

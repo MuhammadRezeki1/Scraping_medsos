@@ -94,9 +94,18 @@ interface EngineActorGroupSchedule {
   recurrenceMode?: "daily" | "weekly" | "monthly";
   scheduleWeekdays?: number[];
   scheduleMonthlyDay?: number;
+  scheduleMonthlyDays?: number[];
+  displayFilters?: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>;
   tasks: EngineActorSchedule[];
   timezone: string;
   targetPerPlatform: number;
+}
+
+interface SchedulerDisplayFilter {
+  minLikes?: number;
+  minComments?: number;
+  minViews?: number;
+  minShares?: number;
 }
 
 type SchedulerEngineConfiguration = EngineActorSchedule | EngineActorGroupSchedule;
@@ -226,6 +235,7 @@ export class SchedulerService {
         limitPerPlatform: Math.max(1, configuration.targetPerPlatform),
         ...(configuration.queryMode ? { queryMode: configuration.queryMode } : {}),
         ...(configuration.relevanceMode ? { relevanceMode: configuration.relevanceMode } : {}),
+        ...(configuration.displayFilters ? { displayFilters: configuration.displayFilters } : {}),
       });
       return {
         ...readableScheduler,
@@ -327,8 +337,14 @@ export class SchedulerService {
       );
     }
     const configuration = this.engineConfiguration(input.configuration);
+    const cronExpression = this.scheduleCronExpression(
+      input.triggerType,
+      input.cronExpression,
+      configuration,
+    );
     const nextRunAt = this.nextRun({
       ...input,
+      ...(cronExpression ? { cronExpression } : {}),
       timezone: configuration.timezone,
       scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
     });
@@ -349,7 +365,7 @@ export class SchedulerService {
           input.triggerType === SchedulerTriggerType.MANUAL
             ? SchedulerStatus.CREATED
             : SchedulerStatus.SCHEDULED,
-        ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
+        ...(cronExpression ? { cronExpression } : {}),
         ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
         ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
         ...(input.retryDelaySeconds !== undefined
@@ -364,7 +380,7 @@ export class SchedulerService {
               {
                 name,
                 triggerType: input.triggerType,
-                cronExpression: input.cronExpression ?? null,
+                cronExpression: cronExpression ?? null,
                 configuration,
               },
               candidates,
@@ -410,7 +426,11 @@ export class SchedulerService {
       }
     }
     const configuration = this.engineConfiguration(input.configuration ?? existing.configuration);
-    const cronExpression = input.cronExpression ?? existing.cronExpression ?? undefined;
+    const cronExpression = this.scheduleCronExpression(
+      input.triggerType ?? existing.triggerType,
+      input.cronExpression ?? existing.cronExpression ?? undefined,
+      configuration,
+    );
     const intervalSeconds = input.intervalSeconds ?? existing.intervalSeconds ?? undefined;
     const nextRunAt = this.nextRun({
       triggerType: input.triggerType ?? existing.triggerType,
@@ -425,7 +445,7 @@ export class SchedulerService {
         : {}),
       ...(name ? { name } : {}),
       ...(input.triggerType ? { triggerType: input.triggerType } : {}),
-      ...(input.cronExpression ? { cronExpression: input.cronExpression } : {}),
+      ...(cronExpression ? { cronExpression } : {}),
       ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
       ...(input.priority ? { priority: input.priority } : {}),
       ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
@@ -2379,6 +2399,7 @@ export class SchedulerService {
       ) {
         throw new BadRequestException("Daftar sumber media resmi tidak valid");
       }
+      const displayFilters = this.displayFilters(value.displayFilters);
       const tasks = value.tasks.map((task) => {
         if (!task || typeof task !== "object" || Array.isArray(task)) {
           throw new BadRequestException("Scheduler group actor task is invalid");
@@ -2567,6 +2588,11 @@ export class SchedulerService {
             : "daily",
         scheduleWeekdays: this.scheduleWeekdays(value.scheduleWeekdays),
         scheduleMonthlyDay: this.scheduleMonthlyDay(value.scheduleMonthlyDay),
+        scheduleMonthlyDays: this.scheduleMonthlyDays(
+          value.scheduleMonthlyDays,
+          value.scheduleMonthlyDay,
+        ),
+        ...(displayFilters ? { displayFilters } : {}),
         tasks: normalizedTasks,
         targetPerPlatform:
           explicitTargetPerKeyword ??
@@ -2897,10 +2923,74 @@ export class SchedulerService {
     return Number.isFinite(day) ? Math.min(28, Math.max(1, day)) : 1;
   }
 
+  private scheduleMonthlyDays(value: unknown, fallback: unknown): number[] {
+    const source = Array.isArray(value) ? value : [fallback];
+    const days = [
+      ...new Set(
+        source.map(Number).filter((day) => Number.isInteger(day) && day >= 1 && day <= 31),
+      ),
+    ].sort((left, right) => left - right);
+    if (days.length > 10)
+      throw new BadRequestException("Maksimal 10 tanggal bulanan dapat dipilih");
+    return days.length > 0 ? days : [1];
+  }
+
+  private displayFilters(
+    value: unknown,
+  ): Partial<Record<SourcePlatform, SchedulerDisplayFilter>> | undefined {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new BadRequestException("Filter tampilan sumber data tidak valid");
+    }
+    const result: Partial<Record<SourcePlatform, SchedulerDisplayFilter>> = {};
+    for (const platform of ["instagram", "tiktok", "twitter", "news"] as const) {
+      const raw = (value as Record<string, unknown>)[platform];
+      if (raw === undefined) continue;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new BadRequestException("Filter tampilan sumber data tidak valid");
+      }
+      const filter: SchedulerDisplayFilter = {};
+      for (const key of ["minLikes", "minComments", "minViews", "minShares"] as const) {
+        if ((raw as Record<string, unknown>)[key] === undefined) continue;
+        const number = Math.trunc(Number((raw as Record<string, unknown>)[key]));
+        if (!Number.isFinite(number) || number < 0 || number > 1_000_000_000) {
+          throw new BadRequestException("Nilai filter engagement harus 0 sampai 1.000.000.000");
+        }
+        filter[key] = number;
+      }
+      if (Object.keys(filter).length > 0) result[platform] = filter;
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+  }
+
   private scheduleTimesFromConfiguration(
     configuration: SchedulerEngineConfiguration,
   ): Array<{ hour: number; minute: number }> | undefined {
     return configuration.type === "engine_actor_group" ? configuration.scheduleTimes : undefined;
+  }
+
+  private scheduleCronExpression(
+    triggerType: SchedulerTriggerType,
+    cronExpression: string | undefined,
+    configuration: SchedulerEngineConfiguration,
+  ): string | undefined {
+    if (triggerType !== SchedulerTriggerType.CRON || configuration.type !== "engine_actor_group") {
+      return cronExpression;
+    }
+    const first = configuration.scheduleTimes?.[0];
+    if (!first) return cronExpression;
+    if (configuration.recurrenceMode === "weekly") {
+      const weekdays = configuration.scheduleWeekdays ?? [];
+      if (weekdays.length === 0) {
+        throw new BadRequestException("Pilih minimal satu hari untuk jadwal mingguan");
+      }
+      return `${first.minute} ${first.hour} * * ${weekdays.join(",")}`;
+    }
+    if (configuration.recurrenceMode === "monthly") {
+      const days = configuration.scheduleMonthlyDays ?? [configuration.scheduleMonthlyDay ?? 1];
+      return `${first.minute} ${first.hour} ${days.join(",")} * *`;
+    }
+    return `${first.minute} ${first.hour} * * *`;
   }
 
   private assertScheduleSpacing(

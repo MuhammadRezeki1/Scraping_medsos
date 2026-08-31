@@ -250,6 +250,12 @@ export class SchedulerRepository {
       limitPerPlatform: number;
       queryMode?: "single" | "all_terms" | "separate";
       relevanceMode?: "strict" | "broad";
+      displayFilters?: Partial<
+        Record<
+          string,
+          { minLikes?: number; minComments?: number; minViews?: number; minShares?: number }
+        >
+      >;
     },
   ) {
     const queries = options.queries.map((query) => query.trim()).filter(Boolean);
@@ -338,7 +344,13 @@ export class SchedulerRepository {
         return scoreDynamicEntityCandidate(searchable, profile, 0, curatedMetadataMatch ? 85 : 0)
           .accepted;
       });
-      return matchedQueries.length > 0 ? [{ post, matchedQueries }] : [];
+      const filter = options.displayFilters?.[post.platform];
+      const visible =
+        (!filter?.minLikes || Number(post.likeCount) >= filter.minLikes) &&
+        (!filter?.minComments || Number(post.commentCount) >= filter.minComments) &&
+        (!filter?.minViews || Number(post.viewCount) >= filter.minViews) &&
+        (!filter?.minShares || Number(post.shareCount) >= filter.minShares);
+      return matchedQueries.length > 0 && visible ? [{ post, matchedQueries }] : [];
     });
     const counts = matches.reduce<Record<string, number>>((result, match) => {
       result[match.post.platform] = (result[match.post.platform] ?? 0) + 1;

@@ -141,4 +141,52 @@ describe("SchedulerRepository", () => {
     expect(preview.total).toBe(0);
     expect(JSON.stringify(findMany.mock.calls[0]?.[0]?.where)).not.toContain("masterTopic");
   });
+
+  it("applies engagement thresholds only to the schedule preview", async () => {
+    const findMany = jest.fn(async () => [
+      {
+        id: "low-engagement",
+        platform: "instagram",
+        official: false,
+        sourceUrl: "https://instagram.com/p/low",
+        thumbnailUrl: null,
+        authorDisplayName: "Warga",
+        authorUsername: "warga",
+        text: "Jokowi dibahas hari ini",
+        postedAt: new Date("2026-08-24T05:00:00.000Z"),
+        likeCount: 4n,
+        commentCount: 1n,
+        viewCount: 10n,
+        shareCount: 0n,
+        keyword: { keyword: "Jokowi" },
+        masterTopic: { name: "Politik" },
+      },
+      {
+        id: "high-engagement",
+        platform: "instagram",
+        official: false,
+        sourceUrl: "https://instagram.com/p/high",
+        thumbnailUrl: null,
+        authorDisplayName: "Media",
+        authorUsername: "media",
+        text: "Jokowi dibahas hari ini",
+        postedAt: new Date("2026-08-24T06:00:00.000Z"),
+        likeCount: 40n,
+        commentCount: 10n,
+        viewCount: 100n,
+        shareCount: 2n,
+        keyword: { keyword: "Jokowi" },
+        masterTopic: { name: "Politik" },
+      },
+    ]);
+    const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
+    const preview = await repository.datasetPreviewForSchedule("workspace-1", {
+      queries: ["Jokowi"],
+      platforms: ["instagram"],
+      limitPerPlatform: 30,
+      relevanceMode: "broad",
+      displayFilters: { instagram: { minLikes: 20, minComments: 5 } },
+    });
+    expect(preview.items.map((item) => item.datasetPostId)).toEqual(["high-engagement"]);
+  });
 });

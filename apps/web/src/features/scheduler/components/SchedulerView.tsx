@@ -58,6 +58,7 @@ import type {
   SchedulerExecutionDetail,
   SchedulerItem,
   SchedulerMissionPlatform,
+  SchedulerDisplayFilter,
 } from "../types/scheduler.types";
 import { copyText } from "../../report/utils/executive-brief";
 import { CommentPostResults } from "../../report/components/CommentPostResults";
@@ -90,7 +91,7 @@ const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitt
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
 const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
-const SCHEDULER_DRAFT_VERSION = 3;
+const SCHEDULER_DRAFT_VERSION = 4;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
   "Tanggal selesai berada setelah hari ini menurut kalender WIB. Pilih hari ini atau tanggal sebelumnya.";
@@ -124,6 +125,8 @@ interface SchedulerFormDraft {
   frequencyMode: FrequencyMode;
   scheduleWeekdays: number[];
   scheduleMonthlyDay: number;
+  scheduleMonthlyDays: number[];
+  displayFilters: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>;
 }
 
 function schedulerDraftKey(workspaceId: string) {
@@ -711,6 +714,8 @@ function buildGroupConfiguration(
   recurrenceMode: FrequencyMode,
   scheduleWeekdays: number[],
   scheduleMonthlyDay: number,
+  scheduleMonthlyDays: number[],
+  displayFilters: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>,
   requiredTermGroups: string[][],
   excludedTerms: string[],
   platformQueries: SearchTermRecommendation["platformQueries"] | undefined,
@@ -752,6 +757,8 @@ function buildGroupConfiguration(
     recurrenceMode,
     scheduleWeekdays,
     scheduleMonthlyDay,
+    scheduleMonthlyDays,
+    displayFilters,
     tasks: platforms.flatMap((platform) => {
       const platformTarget = clampSchedulerPostLimit(maxItems);
       const platformTerms =
@@ -856,7 +863,7 @@ export function SchedulerView() {
   const [selectedOfficialMedia, setSelectedOfficialMedia] = useState<string[]>([
     ...ALL_OFFICIAL_MEDIA_IDS,
   ]);
-  const [queryText, setQueryText] = useState("prabowo");
+  const [queryText, setQueryText] = useState("");
   const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
   const [recommendationSourceUrl, setRecommendationSourceUrl] = useState("");
   const [recommendation, setRecommendation] = useState<SearchTermRecommendation | null>(null);
@@ -891,6 +898,10 @@ export function SchedulerView() {
   const [frequencyMode, setFrequencyMode] = useState<FrequencyMode>("daily");
   const [scheduleWeekdays, setScheduleWeekdays] = useState<number[]>([1]);
   const [scheduleMonthlyDay, setScheduleMonthlyDay] = useState(1);
+  const [scheduleMonthlyDays, setScheduleMonthlyDays] = useState<number[]>([1]);
+  const [displayFilters, setDisplayFilters] = useState<
+    Partial<Record<SourcePlatform, SchedulerDisplayFilter>>
+  >({});
   const [todayLimitErrorOpen, setTodayLimitErrorOpen] = useState(false);
   const [scheduleTimeError, setScheduleTimeError] = useState<string | null>(null);
   const draftHydratedWorkspaceRef = useRef<string | null>(null);
@@ -930,7 +941,7 @@ export function SchedulerView() {
         setEditingId(typeof draft.editingId === "string" ? draft.editingId : null);
         setName(typeof draft.name === "string" ? draft.name : "");
         setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
-        setSearchType(draft.searchType === "hashtag" ? "hashtag" : "keyword");
+        setSearchType("keyword");
         setQueryMode(
           draft.queryMode === "all_terms" || draft.queryMode === "separate"
             ? draft.queryMode
@@ -944,7 +955,7 @@ export function SchedulerView() {
               )
             : [...ALL_OFFICIAL_MEDIA_IDS],
         );
-        setQueryText(typeof draft.queryText === "string" ? draft.queryText : "prabowo");
+        setQueryText(typeof draft.queryText === "string" ? draft.queryText : "");
         setShowUrlRecommendation(draft.showUrlRecommendation === true);
         setRecommendationSourceUrl(
           typeof draft.recommendationSourceUrl === "string" ? draft.recommendationSourceUrl : "",
@@ -995,6 +1006,16 @@ export function SchedulerView() {
         );
         setScheduleWeekdays(Array.isArray(draft.scheduleWeekdays) ? draft.scheduleWeekdays : [1]);
         setScheduleMonthlyDay(Math.min(28, Math.max(1, Number(draft.scheduleMonthlyDay) || 1)));
+        setScheduleMonthlyDays(
+          Array.isArray(draft.scheduleMonthlyDays) && draft.scheduleMonthlyDays.length > 0
+            ? [
+                ...new Set(
+                  draft.scheduleMonthlyDays.map(Number).filter((day) => day >= 1 && day <= 31),
+                ),
+              ].slice(0, 10)
+            : [1],
+        );
+        setDisplayFilters(draft.displayFilters ?? {});
       } catch {
         window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
       }
@@ -1039,6 +1060,8 @@ export function SchedulerView() {
       frequencyMode,
       scheduleWeekdays,
       scheduleMonthlyDay,
+      scheduleMonthlyDays,
+      displayFilters,
     };
     window.localStorage.setItem(schedulerDraftKey(activeWorkspaceId), JSON.stringify(draft));
   }, [
@@ -1070,6 +1093,8 @@ export function SchedulerView() {
     frequencyMode,
     scheduleWeekdays,
     scheduleMonthlyDay,
+    scheduleMonthlyDays,
+    displayFilters,
   ]);
 
   // Summary KPI Calculations
@@ -1139,7 +1164,7 @@ export function SchedulerView() {
     setQueryMode("single");
     setRelevanceMode("strict");
     setSelectedOfficialMedia([...ALL_OFFICIAL_MEDIA_IDS]);
-    setQueryText("prabowo");
+    setQueryText("");
     setShowUrlRecommendation(false);
     setRecommendationSourceUrl("");
     setRecommendation(null);
@@ -1167,6 +1192,8 @@ export function SchedulerView() {
     setFrequencyMode("daily");
     setScheduleWeekdays([1]);
     setScheduleMonthlyDay(1);
+    setScheduleMonthlyDays([1]);
+    setDisplayFilters({});
   };
 
   const clearSchedulerDraft = () => {
@@ -1186,7 +1213,7 @@ export function SchedulerView() {
     setEditingId(item.id);
     setName(item.name);
     setTriggerType(item.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
-    setSearchType(configuration.searchType ?? "keyword");
+    setSearchType("keyword");
     const configuredQueries = configuration.queries ?? [configuration.query];
     setQueryMode(
       configuration.queryMode ??
@@ -1247,6 +1274,12 @@ export function SchedulerView() {
       configuration.scheduleWeekdays?.length ? configuration.scheduleWeekdays : [1],
     );
     setScheduleMonthlyDay(configuration.scheduleMonthlyDay ?? 1);
+    setScheduleMonthlyDays(
+      configuration.scheduleMonthlyDays?.length
+        ? configuration.scheduleMonthlyDays.slice(0, 10)
+        : [configuration.scheduleMonthlyDay ?? 1],
+    );
+    setDisplayFilters(configuration.displayFilters ?? {});
     setShowCreate(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -1270,7 +1303,7 @@ export function SchedulerView() {
       frequencyMode === "weekly"
         ? `* * ${scheduleWeekdays.join(",")}`
         : frequencyMode === "monthly"
-          ? `${scheduleMonthlyDay} * *`
+          ? `${scheduleMonthlyDays.join(",")} * *`
           : "* * *";
     const cronExpression =
       triggerType === "CRON"
@@ -1296,6 +1329,8 @@ export function SchedulerView() {
       frequencyMode,
       scheduleWeekdays,
       scheduleMonthlyDay,
+      scheduleMonthlyDays,
+      displayFilters,
       recommendation?.requiredTermGroups ?? [],
       recommendation?.excludedTerms ?? [],
       recommendation?.platformQueries,
@@ -1570,34 +1605,15 @@ export function SchedulerView() {
                 </p>
               </div>
 
-              {/* Search Type */}
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-search-type"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
+                <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
                   Jenis Pencarian
                 </Label>
-                <select
-                  id="scheduler-search-type"
-                  value={searchType}
-                  onChange={(e) => {
-                    const nextType = e.target.value as SearchType;
-                    setSearchType(nextType);
-                    if (nextType === "hashtag") {
-                      if (queryMode === "all_terms") setQueryMode("single");
-                      setSelectedPlatforms((current) =>
-                        current.filter((platform) => platform !== "news"),
-                      );
-                    }
-                  }}
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-                >
-                  <option value="keyword">Kata Kunci (Kata & Frasa)</option>
-                  <option value="hashtag">Hashtag (#Tagar Sosial)</option>
-                </select>
+                <div className="flex h-9 items-center rounded-md border border-primary/40 bg-primary/10 px-3 font-mono text-xs text-primary">
+                  Kata kunci dan frasa
+                </div>
                 <p className="font-sans text-[11px] text-muted-foreground">
-                  Pilih apakah pencarian fokus pada frasa percakapan atau hashtag sosial.
+                  Pencarian menggunakan kata kunci atau frasa pada seluruh kanal yang dipilih.
                 </p>
               </div>
 
@@ -1684,7 +1700,7 @@ export function SchedulerView() {
                   htmlFor="scheduler-query"
                   className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
                 >
-                  Kata Kunci / Hashtag
+                  Kata Kunci / Frasa
                 </Label>
                 <textarea
                   id="scheduler-query"
@@ -1695,10 +1711,10 @@ export function SchedulerView() {
                   }}
                   placeholder={
                     queryMode === "single"
-                      ? "prabowo"
+                      ? "Masukkan satu kata tanpa spasi, contoh: Jokowi"
                       : queryMode === "all_terms"
-                        ? "demonstrasi jakarta"
-                        : "demonstrasi jakarta, prabowo"
+                        ? "Contoh: Prabowo Keracunan Program MBG"
+                        : "Contoh: Polemik Data Desil, Bansos Tidak Tepat Sasaran"
                   }
                   rows={2}
                   maxLength={1000}
@@ -1909,6 +1925,52 @@ export function SchedulerView() {
                     Top 1-50 postingan untuk setiap keyword pada setiap platform setelah filter,
                     deduplikasi, dan ranking kandidat.
                   </p>
+                </div>
+
+                <div className="space-y-2 border-t border-border pt-3">
+                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+                    Filter tampilan hasil (opsional)
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Hanya menyaring hasil yang ditampilkan di schedule. Pengambilan engine tetap
+                    berjalan seperti biasa.
+                  </p>
+                  {(["instagram", "tiktok", "twitter"] as const).map((platform) => (
+                    <div key={platform} className="space-y-1 rounded-md border border-border p-2">
+                      <span className="font-mono text-[10px] font-bold uppercase text-muted-foreground">
+                        {platform === "twitter" ? "Twitter / X" : platform}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(
+                          [
+                            ["minLikes", "Suka minimum"],
+                            ["minComments", "Komentar minimum"],
+                            ["minViews", "Tayangan minimum"],
+                            ["minShares", "Bagikan minimum"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <Input
+                            key={key}
+                            type="number"
+                            min={0}
+                            placeholder={label}
+                            value={displayFilters[platform]?.[key] ?? ""}
+                            onChange={(event) => {
+                              const value =
+                                event.target.value === ""
+                                  ? undefined
+                                  : Math.max(0, Math.trunc(Number(event.target.value)));
+                              setDisplayFilters((current) => ({
+                                ...current,
+                                [platform]: { ...current[platform], [key]: value },
+                              }));
+                            }}
+                            className="h-8 font-mono text-[10px]"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="space-y-1.5">
@@ -2181,8 +2243,9 @@ export function SchedulerView() {
             onFrequencyModeChange={setFrequencyMode}
             scheduleWeekdays={scheduleWeekdays}
             onScheduleWeekdaysChange={setScheduleWeekdays}
-            scheduleMonthlyDay={scheduleMonthlyDay}
             onScheduleMonthlyDayChange={setScheduleMonthlyDay}
+            scheduleMonthlyDays={scheduleMonthlyDays}
+            onScheduleMonthlyDaysChange={setScheduleMonthlyDays}
             triggerType={triggerType}
             onTriggerTypeChange={setTriggerType}
             intervalMinutes={intervalMinutes}
@@ -2829,6 +2892,9 @@ export function SchedulerDetail({
         readOnly={readOnly}
         configuredQuery={query}
         maxPostsPerPlatform={maxPostsPerPlatform}
+        {...(configuration.type === "engine_actor_group" && configuration.displayFilters
+          ? { displayFilters: configuration.displayFilters }
+          : {})}
         {...(item.datasetPreview?.items?.length
           ? { preloadedSources: item.datasetPreview.items }
           : {})}
@@ -2981,6 +3047,7 @@ function SchedulerExecutionResults({
   configuredQuery,
   preloadedSources,
   maxPostsPerPlatform,
+  displayFilters,
 }: {
   workspaceId: string;
   schedulerId: string;
@@ -2988,6 +3055,7 @@ function SchedulerExecutionResults({
   configuredQuery?: string;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
+  displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -3155,6 +3223,7 @@ function SchedulerExecutionResults({
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}
                 maxPostsPerPlatform={maxPostsPerPlatform}
+                {...(displayFilters ? { displayFilters } : {})}
                 {...(preloadedSources?.length ? { preloadedSources } : {})}
               />
             </div>

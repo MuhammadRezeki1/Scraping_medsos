@@ -16,8 +16,9 @@ interface SchedulePresetsProps {
   onFrequencyModeChange: (mode: FrequencyMode) => void;
   scheduleWeekdays: number[];
   onScheduleWeekdaysChange: (days: number[]) => void;
-  scheduleMonthlyDay: number;
   onScheduleMonthlyDayChange: (day: number) => void;
+  scheduleMonthlyDays: number[];
+  onScheduleMonthlyDaysChange: (days: number[]) => void;
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
   onTriggerTypeChange: (type: "CRON" | "INTERVAL" | "MANUAL") => void;
   intervalMinutes: number;
@@ -31,8 +32,9 @@ export function SchedulePresets({
   onFrequencyModeChange,
   scheduleWeekdays,
   onScheduleWeekdaysChange,
-  scheduleMonthlyDay,
   onScheduleMonthlyDayChange,
+  scheduleMonthlyDays,
+  onScheduleMonthlyDaysChange,
   triggerType,
   onTriggerTypeChange,
   intervalMinutes,
@@ -254,21 +256,37 @@ export function SchedulePresets({
               </div>
             ) : null}
             {frequencyMode === "monthly" ? (
-              <label className="flex items-center gap-3 text-xs text-muted-foreground">
-                <span>Tanggal setiap bulan</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={28}
-                  value={scheduleMonthlyDay}
-                  onChange={(event) =>
-                    onScheduleMonthlyDayChange(
-                      Math.min(28, Math.max(1, Math.trunc(Number(event.target.value) || 1))),
-                    )
-                  }
-                  className="h-10 w-24 rounded-md border border-input bg-background px-3 font-mono text-sm"
-                />
-              </label>
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  Pilih tanggal tiap bulan (maksimal 10 tanggal).
+                </p>
+                <div className="grid grid-cols-7 gap-1.5 sm:grid-cols-10">
+                  {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => {
+                    const selected = scheduleMonthlyDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          if (selected) {
+                            const next = scheduleMonthlyDays.filter((value) => value !== day);
+                            onScheduleMonthlyDaysChange(next.length > 0 ? next : [day]);
+                            onScheduleMonthlyDayChange(next[0] ?? day);
+                          } else if (scheduleMonthlyDays.length < 10) {
+                            const next = [...scheduleMonthlyDays, day].sort((a, b) => a - b);
+                            onScheduleMonthlyDaysChange(next);
+                            onScheduleMonthlyDayChange(next[0] ?? day);
+                          }
+                        }}
+                        className={`h-8 rounded border font-mono text-[11px] ${selected ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:border-primary/50"}`}
+                      >
+                        {day}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ) : null}
           </div>
           <div className="space-y-2">
