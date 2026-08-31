@@ -249,8 +249,6 @@ class CheckpointVideoScrapeRequest(BaseModel):
 
 class CookieSaveRequest(BaseModel):
     cookies_json: str
-    username: Optional[str] = ""
-    label: Optional[str] = ""
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1564,8 +1562,8 @@ def save_cookies(req: CookieSaveRequest):
     session_id = _tiktok_session_id(tiktok_cookies)
     entry = {
         "id": session_id,
-        "label": (req.label or "").strip() or (req.username or "").lstrip("@") or f"TikTok {len(pool['sessions']) + 1}",
-        "username": (req.username or "").lstrip("@"),
+        "label": f"TikTok {len(pool['sessions']) + 1}",
+        "username": "",
         "saved_at": datetime.now().isoformat(),
         "cookies": tiktok_cookies,
         "status": "ready",

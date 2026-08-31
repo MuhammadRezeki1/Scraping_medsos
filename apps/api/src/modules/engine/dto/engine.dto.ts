@@ -88,12 +88,6 @@ export class UpsertEngineSessionDto {
   @MaxLength(60)
   kind?: EngineSessionKind;
 
-  @ApiPropertyOptional({ description: "Optional account username for this cookie slot" })
-  @IsOptional()
-  @IsString()
-  @MaxLength(120)
-  username?: string;
-
   @ApiProperty({ additionalProperties: true })
   @Allow()
   payload!: unknown;

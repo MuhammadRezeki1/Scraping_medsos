@@ -296,8 +296,6 @@ export class TikTokBridgeRunner {
       method: "POST",
       body: {
         cookies_json: JSON.stringify(cookies),
-        username: typeof payload?.username === "string" ? payload.username : "",
-        label: typeof payload?.label === "string" ? payload.label : "",
       },
     });
   }

@@ -360,6 +360,7 @@ describe("EngineOrchestratorService", () => {
       assert.equal(requestedHeaders?.get("X-Instagram-Admin-Key"), "admin-key");
       assert.equal(requestedHeaders?.get("X-Instagram-API-Key"), "test-key");
       assert.match(requestedBody, /sessionid/);
+      assert.doesNotMatch(requestedBody, /username|label/);
     } finally {
       globalThis.fetch = originalFetch;
     }

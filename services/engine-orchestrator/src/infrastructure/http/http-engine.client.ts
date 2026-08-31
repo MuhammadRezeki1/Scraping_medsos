@@ -27,23 +27,6 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function withSessionMetadata(payload: unknown, request: EngineSessionUpdateRequest): unknown {
-  const metadata: JsonRecord = {};
-  const username =
-    typeof request.username === "string" && request.username.trim()
-      ? request.username.trim()
-      : typeof request.label === "string" && request.label.trim()
-        ? request.label.trim()
-        : "";
-  if (username) {
-    metadata.username = username;
-  }
-  if (Object.keys(metadata).length === 0) return payload;
-  if (Array.isArray(payload)) return { cookies: payload, ...metadata };
-  if (isRecord(payload)) return { ...payload, ...metadata };
-  return payload;
-}
-
 function unwrap(payload: unknown): JsonRecord {
   if (!isRecord(payload)) return {};
   return isRecord(payload.data) ? payload.data : payload;
@@ -547,12 +530,7 @@ export class HttpEngineClient implements EngineClient {
     const path = definition.sessionUpdatePath ?? definition.sessionPath;
     return toSessionStatus(
       definition,
-      await this.sessionRequest(
-        definition,
-        path,
-        "POST",
-        withSessionMetadata(request.payload, request),
-      ),
+      await this.sessionRequest(definition, path, "POST", request.payload),
     );
   }
 

@@ -30,10 +30,11 @@ import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
 const MAX_SESSION_FILE_BYTES = 3 * 1024 * 1024;
 const MAX_SESSION_JSON_CHARACTERS = 1_000_000;
+const SESSION_LABELS_STORAGE_PREFIX = "sios.engine-session-labels";
 
 type SessionDialog =
-  | { kind: "confirm-save"; request: EngineSessionUpdateRequest }
-  | { kind: "confirm-clear"; sessionId?: string; username?: string }
+  | { kind: "confirm-save"; request: EngineSessionUpdateRequest; label?: string }
+  | { kind: "confirm-clear"; sessionId?: string; label?: string }
   | { kind: "session-warning"; title: string; description: string }
   | { kind: "success"; title: string; description: string };
 
@@ -75,12 +76,29 @@ export function EngineSessionManagerView() {
   const canManageSessions = can("engine.integration.manage");
   const [selectedPlatform, setSelectedPlatform] = useState<SourcePlatform>(DEFAULT_PLATFORM);
   const [sessionText, setSessionText] = useState("");
-  const [username, setUsername] = useState("");
+  const [sessionLabel, setSessionLabel] = useState("");
+  const [sessionLabels, setSessionLabels] = useState<Record<string, string>>({});
   const [twitterFileName, setTwitterFileName] = useState("");
   const [twitterDbBase64, setTwitterDbBase64] = useState("");
   const [localError, setLocalError] = useState("");
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
   const warnedSession = useRef("");
+  const sessionLabelsStorageKey = activeWorkspaceId
+    ? `${SESSION_LABELS_STORAGE_PREFIX}:${activeWorkspaceId}:${selectedPlatform}`
+    : "";
+  useEffect(() => {
+    if (!sessionLabelsStorageKey) {
+      setSessionLabels({});
+      return;
+    }
+    try {
+      const stored = window.localStorage.getItem(sessionLabelsStorageKey);
+      const parsed = stored ? (JSON.parse(stored) as unknown) : {};
+      setSessionLabels(isLabelMap(parsed) ? parsed : {});
+    } catch {
+      setSessionLabels({});
+    }
+  }, [sessionLabelsStorageKey]);
   const [copiedActorId, setCopiedActorId] = useState("");
   const { enginesQuery, actorsQuery, sessionQuery, updateSession, clearSession } =
     useEngineSessions(activeWorkspaceId, selectedPlatform);
@@ -147,7 +165,7 @@ export function EngineSessionManagerView() {
 
   const resetInput = () => {
     setSessionText("");
-    setUsername("");
+    setSessionLabel("");
     setTwitterFileName("");
     setTwitterDbBase64("");
     setLocalError("");
@@ -167,9 +185,9 @@ export function EngineSessionManagerView() {
       if (sessionText.length > MAX_SESSION_JSON_CHARACTERS) {
         throw new Error("Session JSON terlalu besar. Batas maksimum adalah 1 MB teks.");
       }
-      const accountUsername = normalizeSessionUsername(username);
-      if (accountUsername.length > 120) {
-        throw new Error("Username akun maksimal 120 karakter.");
+      const label = normalizeSessionLabel(sessionLabel);
+      if (label.length > 120) {
+        throw new Error("Label session maksimal 120 karakter.");
       }
       const payload =
         kind === "account-db"
@@ -178,11 +196,8 @@ export function EngineSessionManagerView() {
       if (kind === "cookies") validatePlatformCookies(selectedPlatform, payload);
       setDialog({
         kind: "confirm-save",
-        request: {
-          kind,
-          ...(accountUsername ? { username: accountUsername } : {}),
-          payload,
-        },
+        request: { kind, payload },
+        ...(label ? { label } : {}),
       });
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : "Session tidak valid.");
@@ -197,8 +212,18 @@ export function EngineSessionManagerView() {
     }
 
     if (dialog.kind === "confirm-save") {
+      const savedLabel = dialog.label;
       updateSession.mutate(dialog.request, {
         onSuccess: (status) => {
+          const savedSessionId =
+            status.activeSessionId ?? status.sessions?.find((entry) => entry.active)?.id;
+          if (savedLabel && savedSessionId && sessionLabelsStorageKey) {
+            persistSessionLabels(sessionLabelsStorageKey, {
+              ...sessionLabels,
+              [savedSessionId]: savedLabel,
+            });
+            setSessionLabels((current) => ({ ...current, [savedSessionId]: savedLabel }));
+          }
           resetInput();
           setDialog({
             kind: "success",
@@ -213,12 +238,20 @@ export function EngineSessionManagerView() {
 
     clearSession.mutate(dialog.sessionId ? { sessionId: dialog.sessionId } : {}, {
       onSuccess: () => {
+        if (dialog.sessionId && sessionLabelsStorageKey) {
+          setSessionLabels((current) => {
+            const next = { ...current };
+            delete next[dialog.sessionId as string];
+            persistSessionLabels(sessionLabelsStorageKey, next);
+            return next;
+          });
+        }
         resetInput();
         setDialog({
           kind: "success",
           title: "Session berhasil dihapus",
           description: dialog.sessionId
-            ? `Slot ${dialog.username ?? "session"} sudah dihapus. Engine otomatis memakai slot valid berikutnya.`
+            ? `Slot ${dialog.label ?? "session"} sudah dihapus. Engine otomatis memakai slot valid berikutnya.`
             : `Semua cookie session ${selectedEngine?.displayName ?? selectedPlatform} sudah dihapus.`,
         });
       },
@@ -348,7 +381,7 @@ export function EngineSessionManagerView() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="truncate text-xs font-semibold text-foreground">
-                              {entry.username ?? entry.label}
+                              {sessionLabels[entry.id] ?? entry.label ?? entry.username}
                             </span>
                             <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
                             {entry.status === "ready" ? (
@@ -368,13 +401,13 @@ export function EngineSessionManagerView() {
                           size="icon"
                           variant="ghost"
                           className="h-8 w-8 shrink-0 text-destructive"
-                          title={`Hapus slot ${entry.username ?? entry.label}`}
-                          aria-label={`Hapus slot ${entry.username ?? entry.label}`}
+                          title={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
+                          aria-label={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
                           onClick={() =>
                             setDialog({
                               kind: "confirm-clear",
                               sessionId: entry.id,
-                              username: entry.username ?? entry.label,
+                              label: sessionLabels[entry.id] ?? entry.label ?? entry.username,
                             })
                           }
                         >
@@ -466,15 +499,16 @@ export function EngineSessionManagerView() {
             ) : (
               <>
                 <div className="space-y-2">
-                  <Label htmlFor="engine-session-username">Username (opsional)</Label>
+                  <Label htmlFor="engine-session-label">Label session (opsional)</Label>
                   <Input
-                    id="engine-session-username"
-                    value={username}
-                    onChange={(event) => setUsername(event.target.value)}
-                    placeholder="@username"
+                    id="engine-session-label"
+                    value={sessionLabel}
+                    onChange={(event) => setSessionLabel(event.target.value)}
+                    placeholder="Contoh: akun utama"
                   />
                   <p className="text-xs text-muted-foreground">
-                    Hanya sebagai penanda slot cookie, tidak memengaruhi proses pengambilan data.
+                    Hanya tersimpan di tampilan browser sebagai penanda slot cookie dan tidak
+                    dikirim ke API.
                   </p>
                 </div>
                 <div className="space-y-2">
@@ -555,7 +589,7 @@ export function EngineSessionManagerView() {
             ? `Cookie akan disimpan untuk ${selectedEngine?.displayName ?? selectedPlatform} dan digunakan oleh seluruh actor ID platform tersebut.`
             : dialog?.kind === "confirm-clear"
               ? dialog.sessionId
-                ? `Slot ${dialog.username ?? "session"} akan dihapus. Jika slot ini aktif, engine langsung berpindah ke slot valid berikutnya.`
+                ? `Slot ${dialog.label ?? "session"} akan dihapus. Jika slot ini aktif, engine langsung berpindah ke slot valid berikutnya.`
                 : `Semua cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine.`
               : dialog?.kind === "session-warning"
                 ? dialog.description
@@ -592,8 +626,25 @@ export function EngineSessionManagerView() {
   );
 }
 
-function normalizeSessionUsername(value: string): string {
+function normalizeSessionLabel(value: string): string {
   return value.trim().replace(/^@+/, "");
+}
+
+function isLabelMap(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((item) => typeof item === "string")
+  );
+}
+
+function persistSessionLabels(key: string, labels: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(labels));
+  } catch {
+    // Browser storage can be disabled; labels remain available in component state.
+  }
 }
 
 function normalizeSessionPayload(kind: EngineSessionKind, parsed: unknown): unknown {
