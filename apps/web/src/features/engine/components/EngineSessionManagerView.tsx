@@ -21,6 +21,10 @@ import { Label } from "../../../components/ui/label";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { useEngineSessions } from "../hooks/useEngineSessions";
+import {
+  requiredPlatformCookies,
+  validatePlatformCookies,
+} from "../utils/session-cookie-validation";
 import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
@@ -171,6 +175,7 @@ export function EngineSessionManagerView() {
         kind === "account-db"
           ? { accountDbBase64: twitterDbBase64, filename: twitterFileName }
           : normalizeSessionPayload(kind, parseJson(sessionText));
+      if (kind === "cookies") validatePlatformCookies(selectedPlatform, payload);
       setDialog({
         kind: "confirm-save",
         request: {
@@ -484,6 +489,12 @@ export function EngineSessionManagerView() {
                     spellCheck={false}
                     className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
                   />
+                  {requiredPlatformCookies(selectedPlatform).length ? (
+                    <p className="text-xs text-muted-foreground">
+                      Cookie wajib: {requiredPlatformCookies(selectedPlatform).join(", ")}. Export
+                      setelah login dari domain platform yang dipilih.
+                    </p>
+                  ) : null}
                 </div>
               </>
             )}

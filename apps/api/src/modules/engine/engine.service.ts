@@ -243,6 +243,27 @@ export class EngineService {
       if (runtime?.[platform]?.status !== "running") {
         const metadata = await this.repository.sessionMetadata(platform);
         const sleeping = this.sleepingSessionStatus(platform, metadata?.value, metadata?.updatedAt);
+        // A missing/invalid cache entry is not authoritative: sessions can be
+        // provisioned directly in the engine volume (or by a previous deploy)
+        // while the API cache is stale. Validate those states against the real
+        // engine instead of showing a false "missing" status in the UI.
+        if (sleeping.status === "missing" || sleeping.status === "invalid") {
+          try {
+            const validated = await this.runtime.withEngine(platform, "session-status", () =>
+              this.orchestrator.sessionStatus(platform),
+            );
+            await this.rememberSessionStatus(validated);
+            if (validated.configured && validated.status === "ready") {
+              await this.alerts.resolveEngineSessionAlerts(workspaceId, platform);
+            }
+            return validated;
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "validasi engine gagal";
+            this.logger.warn(
+              `Validasi session ${platform} saat runtime tidur gagal; memakai cache: ${message}`,
+            );
+          }
+        }
         if (sleeping.status === "missing" || sleeping.status === "invalid") {
           await this.alerts.notifyEngineAction({
             workspaceId,

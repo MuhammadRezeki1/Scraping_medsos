@@ -370,6 +370,12 @@ class CookieSessionService:
                     or entry.get("user_id")
                     or "Session"
                 ),
+                "label": str(
+                    entry.get("label")
+                    or entry.get("username")
+                    or entry.get("user_id")
+                    or "Session"
+                ),
                 "status": "ready" if self._entry_ready(entry) else "invalid",
                 "active": self._entry_ready(entry),
                 "default": entry.get("id") == active_id,

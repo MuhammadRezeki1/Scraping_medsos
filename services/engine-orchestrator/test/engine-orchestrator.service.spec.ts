@@ -343,7 +343,16 @@ describe("EngineOrchestratorService", () => {
           adminKeyHeader: "X-Instagram-Admin-Key",
           sessionUpdatePath: "/api/v1/admin/instagram/session/cookies",
         },
-        { kind: "cookies", payload: { cookies: [{ name: "sessionid", value: "secret" }] } },
+        {
+          kind: "cookies",
+          payload: {
+            cookies: [
+              { domain: ".instagram.com", name: "sessionid", value: "secret" },
+              { domain: ".instagram.com", name: "ds_user_id", value: "123456" },
+              { domain: ".instagram.com", name: "csrftoken", value: "csrf" },
+            ],
+          },
+        },
       );
 
       assert.equal(session.status, "ready");
@@ -498,6 +507,20 @@ describe("EngineOrchestratorService", () => {
               secure: true,
               value: "dummy-session",
             },
+            {
+              domain: ".tiktok.com",
+              name: "sessionid_ss",
+              path: "/",
+              secure: true,
+              value: "dummy-session-ss",
+            },
+            {
+              domain: ".tiktok.com",
+              name: "ttwid",
+              path: "/",
+              secure: true,
+              value: "dummy-ttwid",
+            },
           ],
         },
       });
@@ -552,6 +575,72 @@ describe("EngineOrchestratorService", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("rejects incomplete social cookie payloads before calling an engine", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () =>
+          new HttpEngineClient().updateSession(
+            {
+              ...definition,
+              platform: "twitter",
+              displayName: "Twitter/X Engine",
+              sessionPath: "/session",
+            },
+            {
+              kind: "cookies",
+              payload: {
+                cookies: [{ domain: ".x.com", name: "auth_token", value: "token" }],
+              },
+            },
+          ),
+        (error: unknown) =>
+          error instanceof EngineRequestError &&
+          error.message.includes("ct0") &&
+          error.upstreamStatus === 400,
+      );
+      assert.equal(fetchCalled, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rejects expired required cookies before storing them", async () => {
+    await assert.rejects(
+      () =>
+        new HttpEngineClient().updateSession(
+          {
+            ...definition,
+            platform: "twitter",
+            displayName: "Twitter/X Engine",
+            sessionPath: "/session",
+          },
+          {
+            kind: "cookies",
+            payload: {
+              cookies: [
+                {
+                  domain: ".x.com",
+                  name: "auth_token",
+                  value: "token",
+                  expirationDate: 1,
+                },
+                { domain: ".x.com", name: "ct0", value: "csrf" },
+              ],
+            },
+          },
+        ),
+      (error: unknown) =>
+        error instanceof EngineRequestError && error.message.includes("kedaluwarsa"),
+    );
   });
 
   it("uses the actor result route and normalizes returned items", async () => {

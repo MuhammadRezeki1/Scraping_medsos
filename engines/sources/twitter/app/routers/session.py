@@ -167,6 +167,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             {
                 "id": str(entry.get("id") or ""),
                 "username": str(entry.get("username") or entry.get("label") or "Session"),
+                "label": str(entry.get("label") or entry.get("username") or "Session"),
                 "status": "ready" if active else "invalid",
                 "active": active,
                 "updated_at": entry.get("saved_at"),
@@ -183,6 +184,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             {
                 "id": _account_session_id(account_name),
                 "username": "Session lama",
+                "label": "Session lama",
                 "status": "ready" if active else "invalid",
                 "active": active,
                 "updated_at": None,

@@ -333,6 +333,90 @@ function hasRequiredCookie(names: string[], required: string[]): boolean {
   return required.every((name) => names.includes(name));
 }
 
+const SESSION_COOKIE_REQUIREMENTS: Partial<
+  Record<EngineDefinition["platform"], { names: string[]; domains: string[] }>
+> = {
+  instagram: {
+    names: ["sessionid", "ds_user_id", "csrftoken"],
+    domains: ["instagram.com"],
+  },
+  tiktok: {
+    names: ["sessionid", "sessionid_ss", "ttwid"],
+    domains: ["tiktok.com"],
+  },
+  twitter: {
+    names: ["auth_token", "ct0"],
+    domains: ["x.com", "twitter.com"],
+  },
+};
+
+function cookieRecords(payload: unknown): JsonRecord[] {
+  const data = unwrap(payload);
+  const cookies = Array.isArray(payload)
+    ? payload
+    : Array.isArray(data.cookies)
+      ? data.cookies
+      : [];
+  return cookies.filter(isRecord);
+}
+
+function cookieExpired(cookie: JsonRecord, nowSeconds = Date.now() / 1_000): boolean {
+  const rawExpiry = cookie.expirationDate ?? cookie.expires;
+  if (rawExpiry === undefined || rawExpiry === null || rawExpiry === "") return false;
+  const expiry = Number(rawExpiry);
+  if (!Number.isFinite(expiry) || expiry <= 0) return false;
+  const normalizedExpiry = expiry > 10_000_000_000 ? expiry / 1_000 : expiry;
+  return normalizedExpiry <= nowSeconds;
+}
+
+function validateSessionCookiePayload(definition: EngineDefinition, payload: unknown): void {
+  const requirement = SESSION_COOKIE_REQUIREMENTS[definition.platform];
+  if (!requirement) return;
+
+  const cookies = cookieRecords(payload);
+  if (cookies.length === 0) {
+    throw new EngineRequestError(
+      definition.platform,
+      "Cookie JSON harus berupa array Cookie-Editor atau object dengan field cookies.",
+      400,
+    );
+  }
+
+  const validCookies = cookies.filter((cookie) => {
+    const name = text(cookie.name)?.trim();
+    const value = typeof cookie.value === "string" ? cookie.value.trim() : cookie.value;
+    if (!name || value === undefined || value === null || value === "") return false;
+    const domain = text(cookie.domain)?.toLowerCase().replace(/^\./, "");
+    return (
+      !domain ||
+      requirement.domains.some((allowed) => domain === allowed || domain.endsWith(`.${allowed}`))
+    );
+  });
+  const byName = new Map(
+    validCookies.map((cookie) => [text(cookie.name)?.trim() ?? "", cookie] as const),
+  );
+  const missing = requirement.names.filter((name) => !byName.has(name));
+  if (missing.length > 0) {
+    throw new EngineRequestError(
+      definition.platform,
+      `Cookie ${definition.displayName} belum lengkap. Wajib ada: ${requirement.names.join(", ")}. Tidak ditemukan: ${missing.join(", ")}.`,
+      400,
+    );
+  }
+
+  const expired = requirement.names.filter((name) => {
+    const cookie = byName.get(name);
+    return cookie ? cookieExpired(cookie) : false;
+  });
+  if (expired.length > 0) {
+    throw new EngineRequestError(
+      definition.platform,
+      `Cookie ${definition.displayName} sudah kedaluwarsa: ${expired.join(", ")}. Login ulang lalu export cookie baru.`,
+      400,
+    );
+  }
+}
+
 @Injectable()
 export class HttpEngineClient implements EngineClient {
   async crawl(definition: EngineDefinition, request: CrawlRequest): Promise<EngineJob> {
@@ -459,6 +543,7 @@ export class HttpEngineClient implements EngineClient {
         message: "This engine does not expose a session manager endpoint yet.",
       };
     }
+    validateSessionCookiePayload(definition, request.payload);
     const path = definition.sessionUpdatePath ?? definition.sessionPath;
     return toSessionStatus(
       definition,

@@ -1391,7 +1391,10 @@ def get_analytics():
 SESSION_DIR  = os.path.join(ENGINE_DIR, "session")
 SESSION_FILE = os.path.join(SESSION_DIR, "tt_session.json")
 SESSION_POOL_FILE = os.path.join(SESSION_DIR, "tt_session.pool.json")
-REQUIRED_COOKIES = {"sessionid"}
+# Keep this contract identical to the cookie injector used by the real
+# scrapers. A session must never be reported as ready when the injector will
+# reject it moments later.
+REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}
 
 
 def _tiktok_session_id(cookies: list[dict]) -> str:
@@ -1511,6 +1514,7 @@ def _public_tiktok_sessions(pool: dict) -> list[dict]:
         {
             "id": str(entry.get("id") or ""),
             "username": str(entry.get("username") or entry.get("label") or "Session"),
+            "label": str(entry.get("label") or entry.get("username") or "Session"),
             "status": "ready" if _tiktok_entry_ready(entry) else "invalid",
             "active": _tiktok_entry_ready(entry),
             "default": entry.get("id") == active_id,
@@ -1539,15 +1543,22 @@ def save_cookies(req: CookieSaveRequest):
     if not isinstance(cookies, list) or len(cookies) == 0:
         raise HTTPException(400, "Harus array cookies dari Cookie-Editor")
 
-    names = {c.get("name", "") for c in cookies if isinstance(c, dict)}
-    missing = REQUIRED_COOKIES - names
-    if missing:
-        raise HTTPException(400, f"Cookie wajib tidak ada: {', '.join(missing)}")
-
     tiktok_cookies = [
         c for c in cookies
         if isinstance(c, dict) and "tiktok.com" in str(c.get("domain", "")).lower()
     ] or cookies
+    names = {
+        str(cookie.get("name") or "")
+        for cookie in tiktok_cookies
+        if isinstance(cookie, dict) and cookie.get("value") not in (None, "")
+    }
+    missing = REQUIRED_COOKIES - names
+    if missing:
+        raise HTTPException(
+            400,
+            f"Cookie TikTok belum lengkap. Wajib ada: {', '.join(sorted(REQUIRED_COOKIES))}. "
+            f"Tidak ditemukan: {', '.join(sorted(missing))}",
+        )
 
     pool = _read_tiktok_pool()
     session_id = _tiktok_session_id(tiktok_cookies)
