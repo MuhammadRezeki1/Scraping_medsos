@@ -3080,6 +3080,10 @@ export class SchedulerJobProcessor {
         this.sourceMatchesScheduledQuery(source, query, mode),
     ).length;
     if (concrete > 0) return concrete;
+    // Aggregate platform counts cannot prove a Natural AND match. Reusing
+    // them made an unrelated 50-row cache skip the live hashtag scrape even
+    // when zero concrete rows contained every required term.
+    if (mode === "all_terms") return 0;
     if (queryCount !== 1) return 0;
     const aggregate = Number(counts[platform] ?? 0);
     return Number.isFinite(aggregate) ? Math.max(0, Math.trunc(aggregate)) : 0;

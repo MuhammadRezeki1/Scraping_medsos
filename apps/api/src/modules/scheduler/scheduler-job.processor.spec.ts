@@ -1428,6 +1428,41 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
+  it("does not use aggregate cache counts as proof of Natural AND coverage", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      preloadedCoverageForQuery(
+        sources: Array<Record<string, unknown>>,
+        counts: Record<string, number>,
+        platform: string,
+        query: string,
+        queryCount: number,
+        mode: "single" | "all_terms" | "separate",
+      ): number;
+    };
+
+    expect(
+      internals.preloadedCoverageForQuery(
+        [],
+        { instagram: 50 },
+        "instagram",
+        "Karhutla Sumsel",
+        1,
+        "all_terms",
+      ),
+    ).toBe(0);
+    expect(
+      internals.preloadedCoverageForQuery(
+        [{ platform: "instagram", caption: "Pantauan #KarhutlaSumsel hari ini" }],
+        { instagram: 50 },
+        "instagram",
+        "Karhutla Sumsel",
+        1,
+        "all_terms",
+      ),
+    ).toBe(1);
+  });
+
   it("scrapes only a platform whose Dataset Center coverage is below target", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
