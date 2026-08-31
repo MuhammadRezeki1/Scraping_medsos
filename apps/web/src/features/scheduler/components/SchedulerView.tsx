@@ -25,6 +25,9 @@ import {
   Trash2,
   RefreshCw,
   Pencil,
+  Instagram,
+  Music2,
+  Twitter,
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1927,50 +1930,66 @@ export function SchedulerView() {
                   </p>
                 </div>
 
-                <div className="space-y-2 border-t border-border pt-3">
-                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+                <div className="space-y-4 border-t border-border pt-5">
+                  <Label className="font-mono text-sm font-bold uppercase tracking-wider text-foreground block">
                     Filter tampilan hasil (opsional)
                   </Label>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs leading-5 text-muted-foreground">
                     Hanya menyaring hasil yang ditampilkan di schedule. Pengambilan engine tetap
                     berjalan seperti biasa.
                   </p>
-                  {(["instagram", "tiktok", "twitter"] as const).map((platform) => (
-                    <div key={platform} className="space-y-1 rounded-md border border-border p-2">
-                      <span className="font-mono text-[10px] font-bold uppercase text-muted-foreground">
-                        {platform === "twitter" ? "Twitter / X" : platform}
-                      </span>
-                      <div className="grid grid-cols-2 gap-1">
-                        {(
-                          [
-                            ["minLikes", "Suka minimum"],
-                            ["minComments", "Komentar minimum"],
-                            ["minViews", "Tayangan minimum"],
-                            ["minShares", "Bagikan minimum"],
-                          ] as const
-                        ).map(([key, label]) => (
-                          <Input
-                            key={key}
-                            type="number"
-                            min={0}
-                            placeholder={label}
-                            value={displayFilters[platform]?.[key] ?? ""}
-                            onChange={(event) => {
-                              const value =
-                                event.target.value === ""
-                                  ? undefined
-                                  : Math.max(0, Math.trunc(Number(event.target.value)));
-                              setDisplayFilters((current) => ({
-                                ...current,
-                                [platform]: { ...current[platform], [key]: value },
-                              }));
-                            }}
-                            className="h-8 font-mono text-[10px]"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                  <div className="space-y-3">
+                    {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
+                      const PlatformIcon =
+                        platform === "instagram"
+                          ? Instagram
+                          : platform === "tiktok"
+                            ? Music2
+                            : Twitter;
+                      return (
+                        <div
+                          key={platform}
+                          className="space-y-3 rounded-xl border border-border bg-background/60 p-4"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="grid h-9 w-9 place-items-center rounded-lg border border-border bg-muted/60 text-primary">
+                              <PlatformIcon className="h-5 w-5" aria-hidden="true" />
+                            </span>
+                            <span className="font-mono text-sm font-bold uppercase text-foreground">
+                              {platform === "twitter" ? "Twitter / X" : platform}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-3">
+                            {(
+                              [
+                                ["minLikes", "Like minimum"],
+                                ["minComments", "Komentar minimum"],
+                              ] as const
+                            ).map(([key, label]) => (
+                              <Input
+                                key={key}
+                                type="number"
+                                min={0}
+                                placeholder={label}
+                                value={displayFilters[platform]?.[key] ?? ""}
+                                onChange={(event) => {
+                                  const value =
+                                    event.target.value === ""
+                                      ? undefined
+                                      : Math.max(0, Math.trunc(Number(event.target.value)));
+                                  setDisplayFilters((current) => ({
+                                    ...current,
+                                    [platform]: { ...current[platform], [key]: value },
+                                  }));
+                                }}
+                                className="h-10 font-mono text-xs"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
