@@ -78,6 +78,11 @@ import {
   buildSchedulerWhatsAppBrief,
   saveSchedulerExecutivePdf,
 } from "../utils/scheduler-report-export";
+import {
+  findSchedulerTimeConflict,
+  formatSchedulerMinute,
+  MIN_SCHEDULER_SPACING_MINUTES,
+} from "../utils/scheduler-time-spacing";
 const PAGE_SIZE = 8;
 const REPORT_PAGE_SIZE = 5;
 const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
@@ -821,8 +826,10 @@ export function SchedulerView() {
   const { can } = usePermission();
   const query = useSchedulers(activeWorkspaceId);
   const actions = useSchedulerActions(activeWorkspaceId ?? "");
+  const allItems = useMemo(() => query.data ?? [], [query.data]);
   const schedulerErrorMessage =
     actions.create.error?.message ??
+    actions.update.error?.message ??
     actions.run.error?.message ??
     actions.stop.error?.message ??
     actions.remove.error?.message ??
@@ -885,6 +892,7 @@ export function SchedulerView() {
   const [scheduleWeekdays, setScheduleWeekdays] = useState<number[]>([1]);
   const [scheduleMonthlyDay, setScheduleMonthlyDay] = useState(1);
   const [todayLimitErrorOpen, setTodayLimitErrorOpen] = useState(false);
+  const [scheduleTimeError, setScheduleTimeError] = useState<string | null>(null);
   const draftHydratedWorkspaceRef = useRef<string | null>(null);
   const recommendationMutation = useMutation({
     mutationFn: (url: string) => reportService.recommendKeywords(url),
@@ -1063,8 +1071,6 @@ export function SchedulerView() {
     scheduleWeekdays,
     scheduleMonthlyDay,
   ]);
-
-  const allItems = useMemo(() => query.data ?? [], [query.data]);
 
   // Summary KPI Calculations
   const totalCount = allItems.length;
@@ -1271,38 +1277,52 @@ export function SchedulerView() {
         ? `${scheduleTimes[0]!.minute} ${scheduleTimes[0]!.hour} ${cronSuffix}`
         : undefined;
 
+    const configuration = buildGroupConfiguration(
+      selectedPlatforms,
+      searchType,
+      queryMode,
+      normalizedQueries,
+      maxItems,
+      lookbackDays,
+      dateRangeMode,
+      dateFrom,
+      dateTo,
+      analysisContext,
+      can("report.comments.enrich") && includeTopComments,
+      topCommentsLimit,
+      commentLimits,
+      commentSelectionStrategy,
+      scheduleTimes,
+      frequencyMode,
+      scheduleWeekdays,
+      scheduleMonthlyDay,
+      recommendation?.requiredTermGroups ?? [],
+      recommendation?.excludedTerms ?? [],
+      recommendation?.platformQueries,
+      recommendation ? recommendationSourceUrl : "",
+      relevanceMode,
+      selectedOfficialMedia,
+    );
+    const timingConflict = findSchedulerTimeConflict(
+      { triggerType, cronExpression: cronExpression ?? null, configuration },
+      allItems.filter((item) => item.id !== editingId),
+    );
+    if (timingConflict) {
+      setScheduleTimeError(
+        timingConflict.existing
+          ? `Waktu ${formatSchedulerMinute(timingConflict.candidateMinutes)} WIB berdekatan dengan jadwal "${timingConflict.existing.name}" pada ${formatSchedulerMinute(timingConflict.existingMinutes)} WIB. Jarak minimal antar jadwal adalah ${MIN_SCHEDULER_SPACING_MINUTES} menit.`
+          : `Jarak antar waktu dalam satu jadwal harus minimal ${MIN_SCHEDULER_SPACING_MINUTES} menit.`,
+      );
+      return;
+    }
+    setScheduleTimeError(null);
     const input: CreateSchedulerInput = {
       name: name.trim(),
       triggerType,
       priority: "NORMAL",
       ...(cronExpression ? { cronExpression } : {}),
       ...(triggerType === "INTERVAL" ? { intervalSeconds: intervalMinutes * 60 } : {}),
-      configuration: buildGroupConfiguration(
-        selectedPlatforms,
-        searchType,
-        queryMode,
-        normalizedQueries,
-        maxItems,
-        lookbackDays,
-        dateRangeMode,
-        dateFrom,
-        dateTo,
-        analysisContext,
-        can("report.comments.enrich") && includeTopComments,
-        topCommentsLimit,
-        commentLimits,
-        commentSelectionStrategy,
-        scheduleTimes,
-        frequencyMode,
-        scheduleWeekdays,
-        scheduleMonthlyDay,
-        recommendation?.requiredTermGroups ?? [],
-        recommendation?.excludedTerms ?? [],
-        recommendation?.platformQueries,
-        recommendation ? recommendationSourceUrl : "",
-        relevanceMode,
-        selectedOfficialMedia,
-      ),
+      configuration,
     };
     if (editingId) {
       actions.update.mutate(
@@ -2187,6 +2207,11 @@ export function SchedulerView() {
 
           {/* FORM ACTION BUTTONS */}
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+            {scheduleTimeError ? (
+              <p className="mr-auto w-full rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {scheduleTimeError}
+              </p>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -2222,20 +2247,27 @@ export function SchedulerView() {
         </div>
       )}
 
-      {(actions.create.error || actions.run.error || actions.stop.error || actions.remove.error) &&
+      {(actions.create.error ||
+        actions.update.error ||
+        actions.run.error ||
+        actions.stop.error ||
+        actions.remove.error) &&
       !isTodayLimitError ? (
         <ErrorAlert
           title={
             actions.create.error
               ? "Jadwal pantauan tidak dapat disimpan"
-              : actions.run.error
-                ? "Pantauan harian tidak dapat dijalankan"
-                : actions.stop.error
-                  ? "Pantauan harian tidak dapat dihentikan"
-                  : "Jadwal pantauan tidak dapat dihapus"
+              : actions.update.error
+                ? "Perubahan jadwal pantauan tidak dapat disimpan"
+                : actions.run.error
+                  ? "Pantauan harian tidak dapat dijalankan"
+                  : actions.stop.error
+                    ? "Pantauan harian tidak dapat dihentikan"
+                    : "Jadwal pantauan tidak dapat dihapus"
           }
           message={
             actions.create.error?.message ??
+            actions.update.error?.message ??
             actions.run.error?.message ??
             actions.stop.error?.message ??
             actions.remove.error?.message ??

@@ -156,11 +156,13 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
       });
     }
 
-    // One-minute offsets make enqueue order deterministic. The RabbitMQ scheduler
-    // consumer remains concurrency=1, so a later gatra cannot overlap an earlier one.
-    const minute = sequence;
+    // Stagger default gatra runs by 30 minutes so they never compete for the
+    // same execution window. The RabbitMQ scheduler consumer remains concurrency=1.
+    const minute = sequence * 30;
+    const hour = 1 + Math.floor(minute / 60);
+    const minuteOfHour = minute % 60;
     const name = `[IPOLEKSOSBUDHANKAM] ${String(sequence + 1).padStart(2, "0")} ${gatra.label}`;
-    const configuration = this.configuration(gatra, minute);
+    const configuration = this.configuration(gatra, hour, minuteOfHour);
     const existing = await this.prisma.scheduler.findUnique({
       where: { workspaceId_name: { workspaceId, name } },
       select: { id: true, deletedAt: true, status: true },
@@ -171,7 +173,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
         data: {
           investigationId: investigation.id,
           triggerType: SchedulerTriggerType.CRON,
-          cronExpression: `${minute} 1 * * *`,
+          cronExpression: `${minuteOfHour} ${hour} * * *`,
           priority: QueuePriority.NORMAL,
           maxRetries: 3,
           retryDelaySeconds: 45,
@@ -180,7 +182,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
           ...(existing.deletedAt || existing.status === SchedulerStatus.CANCELLED
             ? {
                 status: SchedulerStatus.SCHEDULED,
-                nextRunAt: this.nextJakartaRun(1, minute),
+                nextRunAt: this.nextJakartaRun(hour, minuteOfHour),
               }
             : {}),
         },
@@ -193,18 +195,22 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
         investigationId: investigation.id,
         name,
         triggerType: SchedulerTriggerType.CRON,
-        cronExpression: `${minute} 1 * * *`,
+        cronExpression: `${minuteOfHour} ${hour} * * *`,
         priority: QueuePriority.NORMAL,
         status: SchedulerStatus.SCHEDULED,
         maxRetries: 3,
         retryDelaySeconds: 45,
-        nextRunAt: this.nextJakartaRun(1, minute),
+        nextRunAt: this.nextJakartaRun(hour, minuteOfHour),
         configuration,
       },
     });
   }
 
-  private configuration(gatra: GatraDefinition, minute: number): Prisma.InputJsonValue {
+  private configuration(
+    gatra: GatraDefinition,
+    hour: number,
+    minute: number,
+  ): Prisma.InputJsonValue {
     const timezone = "Asia/Jakarta";
     const common = {
       lookback_days: 30,
@@ -270,7 +276,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
       excludedTerms: gatra.excludedTerms,
       includeTopComments: true,
       commentLimits: { instagram: 100, tiktok: 100, twitter: 100 },
-      scheduleTimes: [{ hour: 1, minute }],
+      scheduleTimes: [{ hour, minute }],
       tasks,
       timezone,
     } as Prisma.InputJsonValue;

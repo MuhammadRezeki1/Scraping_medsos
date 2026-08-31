@@ -4,6 +4,7 @@ import {
   JobStatus,
   QueuePriority,
   SchedulerStatus,
+  SchedulerTriggerType,
   type Prisma,
 } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
@@ -13,6 +14,7 @@ import {
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
 import { matchesSchedulerQuery, schedulerQueryDiscoveryTerms } from "./scheduler-query";
+import type { SchedulerTimingCandidate } from "./scheduler-time-spacing";
 
 @Injectable()
 export class SchedulerRepository {
@@ -511,39 +513,99 @@ export class SchedulerRepository {
 
   create(data: Prisma.SchedulerUncheckedCreateInput) {
     return this.prisma.$transaction(async (transaction) => {
-      const deletedWithSameName = await transaction.scheduler.findMany({
+      return this.createInTransaction(transaction, data);
+    });
+  }
+
+  async createWithTimingGuard(
+    data: Prisma.SchedulerUncheckedCreateInput,
+    validate: (candidates: SchedulerTimingCandidate[]) => void,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`scheduler-spacing:${data.workspaceId}`}))`;
+      const candidates = await transaction.scheduler.findMany({
         where: {
           workspaceId: data.workspaceId,
-          name: { equals: data.name, mode: "insensitive" },
-          deletedAt: { not: null },
+          deletedAt: null,
+          triggerType: SchedulerTriggerType.CRON,
         },
-        select: { id: true, name: true },
+        select: {
+          id: true,
+          name: true,
+          triggerType: true,
+          cronExpression: true,
+          configuration: true,
+        },
       });
+      validate(candidates);
+      return this.createInTransaction(transaction, data);
+    });
+  }
 
-      for (const deleted of deletedWithSameName) {
-        await transaction.scheduler.update({
-          where: { id: deleted.id, workspaceId: data.workspaceId },
-          data: { name: this.deletedSchedulerName(deleted.name, deleted.id) },
-        });
-      }
+  private async createInTransaction(
+    transaction: Prisma.TransactionClient,
+    data: Prisma.SchedulerUncheckedCreateInput,
+  ) {
+    const deletedRows = await transaction.scheduler.findMany({
+      where: {
+        workspaceId: data.workspaceId,
+        name: { equals: data.name, mode: "insensitive" },
+        deletedAt: { not: null },
+      },
+      select: { id: true, name: true },
+    });
 
-      return transaction.scheduler.create({
-        data: {
-          ...data,
-          histories: {
-            create: {
-              workspaceId: data.workspaceId,
-              event: "Scheduler created",
-              status: SchedulerStatus.CREATED,
-            },
+    for (const deleted of deletedRows) {
+      await transaction.scheduler.update({
+        where: { id: deleted.id, workspaceId: data.workspaceId },
+        data: { name: this.deletedSchedulerName(deleted.name, deleted.id) },
+      });
+    }
+
+    return transaction.scheduler.create({
+      data: {
+        ...data,
+        histories: {
+          create: {
+            workspaceId: data.workspaceId,
+            event: "Scheduler created",
+            status: SchedulerStatus.CREATED,
           },
         },
-      });
+      },
     });
   }
 
   update(workspaceId: string, id: string, data: Prisma.SchedulerUpdateInput) {
     return this.prisma.scheduler.update({ where: { id, workspaceId }, data });
+  }
+
+  async updateWithTimingGuard(
+    workspaceId: string,
+    id: string,
+    data: Prisma.SchedulerUpdateInput,
+    validate: (candidates: SchedulerTimingCandidate[]) => void,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`scheduler-spacing:${workspaceId}`}))`;
+      const candidates = await transaction.scheduler.findMany({
+        where: {
+          workspaceId,
+          deletedAt: null,
+          triggerType: SchedulerTriggerType.CRON,
+          id: { not: id },
+        },
+        select: {
+          id: true,
+          name: true,
+          triggerType: true,
+          cronExpression: true,
+          configuration: true,
+        },
+      });
+      validate(candidates);
+      return transaction.scheduler.update({ where: { id, workspaceId }, data });
+    });
   }
 
   transition(workspaceId: string, id: string, status: SchedulerStatus, event: string) {

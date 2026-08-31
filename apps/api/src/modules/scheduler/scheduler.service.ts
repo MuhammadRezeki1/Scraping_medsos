@@ -32,6 +32,12 @@ import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
 import {
+  findSchedulerTimingConflict,
+  formatScheduleMinute,
+  MIN_SCHEDULER_SPACING_MINUTES,
+  type SchedulerTimingCandidate,
+} from "./scheduler-time-spacing";
+import {
   schedulerExpandedQueries,
   schedulerQueryTerms,
   schedulerRequiredTermGroups,
@@ -328,7 +334,12 @@ export class SchedulerService {
     });
     let scheduler;
     try {
-      scheduler = await this.repository.create({
+      const guardedCreate = (
+        this.repository as SchedulerRepository & {
+          createWithTimingGuard?: SchedulerRepository["createWithTimingGuard"];
+        }
+      ).createWithTimingGuard;
+      const createData = {
         workspaceId,
         investigationId: investigation.id,
         name,
@@ -346,7 +357,20 @@ export class SchedulerService {
           : {}),
         ...(nextRunAt ? { nextRunAt } : {}),
         configuration: configuration as unknown as Prisma.InputJsonValue,
-      });
+      };
+      scheduler = guardedCreate
+        ? await guardedCreate.call(this.repository, createData, (candidates) =>
+            this.assertScheduleSpacing(
+              {
+                name,
+                triggerType: input.triggerType,
+                cronExpression: input.cronExpression ?? null,
+                configuration,
+              },
+              candidates,
+            ),
+          )
+        : await this.repository.create(createData);
     } catch (error) {
       if (this.isUniqueConstraintError(error)) {
         throw new ConflictException(
@@ -395,7 +419,7 @@ export class SchedulerService {
       timezone: configuration.timezone,
       scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
     });
-    const scheduler = await this.repository.update(workspaceId, id, {
+    const updateData = {
       ...(input.investigationId
         ? { investigation: { connect: { id: input.investigationId } } }
         : {}),
@@ -410,7 +434,25 @@ export class SchedulerService {
         : {}),
       configuration: configuration as unknown as Prisma.InputJsonValue,
       ...(nextRunAt ? { nextRunAt } : {}),
-    });
+    };
+    const guardedUpdate = (
+      this.repository as SchedulerRepository & {
+        updateWithTimingGuard?: SchedulerRepository["updateWithTimingGuard"];
+      }
+    ).updateWithTimingGuard;
+    const scheduler = guardedUpdate
+      ? await guardedUpdate.call(this.repository, workspaceId, id, updateData, (candidates) =>
+          this.assertScheduleSpacing(
+            {
+              name: name ?? existing.name,
+              triggerType: input.triggerType ?? existing.triggerType,
+              cronExpression: cronExpression ?? null,
+              configuration,
+            },
+            candidates,
+          ),
+        )
+      : await this.repository.update(workspaceId, id, updateData);
     await this.record(workspaceId, userId, "scheduler.update", id);
     await this.datasets
       ?.prioritizeScheduleDemand(workspaceId, userId, scheduler.configuration)
@@ -2841,6 +2883,23 @@ export class SchedulerService {
     configuration: SchedulerEngineConfiguration,
   ): Array<{ hour: number; minute: number }> | undefined {
     return configuration.type === "engine_actor_group" ? configuration.scheduleTimes : undefined;
+  }
+
+  private assertScheduleSpacing(
+    candidate: SchedulerTimingCandidate,
+    existing: readonly SchedulerTimingCandidate[],
+  ) {
+    if (String(candidate.triggerType).toUpperCase() !== SchedulerTriggerType.CRON) return;
+    const conflict = findSchedulerTimingConflict(candidate, existing);
+    if (!conflict) return;
+    if (!conflict.existing.id) {
+      throw new BadRequestException(
+        `Jarak antar waktu dalam satu jadwal harus minimal ${MIN_SCHEDULER_SPACING_MINUTES} menit.`,
+      );
+    }
+    throw new ConflictException(
+      `Jadwal "${candidate.name}" pada ${formatScheduleMinute(conflict.candidateMinutes)} WIB berdekatan dengan jadwal "${conflict.existing.name}" pada ${formatScheduleMinute(conflict.existingMinutes)} WIB. Jarak antar jadwal harus minimal ${MIN_SCHEDULER_SPACING_MINUTES} menit. Edit salah satu jadwal terlebih dahulu.`,
+    );
   }
 
   private record(workspaceId: string, userId: string, action: string, resourceId: string) {
