@@ -2506,8 +2506,7 @@ export class SchedulerService {
         }
         const instagramHashtag =
           normalized.platform === "instagram" &&
-          (value.searchType === "hashtag" ||
-            (relevanceMode === "broad" && queryMode !== "all_terms" && !taskUsesAnd));
+          (relevanceMode === "broad" || queryMode === "all_terms" || taskUsesAnd);
         if (instagramHashtag) {
           const rawQuery = String(
             params.keyword ??

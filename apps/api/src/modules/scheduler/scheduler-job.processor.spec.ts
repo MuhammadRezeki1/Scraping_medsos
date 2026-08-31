@@ -341,49 +341,6 @@ describe("SchedulerJobProcessor", () => {
     expect(tasks[0]?.params).not.toHaveProperty("keyword");
   });
 
-  it("keeps Natural AND Instagram phrases as keyword searches", () => {
-    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
-    const internals = processor as unknown as {
-      withInstagramGeneralHashtags(
-        value: SchedulerQueueMessage,
-        tasks: Array<{
-          type: "engine_actor";
-          platform: "instagram";
-          actor: string;
-          mode: "async";
-          params: Record<string, unknown>;
-        }>,
-      ): Array<{ actor: string; params: Record<string, unknown> }>;
-    };
-    const sourceTask = {
-      type: "engine_actor" as const,
-      platform: "instagram" as const,
-      actor: "keyword_search",
-      mode: "async" as const,
-      params: { keyword: "Prabowo Keracunan Program MBG", max_posts: 50 },
-    };
-
-    const tasks = internals.withInstagramGeneralHashtags(
-      {
-        ...message,
-        configuration: {
-          type: "engine_actor_group",
-          relevanceMode: "broad",
-          queryMode: "all_terms",
-          tasks: [],
-        },
-      },
-      [sourceTask],
-    );
-
-    expect(tasks).toEqual([sourceTask]);
-    expect(tasks[0]).toMatchObject({
-      actor: "keyword_search",
-      params: { keyword: "Prabowo Keracunan Program MBG" },
-    });
-    expect(tasks[0]?.params).not.toHaveProperty("hashtag");
-  });
-
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
