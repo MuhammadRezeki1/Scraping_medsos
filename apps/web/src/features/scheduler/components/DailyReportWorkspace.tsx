@@ -91,7 +91,7 @@ export function DailyReportWorkspace({
   const [pageSize, setPageSize] = useState(12);
   const [copied, setCopied] = useState(false);
 
-  const sources = useMemo<ReturnType<typeof normalizeSource>[]>(() => {
+  const sourceSets = useMemo(() => {
     const searchSources = detail.jobs
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
@@ -101,25 +101,34 @@ export function DailyReportWorkspace({
       ...(detail.liveSources ?? []),
       ...(report?.sources ?? []),
     ]);
-    const visibleSources = mergeLiveComments(availableSources, detail.jobs)
-      .map(normalizeSource)
-      .filter((source) => {
-        const filter = displayFilters?.[source.platform.toLowerCase()];
-        return (
-          (!filter?.minLikes || source.likesCount >= filter.minLikes) &&
-          (!filter?.minComments || source.commentsCount >= filter.minComments) &&
-          (!filter?.minViews || source.viewsCount >= filter.minViews) &&
-          (!filter?.minShares || source.sharesCount >= filter.minShares)
-        );
-      });
-    const counts = new Map<string, number>();
-    return visibleSources.filter((source) => {
-      const key = source.platform;
-      const count = counts.get(key) ?? 0;
-      if (count >= maxPostsPerPlatform) return false;
-      counts.set(key, count + 1);
-      return true;
+    const normalizedSources = mergeLiveComments(availableSources, detail.jobs).map(normalizeSource);
+    // Keep the relevant corpus available for the "Lihat Semua" view.
+    // Engagement thresholds are display-only and must not make relevant
+    // candidates disappear from the all-posts count.
+    const allSources = normalizedSources;
+    const visibleSources = allSources.filter((source) => {
+      const filter = displayFilters?.[source.platform.toLowerCase()];
+      return (
+        (!filter?.minLikes || source.likesCount >= filter.minLikes) &&
+        (!filter?.minComments || source.commentsCount >= filter.minComments) &&
+        (!filter?.minViews || source.viewsCount >= filter.minViews) &&
+        (!filter?.minShares || source.sharesCount >= filter.minShares)
+      );
     });
+    const capPerPlatform = (items: ReturnType<typeof normalizeSource>[]) => {
+      const counts = new Map<string, number>();
+      return items.filter((source) => {
+        const key = source.platform;
+        const count = counts.get(key) ?? 0;
+        if (count >= maxPostsPerPlatform) return false;
+        counts.set(key, count + 1);
+        return true;
+      });
+    };
+    return {
+      allSources: capPerPlatform(allSources),
+      visibleSources: capPerPlatform(visibleSources),
+    };
   }, [
     configuredQuery,
     detail.jobs,
@@ -129,6 +138,8 @@ export function DailyReportWorkspace({
     preloadedSources,
     report?.sources,
   ]);
+  const sources = sourceSets.visibleSources;
+  const corpusSources = sourceSets.allSources;
   const configuredQueries = useMemo(() => {
     const fromReport = report?.queries ?? [];
     if (fromReport.length > 0) return uniqueLabels(fromReport);
@@ -174,17 +185,30 @@ export function DailyReportWorkspace({
         .map((source) => ({ ...source, coverageSubject: key })),
     );
   }, [configuredSubjectKeys, sources, subject]);
+  const subjectCorpusSources = useMemo(() => {
+    if (subject !== "all" || configuredSubjectKeys.length <= 1) {
+      return corpusSources
+        .filter((source) => sourceMatchesSubject(source, subject))
+        .map((source) => ({ ...source, coverageSubject: subject }));
+    }
+    return configuredSubjectKeys.flatMap((key) =>
+      corpusSources
+        .filter((source) => sourceMatchesSubject(source, key))
+        .map((source) => ({ ...source, coverageSubject: key })),
+    );
+  }, [configuredSubjectKeys, corpusSources, subject]);
+  const displaySubjectSources = platform === "all" ? subjectCorpusSources : subjectSources;
   const counts = useMemo(
     () =>
       Object.fromEntries(
         PLATFORM_ORDER.map((key) => [
           key,
           key === "all"
-            ? subjectSources.length
+            ? subjectCorpusSources.length
             : subjectSources.filter((source) => source.platform === key).length,
         ]),
       ) as Record<PlatformFilter, number>,
-    [subjectSources],
+    [subjectCorpusSources, subjectSources],
   );
   const subjectCounts = useMemo(
     () =>
@@ -205,7 +229,7 @@ export function DailyReportWorkspace({
   );
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
-    return subjectSources
+    return displaySubjectSources
       .filter((source) => platform === "all" || source.platform === platform)
       .filter((source) => {
         if (!normalizedQuery) return true;
@@ -221,7 +245,7 @@ export function DailyReportWorkspace({
         }
         return Date.parse(right.postedAt || "") - Date.parse(left.postedAt || "");
       });
-  }, [fromTime, platform, query, range.from, range.to, sortFields, subjectSources, toTime]);
+  }, [displaySubjectSources, fromTime, platform, query, range.from, range.to, sortFields, toTime]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, totalPages);
