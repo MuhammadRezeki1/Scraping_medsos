@@ -49,8 +49,6 @@ describe("SchedulerJobProcessor", () => {
           status: string;
           records: number;
         }>,
-        sources: Array<Record<string, unknown>>,
-        counts: Record<string, number>,
       ): Record<string, number>;
     };
     const separateMessage: SchedulerQueueMessage = {
@@ -80,18 +78,13 @@ describe("SchedulerJobProcessor", () => {
     });
 
     expect(
-      internals.scrapedKeywordCoverage(
-        separateMessage,
-        [
-          managedJob("instagram", "Polemik Data Desil", 30, "ig-1"),
-          managedJob("instagram", "Polemik Data Desil", 15, "ig-retry"),
-          managedJob("instagram", "Bansos Tidak Tepat Sasaran", 22, "ig-2"),
-          managedJob("tiktok", "Polemik Data Desil", 30, "tt-1"),
-          managedJob("tiktok", "Bansos Tidak Tepat Sasaran", 30, "tt-2"),
-        ],
-        [],
-        {},
-      ),
+      internals.scrapedKeywordCoverage(separateMessage, [
+        managedJob("instagram", "Polemik Data Desil", 30, "ig-1"),
+        managedJob("instagram", "Polemik Data Desil", 15, "ig-retry"),
+        managedJob("instagram", "Bansos Tidak Tepat Sasaran", 22, "ig-2"),
+        managedJob("tiktok", "Polemik Data Desil", 30, "tt-1"),
+        managedJob("tiktok", "Bansos Tidak Tepat Sasaran", 30, "tt-2"),
+      ]),
     ).toEqual({ instagram: 52, tiktok: 60 });
   });
 
@@ -1376,20 +1369,32 @@ describe("SchedulerJobProcessor", () => {
     expect(limited.some((source) => source.authorUsername === "unrelated")).toBe(false);
   });
 
-  it("uses Dataset Center first and skips a platform whose stored target is already met", async () => {
+  it("uses Dataset Center first and still refreshes a platform whose stored target is met", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
-    const engines = { crawl: jest.fn() };
-    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
+        jobId: `${task.platform}-job`,
+        registryJobId: `${task.platform}-registry`,
+        platform: task.platform,
+        actor: "keyword_search",
+        query: "TNI",
+        status: "completed",
+        records: 3,
+      }),
+    );
     const internals = processor as unknown as {
       executeEngineJobs(
         value: SchedulerQueueMessage,
         existing: [],
         datasetCounts: Record<string, number>,
       ): Promise<{ jobs: unknown[] }>;
+      executeTask: typeof executeTask;
     };
+    internals.executeTask = executeTask;
 
     const result = await internals.executeEngineJobs(
       {
@@ -1414,15 +1419,19 @@ describe("SchedulerJobProcessor", () => {
       { tiktok: 5, news: 5 },
     );
 
-    expect(result.jobs).toEqual([]);
-    expect(engines.crawl).not.toHaveBeenCalled();
+    expect(result.jobs).toEqual([
+      expect.objectContaining({ platform: "tiktok", records: 3 }),
+      expect.objectContaining({ platform: "news", records: 3 }),
+    ]);
+    expect(executeTask).toHaveBeenCalledTimes(2);
     expect(repository.updateMissionProgress).toHaveBeenCalledWith(
       "workspace-1",
       "execution-1",
       expect.objectContaining({
         currentPlatform: "tiktok",
-        currentTask: expect.stringContaining("Dataset Center"),
+        currentTask: expect.stringContaining("tiktok untuk TNI"),
         datasets: { tiktok: 5, news: 5 },
+        scrapedDatasets: { tiktok: 3 },
       }),
       undefined,
     );
@@ -1463,7 +1472,7 @@ describe("SchedulerJobProcessor", () => {
     ).toBe(1);
   });
 
-  it("scrapes only a platform whose Dataset Center coverage is below target", async () => {
+  it("refreshes every platform once even when only one Dataset Center pool is incomplete", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -1511,7 +1520,6 @@ describe("SchedulerJobProcessor", () => {
     const result = await internals.executeEngineJobs(
       {
         ...message,
-        reuseLatestDataset: false,
         configuration: {
           type: "engine_actor_group",
           relevanceMode: "broad",
@@ -1535,20 +1543,33 @@ describe("SchedulerJobProcessor", () => {
       sources,
     );
 
-    expect(executeTask).toHaveBeenCalledTimes(1);
-    expect(executeTask.mock.calls[0]?.[1]).toEqual(
-      expect.objectContaining({ platform: "twitter" }),
-    );
-    expect(result.jobs).toEqual([expect.objectContaining({ platform: "twitter", records: 1 })]);
+    expect(executeTask).toHaveBeenCalledTimes(4);
+    expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
+    expect(result.jobs).toHaveLength(4);
   });
 
-  it("reuses every complete platform snapshot without keyword search after the first run", async () => {
+  it("runs one Natural AND refresh for every platform despite a complete prior snapshot", async () => {
     const repository = {
       updateMissionProgress: jest.fn(async () => undefined),
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
-    const engines = { crawl: jest.fn() };
-    const processor = new SchedulerJobProcessor(repository as never, engines as never, {} as never);
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
+        jobId: `${task.platform}-job`,
+        registryJobId: `${task.platform}-registry`,
+        platform: task.platform,
+        actor: "keyword_search",
+        query: "Demo Mahasiswa",
+        status: "completed",
+        records: 7,
+      }),
+    );
     const internals = processor as unknown as {
       executeEngineJobs(
         value: SchedulerQueueMessage,
@@ -1556,14 +1577,16 @@ describe("SchedulerJobProcessor", () => {
         datasetCounts: Record<string, number>,
         datasetSources: Array<Record<string, unknown>>,
       ): Promise<{ jobs: unknown[] }>;
+      executeTask: typeof executeTask;
     };
+    internals.executeTask = executeTask;
     const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
     const result = await internals.executeEngineJobs(
       {
         ...message,
-        reuseLatestDataset: true,
         configuration: {
           type: "engine_actor_group",
+          queryMode: "all_terms",
           query: "Demo Mahasiswa",
           queries: ["Demo Mahasiswa"],
           targetPerPlatform: 50,
@@ -1592,15 +1615,89 @@ describe("SchedulerJobProcessor", () => {
       ),
     );
 
-    expect(result.jobs).toEqual([]);
-    expect(engines.crawl).not.toHaveBeenCalled();
-    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
-      "workspace-1",
-      "execution-1",
-      expect.objectContaining({
-        currentTask: expect.stringContaining("tanpa scrape ulang"),
+    expect(executeTask).toHaveBeenCalledTimes(4);
+    expect(result.jobs).toHaveLength(4);
+    expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
+      "instagram",
+      "tiktok",
+      "twitter",
+      "news",
+    ]);
+  });
+
+  it("runs one refresh per keyword and platform in Separate mode despite complete snapshots", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (
+        _message: SchedulerQueueMessage,
+        task: { platform: string; params: Record<string, unknown> },
+      ) => ({
+        jobId: `${task.platform}-${String(task.params.schedule_query)}-job`,
+        registryJobId: `${task.platform}-${String(task.params.schedule_query)}-registry`,
+        platform: task.platform,
+        actor: "keyword_search",
+        query: String(task.params.schedule_query),
+        status: "completed",
+        records: 5,
       }),
-      undefined,
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+        datasetCounts: Record<string, number>,
+        datasetSources: Array<Record<string, unknown>>,
+      ): Promise<{ jobs: Array<{ platform: string; query: string }> }>;
+      executeTask: typeof executeTask;
+    };
+    internals.executeTask = executeTask;
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+    const queries = ["Polemik Data Desil", "Bansos Tidak Tepat Sasaran"];
+    const sources = queries.flatMap((query) =>
+      platforms.flatMap((platform) =>
+        Array.from({ length: 5 }, (_, index) => ({
+          platform,
+          query,
+          matchedQueries: [query],
+          caption: `${query} ${platform} ${index}`,
+          url: `https://example.com/${platform}/${encodeURIComponent(query)}/${index}`,
+        })),
+      ),
+    );
+
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          queryMode: "separate",
+          query: queries.join(", "),
+          queries,
+          targetPerPlatform: 5,
+          tasks: queries.flatMap((query) =>
+            platforms.map((platform) => ({
+              type: "engine_actor" as const,
+              platform,
+              actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+              mode: "async" as const,
+              params: { schedule_query: query, keyword: query, max_posts: 5 },
+            })),
+          ),
+        },
+      },
+      [],
+      { instagram: 10, tiktok: 10, twitter: 10, news: 10 },
+      sources,
+    );
+
+    expect(executeTask).toHaveBeenCalledTimes(8);
+    expect(result.jobs).toHaveLength(8);
+    expect(result.jobs.map((job) => `${job.query}:${job.platform}`)).toEqual(
+      queries.flatMap((query) => platforms.map((platform) => `${query}:${platform}`)),
     );
   });
 
@@ -1636,7 +1733,6 @@ describe("SchedulerJobProcessor", () => {
     const result = await internals.executeEngineJobs(
       {
         ...message,
-        reuseLatestDataset: true,
         configuration: {
           type: "engine_actor_group",
           query: "Demo Mahasiswa",
@@ -2851,7 +2947,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("resumes a queued engine job before an upstream id exists without dispatching a duplicate", async () => {
+  it("resumes a queued engine job and completes AI during a manual execution", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({
         id: message.executionId,
@@ -2931,7 +3027,7 @@ describe("SchedulerJobProcessor", () => {
       reports as never,
     );
 
-    await processor.process(message);
+    await processor.process({ ...message, manualRun: true });
 
     expect(repository.markRunning).not.toHaveBeenCalled();
     expect(engines.status).toHaveBeenCalledWith("workspace-1", "tiktok", "engine-job-1");

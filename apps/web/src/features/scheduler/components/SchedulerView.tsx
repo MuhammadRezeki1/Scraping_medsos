@@ -3508,6 +3508,10 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
         <div>
           <h4 className="font-mono text-sm font-bold">Live Collection Status</h4>
           <p className="text-xs text-muted-foreground">{missionTaskLabel(mission.currentTask)}</p>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            Jumlah platform adalah hasil scrape engine terbaru. Dataset laporan menggabungkan hasil
+            ini dengan Dataset Center, lalu filter engagement hanya mengatur postingan yang tampil.
+          </p>
         </div>
         <Badge variant={statusVariant(mission.status)} title={statusTitle(mission.status)}>
           {statusLabel(mission.status)}
@@ -3539,7 +3543,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
               {platform.status === "partial" ? "completed" : platform.status} · {platform.records}/
-              {platform.target} posting
+              {platform.target} hasil scrape baru
             </p>
             <p className="mt-1 text-muted-foreground">
               {missionPlatformStage(platform)}

@@ -73,13 +73,15 @@ export function DailyReportWorkspace({
   const scrapeStatusLabel = ["created", "queued", "waiting"].includes(executionStatus)
     ? "Menunggu scrape · menampilkan data awal Dataset Center"
     : ["running", "retry", "retrying"].includes(executionStatus)
-      ? "Scrape sedang berjalan · hasil diperbarui otomatis"
-      : "Scrape selesai · AI belum dijalankan";
+      ? "Pipeline berjalan · scrape, komentar, dan AI diproses otomatis"
+      : executionStatus === "failed"
+        ? "Pipeline gagal sebelum laporan AI selesai"
+        : "Laporan AI tidak tersedia pada eksekusi lama ini";
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [subject, setSubject] = useState<SubjectFilter>("all");
-  // A scrape-only execution has no report date window yet. Show its complete
-  // collected corpus immediately; once a report exists retain the normal 30d
-  // default used by the report view.
+  // An in-flight or legacy execution may not have a report date window yet.
+  // Show its collected corpus immediately; once a report exists retain the
+  // normal 30d default used by the report view.
   const [period, setPeriod] = useState<PeriodFilter>(report ? "30d" : "all");
   const [query, setQuery] = useState("");
   const [fromTime, setFromTime] = useState("00:00");
@@ -130,10 +132,9 @@ export function DailyReportWorkspace({
   const configuredQueries = useMemo(() => {
     const fromReport = report?.queries ?? [];
     if (fromReport.length > 0) return uniqueLabels(fromReport);
-    // During scrape-only runs the execution has no daily report yet. Use the
-    // scheduler's configured query as the authoritative subject instead of
-    // exposing provider-specific targets (for example an Instagram hashtag
-    // slug) as separate keyword tabs.
+    // Before a daily report exists, use the scheduler's configured query as
+    // the authoritative subject instead of exposing provider-specific targets
+    // (for example an Instagram hashtag slug) as separate keyword tabs.
     if (configuredQuery) return uniqueLabels(configuredQuery.split(","));
     return uniqueLabels(detail.jobs.map((job) => cleanJobTarget(job.target)).filter(Boolean));
   }, [configuredQuery, detail.jobs, report?.queries]);
@@ -239,7 +240,7 @@ export function DailyReportWorkspace({
           <p className="mt-1 text-xs text-muted-foreground">
             {report
               ? "Postingan hasil eksekusi terpilih sesuai filter schedule, lengkap dengan komentar teratas."
-              : "Hasil scrape ditampilkan per platform terlebih dahulu. Analisa AI akan muncul setelah dijalankan."}
+              : "Data awal ditampilkan saat pipeline berjalan. Analisis AI dibuat otomatis setelah scrape dan komentar selesai."}
           </p>
         </div>
         {report ? (

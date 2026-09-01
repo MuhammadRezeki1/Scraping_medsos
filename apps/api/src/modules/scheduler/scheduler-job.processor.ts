@@ -229,7 +229,6 @@ export interface SchedulerQueueMessage {
   recurring: boolean;
   manualRun?: boolean;
   missionType?: "immediate" | "dataset_empty" | "scheduled" | "manual_refresh";
-  reuseLatestDataset?: boolean;
   missionPriority?: "CRITICAL" | "HIGH" | "NORMAL" | "LOW";
   queuePriority?: number;
   maxRetries: number;
@@ -480,21 +479,20 @@ export class SchedulerJobProcessor {
       }
       const operationalFailedJobs =
         failed.length + this.scheduledCommentFailureCount(latestExecution.engineJobs);
-      // Manual operator runs are collection refreshes only. Keep the freshly
-      // scraped corpus available for review without entering the AI phase.
-      const reportSources = message.manualRun
-        ? []
-        : await this.createDailyAnalysisReport(
-            message,
-            jobs,
-            outcome.commentReferences,
-            operationalFailedJobs,
-          );
+      // Manual and recurring executions share one pipeline. The Dataset Center
+      // preflight and the fresh engine pass are always reconciled before the
+      // comment and AI report stages, so an operator run cannot stop halfway.
+      const reportSources = await this.createDailyAnalysisReport(
+        message,
+        jobs,
+        outcome.commentReferences,
+        operationalFailedJobs,
+      );
       if (await this.isExecutionCancelled(message)) return;
       const finalSources = reportSources.length > 0 ? reportSources : reconciledSources;
       // The report snapshot is the final Schedule selection. It can be more
       // complete than the earlier validation read when Dataset Center
-      // ingestion finishes during AI/report generation (or scrape-only sync).
+      // ingestion finishes during AI/report generation.
       const actualCounts =
         finalSources.length > 0
           ? this.selectedPlatformCoverage(configuredPlatforms, finalSources)
@@ -508,27 +506,7 @@ export class SchedulerJobProcessor {
       // The scheduler card must reflect what each engine returned (summed per
       // keyword, capped at the requested amount), while the report may select
       // fewer records after relevance, date, and deduplication rules.
-      const scrapedCounts = this.scrapedKeywordCoverage(
-        message,
-        jobs,
-        preloadedSources,
-        preloadedCounts,
-      );
-      const boundedActualCounts = Object.fromEntries(
-        configuredPlatforms.map((platform) => [
-          platform,
-          Math.min(
-            Math.max(0, Math.trunc(Number(desiredTargets[platform] ?? 0))),
-            Math.max(0, Math.trunc(Number(actualCounts[platform] ?? 0))),
-          ),
-        ]),
-      );
-      for (const platform of configuredPlatforms) {
-        scrapedCounts[platform] = Math.max(
-          scrapedCounts[platform] ?? 0,
-          boundedActualCounts[platform] ?? 0,
-        );
-      }
+      const scrapedCounts = this.scrapedKeywordCoverage(message, jobs);
       const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
       const commentCoverage = this.scheduledCommentCoverage(
@@ -633,7 +611,7 @@ export class SchedulerJobProcessor {
         Date.now() - startedAt.getTime(),
         message.recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.COMPLETED,
         [
-          `${message.manualRun ? "Engine scrape completed (AI skipped)" : "Engine jobs, comment enrichment, and analysis completed"}: ${completed
+          `Engine jobs, comment enrichment, and analysis completed: ${completed
             .map((job) => `${job.platform}:${job.records}`)
             .join(", ")}`,
           `Dataset Center: ${storedSources.length} posting`,
@@ -742,8 +720,11 @@ export class SchedulerJobProcessor {
     const jobs: SchedulerManagedJob[] = [];
     const commentReferences: ScrapingJobReferenceDto[] = [];
     const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
-    const pendingCommentStoredSources: Array<Record<string, unknown>> = [];
-    const enrichedDatasetUrls = new Set<string>();
+    const pendingCommentStoredSources = preloadedSources.filter((source) =>
+      ["instagram", "tiktok", "twitter"].includes(
+        String(source.platform ?? "").toLocaleLowerCase(),
+      ),
+    );
     const refreshedQueries = new Set<string>();
     const platformOrder: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
     const queryOrder = [
@@ -793,9 +774,8 @@ export class SchedulerJobProcessor {
           ) >= target
         );
       });
-      // A complete matching Dataset Center sample is authoritative cached
-      // coverage. Partial cache rows remain useful inputs, but the engine must
-      // backfill the missing target instead of reporting an inflated success.
+      // Full cache coverage suppresses only the optional adaptive expansion;
+      // it never suppresses the required single fresh collection pass below.
       const reuseCachedQuery = queryHasReusableCoverage;
       if (!reuseCachedQuery) refreshedQueries.add(query);
       for (const platform of platformOrder) {
@@ -812,69 +792,9 @@ export class SchedulerJobProcessor {
                 "",
             ).trim() === query,
         );
-        const target = this.scheduledQueryTarget(message);
-        const querySources = preloadedSources.filter(
-          (source) =>
-            String(source.platform ?? "") === platform &&
-            this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)),
-        );
-        // Compatibility fallback for isolated processor tests that only pass
-        // aggregate counts. Runtime always passes the concrete source list.
-        const availableForQuery = this.preloadedCoverageForQuery(
-          preloadedSources,
-          preloadedCounts,
-          platform,
-          query,
-          queryOrder.length,
-          this.queryMode(message),
-        );
-        const hasReusableCoverage = availableForQuery >= target;
-        if (matchingTasks.length > 0 && hasReusableCoverage) {
-          const completedPlatforms =
-            message.reuseLatestDataset === true
-              ? platformOrder.indexOf(platform) + 1
-              : platformOrder.filter(
-                  (candidate) =>
-                    this.preloadedCoverageForQuery(
-                      preloadedSources,
-                      preloadedCounts,
-                      candidate,
-                      query,
-                      queryOrder.length,
-                      this.queryMode(message),
-                    ) > 0,
-                ).length;
-          await this.updateMissionProgress(message.workspaceId, message.executionId, {
-            progress: Math.min(
-              90,
-              Math.max(5, Math.round((completedPlatforms / platformOrder.length) * 90)),
-            ),
-            currentPlatform: platform,
-            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query} memakai Dataset Center (${availableForQuery}/${target}; tanpa scrape ulang)`,
-            worker: "Dataset Center",
-            datasets: preloadedCounts,
-            scrapedDatasets: this.scrapedKeywordCoverage(
-              message,
-              jobs,
-              preloadedSources,
-              preloadedCounts,
-            ),
-            updatedAt: new Date().toISOString(),
-          });
-          if (platform !== "news") {
-            const storedSocialSources = querySources.slice(0, target).filter((source) => {
-              const sourcePlatform = String(source.platform ?? "");
-              const url = String(source.url ?? "");
-              if (sourcePlatform !== platform || !url || enrichedDatasetUrls.has(url)) return false;
-              enrichedDatasetUrls.add(url);
-              return true;
-            });
-            if (storedSocialSources.length > 0) {
-              pendingCommentStoredSources.push(...storedSocialSources);
-            }
-          }
-          continue;
-        }
+        // Dataset Center coverage is the starting corpus, not a reason to skip
+        // collection. Every configured platform receives one fresh search pass
+        // per logical query, after which both pools are merged for the report.
         for (const task of matchingTasks) {
           if (await this.isExecutionCancelled(message)) {
             return { jobs, commentReferences };
@@ -887,12 +807,7 @@ export class SchedulerJobProcessor {
             currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query}`,
             worker: `${platform}-engine`,
             datasets: preloadedCounts,
-            scrapedDatasets: this.scrapedKeywordCoverage(
-              message,
-              jobs,
-              preloadedSources,
-              preloadedCounts,
-            ),
+            scrapedDatasets: this.scrapedKeywordCoverage(message, jobs),
             updatedAt: new Date().toISOString(),
           });
         }
@@ -1185,18 +1100,15 @@ export class SchedulerJobProcessor {
       }
     }
 
-    // Collection is completed for every configured platform first. Manual
-    // operator runs are intentionally scrape-only, so comments and analysis
-    // are deferred until a later report/refresh action.
-    if (!message.manualRun) {
-      commentReferences.push(
-        ...(await this.enrichScheduledComments(
-          message,
-          pendingCommentSearchReferences,
-          pendingCommentStoredSources,
-        )),
-      );
-    }
+    // Collection is completed for every configured platform first. Both
+    // manual and recurring executions then continue to comments and AI.
+    commentReferences.push(
+      ...(await this.enrichScheduledComments(
+        message,
+        pendingCommentSearchReferences,
+        pendingCommentStoredSources,
+      )),
+    );
 
     return { jobs, commentReferences };
   }
@@ -1634,12 +1546,9 @@ export class SchedulerJobProcessor {
   private scrapedKeywordCoverage(
     message: SchedulerQueueMessage,
     jobs: SchedulerManagedJob[],
-    preloadedSources: Array<Record<string, unknown>>,
-    preloadedCounts: Record<string, number>,
   ): Record<string, number> {
     const queries = this.queries(message, jobs);
     const target = this.scheduledQueryTarget(message);
-    const mode = this.queryMode(message);
     return Object.fromEntries(
       this.configuredPlatforms(message).map((platform) => {
         const total = queries.reduce((sum, query) => {
@@ -1652,19 +1561,7 @@ export class SchedulerJobProcessor {
                   normalizedQuery,
             )
             .reduce((max, job) => Math.max(max, Math.max(0, Math.trunc(job.records))), 0);
-          const cachedRecords = preloadedSources.filter(
-            (source) =>
-              String(source.platform ?? "").toLocaleLowerCase() === platform &&
-              this.sourceAttributedToQuery(source, query, mode),
-          ).length;
-          // Isolated/legacy queue payloads may not include source rows. The
-          // aggregate cache count is safe as a fallback only for one query;
-          // separate queries must never duplicate that aggregate count.
-          const aggregateFallback =
-            queries.length === 1
-              ? Math.max(0, Math.trunc(Number(preloadedCounts[platform] ?? 0)))
-              : 0;
-          return sum + Math.min(target, Math.max(jobRecords, cachedRecords, aggregateFallback));
+          return sum + Math.min(target, jobRecords);
         }, 0);
         return [platform, total];
       }),

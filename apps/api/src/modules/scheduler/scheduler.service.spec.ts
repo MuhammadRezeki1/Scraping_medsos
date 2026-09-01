@@ -1280,7 +1280,6 @@ describe("SchedulerService", () => {
     const repository = {
       findById: jest.fn(async () => scheduler),
       findActiveExecution: jest.fn(async () => null),
-      hasPriorExecution: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true),
       enqueue: jest
         .fn()
         .mockResolvedValueOnce({
@@ -1321,14 +1320,12 @@ describe("SchedulerService", () => {
       expect.objectContaining({
         executionId: "execution-1",
         queueId: "queue-1",
-        reuseLatestDataset: false,
       }),
     );
     expect(queueInfrastructure.publish.mock.calls[1]?.[0]).toEqual(
       expect.objectContaining({
         executionId: "execution-2",
         queueId: "queue-2",
-        reuseLatestDataset: true,
       }),
     );
     expect(repository.markDispatched).toHaveBeenNthCalledWith(

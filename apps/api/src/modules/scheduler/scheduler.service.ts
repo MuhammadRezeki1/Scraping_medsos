@@ -548,18 +548,8 @@ export class SchedulerService {
       if (activeExecution) {
         return { execution: activeExecution, queue: null, alreadyRunning: true };
       }
-      // Pengumpulan posting penuh hanya dilakukan pada eksekusi pertama. Eksekusi
-      // berikutnya memakai snapshot terbaru yang terus diisi collector keyword
-      // prioritas, lalu langsung masuk ke pengayaan komentar dan laporan.
-      const priorExecutionCheck = (
-        this.repository as SchedulerRepository & {
-          hasPriorExecution?: SchedulerRepository["hasPriorExecution"];
-        }
-      ).hasPriorExecution;
-      const reuseLatestDataset =
-        typeof priorExecutionCheck === "function"
-          ? await priorExecutionCheck.call(this.repository, workspaceId, id)
-          : false;
+      // Every execution preloads the date-bounded Dataset Center corpus and
+      // then performs one fresh engine pass before comments and AI analysis.
       // Respect the scheduler priority selected by the user, while reserving
       // engine priority 5 for interactive operator runs. Previously every schedule was forced
       // to HIGH, so RabbitMQ could not order two due schedules by configuration.
@@ -575,7 +565,6 @@ export class SchedulerService {
         recurring,
         manualRun,
         missionType,
-        reuseLatestDataset,
         missionPriority: this.missionPriorityLabel(missionPriority),
         queuePriority: priorityValue[missionPriority],
         maxRetries: scheduler.maxRetries,
