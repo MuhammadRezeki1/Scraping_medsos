@@ -2,6 +2,7 @@ import { JobStatus } from "@prisma/client";
 import {
   adaptiveGeneralCandidatePoolLimit,
   instagramGeneralCandidatePoolLimit,
+  schedulerCandidatePoolLimit,
   SchedulerJobProcessor,
   twitterGeneralCandidatePoolLimit,
   twitterGeneralExpansionDecision,
@@ -170,9 +171,18 @@ describe("SchedulerJobProcessor", () => {
       adaptiveGeneralCandidatePoolLimit(50, "twitter", { keyword: "isu publik" }),
     ).toBeLessThanOrEqual(500);
     expect([1, 2, 3, 4, 5, 6].map(twitterGeneralCandidatePoolLimit)).toEqual([
-      120, 120, 120, 120, 120, 120,
+      300, 350, 350, 350, 350, 350,
     ]);
     expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
+  });
+
+  it("uses the requested-size bands for the raw scheduler candidate pool", () => {
+    expect(
+      [5, 10, 11, 20, 21, 30, 31, 50].map((value) => schedulerCandidatePoolLimit(value)),
+    ).toEqual([150, 150, 250, 250, 300, 300, 350, 350]);
+    expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
+    expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(300);
+    expect(schedulerCandidatePoolLimit(30, "twitter")).toBe(300);
   });
 
   it("keeps the full collection pool for all-concept queries", () => {
@@ -216,12 +226,12 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(tasks[0]?.params).toMatchObject({
-      max_posts: 200,
+      max_posts: 300,
       schedule_output_limit: 30,
-      dataset_collection_limit: 200,
+      dataset_collection_limit: 300,
       asre_requested_output: 30,
-      asre_initial_pool_size: 200,
-      asre_candidate_pool_limit: 200,
+      asre_initial_pool_size: 300,
+      asre_candidate_pool_limit: 300,
       preserve_unfiltered: true,
     });
   });
@@ -426,7 +436,7 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(task?.params).toMatchObject({ product: "Top", limit: 120 });
+    expect(task?.params).toMatchObject({ product: "Top", limit: 300 });
     expect(task?.params).not.toHaveProperty("minLikes");
     expect(task?.params).not.toHaveProperty("minComments");
   });
@@ -515,12 +525,12 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(twitterCalls).toHaveLength(2);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
-      limit: 120,
+      limit: 150,
       asre_requested_output: 10,
       asre_candidate_pool_round: 1,
     });
     expect(twitterCalls[1]?.[1].params).toMatchObject({
-      limit: 120,
+      limit: 350,
       asre_adaptive_recovery: true,
       asre_candidate_pool_round: 2,
     });
@@ -600,7 +610,7 @@ describe("SchedulerJobProcessor", () => {
       (call) => call[1].platform === "twitter",
     );
     expect(twitterCalls).toHaveLength(1);
-    expect(twitterCalls[0]?.[1].params.limit).toBe(120);
+    expect(twitterCalls[0]?.[1].params.limit).toBe(150);
   });
 
   it("continues expansion for material improvement and stops for diminishing returns", () => {
@@ -648,7 +658,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("stops Twitter expansion at 120 and ranks low-engagement relevant posts after strong posts", async () => {
+  it("stops Twitter expansion at 350 and ranks low-engagement relevant posts after strong posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -741,7 +751,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([120, 120]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(

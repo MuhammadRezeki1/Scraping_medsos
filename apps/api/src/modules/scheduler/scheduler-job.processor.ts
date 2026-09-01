@@ -36,15 +36,9 @@ import {
 
 const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
-const SCHEDULER_COLLECTION_POOL: Partial<Record<SourcePlatform, number>> = {
-  instagram: 200,
-  tiktok: 120,
-  twitter: 120,
-  news: 120,
-};
-const TWITTER_GENERAL_INITIAL_POOL = 120;
+const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
-const TWITTER_GENERAL_MAX_POOL = 120;
+const TWITTER_GENERAL_MAX_POOL = 350;
 const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
 const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
 
@@ -52,6 +46,22 @@ export function instagramGeneralCandidatePoolLimit(target: number): number {
   const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
   if (requested <= 10) return requested * 10;
   return Math.min(300, 100 + Math.ceil((requested - 10) / 10) * 50);
+}
+
+/**
+ * Scheduler collection is deliberately larger than the requested display
+ * target.  The display target (1..50) is applied after Dataset Center date,
+ * query and engagement selection; this pool is the raw harvest budget per
+ * keyword and platform.  It is a total budget for the platform, not a budget
+ * multiplied by the number of browser sessions used by the engine.
+ */
+export function schedulerCandidatePoolLimit(target: number, _platform?: SourcePlatform): number {
+  void _platform;
+  const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+  if (requested <= 10) return 150;
+  if (requested <= 20) return 250;
+  if (requested <= 30) return 300;
+  return 350;
 }
 
 export function twitterGeneralCandidatePoolLimit(round: number): number {
@@ -1160,7 +1170,7 @@ export class SchedulerJobProcessor {
           ),
         ),
       );
-      const candidatePoolLimit = SCHEDULER_COLLECTION_POOL[task.platform] ?? 120;
+      const candidatePoolLimit = schedulerCandidatePoolLimit(target, task.platform);
       const params: Record<string, unknown> = {
         ...task.params,
         schedule_output_limit: target,
@@ -3280,10 +3290,7 @@ export class SchedulerJobProcessor {
               platform,
               keyword: query,
               requested: queryTarget,
-              candidate_pool: adaptiveGeneralCandidatePoolLimit(
-                queryTarget,
-                platform as SourcePlatform,
-              ),
+              candidate_pool: schedulerCandidatePoolLimit(queryTarget, platform as SourcePlatform),
               expanded_pool: ranked.diagnostics.expandedPoolSize,
               relevance_pass: ranked.diagnostics.relevancePassCount,
               quality_pass: ranked.diagnostics.qualityPassCount,
