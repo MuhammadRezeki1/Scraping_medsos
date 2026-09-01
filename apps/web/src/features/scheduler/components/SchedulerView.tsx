@@ -1370,10 +1370,17 @@ export function SchedulerView() {
       configuration,
     };
     if (editingId) {
+      const schedulerId = editingId;
       actions.update.mutate(
-        { id: editingId, input },
+        { id: schedulerId, input },
         {
-          onSuccess: () => {
+          onSuccess: (updated) => {
+            if (runImmediately) {
+              actions.run.mutate(updated.id || schedulerId, {
+                onSuccess: closeCreateForm,
+              });
+              return;
+            }
             closeCreateForm();
           },
         },
@@ -2315,7 +2322,12 @@ export function SchedulerView() {
                 type="button"
                 variant="outline"
                 onClick={() => setConfirmation({ kind: "create-run" })}
-                disabled={actions.create.isPending || !canSubmit}
+                disabled={
+                  actions.create.isPending ||
+                  actions.update.isPending ||
+                  actions.run.isPending ||
+                  !canSubmit
+                }
                 className="gap-2 font-mono text-xs border-primary/40 text-primary hover:bg-primary/10"
               >
                 <Play className="h-3.5 w-3.5" />
@@ -2326,11 +2338,13 @@ export function SchedulerView() {
             <Button
               type="button"
               onClick={() => setConfirmation({ kind: "create" })}
-              disabled={actions.create.isPending || !canSubmit}
+              disabled={actions.create.isPending || actions.update.isPending || !canSubmit}
               className="gap-2 font-mono text-xs font-bold"
             >
               <CheckCircle2 className="h-4 w-4" />
-              {actions.create.isPending ? "Menyimpan..." : "Simpan Jadwal"}
+              {actions.create.isPending || actions.update.isPending
+                ? "Menyimpan..."
+                : "Simpan Jadwal"}
             </Button>
           </div>
         </div>
@@ -2713,6 +2727,7 @@ export function SchedulerView() {
         }
         loading={
           actions.create.isPending ||
+          actions.update.isPending ||
           actions.run.isPending ||
           actions.stop.isPending ||
           actions.remove.isPending
@@ -2731,6 +2746,7 @@ export function SchedulerView() {
         tone="destructive"
         onConfirm={() => {
           actions.create.reset();
+          actions.update.reset();
           actions.run.reset();
           setTodayLimitErrorOpen(false);
         }}
