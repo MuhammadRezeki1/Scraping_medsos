@@ -569,7 +569,9 @@ function taskForPlatform(
     schedule_query: logicalQuery,
     dataset_keyword: logicalQuery,
     query_mode: queryMode,
-    ...(expandedTerms.length > 0 ? { expanded_terms: expandedTerms } : {}),
+    ...(expandedTerms.length > 0 && !(platform === "instagram" && queryMode === "all_terms")
+      ? { expanded_terms: expandedTerms }
+      : {}),
     ...(platform === "tiktok"
       ? { session_concurrency: 1, use_all_sessions: false }
       : platform === "news"
@@ -586,7 +588,10 @@ function taskForPlatform(
   };
 
   if (platform === "instagram") {
-    return searchType === "hashtag" || relevanceMode === "broad" || queryMode === "all_terms"
+    // Natural AND remains one keyword search. Joining every term into one
+    // hashtag (for example #jokowigibran) narrows discovery before the final
+    // all-terms relevance check can run.
+    return searchType === "hashtag" || (relevanceMode === "broad" && queryMode !== "all_terms")
       ? {
           type: "engine_actor",
           platform,
@@ -658,7 +663,7 @@ function taskForPlatform(
         keyword: searchType === "hashtag" ? queryWithHash : hasAndOperator ? logicalQuery : keyword,
         lang: "id",
         limit,
-        product: "Latest",
+        product: "Top",
         ...dateParams,
       },
       priority,

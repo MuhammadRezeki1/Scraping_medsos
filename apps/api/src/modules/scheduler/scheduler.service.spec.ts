@@ -528,15 +528,17 @@ describe("SchedulerService", () => {
       queries: ["Prabowo Keracunan Program MBG"],
     });
     expect(andMode.tasks[0]).toMatchObject({
-      actor: "hashtag_search",
+      actor: "keyword_search",
       params: {
-        hashtag: "prabowokeracunanprogrammbg",
+        keyword: "Prabowo Keracunan Program MBG",
         schedule_query: "Prabowo Keracunan Program MBG",
         dataset_keyword: "Prabowo Keracunan Program MBG",
         session_concurrency: 5,
         use_all_sessions: true,
       },
     });
+    expect(andMode.tasks[0]?.params).not.toHaveProperty("hashtag");
+    expect(andMode.tasks[0]?.params).not.toHaveProperty("expanded_terms");
     expect(andMode.tasks[1]?.params).toMatchObject({
       query_mode: "all_terms",
       required_term_groups: [["prabowo"], ["keracunan"], ["program"], ["mbg"]],

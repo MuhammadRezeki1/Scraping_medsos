@@ -334,6 +334,103 @@ describe("SchedulerJobProcessor", () => {
     expect(tasks[0]?.params).not.toHaveProperty("keyword");
   });
 
+  it("canonicalizes stored Natural AND Instagram hashtag tasks to one keyword query", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withInstagramGeneralHashtags(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "instagram";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ actor: string; params: Record<string, unknown> }>;
+    };
+
+    const tasks = internals.withInstagramGeneralHashtags(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          queryMode: "all_terms",
+          searchType: "keyword",
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "hashtag_search",
+          mode: "async",
+          params: {
+            hashtag: "jokowigibran",
+            schedule_query: "Jokowi Gibran",
+            expanded_terms: ["Jokowi", "Gibran"],
+            max_posts: 30,
+            sort: "top",
+          },
+        },
+      ],
+    );
+
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      actor: "keyword_search",
+      params: {
+        keyword: "Jokowi Gibran",
+        schedule_query: "Jokowi Gibran",
+        dataset_keyword: "Jokowi Gibran",
+      },
+    });
+    expect(tasks[0]?.params).not.toHaveProperty("hashtag");
+    expect(tasks[0]?.params).not.toHaveProperty("expanded_terms");
+    expect(tasks[0]?.params).not.toHaveProperty("sort");
+  });
+
+  it("uses Top Twitter retrieval without applying display engagement thresholds", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withGeneralCandidatePool(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "twitter";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ params: Record<string, unknown> }>;
+    };
+    const [task] = internals.withGeneralCandidatePool(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          targetPerPlatform: 30,
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "Jokowi Gibran", limit: 30, product: "Latest" },
+        },
+      ],
+    );
+
+    expect(task?.params).toMatchObject({ product: "Top", limit: 120 });
+    expect(task?.params).not.toHaveProperty("minLikes");
+    expect(task?.params).not.toHaveProperty("minComments");
+  });
+
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -1172,6 +1269,12 @@ describe("SchedulerJobProcessor", () => {
           postedAt: "2026-07-31T23:59:59.000+07:00",
           url: "https://www.instagram.com/p/out-of-range/",
         },
+        {
+          platform: "news",
+          caption: "BEM UI menyampaikan aspirasi mahasiswa",
+          postedAt: "",
+          url: "https://news.example.com/missing-date",
+        },
       ],
     );
 
@@ -1895,6 +1998,60 @@ describe("SchedulerJobProcessor", () => {
       ),
     ).toBe(true);
     expect(matches({ caption: "Program #prabowombg" }, "prabowo mbg", "all_terms")).toBe(true);
+  });
+
+  it("does not let broad social alias expansion bypass Natural AND", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queryMode: "all_terms",
+        relevanceMode: "broad",
+        queries: ["Jokowi Gibran"],
+        targetPerPlatform: 30,
+        tasks: [],
+      },
+    };
+
+    const selected = internals.limitSourcesForSchedule(
+      value,
+      ["Jokowi Gibran"],
+      [
+        {
+          platform: "instagram",
+          caption: "Jokowi menghadiri acara nasional",
+          url: "https://www.instagram.com/p/only-jokowi/",
+        },
+        {
+          platform: "instagram",
+          caption: "Jokowi dan Gibran menghadiri acara nasional",
+          url: "https://www.instagram.com/p/jokowi-gibran/",
+        },
+        {
+          platform: "twitter",
+          caption: "Gibran menyampaikan pidato",
+          url: "https://x.com/example/status/only-gibran",
+        },
+        {
+          platform: "twitter",
+          caption: "Pidato Jokowi bersama Gibran",
+          url: "https://x.com/example/status/jokowi-gibran",
+        },
+      ],
+    );
+
+    expect(selected.map((source) => source.url)).toEqual([
+      "https://www.instagram.com/p/jokowi-gibran/",
+      "https://x.com/example/status/jokowi-gibran",
+    ]);
   });
 
   it("does not retry a healthy source that explicitly reports NO_MATCH", async () => {
@@ -3932,7 +4089,7 @@ describe("SchedulerJobProcessor", () => {
     ]);
   });
 
-  it("normalizes fresh social timestamps and thumbnails before comment enrichment", () => {
+  it("normalizes fresh source timestamps and thumbnails before final date filtering", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const extractor = processor as unknown as {
       extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
@@ -3973,6 +4130,22 @@ describe("SchedulerJobProcessor", () => {
           },
         },
       },
+      {
+        platform: "news",
+        query: "RUU Perampasan Aset",
+        kind: "search",
+        result: {
+          result: {
+            articles: [
+              {
+                url: "https://news.example.com/ruu-perampasan-aset",
+                title: "Pembahasan RUU Perampasan Aset berlanjut",
+                publish_date: "2026-08-14T11:00:00.000Z",
+              },
+            ],
+          },
+        },
+      },
     ]);
 
     expect(sources).toEqual(
@@ -3986,6 +4159,11 @@ describe("SchedulerJobProcessor", () => {
           platform: "tiktok",
           postedAt: "2026-08-14T10:00:00.000Z",
           imageUrl: "https://tiktokcdn.com/example.jpg",
+        }),
+        expect.objectContaining({
+          platform: "news",
+          postedAt: "2026-08-14T11:00:00.000Z",
+          url: "https://news.example.com/ruu-perampasan-aset",
         }),
       ]),
     );

@@ -1171,8 +1171,12 @@ export class SchedulerJobProcessor {
         asre_candidate_pool_round: 1,
       };
       if (task.platform === "news") params.max_articles = candidatePoolLimit;
-      else if (task.platform === "twitter") params.limit = candidatePoolLimit;
-      else params.max_posts = candidatePoolLimit;
+      else if (task.platform === "twitter") {
+        params.limit = candidatePoolLimit;
+        // Engagement thresholds are display-only. Top retrieval merely builds
+        // a stronger reusable candidate pool before date/relevance selection.
+        params.product = "Top";
+      } else params.max_posts = candidatePoolLimit;
       if (task.platform === "instagram") {
         params.recent_pages = Math.min(8, Math.max(5, Math.ceil(candidatePoolLimit / 50)));
         // The scheduler persists the raw corpus and applies date/relevance filters
@@ -1238,6 +1242,38 @@ export class SchedulerJobProcessor {
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
     if (message.configuration.relevanceMode !== "broad") return tasks;
+
+    if (message.configuration.queryMode === "all_terms") {
+      return tasks.map((task) => {
+        if (task.platform !== "instagram") return task;
+        const logicalQuery = String(
+          task.params.schedule_query ??
+            task.params.dataset_keyword ??
+            task.params.keyword ??
+            task.params.hashtag ??
+            task.params.query ??
+            "",
+        )
+          .replace(/^#+/, "")
+          .trim();
+        const keyword = logicalQuery.replace(/\s+AND\s+/gi, " ").trim();
+        if (!keyword) return task;
+        const params: Record<string, unknown> = {
+          ...task.params,
+          schedule_query: logicalQuery,
+          dataset_keyword: logicalQuery,
+          keyword,
+        };
+        delete params.expanded_terms;
+        delete params.hashtag;
+        delete params.query;
+        delete params.search;
+        delete params.target;
+        delete params.sort;
+        delete params.include_top;
+        return { ...task, actor: "keyword_search", params };
+      });
+    }
 
     return tasks.flatMap((task) => {
       if (task.platform !== "instagram") return [task];
@@ -3161,9 +3197,13 @@ export class SchedulerJobProcessor {
         const platform = String(source.platform ?? "").toLocaleLowerCase();
         if (!configuredPlatforms.has(platform)) return [];
         const postedAt = new Date(String(source.postedAt ?? ""));
+        const hasExplicitDateRange = Boolean(
+          message.configuration.dateFrom && message.configuration.dateTo,
+        );
         if (
-          Number.isFinite(postedAt.getTime()) &&
-          (postedAt.getTime() < from.getTime() || postedAt.getTime() > to.getTime())
+          (hasExplicitDateRange && !Number.isFinite(postedAt.getTime())) ||
+          (Number.isFinite(postedAt.getTime()) &&
+            (postedAt.getTime() < from.getTime() || postedAt.getTime() > to.getTime()))
         ) {
           return [];
         }
@@ -3173,13 +3213,14 @@ export class SchedulerJobProcessor {
         const matchedQueries = configuredQueries.filter((query) =>
           this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)),
         );
-        const broadSocial =
+        const allowBroadSocialAlias =
           message.configuration.relevanceMode === "broad" &&
+          this.queryMode(message) !== "all_terms" &&
           (platform === "instagram" || platform === "twitter");
         // Broad social candidates must reach the cohort resolver. An
         // exact-original-query prefilter here used to discard evidence-backed
         // aliases before final ranking could evaluate them.
-        if (matchedQueries.length === 0 && !broadSocial) return [];
+        if (matchedQueries.length === 0 && !allowBroadSocialAlias) return [];
         return [
           {
             ...source,
@@ -3195,13 +3236,14 @@ export class SchedulerJobProcessor {
     for (const platform of configuredPlatforms) {
       for (const query of configuredQueries) {
         const queryTarget = this.scheduledQueryTarget(message);
-        const broadSocial =
+        const allowBroadSocialAlias =
           message.configuration.relevanceMode === "broad" &&
+          this.queryMode(message) !== "all_terms" &&
           (platform === "instagram" || platform === "twitter");
         const platformCandidates = canonicalized.filter(
           (source) =>
             source.platform === platform &&
-            (broadSocial ||
+            (allowBroadSocialAlias ||
               (Array.isArray(source.matchedQueries) &&
                 source.matchedQueries.some(
                   (candidate) =>
@@ -3211,6 +3253,7 @@ export class SchedulerJobProcessor {
         let candidates: Array<Record<string, unknown>>;
         if (
           message.configuration.relevanceMode === "broad" &&
+          this.queryMode(message) !== "all_terms" &&
           (platform === "instagram" || platform === "twitter")
         ) {
           const ranked = rankGeneralSearchCandidatesWithDiagnostics(
@@ -3494,6 +3537,8 @@ export class SchedulerJobProcessor {
               "taken_at_iso",
               "create_time_iso",
               "published_time_iso",
+              "publish_date",
+              "publish_ts",
               "date",
               "taken_at",
               "create_time",

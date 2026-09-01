@@ -2444,7 +2444,9 @@ export class SchedulerService {
         if ((queryMode === "all_terms" || taskUsesAnd) && taskQuery) {
           params.schedule_query = taskQuery;
           params.dataset_keyword = taskQuery;
-          if (expandedQueries.length > 0) params.expanded_terms = expandedQueries;
+          if (expandedQueries.length > 0 && normalized.platform !== "instagram") {
+            params.expanded_terms = expandedQueries;
+          }
           const engineQuery = taskQuery.replace(/\s+AND\s+/gi, " ").trim();
           if (normalized.platform === "instagram" || normalized.platform === "tiktok") {
             for (const key of ["keyword", "hashtag", "query", "search", "target"] as const) {
@@ -2493,9 +2495,34 @@ export class SchedulerService {
             );
           }
         }
+        const instagramKeywordAnd =
+          normalized.platform === "instagram" &&
+          value.searchType !== "hashtag" &&
+          (queryMode === "all_terms" || taskUsesAnd);
+        if (instagramKeywordAnd) {
+          const keyword = (taskQuery || String(params.schedule_query ?? ""))
+            .replace(/^#+/, "")
+            .replace(/\s+AND\s+/gi, " ")
+            .trim();
+          if (!keyword) {
+            throw new BadRequestException("Keyword Instagram tidak valid");
+          }
+          params.schedule_query = taskQuery || keyword;
+          params.dataset_keyword = taskQuery || keyword;
+          params.keyword = keyword;
+          delete params.expanded_terms;
+          delete params.hashtag;
+          delete params.query;
+          delete params.search;
+          delete params.target;
+          delete params.sort;
+          delete params.include_top;
+        }
         const instagramHashtag =
           normalized.platform === "instagram" &&
-          (relevanceMode === "broad" || queryMode === "all_terms" || taskUsesAnd);
+          !instagramKeywordAnd &&
+          (value.searchType === "hashtag" ||
+            (relevanceMode === "broad" && queryMode !== "all_terms" && !taskUsesAnd));
         if (instagramHashtag) {
           const rawQuery = String(
             params.keyword ??
@@ -2530,7 +2557,11 @@ export class SchedulerService {
         }
         return {
           ...normalized,
-          ...(instagramHashtag ? { actor: "hashtag_search" } : {}),
+          ...(instagramKeywordAnd
+            ? { actor: "keyword_search" }
+            : instagramHashtag
+              ? { actor: "hashtag_search" }
+              : {}),
           params: {
             ...params,
             ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
