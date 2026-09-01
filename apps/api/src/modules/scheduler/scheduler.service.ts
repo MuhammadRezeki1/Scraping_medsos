@@ -733,6 +733,7 @@ export class SchedulerService {
       ...this.serializeExecution(execution),
       dailyReport: reportHistory[0] ?? null,
       analysisHistory: reportHistory,
+      selectionWindow: this.executionSelectionWindow(execution.engineJobs, execution.progressState),
       liveSources,
       jobs: execution.engineJobs.map((job) => {
         const normalizedOutput = normalizeEngineResult(job.output, job.input);
@@ -755,6 +756,47 @@ export class SchedulerService {
         };
       }),
     };
+  }
+
+  private executionSelectionWindow(
+    jobs: Array<{ input: Prisma.JsonValue }>,
+    progressState?: Prisma.JsonValue | null,
+  ): {
+    dateFrom: string;
+    dateTo: string;
+    lookbackDays: 7 | 14 | 30;
+    dateRangeMode: "rolling" | "custom";
+  } | null {
+    const persistedWindow = this.jsonRecord(this.jsonRecord(progressState)?.selectionWindow);
+    const persistedFrom = String(persistedWindow?.dateFrom ?? "");
+    const persistedTo = String(persistedWindow?.dateTo ?? "");
+    const persistedDays = Number(persistedWindow?.lookbackDays);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(persistedFrom) && /^\d{4}-\d{2}-\d{2}$/.test(persistedTo)) {
+      return {
+        dateFrom: persistedFrom,
+        dateTo: persistedTo,
+        lookbackDays:
+          persistedDays === 7 || persistedDays === 14 || persistedDays === 30 ? persistedDays : 7,
+        dateRangeMode: persistedWindow?.dateRangeMode === "custom" ? "custom" : "rolling",
+      };
+    }
+    let dateFrom = "";
+    let dateTo = "";
+    let lookbackDays: 7 | 14 | 30 | undefined;
+    for (const job of jobs) {
+      const params = this.jsonRecord(this.jsonRecord(job.input)?.params);
+      const candidateFrom = String(params?.date_from ?? params?.dateFrom ?? "");
+      const candidateTo = String(params?.date_to ?? params?.dateTo ?? "");
+      const candidateDays = Number(params?.lookback_days ?? params?.lookbackDays ?? params?.days);
+      if (!dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(candidateFrom)) dateFrom = candidateFrom;
+      if (!dateTo && /^\d{4}-\d{2}-\d{2}$/.test(candidateTo)) dateTo = candidateTo;
+      if (!lookbackDays && (candidateDays === 7 || candidateDays === 14 || candidateDays === 30)) {
+        lookbackDays = candidateDays;
+      }
+      if (dateFrom && dateTo && lookbackDays) break;
+    }
+    if (!dateFrom || !dateTo) return null;
+    return { dateFrom, dateTo, lookbackDays: lookbackDays ?? 7, dateRangeMode: "rolling" };
   }
 
   private async executionLiveSources(
@@ -1566,7 +1608,6 @@ export class SchedulerService {
     const normalizeOutputs = options.normalizeOutputs !== false;
     const persistedProgress = this.jsonRecord(execution.progressState);
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
-    const persistedScrapedDatasets = this.jsonRecord(persistedProgress?.scrapedDatasets);
     const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
     const persistedCommentLimits = this.jsonRecord(persistedCommentPlan?.limits);
     const persistedCommentCoverage = this.jsonRecord(persistedProgress?.commentCoverage);
@@ -1653,22 +1694,17 @@ export class SchedulerService {
       // Recovery jobs for the same keyword expand candidates and must not be
       // summed. Distinct keyword jobs are additive coverage slots.
       const engineRecords = [...recordsByQuery.values()].reduce((sum, records) => sum + records, 0);
-      const datasetRecords = Number(
-        persistedScrapedDatasets?.[platform] ?? persistedDatasets?.[platform] ?? 0,
-      );
-      const scrapedRecord = Number(persistedScrapedDatasets?.[platform]);
-      const hasScrapedRecord = Number.isFinite(scrapedRecord);
+      const datasetRecords = Number(persistedDatasets?.[platform]);
       const validatedRecords = Number(actualTargets?.[platform]);
-      const observedRecords = hasScrapedRecord
-        ? Math.max(0, Math.trunc(scrapedRecord))
-        : Number.isFinite(validatedRecords)
-          ? Math.max(0, Math.trunc(validatedRecords))
-          : executionTerminal && Number.isFinite(datasetRecords)
-            ? Math.max(0, Math.trunc(datasetRecords))
-            : Math.max(
-                engineRecords,
-                Number.isFinite(datasetRecords) ? Math.max(0, Math.trunc(datasetRecords)) : 0,
-              );
+      // Public mission counts describe the final date/relevance/engagement-
+      // qualified selection. Raw provider totals are retained separately in
+      // progressState.scrapedDatasets for diagnostics and must not overwrite
+      // the counts shown by the detail cards or used by comment progress.
+      const observedRecords = Number.isFinite(validatedRecords)
+        ? Math.max(0, Math.trunc(validatedRecords))
+        : Number.isFinite(datasetRecords)
+          ? Math.max(0, Math.trunc(datasetRecords))
+          : Math.max(0, engineRecords);
       const plannedTarget = Number(desiredTargets?.[platform]);
       const target =
         Number.isFinite(plannedTarget) && plannedTarget > 0 ? Math.trunc(plannedTarget) : 1;

@@ -287,5 +287,11 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
   jobs: SchedulerExecutionResultJob[];
   dailyReport: SchedulerDailyReport | null;
   analysisHistory: SchedulerDailyReport[];
+  selectionWindow?: {
+    dateFrom: string;
+    dateTo: string;
+    lookbackDays: 7 | 14 | 30;
+    dateRangeMode: "rolling" | "custom";
+  } | null;
   liveSources?: SchedulerDailyReport["sources"];
 }

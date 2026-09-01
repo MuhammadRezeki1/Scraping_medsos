@@ -58,6 +58,10 @@ export function DailyReportWorkspace({
   preloadedSources,
   maxPostsPerPlatform = 50,
   displayFilters,
+  scheduleDateFrom,
+  scheduleDateTo,
+  scheduleLookbackDays,
+  scheduleDateRangeMode,
 }: {
   detail: SchedulerExecutionDetail;
   schedulerId: string;
@@ -66,10 +70,25 @@ export function DailyReportWorkspace({
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
+  scheduleDateFrom?: string;
+  scheduleDateTo?: string;
+  scheduleLookbackDays?: 7 | 14 | 30;
+  scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const report = detail.dailyReport;
-  const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
   const executionStatus = String(detail.status ?? "").toLocaleLowerCase();
+  const executionActive = ["created", "queued", "waiting", "running", "retry", "retrying"].includes(
+    executionStatus,
+  );
+  const effectiveDateFrom =
+    detail.selectionWindow?.dateFrom ?? (executionActive ? scheduleDateFrom : undefined);
+  const effectiveDateTo =
+    detail.selectionWindow?.dateTo ?? (executionActive ? scheduleDateTo : undefined);
+  const effectiveLookbackDays =
+    detail.selectionWindow?.lookbackDays ?? (executionActive ? scheduleLookbackDays : undefined);
+  const effectiveDateRangeMode =
+    detail.selectionWindow?.dateRangeMode ?? (executionActive ? scheduleDateRangeMode : undefined);
+  const totalDurationMs = report?.processingMetrics.totalDurationMs ?? detail.durationMs;
   const scrapeStatusLabel = ["created", "queued", "waiting"].includes(executionStatus)
     ? "Menunggu scrape · menampilkan data awal Dataset Center"
     : ["running", "retry", "retrying"].includes(executionStatus)
@@ -79,10 +98,11 @@ export function DailyReportWorkspace({
         : "Laporan AI tidak tersedia pada eksekusi lama ini";
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [subject, setSubject] = useState<SubjectFilter>("all");
-  // An in-flight or legacy execution may not have a report date window yet.
-  // Show its collected corpus immediately; once a report exists retain the
-  // normal 30d default used by the report view.
-  const [period, setPeriod] = useState<PeriodFilter>(report ? "30d" : "all");
+  const [period, setPeriod] = useState<PeriodFilter>(() =>
+    effectiveDateRangeMode !== "custom" && effectiveLookbackDays
+      ? (`${effectiveLookbackDays}d` as PeriodFilter)
+      : "all",
+  );
   const [query, setQuery] = useState("");
   const [fromTime, setFromTime] = useState("00:00");
   const [toTime, setToTime] = useState("23:59");
@@ -90,6 +110,10 @@ export function DailyReportWorkspace({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(12);
   const [copied, setCopied] = useState(false);
+  const scheduleBounds = useMemo(
+    () => configuredDateBounds(effectiveDateFrom, effectiveDateTo),
+    [effectiveDateFrom, effectiveDateTo],
+  );
 
   const sourceSets = useMemo(() => {
     const searchSources = detail.jobs
@@ -101,7 +125,11 @@ export function DailyReportWorkspace({
       ...(detail.liveSources ?? []),
       ...(report?.sources ?? []),
     ]);
-    const normalizedSources = mergeLiveComments(availableSources, detail.jobs).map(normalizeSource);
+    const normalizedSources = mergeLiveComments(availableSources, detail.jobs)
+      .map(normalizeSource)
+      .filter((source) =>
+        inConfiguredDateRange(source.postedAt, scheduleBounds.from, scheduleBounds.to),
+      );
     // Keep the relevant corpus available for the "Lihat Semua" view.
     // Engagement thresholds are display-only and must not make relevant
     // candidates disappear from the all-posts count.
@@ -137,6 +165,8 @@ export function DailyReportWorkspace({
     maxPostsPerPlatform,
     preloadedSources,
     report?.sources,
+    scheduleBounds.from,
+    scheduleBounds.to,
   ]);
   const sources = sourceSets.visibleSources;
   const corpusSources = sourceSets.allSources;
@@ -170,7 +200,7 @@ export function DailyReportWorkspace({
     () => subjects.filter(({ key }) => key !== "all").map(({ key }) => key),
     [subjects],
   );
-  const range = useMemo(() => periodRange(period), [period]);
+  const range = useMemo(() => periodRange(period, scheduleBounds.to), [period, scheduleBounds.to]);
   const subjectSources = useMemo(() => {
     if (subject !== "all" || configuredSubjectKeys.length <= 1) {
       return sources
@@ -417,6 +447,11 @@ export function DailyReportWorkspace({
                 </Button>
               ))}
             </div>
+            {scheduleBounds.from || scheduleBounds.to ? (
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                Semua pilihan tetap dibatasi rentang tanggal schedule.
+              </p>
+            ) : null}
           </div>
           <label>
             <span className="mb-2 block text-[11px] font-semibold uppercase text-muted-foreground">
@@ -1176,10 +1211,27 @@ function normalizePlatform(value: string): Exclude<PlatformFilter, "all"> {
   return "news";
 }
 
-function periodRange(period: PeriodFilter) {
+function configuredDateBounds(dateFrom?: string, dateTo?: string) {
+  const from = dateFrom ? new Date(`${dateFrom}T00:00:00.000+07:00`) : null;
+  const to = dateTo ? new Date(`${dateTo}T23:59:59.999+07:00`) : null;
+  return {
+    from: from && Number.isFinite(from.getTime()) ? from : null,
+    to: to && Number.isFinite(to.getTime()) ? to : null,
+  };
+}
+
+function inConfiguredDateRange(value: string, from: Date | null, to: Date | null) {
+  if (!from && !to) return true;
+  if (!value) return false;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return false;
+  return (!from || date >= from) && (!to || date <= to);
+}
+
+function periodRange(period: PeriodFilter, configuredTo: Date | null = null) {
   if (period === "all") return { from: null as Date | null, to: null as Date | null };
   const days = Number(period.replace("d", ""));
-  const to = new Date();
+  const to = configuredTo ? new Date(configuredTo) : new Date();
   const from = new Date(to);
   from.setDate(from.getDate() - Math.max(0, days - 1));
   from.setHours(0, 0, 0, 0);
@@ -1193,9 +1245,9 @@ function inRange(
   fromTime: string,
   toTime: string,
 ) {
-  if (!value) return true;
+  if (!value) return !from && !to;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return true;
+  if (Number.isNaN(date.getTime())) return !from && !to;
   if (from && date < from) return false;
   if (to && date > to) return false;
   const minutes = date.getHours() * 60 + date.getMinutes();

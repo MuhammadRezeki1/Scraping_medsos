@@ -359,6 +359,37 @@ describe("SchedulerService", () => {
     expect(message).not.toContain("524");
   });
 
+  it("derives the immutable date window from execution job input", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const window = (
+      service as unknown as {
+        executionSelectionWindow(
+          jobs: Array<{ input: unknown }>,
+          progressState?: unknown,
+        ): {
+          dateFrom: string;
+          dateTo: string;
+          lookbackDays: number;
+          dateRangeMode: string;
+        } | null;
+      }
+    ).executionSelectionWindow([], {
+      selectionWindow: {
+        dateFrom: "2026-08-19",
+        dateTo: "2026-09-01",
+        lookbackDays: 14,
+        dateRangeMode: "rolling",
+      },
+    });
+
+    expect(window).toEqual({
+      dateFrom: "2026-08-19",
+      dateTo: "2026-09-01",
+      lookbackDays: 14,
+      dateRangeMode: "rolling",
+    });
+  });
+
   it("clamps scheduled post targets to the supported 1-50 range", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
@@ -2129,7 +2160,7 @@ describe("SchedulerService", () => {
     ]);
   });
 
-  it("shows scraped coverage on the scheduler card without replacing final dataset counts", () => {
+  it("shows selected coverage on the scheduler card and keeps raw scrape counts diagnostic", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-20T10:00:00.000Z");
     const mission = (
@@ -2156,9 +2187,9 @@ describe("SchedulerService", () => {
       engineJobs: [],
     });
 
-    expect(mission.datasets).toEqual({ twitter: 30 });
+    expect(mission.datasets).toEqual({ twitter: 9 });
     expect(mission.platforms).toEqual([
-      expect.objectContaining({ platform: "twitter", records: 30, target: 30 }),
+      expect.objectContaining({ platform: "twitter", records: 9, target: 30 }),
     ]);
   });
 

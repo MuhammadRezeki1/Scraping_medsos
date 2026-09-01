@@ -1951,6 +1951,7 @@ describe("SchedulerJobProcessor", () => {
         dateFrom: "2026-08-04",
         dateTo: "2026-08-10",
         excludedTerms: ["spam"],
+        displayFilters: { tiktok: { minLikes: 100 } },
         targetPerPlatform: 50,
         tasks: ["instagram", "tiktok"].map((platform) => ({
           type: "engine_actor" as const,
@@ -1974,7 +1975,16 @@ describe("SchedulerJobProcessor", () => {
         query: "Demo Mahasiswa",
         caption: "Demo Mahasiswa terbaru",
         postedAt: "2026-08-08T03:00:00.000Z",
+        likesCount: 150,
         url: "https://www.tiktok.com/@media/video/valid",
+      },
+      {
+        platform: "tiktok",
+        query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa di bawah ambang engagement",
+        postedAt: "2026-08-08T03:00:00.000Z",
+        likesCount: 99,
+        url: "https://www.tiktok.com/@media/video/below-threshold",
       },
       {
         platform: "tiktok",

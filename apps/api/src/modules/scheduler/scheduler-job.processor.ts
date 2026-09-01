@@ -268,6 +268,12 @@ export interface SchedulerQueueMessage {
     commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
     commentSelectionStrategy?:
       "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
+    displayFilters?: Partial<
+      Record<
+        SourcePlatform,
+        { minLikes?: number; minComments?: number; minViews?: number; minShares?: number }
+      >
+    >;
     recurrenceMode?: "daily" | "weekly" | "monthly";
     scheduleWeekdays?: number[];
     scheduleMonthlyDay?: number;
@@ -329,6 +335,7 @@ export class SchedulerJobProcessor {
     );
     let missionSucceeded: boolean | undefined;
     try {
+      const selectionWindow = this.scheduledSourceDateBounds(message);
       // Publish the platform plan before Dataset Center preflight. A bootstrap or
       // incremental refresh can take minutes, and the UI must not invent 0/1
       // placeholders while that work is already running.
@@ -348,6 +355,12 @@ export class SchedulerJobProcessor {
               message.configuration.type === "engine_actor_group"
                 ? (message.configuration.commentLimits ?? {})
                 : {},
+          },
+          selectionWindow: {
+            dateFrom: this.wibDate(selectionWindow.from),
+            dateTo: this.wibDate(selectionWindow.to),
+            lookbackDays: message.configuration.lookbackDays ?? 7,
+            dateRangeMode: message.configuration.dateRangeMode ?? "rolling",
           },
           updatedAt: new Date().toISOString(),
         },
@@ -2436,10 +2449,20 @@ export class SchedulerJobProcessor {
             },
           )
         : [];
-      combinedSources = this.eligibleScheduledCommentSources(
+      const selectedSources = this.limitSourcesForSchedule(
         message,
+        this.queries(message, []),
         this.mergeReportSources(freshSources, [...storedSources, ...persistedSources]),
       );
+      combinedSources = this.eligibleScheduledCommentSources(message, selectedSources);
+      // Publish the same engagement/date-qualified selection used by the
+      // detail cards before comment workers start. Raw engine totals remain in
+      // scrapedDatasets for diagnostics, but must never become the public
+      // "hasil" count or the comment denominator.
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        datasets: this.selectedPlatformCoverage(this.configuredPlatforms(message), selectedSources),
+        updatedAt: new Date().toISOString(),
+      });
       expectedCommentTargets = combinedSources.filter((source) =>
         ["instagram", "tiktok", "twitter"].includes(
           String(source.platform ?? "").toLocaleLowerCase(),
@@ -2810,6 +2833,29 @@ export class SchedulerJobProcessor {
     return eligible;
   }
 
+  private passesScheduledDisplayFilter(
+    message: SchedulerQueueMessage,
+    source: Record<string, unknown>,
+  ): boolean {
+    const platform = String(source.platform ?? "").toLocaleLowerCase();
+    const filter = message.configuration.displayFilters?.[platform as SourcePlatform];
+    if (!filter) return true;
+    const metric = (...values: unknown[]) => {
+      const candidates = values.map(Number).filter(Number.isFinite);
+      return candidates.length === 0 ? 0 : Math.max(0, ...candidates);
+    };
+    return (
+      (!filter.minLikes ||
+        metric(source.likesCount, source.likeCount, source.likes) >= filter.minLikes) &&
+      (!filter.minComments ||
+        metric(source.commentsCount, source.commentCount, source.comments) >= filter.minComments) &&
+      (!filter.minViews ||
+        metric(source.viewsCount, source.viewCount, source.views) >= filter.minViews) &&
+      (!filter.minShares ||
+        metric(source.sharesCount, source.shareCount, source.shares) >= filter.minShares)
+    );
+  }
+
   private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const fallbackTo = nowWib.toISOString().slice(0, 10);
@@ -2824,6 +2870,10 @@ export class SchedulerJobProcessor {
       from: new Date(`${dateFrom}T00:00:00.000+07:00`),
       to: new Date(`${dateTo}T23:59:59.999+07:00`),
     };
+  }
+
+  private wibDate(value: Date): string {
+    return new Date(value.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
   }
 
   private commentPlatformLabel(platform: string): string {
@@ -3270,6 +3320,7 @@ export class SchedulerJobProcessor {
         ) {
           return [];
         }
+        if (!this.passesScheduledDisplayFilter(message, source)) return [];
         // Query attribution is provenance, not proof that the returned post
         // actually discusses the issue. Always validate the content itself
         // with the same matcher used by comment eligibility.
@@ -3927,6 +3978,17 @@ export class SchedulerJobProcessor {
       const perPlatform = new Map<string, number>();
       for (const post of rankedCandidates) {
         if (post.platform === "twitter" && /^RT\s+@/i.test(post.text)) continue;
+        if (
+          !this.passesScheduledDisplayFilter(message, {
+            platform: post.platform,
+            likesCount: Number(post.likeCount),
+            commentsCount: Number(post.commentCount),
+            viewsCount: Number(post.viewCount),
+            sharesCount: Number(post.shareCount),
+          })
+        ) {
+          continue;
+        }
         const metadata = this.jsonRecord(post.metadata);
         const postSearchText = this.sourceSearchText({
           author: post.authorDisplayName ?? post.authorUsername ?? "",

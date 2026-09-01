@@ -2934,6 +2934,14 @@ export function SchedulerDetail({
         readOnly={readOnly}
         configuredQuery={query}
         maxPostsPerPlatform={maxPostsPerPlatform}
+        {...(configuration.type === "engine_actor_group"
+          ? {
+              scheduleDateFrom: configuration.dateFrom,
+              scheduleDateTo: configuration.dateTo,
+              scheduleLookbackDays: configuration.lookbackDays,
+              scheduleDateRangeMode: configuration.dateRangeMode,
+            }
+          : {})}
         {...(configuration.type === "engine_actor_group" && configuration.displayFilters
           ? { displayFilters: configuration.displayFilters }
           : {})}
@@ -3090,6 +3098,10 @@ function SchedulerExecutionResults({
   preloadedSources,
   maxPostsPerPlatform,
   displayFilters,
+  scheduleDateFrom,
+  scheduleDateTo,
+  scheduleLookbackDays,
+  scheduleDateRangeMode,
 }: {
   workspaceId: string;
   schedulerId: string;
@@ -3098,6 +3110,10 @@ function SchedulerExecutionResults({
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
+  scheduleDateFrom?: string;
+  scheduleDateTo?: string;
+  scheduleLookbackDays?: 7 | 14 | 30;
+  scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const router = useRouter();
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
@@ -3260,12 +3276,17 @@ function SchedulerExecutionResults({
             <div className="space-y-4">
               <MissionTransparency mission={detailQuery.data.mission} />
               <DailyReportWorkspace
+                key={effectiveExecutionId}
                 detail={detailQuery.data}
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}
                 maxPostsPerPlatform={maxPostsPerPlatform}
                 {...(displayFilters ? { displayFilters } : {})}
+                {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
+                {...(scheduleDateTo ? { scheduleDateTo } : {})}
+                {...(scheduleLookbackDays ? { scheduleLookbackDays } : {})}
+                {...(scheduleDateRangeMode ? { scheduleDateRangeMode } : {})}
                 {...(preloadedSources?.length ? { preloadedSources } : {})}
               />
             </div>
