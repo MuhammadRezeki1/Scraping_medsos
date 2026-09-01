@@ -170,8 +170,13 @@ class InstagramScrapingEngine:
         if len(sessions) < 2:
             return await self._run_process(actor, params, job_uid=job_uid)
 
-        total = self._bounded_int(params.get("max_posts"), default=60, minimum=1, maximum=500)
-        per_lane = max(1, (total + len(sessions) - 1) // len(sessions))
+        # max_posts is a candidate budget PER active session.  Two ready
+        # sessions with max_posts=300 may therefore contribute up to 600 raw
+        # candidates before the merged result is deduplicated.
+        per_lane = self._bounded_int(
+            params.get("max_posts"), default=60, minimum=1, maximum=500
+        )
+        aggregate_limit = per_lane * len(sessions)
         expanded = [
             str(value).strip()
             for value in (params.get("expanded_terms") or [])
@@ -228,10 +233,11 @@ class InstagramScrapingEngine:
             raise RuntimeError(errors[0] if errors else "Semua session Instagram gagal")
         return self._merge_parallel_search_results(
             successful,
-            total,
+            aggregate_limit,
             len(sessions),
             errors,
             worker_limit,
+            per_lane,
         )
 
     @staticmethod
@@ -256,6 +262,7 @@ class InstagramScrapingEngine:
         lanes: int,
         errors: list[str],
         max_concurrent_lanes: int | None = None,
+        per_session_limit: int | None = None,
     ) -> dict[str, Any]:
         merged = dict(results[0])
         items: list[dict[str, Any]] = []
@@ -288,6 +295,8 @@ class InstagramScrapingEngine:
             "successful_lanes": len(results),
             "failed_lanes": len(errors),
             "max_concurrent_lanes": max_concurrent_lanes or lanes,
+            "per_session_limit": per_session_limit or limit,
+            "aggregate_candidate_limit": limit,
         }
         return merged
 

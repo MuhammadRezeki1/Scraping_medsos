@@ -444,6 +444,22 @@ class TwitterService:
             # Older compatible twscrape builds may not expose queue statistics.
             return None
 
+    async def _candidate_session_lanes(
+        self,
+        requested_concurrency: int,
+        use_all_sessions: bool,
+    ) -> int:
+        requested = max(1, min(5, int(requested_concurrency or 1)))
+        if not use_all_sessions:
+            return requested
+        try:
+            stats = await self.api.pool.stats()
+            active = max(0, int(stats.get("active", 0)))
+            return max(1, min(requested, active)) if active > 0 else requested
+        except Exception:
+            # Compatibility fallback for older twscrape pool implementations.
+            return requested
+
     async def search_tweets(
         self,
         keyword: str,
@@ -525,9 +541,16 @@ class TwitterService:
         timed_out_count = 0
         provider_reason: str | None = None
         stop_reason: str | None = None
-        safety_cap = max(limit, min(2_000, limit * max(4, len(query_plan))))
-
-        parallelism = max(1, min(5, int(session_concurrency or 1)))
+        requested_per_session_limit = max(1, int(limit))
+        parallelism = await self._candidate_session_lanes(
+            session_concurrency,
+            use_all_sessions,
+        )
+        aggregate_limit = requested_per_session_limit * parallelism
+        safety_cap = max(
+            aggregate_limit,
+            min(10_000, aggregate_limit * max(4, len(query_plan))),
+        )
         query_cursor = 0
         while query_cursor < len(query_plan):
             remaining_seconds = DISCOVERY_TOTAL_TIMEOUT_SECONDS - (
@@ -545,7 +568,7 @@ class TwitterService:
             per_query_budget = max(
                 1,
                 min(
-                    limit if parallelism == 1 else (limit + len(batch) - 1) // len(batch),
+                    requested_per_session_limit,
                     max(1, remaining_raw_budget // len(batch)),
                 ),
             )
@@ -604,7 +627,7 @@ class TwitterService:
                         continue
                     qualified.append(normalized)
                     query_qualified += 1
-                    if len(qualified) >= limit:
+                    if len(qualified) >= aggregate_limit:
                         break
                 query_funnel.append(
                     {
@@ -633,7 +656,7 @@ class TwitterService:
                 "PROVIDER_INCOMPATIBLE",
             }:
                 break
-            if len(qualified) >= limit:
+            if len(qualified) >= aggregate_limit:
                 stop_reason = "SUCCESS"
                 break
             cooldown_until = await self._search_queue_cooldown()
@@ -667,6 +690,8 @@ class TwitterService:
             "queryPlan": query_funnel,
             "sessionConcurrency": parallelism,
             "useAllSessions": bool(use_all_sessions),
+            "perSessionCandidateLimit": requested_per_session_limit,
+            "aggregateCandidateLimit": aggregate_limit,
             "perQueryTimeoutMs": round(DISCOVERY_QUERY_TIMEOUT_SECONDS * 1000),
             "totalDiscoveryBudgetMs": round(DISCOVERY_TOTAL_TIMEOUT_SECONDS * 1000),
             "rawFetched": total_raw,
@@ -686,7 +711,7 @@ class TwitterService:
             "twitter_general_discovery %s",
             json.dumps(diagnostics, ensure_ascii=False),
         )
-        return TwitterSearchResult(qualified[:limit], diagnostics)
+        return TwitterSearchResult(qualified[:aggregate_limit], diagnostics)
 
     async def _search_query(
         self,

@@ -84,6 +84,43 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
         self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 5)
 
+    async def test_candidate_limit_is_applied_per_ready_session(self) -> None:
+        engine = InstagramScrapingEngine()
+
+        async def run_process(*_args, **kwargs):
+            lane = kwargs["job_uid"]
+            return {
+                "posts": [
+                    {"id": f"{lane}-{index}", "url": f"https://instagram.com/p/{lane}-{index}"}
+                    for index in range(3)
+                ]
+            }
+
+        engine._run_process = AsyncMock(side_effect=run_process)
+        sessions = [
+            {"id": "ig-1", "path": "session-1.json"},
+            {"id": "ig-2", "path": "session-2.json"},
+        ]
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=sessions,
+        ):
+            result = await engine._run_parallel_search(
+                "keyword_search",
+                {"keyword": "Jokowi Gibran", "max_posts": 300},
+                job_uid="ig-candidates",
+                concurrency=5,
+                use_all_sessions=True,
+            )
+
+        self.assertEqual(
+            [call.args[1]["max_posts"] for call in engine._run_process.await_args_list],
+            [300, 300],
+        )
+        self.assertEqual(len(result["posts"]), 6)
+        self.assertEqual(result["session_parallel"]["per_session_limit"], 300)
+        self.assertEqual(result["session_parallel"]["aggregate_candidate_limit"], 600)
+
     async def test_cancel_terminates_active_scraper_process(self) -> None:
         engine = InstagramScrapingEngine()
         process = multiprocessing.get_context("spawn").Process(

@@ -172,6 +172,31 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.diagnostics["sessionConcurrency"], 5)
         self.assertTrue(result.diagnostics["useAllSessions"])
 
+    async def test_two_active_sessions_each_receive_the_full_candidate_limit(self) -> None:
+        service = self.service()
+        service.api.pool.stats = AsyncMock(
+            return_value={"active": 2, "locked_SearchTimeline": 0}
+        )
+        batches = [
+            [tweet(f"a-{index}", f"Jokowi Gibran kandidat A {index}") for index in range(3)],
+            [tweet(f"b-{index}", f"Jokowi Gibran kandidat B {index}") for index in range(3)],
+        ]
+        service._search_query = AsyncMock(side_effect=batches)
+
+        result = await service.search_tweets_with_diagnostics(
+            "Jokowi Gibran",
+            limit=3,
+            search_scope="broad",
+            session_concurrency=5,
+            use_all_sessions=True,
+        )
+
+        self.assertEqual([call.args[1] for call in service._search_query.await_args_list], [3, 3])
+        self.assertEqual(len(result.items), 6)
+        self.assertEqual(result.diagnostics["sessionConcurrency"], 2)
+        self.assertEqual(result.diagnostics["perSessionCandidateLimit"], 3)
+        self.assertEqual(result.diagnostics["aggregateCandidateLimit"], 6)
+
     async def test_provider_parser_failure_is_not_reported_as_empty_source(self) -> None:
         service = self.service()
         service._search_query = AsyncMock(
