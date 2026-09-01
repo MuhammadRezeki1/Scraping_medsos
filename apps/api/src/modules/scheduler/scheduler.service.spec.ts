@@ -2318,6 +2318,57 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("corrects legacy shortfall reasons when a provider acquisition lane failed", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-09-01T20:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          selectionFunnel: Record<string, { exhausted: boolean; shortfallReason: string }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-provider-failure",
+      status: JobStatus.PARTIAL_SUCCESS,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      plannedTargets: { desired: { tiktok: 50 }, actual: { tiktok: 11 } },
+      progressState: {
+        datasets: { tiktok: 11 },
+        selectionFunnel: {
+          tiktok: {
+            raw: 22,
+            final: 11,
+            desired: 50,
+            exhausted: false,
+            shortfallReason: "qualified_supply_exhausted",
+          },
+        },
+      },
+      engineJobs: [
+        {
+          status: JobStatus.FAILED,
+          input: {
+            actor: "keyword_search",
+            params: { schedule_query: "Jokowi Gibran" },
+          },
+          output: null,
+          startedAt: createdAt,
+          finishedAt: createdAt,
+          createdAt,
+          updatedAt: createdAt,
+          engine: { platform: "tiktok", name: "tiktok-engine" },
+        },
+      ],
+    });
+
+    expect(mission.selectionFunnel.tiktok).toMatchObject({
+      exhausted: false,
+      shortfallReason: "source_lane_failed",
+    });
+  });
+
   it("uses the terminal persisted dataset count for legacy flat target plans", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-23T03:12:42.000Z");

@@ -2250,6 +2250,25 @@ export class SchedulerService {
       ...item,
       timestampWib: this.wibTimestamp(item.timestamp),
     }));
+    const selectionFunnel = Object.fromEntries(
+      Object.entries(persistedSelectionFunnel ?? {}).map(([platform, value]) => {
+        const funnel = this.jsonRecord(value);
+        if (!funnel) return [platform, value];
+        const failedAcquisitionLane = searchJobs.some(
+          (job) =>
+            job.engine.platform === platform &&
+            (job.status === JobStatus.FAILED || job.status === JobStatus.CANCELLED),
+        );
+        return [
+          platform,
+          failedAcquisitionLane &&
+          funnel.exhausted === false &&
+          funnel.shortfallReason === "qualified_supply_exhausted"
+            ? { ...funnel, shortfallReason: "source_lane_failed" }
+            : funnel,
+        ];
+      }),
+    );
     return {
       id: execution.id,
       status:
@@ -2295,7 +2314,7 @@ export class SchedulerService {
           : execution.createdAt.toISOString()),
       etaSeconds,
       datasets: Object.fromEntries(platformProgress.map((item) => [item.platform, item.records])),
-      selectionFunnel: persistedSelectionFunnel ?? {},
+      selectionFunnel,
       platforms: platformProgress,
       timeline,
     };
