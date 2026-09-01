@@ -55,6 +55,7 @@ export function DailyReportWorkspace({
   schedulerId,
   executionId,
   configuredQuery,
+  queryMode,
   preloadedSources,
   maxPostsPerPlatform = 50,
   displayFilters,
@@ -67,6 +68,7 @@ export function DailyReportWorkspace({
   schedulerId: string;
   executionId: string;
   configuredQuery?: string;
+  queryMode?: "single" | "all_terms" | "separate";
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
@@ -119,20 +121,26 @@ export function DailyReportWorkspace({
     const searchSources = detail.jobs
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
-    const availableSources = mergeDailySources([
-      ...(preloadedSources ?? []),
-      ...searchSources,
-      ...(detail.liveSources ?? []),
-      ...(report?.sources ?? []),
-    ]);
+    const finalReportSources = report?.sources ?? [];
+    const availableSources =
+      !executionActive && finalReportSources.length > 0
+        ? mergeDailySources(finalReportSources)
+        : mergeDailySources([
+            ...(preloadedSources ?? []),
+            ...searchSources,
+            ...(detail.liveSources ?? []),
+            ...finalReportSources,
+          ]);
     const normalizedSources = mergeLiveComments(availableSources, detail.jobs)
       .map(normalizeSource)
       .filter((source) =>
         inConfiguredDateRange(source.postedAt, scheduleBounds.from, scheduleBounds.to),
+      )
+      .filter((source) =>
+        queryMode === "all_terms" && configuredQuery
+          ? sourceContainsAllTerms(source, configuredQuery)
+          : true,
       );
-    // Keep the relevant corpus available for the "Lihat Semua" view.
-    // Engagement thresholds are display-only and must not make relevant
-    // candidates disappear from the all-posts count.
     const allSources = normalizedSources;
     const visibleSources = allSources.filter((source) => {
       const filter = displayFilters?.[source.platform.toLowerCase()];
@@ -154,7 +162,7 @@ export function DailyReportWorkspace({
       });
     };
     return {
-      allSources: capPerPlatform(allSources),
+      allSources: capPerPlatform(visibleSources),
       visibleSources: capPerPlatform(visibleSources),
     };
   }, [
@@ -162,8 +170,10 @@ export function DailyReportWorkspace({
     detail.jobs,
     detail.liveSources,
     displayFilters,
+    executionActive,
     maxPostsPerPlatform,
     preloadedSources,
+    queryMode,
     report?.sources,
     scheduleBounds.from,
     scheduleBounds.to,
@@ -1115,6 +1125,22 @@ function sourceMatchesSubject(source: ReturnType<typeof normalizeSource>, subjec
   return [...source.matchedQueries, ...source.query.split(",")]
     .map(normalizeSubject)
     .some((candidate) => candidate === subject);
+}
+
+function sourceContainsAllTerms(source: ReturnType<typeof normalizeSource>, query: string) {
+  const searchable = normalizeSubject(
+    `${source.author} ${source.caption} ${source.title ?? ""} ${source.summary ?? ""} ${source.normalizedCaption ?? ""} ${JSON.stringify(source.metadata ?? {})}`,
+  );
+  const sourceTokens = searchable.split(" ").filter(Boolean);
+  const terms = normalizeSubject(query)
+    .split(" ")
+    .filter((term) => term.length > 0);
+  return (
+    terms.length > 0 &&
+    terms.every((term) =>
+      sourceTokens.some((token) => token === term || (term.length >= 4 && token.startsWith(term))),
+    )
+  );
 }
 
 function uniqueLabels(values: string[]): string[] {

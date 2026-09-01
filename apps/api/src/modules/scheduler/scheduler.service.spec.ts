@@ -125,6 +125,75 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("does not replace fresh selected engagement with stale Dataset Center metrics", async () => {
+    const repository = {
+      dailySourceDatasetPosts: jest.fn(async () => [
+        {
+          id: "twitter-post-fresh",
+          platform: "twitter",
+          sourceUrl: "https://x.com/media/status/1",
+          thumbnailUrl: null,
+          metadata: {},
+          authorDisplayName: "Media",
+          authorUsername: "media",
+          text: "Jokowi dan Gibran",
+          postedAt: new Date("2026-08-24T03:00:00.000Z"),
+          likeCount: 9n,
+          commentCount: 1n,
+          viewCount: 100n,
+          shareCount: 2n,
+          keyword: { keyword: "Jokowi Gibran" },
+          masterTopic: { name: "Politik" },
+          comments: [],
+        },
+      ]),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const hydrate = (
+      service as unknown as {
+        hydrateDailyReportSources<T extends { sources: unknown[] }>(
+          workspaceId: string,
+          report: T,
+        ): Promise<T>;
+      }
+    ).hydrateDailyReportSources.bind(service);
+
+    const report = await hydrate("workspace-1", {
+      sources: [
+        {
+          datasetPostId: "twitter-post-fresh",
+          platform: "twitter",
+          url: "https://x.com/media/status/1",
+          likesCount: 320,
+          commentsCount: 75,
+          viewsCount: 5_000,
+          sharesCount: 40,
+          metricAvailability: ["likes", "comments"],
+          metadata: {
+            source: {
+              raw: { likeCount: 1_930, replyCount: 132, viewCount: 74_286, retweetCount: 810 },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(report.sources[0]).toEqual(
+      expect.objectContaining({
+        likesCount: 1_930,
+        commentsCount: 132,
+        viewsCount: 74_286,
+        sharesCount: 810,
+        metricAvailability: ["likes", "comments", "views", "shares"],
+      }),
+    );
+  });
+
   it("hides zero-like comments from the public scheduler report", async () => {
     const repository = {
       dailySourceDatasetPosts: jest.fn(async () => [
@@ -2048,6 +2117,62 @@ describe("SchedulerService", () => {
 
     expect(mission.platforms).toEqual([
       expect.objectContaining({ platform: "instagram", records: 10 }),
+    ]);
+  });
+
+  it("does not count metric hydration detail jobs as acquisition coverage", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const createdAt = new Date("2026-08-20T10:00:00.000Z");
+    const mission = (
+      service as unknown as {
+        missionProgress(value: unknown): {
+          platforms: Array<{ platform: string; records: number; target: number }>;
+        };
+      }
+    ).missionProgress({
+      id: "execution-hydration",
+      status: JobStatus.RUNNING,
+      startedAt: createdAt,
+      finishedAt: null,
+      createdAt,
+      plannedTargets: { instagram: 50 },
+      progressState: { datasets: { instagram: 11 } },
+      engineJobs: [
+        {
+          status: JobStatus.COMPLETED,
+          input: {
+            actor: "keyword_search",
+            params: { schedule_query: "Jokowi Gibran", keyword: "Jokowi Gibran" },
+          },
+          output: { records: 30 },
+          startedAt: createdAt,
+          finishedAt: createdAt,
+          createdAt,
+          updatedAt: createdAt,
+          engine: { platform: "instagram", name: "instagram-search" },
+        },
+        ...Array.from({ length: 19 }, (_, index) => ({
+          status: JobStatus.COMPLETED,
+          input: {
+            actor: "post_stats",
+            params: {
+              schedule_query: "Jokowi Gibran",
+              scheduler_metric_hydration: true,
+              post_url: `https://instagram.com/p/${index}`,
+            },
+          },
+          output: { records: 1 },
+          startedAt: createdAt,
+          finishedAt: createdAt,
+          createdAt,
+          updatedAt: createdAt,
+          engine: { platform: "instagram", name: "instagram-detail" },
+        })),
+      ],
+    });
+
+    expect(mission.platforms).toEqual([
+      expect.objectContaining({ platform: "instagram", records: 11, target: 50 }),
     ]);
   });
 

@@ -26,7 +26,6 @@ import { ReportService } from "../report/report.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
-import { DatasetService } from "../dataset/dataset.service";
 import { SchedulerRepository } from "./scheduler.repository";
 import {
   matchesSchedulerQuery,
@@ -211,6 +210,15 @@ interface SchedulerManagedJob {
   records: number;
   errorMessage?: string | null;
   matchStatus?: string | null;
+  purpose?: "acquisition" | "metric_hydration";
+}
+
+interface ScheduledMetricHydrationResult {
+  sources: Array<Record<string, unknown>>;
+  jobs: SchedulerManagedJob[];
+  attempted: Partial<Record<SourcePlatform, number>>;
+  succeeded: Partial<Record<SourcePlatform, number>>;
+  failed: Partial<Record<SourcePlatform, number>>;
 }
 
 interface ExistingEngineJob {
@@ -226,6 +234,7 @@ interface ExistingEngineJob {
 interface SchedulerExecutionOutcome {
   jobs: SchedulerManagedJob[];
   commentReferences: ScrapingJobReferenceDto[];
+  hydration: ScheduledMetricHydrationResult;
 }
 
 export interface SchedulerQueueMessage {
@@ -302,7 +311,6 @@ export class SchedulerJobProcessor {
     private readonly reports: ReportService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly reliability?: AdaptiveReliabilityService,
-    @Optional() private readonly datasets?: DatasetService,
   ) {}
 
   async process(message: SchedulerQueueMessage): Promise<void> {
@@ -421,7 +429,8 @@ export class SchedulerJobProcessor {
         preloadedCounts,
         preloadedSources,
       );
-      const jobs = outcome.jobs;
+      const jobs = [...outcome.jobs];
+      const acquisitionJobs = outcome.jobs.filter((job) => job.purpose !== "metric_hydration");
       const latestExecution = await this.repository.findExecution(
         message.workspaceId,
         message.executionId,
@@ -429,9 +438,9 @@ export class SchedulerJobProcessor {
       if (!latestExecution || latestExecution.status === JobStatus.CANCELLED) {
         return;
       }
-      const failed = jobs.filter((job) => job.status !== "completed");
-      const completed = jobs.filter((job) => job.status === "completed");
-      const jobCounts = jobs.reduce<Record<string, number>>((totals, job) => {
+      const failed = acquisitionJobs.filter((job) => job.status !== "completed");
+      const completed = acquisitionJobs.filter((job) => job.status === "completed");
+      const jobCounts = acquisitionJobs.reduce<Record<string, number>>((totals, job) => {
         if (job.records > 0) {
           totals[job.platform] = (totals[job.platform] ?? 0) + job.records;
         }
@@ -452,21 +461,52 @@ export class SchedulerJobProcessor {
           query: job.query,
           kind: "search" as const,
         }));
+      let selectionCandidates = [...storedSources];
       let reconciledSources = storedSources;
       if (validationReferences.length > 0) {
         const validationBatch = await this.reports
           .scrapingResults(message.workspaceId, { jobs: validationReferences })
           .catch(() => null);
         if (validationBatch) {
+          selectionCandidates = this.mergeReportSources(
+            this.extractSources(validationBatch.items, message.configuration.relevanceMode),
+            storedSources,
+          );
           reconciledSources = this.limitSourcesForSchedule(
             message,
             this.queries(message, jobs),
-            this.mergeReportSources(
-              this.extractSources(validationBatch.items, message.configuration.relevanceMode),
-              storedSources,
-            ),
+            selectionCandidates,
           );
         }
+      }
+      selectionCandidates = this.mergeReportSources(outcome.hydration.sources, selectionCandidates);
+      const finalHydration = await this.hydrateScheduledMetrics(
+        message,
+        this.queries(message, acquisitionJobs),
+        selectionCandidates,
+        execution.engineJobs,
+      );
+      const hydration: ScheduledMetricHydrationResult = {
+        sources: finalHydration.sources,
+        jobs: [...outcome.hydration.jobs, ...finalHydration.jobs],
+        attempted: this.mergePlatformCounters(
+          outcome.hydration.attempted,
+          finalHydration.attempted,
+        ),
+        succeeded: this.mergePlatformCounters(
+          outcome.hydration.succeeded,
+          finalHydration.succeeded,
+        ),
+        failed: this.mergePlatformCounters(outcome.hydration.failed, finalHydration.failed),
+      };
+      if (finalHydration.jobs.length > 0) {
+        jobs.push(...finalHydration.jobs);
+        selectionCandidates = finalHydration.sources;
+        reconciledSources = this.limitSourcesForSchedule(
+          message,
+          this.queries(message, acquisitionJobs),
+          selectionCandidates,
+        );
       }
       const counts =
         reconciledSources.length > 0
@@ -529,7 +569,16 @@ export class SchedulerJobProcessor {
       // The scheduler card must reflect what each engine returned (summed per
       // keyword, capped at the requested amount), while the report may select
       // fewer records after relevance, date, and deduplication rules.
-      const scrapedCounts = this.scrapedKeywordCoverage(message, jobs);
+      const scrapedCounts = this.scrapedKeywordCoverage(message, acquisitionJobs);
+      const selectionFunnel = this.selectionFunnelForSchedule(
+        message,
+        this.queries(message, acquisitionJobs),
+        selectionCandidates,
+        finalSources,
+        jobs,
+        preloadedSources,
+        hydration,
+      );
       const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
       const commentCoverage = this.scheduledCommentCoverage(
@@ -574,6 +623,7 @@ export class SchedulerJobProcessor {
             worker: "Completed",
             datasets: actualCounts,
             scrapedDatasets: scrapedCounts,
+            selectionFunnel,
             retryCount: 0,
             synchronizedAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
@@ -620,6 +670,7 @@ export class SchedulerJobProcessor {
           worker: "Completed",
           datasets: actualCounts,
           scrapedDatasets: scrapedCounts,
+          selectionFunnel,
           retryCount: 0,
           synchronizedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -742,6 +793,14 @@ export class SchedulerJobProcessor {
 
     const jobs: SchedulerManagedJob[] = [];
     const commentReferences: ScrapingJobReferenceDto[] = [];
+    const recoveryHydration: ScheduledMetricHydrationResult = {
+      sources: [],
+      jobs: [],
+      attempted: {},
+      succeeded: {},
+      failed: {},
+    };
+    let stored = [...preloadedSources];
     const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
     const pendingCommentStoredSources = preloadedSources.filter((source) =>
       ["instagram", "tiktok", "twitter"].includes(
@@ -787,14 +846,7 @@ export class SchedulerJobProcessor {
       const queryHasReusableCoverage = requiredPlatforms.every((platform) => {
         const target = this.scheduledQueryTarget(message);
         return (
-          this.preloadedCoverageForQuery(
-            preloadedSources,
-            preloadedCounts,
-            platform,
-            query,
-            queryOrder.length,
-            this.queryMode(message),
-          ) >= target
+          this.scheduledQualifiedCoverage(message, preloadedSources, platform, query) >= target
         );
       });
       // Full cache coverage suppresses only the optional adaptive expansion;
@@ -820,7 +872,7 @@ export class SchedulerJobProcessor {
         // per logical query, after which both pools are merged for the report.
         for (const task of matchingTasks) {
           if (await this.isExecutionCancelled(message)) {
-            return { jobs, commentReferences };
+            return { jobs, commentReferences, hydration: recoveryHydration };
           }
           const job = await this.executeTask(message, task, existingJobs);
           jobs.push(job);
@@ -854,7 +906,6 @@ export class SchedulerJobProcessor {
 
     if (
       this.reliability &&
-      !this.datasets &&
       message.configuration.type === "engine_actor_group" &&
       refreshedQueries.size > 0
     ) {
@@ -862,29 +913,50 @@ export class SchedulerJobProcessor {
         1,
         Math.trunc(Number(message.configuration.targetPerPlatform ?? 1)),
       );
-      let stored = await this.datasetSourcesForSchedule(message, queryOrder);
-      const maximumRecoveryRounds = 4;
+      stored = await this.datasetSourcesForSchedule(message, queryOrder);
+      // The configured search task is lane one. At most three additional,
+      // non-identical lanes are allowed so a platform never exceeds four
+      // acquisition lanes for one logical query.
+      const maximumRecoveryRounds = 3;
 
       for (const logicalQuery of queryOrder) {
         if (!refreshedQueries.has(logicalQuery)) continue;
         let forceTwitterExpansion = false;
         let twitterExpansionComplete = false;
         for (let recoveryRound = 1; recoveryRound <= maximumRecoveryRounds; recoveryRound += 1) {
-          const querySources = stored.filter((source) =>
+          let querySources = stored.filter((source) =>
             this.sourceAttributedToQuery(source, logicalQuery, this.queryMode(message)),
           );
-          const counts = querySources.reduce<Record<string, number>>((totals, source) => {
-            const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
-            totals[platform] = (totals[platform] ?? 0) + 1;
-            return totals;
-          }, {});
-          if (message.configuration.relevanceMode === "broad") {
-            counts.twitter = this.qualifiedTwitterCoverage(
-              querySources,
-              logicalQuery,
-              configuredTarget,
+          const roundHydration = await this.hydrateScheduledMetrics(
+            message,
+            [logicalQuery],
+            querySources,
+            existingJobs,
+          );
+          if (roundHydration.jobs.length > 0) {
+            jobs.push(...roundHydration.jobs);
+            recoveryHydration.jobs.push(...roundHydration.jobs);
+            recoveryHydration.attempted = this.mergePlatformCounters(
+              recoveryHydration.attempted,
+              roundHydration.attempted,
             );
+            recoveryHydration.succeeded = this.mergePlatformCounters(
+              recoveryHydration.succeeded,
+              roundHydration.succeeded,
+            );
+            recoveryHydration.failed = this.mergePlatformCounters(
+              recoveryHydration.failed,
+              roundHydration.failed,
+            );
+            querySources = roundHydration.sources;
+            stored = this.mergeReportSources(roundHydration.sources, stored);
           }
+          const counts = Object.fromEntries(
+            (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => [
+              platform,
+              this.scheduledQualifiedCoverage(message, querySources, platform, logicalQuery),
+            ]),
+          );
           const additions = redistributeAdaptiveTarget(
             counts,
             configuredTarget,
@@ -925,7 +997,7 @@ export class SchedulerJobProcessor {
                 1,
                 usefulBufferTarget - (counts.twitter ?? 0),
               );
-            } else if (twitterExpansionComplete) {
+            } else if (twitterExpansionComplete && (counts.twitter ?? 0) >= configuredTarget) {
               additions.twitter = 0;
             }
           }
@@ -934,14 +1006,8 @@ export class SchedulerJobProcessor {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             if (
-              this.preloadedCoverageForQuery(
-                preloadedSources,
-                preloadedCounts,
-                platform,
-                logicalQuery,
-                queryOrder.length,
-                this.queryMode(message),
-              ) >= configuredTarget
+              this.scheduledQualifiedCoverage(message, preloadedSources, platform, logicalQuery) >=
+              configuredTarget
             ) {
               continue;
             }
@@ -965,13 +1031,17 @@ export class SchedulerJobProcessor {
             const platformSources = querySources.filter(
               (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
             );
-            const recoveryParams = this.withRecoverySourceCoverage(
-              platform,
-              this.withEquivalentRecoveryQuery(sourceTask.params, logicalQuery, platformSources),
+            const recoveryLane = this.withRecoveryAcquisitionLane(
+              message,
+              sourceTask,
+              logicalQuery,
+              platformSources,
               recoveryRound,
             );
+            const recoveryParams = recoveryLane.params;
             const recoveryTask = {
               ...sourceTask,
+              actor: recoveryLane.actor,
               params: {
                 ...recoveryParams,
                 ...(recoveryParams.max_posts === undefined ? {} : { max_posts: recoveryLimit }),
@@ -1013,25 +1083,24 @@ export class SchedulerJobProcessor {
             }
           }
           if (!dispatched) break;
-          stored = await this.datasetSourcesForSchedule(message, queryOrder);
+          stored = this.mergeReportSources(
+            await this.datasetSourcesForSchedule(message, queryOrder),
+            stored,
+          );
           const expandedQuerySources = stored.filter((source) =>
             this.sourceAttributedToQuery(source, logicalQuery, this.queryMode(message)),
           );
-          const expandedCounts = expandedQuerySources.reduce<Record<string, number>>(
-            (totals, source) => {
-              const platform = String(source.platform ?? "unknown").toLocaleLowerCase();
-              totals[platform] = (totals[platform] ?? 0) + 1;
-              return totals;
-            },
-            {},
+          const expandedCounts = Object.fromEntries(
+            (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => [
+              platform,
+              this.scheduledQualifiedCoverage(
+                message,
+                expandedQuerySources,
+                platform,
+                logicalQuery,
+              ),
+            ]),
           );
-          if (message.configuration.relevanceMode === "broad") {
-            expandedCounts.twitter = this.qualifiedTwitterCoverage(
-              expandedQuerySources,
-              logicalQuery,
-              configuredTarget,
-            );
-          }
           let twitterExpansionDecision:
             ReturnType<typeof twitterGeneralExpansionDecision> | undefined;
           if (
@@ -1118,10 +1187,11 @@ export class SchedulerJobProcessor {
               }),
             );
           }
-          if (expandedQuerySources.length <= querySources.length) break;
         }
       }
     }
+
+    recoveryHydration.sources = stored;
 
     // Collection is completed for every configured platform first. Both
     // manual and recurring executions then continue to comments and AI.
@@ -1133,7 +1203,7 @@ export class SchedulerJobProcessor {
       )),
     );
 
-    return { jobs, commentReferences };
+    return { jobs, commentReferences, hydration: recoveryHydration };
   }
 
   private withRelevanceMode(
@@ -1379,12 +1449,36 @@ export class SchedulerJobProcessor {
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
     if (message.configuration.type !== "engine_actor_group") return tasks;
+    const { from, to } = this.scheduledSourceDateBounds(message);
+    const dateFrom = this.wibDate(from);
+    const dateTo = this.wibDate(to);
+    const until = new Date(`${dateTo}T00:00:00.000+07:00`);
+    until.setUTCDate(until.getUTCDate() + 1);
+    const untilExclusive = this.wibDate(until);
+    const lookbackDays = Math.max(
+      1,
+      Math.round(
+        (new Date(`${dateTo}T00:00:00.000+07:00`).getTime() -
+          new Date(`${dateFrom}T00:00:00.000+07:00`).getTime()) /
+          86_400_000,
+      ) + 1,
+    );
     return tasks.map((task) => {
-      const params = { ...task.params };
-      for (const key of ["date_from", "date_to", "lookback_days", "days", "since", "until"]) {
-        delete params[key];
+      const params: Record<string, unknown> = {
+        ...task.params,
+        date_from: dateFrom,
+        date_to: dateTo,
+        lookback_days: lookbackDays,
+        days: lookbackDays,
+        collection_window: "schedule_selection",
+      };
+      if (task.platform === "twitter") {
+        params.since = dateFrom;
+        params.until = untilExclusive;
+      } else {
+        delete params.since;
+        delete params.until;
       }
-      params.collection_window = "all_available";
       return { ...task, params };
     });
   }
@@ -1400,6 +1494,7 @@ export class SchedulerJobProcessor {
     },
     existingJobs: ExistingEngineJob[],
   ): Promise<SchedulerManagedJob> {
+    this.assertNoDisplayThresholds(task.params);
     const matchingJobs = existingJobs.filter((job) => this.matchesTask(job, task));
     const configuredTarget = Number(message.configuration.targetPerPlatform ?? 1);
     const minimumTarget = Number.isFinite(configuredTarget)
@@ -1901,6 +1996,35 @@ export class SchedulerJobProcessor {
         .join(",")}}`;
     }
     return JSON.stringify(value) ?? "undefined";
+  }
+
+  private assertNoDisplayThresholds(params: Record<string, unknown>): void {
+    const forbidden = new Set([
+      "minlikes",
+      "mincomments",
+      "minviews",
+      "minshares",
+      "min_likes",
+      "min_comments",
+      "min_views",
+      "min_shares",
+    ]);
+    const visit = (value: unknown, path: string): void => {
+      if (!value || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => visit(item, `${path}[${index}]`));
+        return;
+      }
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        if (forbidden.has(key.toLocaleLowerCase())) {
+          throw new Error(
+            `Display engagement filter tidak boleh dikirim ke engine (${path}.${key})`,
+          );
+        }
+        visit(nested, `${path}.${key}`);
+      }
+    };
+    visit(params, "params");
   }
 
   private async waitForTerminal(
@@ -2833,6 +2957,191 @@ export class SchedulerJobProcessor {
     return eligible;
   }
 
+  private async hydrateScheduledMetrics(
+    message: SchedulerQueueMessage,
+    queries: string[],
+    sources: Array<Record<string, unknown>>,
+    existingJobs: ExistingEngineJob[],
+  ): Promise<ScheduledMetricHydrationResult> {
+    const result: ScheduledMetricHydrationResult = {
+      sources: [...sources],
+      jobs: [],
+      attempted: {},
+      succeeded: {},
+      failed: {},
+    };
+    if (message.configuration.type !== "engine_actor_group") return result;
+
+    const { from, to } = this.scheduledSourceDateBounds(message);
+    const desired = Math.max(1, this.scheduledQueryTarget(message) * Math.max(1, queries.length));
+    const enabled = new Set(this.configuredPlatforms(message));
+    for (const platform of ["instagram", "tiktok", "twitter"] as SourcePlatform[]) {
+      const displayFilter = message.configuration.displayFilters?.[platform];
+      if (!enabled.has(platform) || !displayFilter || !this.hasDisplayThreshold(displayFilter)) {
+        continue;
+      }
+
+      const relevant = () =>
+        result.sources.filter((source) => {
+          if (String(source.platform ?? "").toLocaleLowerCase() !== platform) return false;
+          const postedAt = new Date(String(source.postedAt ?? ""));
+          if (
+            !Number.isFinite(postedAt.getTime()) ||
+            postedAt.getTime() < from.getTime() ||
+            postedAt.getTime() > to.getTime()
+          ) {
+            return false;
+          }
+          return queries.some((query) =>
+            this.sourceMatchesScheduledQuery(source, query, this.queryMode(message)),
+          );
+        });
+      const qualifiedCount = () =>
+        relevant().filter(
+          (source) =>
+            this.scheduledDisplayMetricsComplete(message, source) &&
+            this.passesScheduledDisplayFilter(message, source),
+        ).length;
+      if (qualifiedCount() >= desired) continue;
+
+      const pending = new Map<string, Record<string, unknown>>();
+      for (const source of relevant()) {
+        if (this.scheduledDisplayMetricsComplete(message, source)) continue;
+        const identity = this.normalizedSourceUrl(String(source.url ?? source.sourceUrl ?? ""));
+        if (identity) pending.set(identity, source);
+      }
+      const ordered = [...pending.values()].sort((left, right) => {
+        const engagement = this.sourceEngagement(right) - this.sourceEngagement(left);
+        if (engagement !== 0) return engagement;
+        return (
+          new Date(String(right.postedAt ?? "")).getTime() -
+          new Date(String(left.postedAt ?? "")).getTime()
+        );
+      });
+
+      for (const source of ordered) {
+        if (qualifiedCount() >= desired || (await this.isExecutionCancelled(message))) break;
+        result.attempted[platform] = (result.attempted[platform] ?? 0) + 1;
+        const task = this.metricHydrationTask(message, platform, source, queries[0] ?? "");
+        if (!task) {
+          result.failed[platform] = (result.failed[platform] ?? 0) + 1;
+          continue;
+        }
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          currentPlatform: platform,
+          currentTask: `Melengkapi metrik ${platform} ${result.attempted[platform]}`,
+          worker: `${platform}-metric-hydration`,
+          updatedAt: new Date().toISOString(),
+        });
+        try {
+          const hydratedJob = {
+            ...(await this.executeTask({ ...message, maxRetries: 0 }, task, existingJobs)),
+            purpose: "metric_hydration" as const,
+          };
+          result.jobs.push(hydratedJob);
+          if (hydratedJob.status !== "completed" || hydratedJob.records <= 0) {
+            result.failed[platform] = (result.failed[platform] ?? 0) + 1;
+            continue;
+          }
+          const batch = await this.reports.scrapingResults(message.workspaceId, {
+            jobs: [
+              {
+                platform: platform as "instagram" | "tiktok" | "twitter",
+                registryJobId: hydratedJob.registryJobId,
+                query: hydratedJob.query,
+                kind: "search",
+              },
+            ],
+          });
+          const extracted = this.extractSources(batch.items, message.configuration.relevanceMode);
+          const merged = this.mergeReportSources(extracted, result.sources);
+          const hydratedIdentity = this.normalizedSourceUrl(
+            String(source.url ?? source.sourceUrl ?? ""),
+          );
+          const hydratedSource = merged.find(
+            (candidate) =>
+              String(candidate.platform ?? "").toLocaleLowerCase() === platform &&
+              this.normalizedSourceUrl(String(candidate.url ?? candidate.sourceUrl ?? "")) ===
+                hydratedIdentity,
+          );
+          if (hydratedSource && this.scheduledDisplayMetricsComplete(message, hydratedSource)) {
+            result.sources = merged;
+            result.succeeded[platform] = (result.succeeded[platform] ?? 0) + 1;
+          } else {
+            result.failed[platform] = (result.failed[platform] ?? 0) + 1;
+          }
+        } catch (error) {
+          result.failed[platform] = (result.failed[platform] ?? 0) + 1;
+          this.logger.warn(
+            `Hydration metrik ${platform} gagal untuk ${String(source.url ?? "post")}: ${
+              error instanceof Error ? error.message : "unknown error"
+            }`,
+          );
+        }
+      }
+    }
+    return result;
+  }
+
+  private metricHydrationTask(
+    message: SchedulerQueueMessage,
+    platform: SourcePlatform,
+    source: Record<string, unknown>,
+    logicalQuery: string,
+  ): SchedulerActorTask | null {
+    const url = String(source.url ?? source.sourceUrl ?? "").trim();
+    if (!url) return null;
+    const baseParams = {
+      schedule_query: logicalQuery,
+      dataset_keyword: logicalQuery,
+      query_mode: this.queryMode(message),
+      scheduler_metric_hydration: true,
+      source_url: url,
+    };
+    if (platform === "instagram") {
+      const reel = /\/reels?\//i.test(url);
+      return {
+        type: "engine_actor",
+        platform,
+        actor: reel ? "reels_stats" : "post_stats",
+        mode: "sync",
+        params: { ...baseParams, ...(reel ? { reel_url: url } : { post_url: url }) },
+      };
+    }
+    if (platform === "tiktok") {
+      return {
+        type: "engine_actor",
+        platform,
+        actor: "video_detail",
+        mode: "async",
+        params: { ...baseParams, post_url: url },
+      };
+    }
+    if (platform === "twitter") {
+      const tweetId = url.match(/\/status\/(\d+)/i)?.[1] ?? String(source.externalId ?? "").trim();
+      if (!tweetId) return null;
+      return {
+        type: "engine_actor",
+        platform,
+        actor: "twitter_tweet_detail",
+        mode: "sync",
+        params: { ...baseParams, tweet_id: tweetId },
+      };
+    }
+    return null;
+  }
+
+  private hasDisplayThreshold(filter: {
+    minLikes?: number;
+    minComments?: number;
+    minViews?: number;
+    minShares?: number;
+  }): boolean {
+    return [filter.minLikes, filter.minComments, filter.minViews, filter.minShares].some(
+      (value) => Number.isFinite(Number(value)) && Number(value) > 0,
+    );
+  }
+
   private passesScheduledDisplayFilter(
     message: SchedulerQueueMessage,
     source: Record<string, unknown>,
@@ -2844,16 +3153,212 @@ export class SchedulerJobProcessor {
       const candidates = values.map(Number).filter(Number.isFinite);
       return candidates.length === 0 ? 0 : Math.max(0, ...candidates);
     };
+    const availability = Array.isArray(source.metricAvailability)
+      ? new Set(source.metricAvailability.map(String))
+      : null;
+    const known = (name: "likes" | "comments" | "views" | "shares", values: unknown[]) =>
+      availability
+        ? availability.has(name)
+        : values.some((value) => Number.isFinite(Number(value)));
+    const likes = [source.likesCount, source.likeCount, source.likes];
+    const comments = [source.commentsCount, source.commentCount, source.comments];
+    const views = [source.viewsCount, source.viewCount, source.views];
+    const shares = [source.sharesCount, source.shareCount, source.shares];
     return (
-      (!filter.minLikes ||
-        metric(source.likesCount, source.likeCount, source.likes) >= filter.minLikes) &&
+      (!filter.minLikes || (known("likes", likes) && metric(...likes) >= filter.minLikes)) &&
       (!filter.minComments ||
-        metric(source.commentsCount, source.commentCount, source.comments) >= filter.minComments) &&
-      (!filter.minViews ||
-        metric(source.viewsCount, source.viewCount, source.views) >= filter.minViews) &&
-      (!filter.minShares ||
-        metric(source.sharesCount, source.shareCount, source.shares) >= filter.minShares)
+        (known("comments", comments) && metric(...comments) >= filter.minComments)) &&
+      (!filter.minViews || (known("views", views) && metric(...views) >= filter.minViews)) &&
+      (!filter.minShares || (known("shares", shares) && metric(...shares) >= filter.minShares))
     );
+  }
+
+  private scheduledDisplayMetricsComplete(
+    message: SchedulerQueueMessage,
+    source: Record<string, unknown>,
+  ): boolean {
+    const platform = String(source.platform ?? "").toLocaleLowerCase();
+    const filter = message.configuration.displayFilters?.[platform as SourcePlatform];
+    if (!filter) return true;
+    const required = [
+      ...(filter.minLikes ? ["likes"] : []),
+      ...(filter.minComments ? ["comments"] : []),
+      ...(filter.minViews ? ["views"] : []),
+      ...(filter.minShares ? ["shares"] : []),
+    ];
+    if (required.length === 0) return true;
+    const availability = Array.isArray(source.metricAvailability)
+      ? new Set(source.metricAvailability.map(String))
+      : null;
+    const aliases: Record<string, string[]> = {
+      likes: ["likesCount", "likeCount", "likes"],
+      comments: ["commentsCount", "commentCount", "comments"],
+      views: ["viewsCount", "viewCount", "views"],
+      shares: ["sharesCount", "shareCount", "shares"],
+    };
+    return required.every((metric) =>
+      availability
+        ? availability.has(metric)
+        : aliases[metric]!.some((key) => Number.isFinite(Number(source[key]))),
+    );
+  }
+
+  private scheduledQualifiedCoverage(
+    message: SchedulerQueueMessage,
+    sources: Array<Record<string, unknown>>,
+    platform: SourcePlatform,
+    query: string,
+  ): number {
+    const { from, to } = this.scheduledSourceDateBounds(message);
+    const unique = new Set<string>();
+    for (const [index, source] of sources.entries()) {
+      if (String(source.platform ?? "").toLocaleLowerCase() !== platform) continue;
+      const postedAt = new Date(String(source.postedAt ?? ""));
+      if (
+        !Number.isFinite(postedAt.getTime()) ||
+        postedAt.getTime() < from.getTime() ||
+        postedAt.getTime() > to.getTime()
+      ) {
+        continue;
+      }
+      if (!this.sourceMatchesScheduledQuery(source, query, this.queryMode(message))) continue;
+      if (!this.scheduledDisplayMetricsComplete(message, source)) continue;
+      if (!this.passesScheduledDisplayFilter(message, source)) continue;
+      const url = this.normalizedSourceUrl(String(source.url ?? source.sourceUrl ?? ""));
+      const storedId = String(source.datasetPostId ?? source.id ?? "").trim();
+      unique.add(url || storedId || `${platform}:qualified:${index}`);
+    }
+    return unique.size;
+  }
+
+  private mergePlatformCounters(
+    left: Partial<Record<SourcePlatform, number>>,
+    right: Partial<Record<SourcePlatform, number>>,
+  ): Partial<Record<SourcePlatform, number>> {
+    return Object.fromEntries(
+      (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).flatMap((platform) => {
+        const total =
+          Math.max(0, Number(left[platform] ?? 0)) + Math.max(0, Number(right[platform] ?? 0));
+        return total > 0 ? [[platform, total]] : [];
+      }),
+    );
+  }
+
+  private selectionFunnelForSchedule(
+    message: SchedulerQueueMessage,
+    queries: string[],
+    candidates: Array<Record<string, unknown>>,
+    finalSources: Array<Record<string, unknown>>,
+    jobs: SchedulerManagedJob[],
+    cachedSources: Array<Record<string, unknown>> = [],
+    hydration?: ScheduledMetricHydrationResult,
+  ): Prisma.InputJsonObject {
+    const { from, to } = this.scheduledSourceDateBounds(message);
+    const queryMode = this.queryMode(message);
+    const desired = Math.max(1, this.scheduledQueryTarget(message) * Math.max(1, queries.length));
+    return Object.fromEntries(
+      this.configuredPlatforms(message).map((platform) => {
+        const platformJobs = jobs.filter(
+          (job) => job.platform === platform && job.purpose !== "metric_hydration",
+        );
+        const raw = platformJobs.reduce(
+          (total, job) => total + Math.max(0, Math.trunc(Number(job.records) || 0)),
+          0,
+        );
+        const cached = cachedSources.filter(
+          (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+        ).length;
+        const platformCandidates = candidates.filter(
+          (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+        );
+        const unique = new Map<string, Record<string, unknown>>();
+        for (const source of platformCandidates) {
+          const identity = this.normalizedSourceUrl(String(source.url ?? ""));
+          if (identity) unique.set(identity, source);
+        }
+        const uniqueCandidates = [...unique.values()];
+        const inDate = uniqueCandidates.filter((source) => {
+          const postedAt = new Date(String(source.postedAt ?? ""));
+          return (
+            Number.isFinite(postedAt.getTime()) &&
+            postedAt.getTime() >= from.getTime() &&
+            postedAt.getTime() <= to.getTime()
+          );
+        });
+        const relevant = inDate.filter((source) =>
+          queries.some((query) => this.sourceMatchesScheduledQuery(source, query, queryMode)),
+        );
+        const metricsComplete = relevant.filter((source) =>
+          this.scheduledDisplayMetricsComplete(message, source),
+        );
+        const engagementQualified = metricsComplete.filter((source) =>
+          this.passesScheduledDisplayFilter(message, source),
+        );
+        const final = finalSources.filter(
+          (source) => String(source.platform ?? "").toLocaleLowerCase() === platform,
+        ).length;
+        const allLanesTerminal = queries.every((query) => {
+          const qualifiedForQuery = this.scheduledQualifiedCoverage(
+            message,
+            uniqueCandidates,
+            platform,
+            query,
+          );
+          if (qualifiedForQuery >= this.scheduledQueryTarget(message)) return true;
+          const queryJobs = platformJobs.filter(
+            (job) => normalizeEntityText(String(job.query ?? "")) === normalizeEntityText(query),
+          );
+          return (
+            queryJobs.length >= 4 &&
+            queryJobs.every((job) => job.status === "completed" || job.status === "partial_success")
+          );
+        });
+        const hydrationAttempted = Math.max(0, Number(hydration?.attempted[platform] ?? 0));
+        const hydrationSucceeded = Math.max(0, Number(hydration?.succeeded[platform] ?? 0));
+        const hydrationFailed = Math.max(0, Number(hydration?.failed[platform] ?? 0));
+        const hasUnknownMetrics = metricsComplete.length < relevant.length;
+        const hasFailedLane = platformJobs.some(
+          (job) => job.status !== "completed" && job.status !== "partial_success",
+        );
+        const exhausted =
+          final < desired && allLanesTerminal && !hasUnknownMetrics && hydrationFailed === 0;
+        const shortfallReason =
+          final >= desired
+            ? null
+            : raw === 0 && cached === 0
+              ? "source_empty"
+              : inDate.length === 0
+                ? "outside_date_window"
+                : relevant.length === 0
+                  ? "required_concepts_missing"
+                  : hasUnknownMetrics || hydrationFailed > 0
+                    ? "metric_hydration_unavailable"
+                    : hasFailedLane
+                      ? "source_lane_failed"
+                      : engagementQualified.length === 0
+                        ? "below_engagement_threshold"
+                        : "qualified_supply_exhausted";
+        return [
+          platform,
+          {
+            raw,
+            cached,
+            unique: uniqueCandidates.length,
+            inDate: inDate.length,
+            relevant: relevant.length,
+            hydrationAttempted,
+            hydrationSucceeded,
+            metricsComplete: metricsComplete.length,
+            engagementQualified: engagementQualified.length,
+            final,
+            desired,
+            attemptedLanes: platformJobs.length,
+            exhausted,
+            shortfallReason,
+          },
+        ];
+      }),
+    ) as Prisma.InputJsonObject;
   }
 
   private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {
@@ -3515,6 +4020,7 @@ export class SchedulerJobProcessor {
         viewsCount: number;
         commentsCount: number;
         sharesCount: number;
+        metricAvailability: string[];
         topComments: Array<Record<string, unknown>>;
       }
     >();
@@ -3562,6 +4068,13 @@ export class SchedulerJobProcessor {
           viewsCount: current?.viewsCount || embedded.viewsCount,
           commentsCount: current?.commentsCount || embedded.commentsCount,
           sharesCount: current?.sharesCount || embedded.sharesCount,
+          metricAvailability: [
+            ...(current?.metricAvailability ?? []),
+            ...(embedded.likesCount > 0 ? ["likes"] : []),
+            ...(embedded.commentsCount > 0 ? ["comments"] : []),
+            ...(embedded.viewsCount > 0 ? ["views"] : []),
+            ...(embedded.sharesCount > 0 ? ["shares"] : []),
+          ].filter((value, index, values) => values.indexOf(value) === index),
           topComments: [...(current?.topComments ?? []), ...result.topComments]
             .map((comment) => this.jsonRecord(comment))
             .filter((comment): comment is Record<string, unknown> => Boolean(comment))
@@ -3615,6 +4128,26 @@ export class SchedulerJobProcessor {
             "tweetText",
           ]),
         );
+        const likeKeys = [
+          "likes",
+          "likeCount",
+          "like_count",
+          "likes_count",
+          "favorite_count",
+          "favoriteCount",
+          "digg_count",
+          "diggCount",
+        ];
+        const viewKeys = ["views", "viewCount", "view_count", "play_count", "playCount"];
+        const commentKeys = [
+          "comments",
+          "commentCount",
+          "comment_count",
+          "comments_count",
+          "reply_count",
+          "replyCount",
+        ];
+        const shareKeys = ["shares", "shareCount", "share_count", "retweet_count", "retweetCount"];
         return [
           {
             platform,
@@ -3655,42 +4188,24 @@ export class SchedulerJobProcessor {
               "create_time",
               "published_time",
             ]),
-            likesCount:
-              this.numberField(record, [
-                "likes",
-                "likeCount",
-                "like_count",
-                "likes_count",
-                "favorite_count",
-                "favoriteCount",
-                "digg_count",
-                "diggCount",
-              ]) || embedded.likesCount,
-            viewsCount:
-              this.numberField(record, [
-                "views",
-                "viewCount",
-                "view_count",
-                "play_count",
-                "playCount",
-              ]) || embedded.viewsCount,
-            commentsCount:
-              this.numberField(record, [
-                "comments",
-                "commentCount",
-                "comment_count",
-                "comments_count",
-                "reply_count",
-                "replyCount",
-              ]) || embedded.commentsCount,
-            sharesCount:
-              this.numberField(record, [
-                "shares",
-                "shareCount",
-                "share_count",
-                "retweet_count",
-                "retweetCount",
-              ]) || embedded.sharesCount,
+            likesCount: this.numberField(record, likeKeys) || embedded.likesCount,
+            viewsCount: this.numberField(record, viewKeys) || embedded.viewsCount,
+            commentsCount: this.numberField(record, commentKeys) || embedded.commentsCount,
+            sharesCount: this.numberField(record, shareKeys) || embedded.sharesCount,
+            metricAvailability: [
+              ...(this.numberFieldAvailable(record, likeKeys) || embedded.likesCount > 0
+                ? ["likes"]
+                : []),
+              ...(this.numberFieldAvailable(record, commentKeys) || embedded.commentsCount > 0
+                ? ["comments"]
+                : []),
+              ...(this.numberFieldAvailable(record, viewKeys) || embedded.viewsCount > 0
+                ? ["views"]
+                : []),
+              ...(this.numberFieldAvailable(record, shareKeys) || embedded.sharesCount > 0
+                ? ["shares"]
+                : []),
+            ],
             topComments:
               commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
           },
@@ -3711,6 +4226,10 @@ export class SchedulerJobProcessor {
         ),
         viewsCount: Math.max(Number(current?.viewsCount ?? 0), Number(source.viewsCount ?? 0)),
         sharesCount: Math.max(Number(current?.sharesCount ?? 0), Number(source.sharesCount ?? 0)),
+        metricAvailability: [
+          ...(current?.metricAvailability ?? []),
+          ...source.metricAvailability,
+        ].filter((value, index, values) => values.indexOf(value) === index),
         query: this.mergeMatchedQueries(current?.matchedQueries, source.matchedQueries).join(", "),
         matchedQueries: this.mergeMatchedQueries(current?.matchedQueries, source.matchedQueries),
       });
@@ -3870,12 +4389,9 @@ export class SchedulerJobProcessor {
         for (const candidate of exactCandidates) {
           if (candidate.platform === platform) candidatesById.set(candidate.id, candidate);
         }
-        if (
-          [...candidatesById.values()].filter((candidate) => candidate.platform === platform)
-            .length >= maximumPerKeywordPerPlatform
-        ) {
-          continue;
-        }
+        // Raw exact matches are not proof of usable coverage. They can all be
+        // below the display engagement floor or have incomplete metrics, so
+        // always evaluate the bounded alias/token pool before final selection.
         const expandedCandidates = await this.prisma.datasetPost.findMany({
           where: {
             ...commonWhere,
@@ -4043,6 +4559,10 @@ export class SchedulerJobProcessor {
           viewsCount: Number(post.viewCount),
           commentsCount: Number(post.commentCount),
           sharesCount: Number(post.shareCount),
+          // Dataset ingestion persists normalized numeric columns. At this
+          // stage zero is an observed value, unlike a missing provider field
+          // on a fresh result envelope.
+          metricAvailability: ["likes", "comments", "views", "shares"],
           topComments: this.finalTopComments(
             post.comments,
             commentSelectionStrategy,
@@ -4080,6 +4600,14 @@ export class SchedulerJobProcessor {
         ),
         viewsCount: Math.max(Number(current?.viewsCount ?? 0), Number(source.viewsCount ?? 0)),
         sharesCount: Math.max(Number(current?.sharesCount ?? 0), Number(source.sharesCount ?? 0)),
+        metricAvailability: [
+          ...(Array.isArray(current?.metricAvailability)
+            ? current.metricAvailability.map(String)
+            : []),
+          ...(Array.isArray(source.metricAvailability)
+            ? source.metricAvailability.map(String)
+            : []),
+        ].filter((value, index, values) => values.indexOf(value) === index),
         query: this.mergeMatchedQueries(
           Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
           Array.isArray(source.matchedQueries)
@@ -4374,6 +4902,14 @@ export class SchedulerJobProcessor {
     return 0;
   }
 
+  private numberFieldAvailable(record: Record<string, unknown>, keys: string[]): boolean {
+    const stats = this.jsonRecord(record.stats);
+    return keys.some((key) => {
+      const value = record[key] ?? stats?.[key];
+      return value !== null && value !== undefined && Number.isFinite(Number(value));
+    });
+  }
+
   private embeddedEngagement(value: string): {
     caption: string;
     likesCount: number;
@@ -4559,6 +5095,99 @@ export class SchedulerJobProcessor {
       if (typeof value === "string" && value.trim()) return value.trim().replace(/^#+/, "");
     }
     return "scheduled-query";
+  }
+
+  private withRecoveryAcquisitionLane(
+    message: SchedulerQueueMessage,
+    task: SchedulerActorTask,
+    logicalQuery: string,
+    sources: Array<Record<string, unknown>>,
+    recoveryRound: number,
+  ): { actor: string; params: Record<string, unknown> } {
+    const round = Math.max(1, Math.min(4, Math.trunc(recoveryRound)));
+    let actor = task.actor;
+    const equivalentParams = this.withEquivalentRecoveryQuery(task.params, logicalQuery, sources);
+    // Recovery helpers may preserve the original parameter object. Clone it so
+    // constructing a later lane cannot retroactively mutate an earlier lane or
+    // the configured primary task.
+    const params = {
+      ...this.withRecoverySourceCoverage(task.platform, equivalentParams, round),
+    };
+    params.schedule_query = logicalQuery;
+    params.dataset_keyword = logicalQuery;
+    params.query_mode = this.queryMode(message);
+    params.schedule_query_variant = `${task.platform}-coverage-lane-${round}`;
+    params.retrieval_lane = `${task.platform}-coverage-lane-${round}`;
+
+    if (task.platform === "twitter") {
+      const dateFrom = String(params.date_from ?? "");
+      const dateTo = String(params.date_to ?? "");
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)
+        ? new Date(`${dateFrom}T00:00:00.000+07:00`)
+        : null;
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(dateTo)
+        ? new Date(`${dateTo}T00:00:00.000+07:00`)
+        : null;
+      const firstSliceEnd =
+        from && to
+          ? new Date(
+              from.getTime() +
+                Math.max(0, Math.ceil(((to.getTime() - from.getTime()) / 86_400_000 + 1) / 2) - 1) *
+                  86_400_000,
+            )
+          : null;
+      const secondSliceStart = firstSliceEnd
+        ? new Date(firstSliceEnd.getTime() + 86_400_000)
+        : null;
+      const sliceFrom = round === 2 ? from : round >= 3 ? secondSliceStart : from;
+      const sliceTo = round === 2 && firstSliceEnd ? firstSliceEnd : to;
+      if (sliceFrom && sliceTo) {
+        const boundedFrom = this.wibDate(sliceFrom);
+        const boundedTo = this.wibDate(sliceTo);
+        const exclusive = new Date(`${boundedTo}T00:00:00.000+07:00`);
+        exclusive.setUTCDate(exclusive.getUTCDate() + 1);
+        params.date_from = boundedFrom;
+        params.date_to = boundedTo;
+        params.since = boundedFrom;
+        params.until = this.wibDate(exclusive);
+      }
+      params.product = round === 1 || round === 4 ? "Latest" : "Top";
+      return { actor, params };
+    }
+
+    if (task.platform === "instagram") {
+      const terms = schedulerQueryTerms(logicalQuery);
+      const compact = normalizeEntityText(logicalQuery).replace(/\s+/g, "");
+      const hashtagVariants = [compact, ...terms]
+        .map((value) =>
+          normalizeEntityText(value)
+            .replace(/[^\p{L}\p{N}]+/gu, "")
+            .slice(0, 100),
+        )
+        .filter(Boolean)
+        .filter((value, index, values) => values.indexOf(value) === index);
+      for (const key of ["keyword", "hashtag", "query", "search", "target"]) {
+        delete params[key];
+      }
+      if (round <= 2) {
+        actor = "hashtag_search";
+        params.hashtag = hashtagVariants[0] ?? compact;
+        params.sort = round === 1 ? "top" : "recent";
+        params.include_top = round === 1;
+        params.include_recent = true;
+        params.recent_pages = Math.min(12, Math.max(5, Number(params.recent_pages ?? 5)));
+      } else {
+        actor = "hashtag_search";
+        params.hashtag = hashtagVariants[1] ?? hashtagVariants[0] ?? compact;
+        params.sort = "recent";
+        params.include_top = false;
+        params.include_recent = true;
+        params.preserve_unfiltered = true;
+      }
+      return { actor, params };
+    }
+
+    return { actor, params };
   }
 
   private withEquivalentRecoveryQuery(

@@ -486,6 +486,117 @@ describe("SchedulerJobProcessor", () => {
     expect(task?.params).not.toHaveProperty("minComments");
   });
 
+  it("uses distinct date-aware Twitter recovery lanes without forwarding display filters", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withRecoveryAcquisitionLane(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        query: string,
+        sources: Array<Record<string, unknown>>,
+        round: number,
+      ): { actor: string; params: Record<string, unknown> };
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Jokowi Gibran",
+        queries: ["Jokowi Gibran"],
+        queryMode: "all_terms",
+        relevanceMode: "broad",
+        targetPerPlatform: 50,
+        displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+        tasks: [],
+      },
+    };
+    const task = {
+      type: "engine_actor" as const,
+      platform: "twitter" as const,
+      actor: "twitter_search_tweets",
+      mode: "async" as const,
+      params: {
+        schedule_query: "Jokowi Gibran",
+        keyword: "Jokowi Gibran",
+        limit: 350,
+        date_from: "2026-08-20",
+        date_to: "2026-09-02",
+        since: "2026-08-20",
+        until: "2026-09-03",
+      },
+    };
+    const lanes = [1, 2, 3].map((round) =>
+      internals.withRecoveryAcquisitionLane(value, task, "Jokowi Gibran", [], round),
+    );
+
+    expect(lanes.map((lane) => lane.params.product)).toEqual(["Latest", "Top", "Top"]);
+    expect(lanes.map((lane) => lane.params.schedule_query_variant)).toEqual([
+      "twitter-coverage-lane-1",
+      "twitter-coverage-lane-2",
+      "twitter-coverage-lane-3",
+    ]);
+    expect(lanes[1]?.params).toMatchObject({ since: "2026-08-20", date_to: "2026-08-26" });
+    expect(lanes[2]?.params).toMatchObject({ since: "2026-08-27", date_to: "2026-09-02" });
+    for (const lane of lanes) {
+      expect(lane.params).not.toHaveProperty("minLikes");
+      expect(lane.params).not.toHaveProperty("minComments");
+    }
+  });
+
+  it("uses distinct Instagram hashtag and caption recovery lanes for Natural AND", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withRecoveryAcquisitionLane(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        query: string,
+        sources: Array<Record<string, unknown>>,
+        round: number,
+      ): { actor: string; params: Record<string, unknown> };
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Jokowi Gibran",
+        queries: ["Jokowi Gibran"],
+        queryMode: "all_terms",
+        relevanceMode: "broad",
+        targetPerPlatform: 50,
+        tasks: [],
+      },
+    };
+    const task = {
+      type: "engine_actor" as const,
+      platform: "instagram" as const,
+      actor: "keyword_search",
+      mode: "async" as const,
+      params: {
+        schedule_query: "Jokowi Gibran",
+        keyword: "Jokowi Gibran",
+        max_posts: 350,
+        date_from: "2026-08-20",
+        date_to: "2026-09-02",
+      },
+    };
+    const lanes = [1, 2, 3].map((round) =>
+      internals.withRecoveryAcquisitionLane(value, task, "Jokowi Gibran", [], round),
+    );
+
+    expect(lanes.map((lane) => lane.actor)).toEqual([
+      "hashtag_search",
+      "hashtag_search",
+      "hashtag_search",
+    ]);
+    expect(lanes.map((lane) => lane.params.hashtag)).toEqual([
+      "jokowigibran",
+      "jokowigibran",
+      "jokowi",
+    ]);
+    expect(lanes.map((lane) => lane.params.sort)).toEqual(["top", "recent", "recent"]);
+    expect(lanes[2]?.params).toMatchObject({ preserve_unfiltered: true });
+  });
+
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
@@ -524,6 +635,7 @@ describe("SchedulerJobProcessor", () => {
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/source/status/${index}`,
         authorUsername: `source-${index}`,
+        postedAt: "2026-09-01T03:00:00.000Z",
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -533,6 +645,7 @@ describe("SchedulerJobProcessor", () => {
         platform: "news",
         text: `Prabowo membahas kebijakan publik dalam berita ${index}`,
         url: `https://example.com/news/${index}`,
+        postedAt: "2026-09-01T03:00:00.000Z",
       })),
     ];
     internals.datasetSourcesForSchedule = jest
@@ -620,6 +733,7 @@ describe("SchedulerJobProcessor", () => {
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/quality/status/${index}`,
         authorUsername: `quality-${index}`,
+        postedAt: "2026-09-01T03:00:00.000Z",
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -656,6 +770,92 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(twitterCalls).toHaveLength(1);
     expect(twitterCalls[0]?.[1].params.limit).toBe(150);
+  });
+
+  it("uses every distinct recovery lane when raw coverage is full but engagement coverage is short", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const reliability = {
+      currentHealth: jest.fn(async () => []),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      reliability as never,
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        jobs: [],
+      ): Promise<{ jobs: Array<Record<string, unknown>> }>;
+      executeTask: jest.Mock;
+      datasetSourcesForSchedule: jest.Mock;
+      enrichScheduledComments: jest.Mock;
+    };
+    internals.executeTask = jest.fn(async (_value, task) => ({
+      jobId: `job-${internals.executeTask.mock.calls.length}`,
+      registryJobId: `registry-${internals.executeTask.mock.calls.length}`,
+      platform: task.platform,
+      actor: task.actor,
+      query: "Jokowi Gibran",
+      status: "completed",
+      records: 50,
+    }));
+    internals.datasetSourcesForSchedule = jest.fn(async () =>
+      Array.from({ length: 50 }, (_, index) => ({
+        platform: "twitter",
+        text: `Jokowi dan Gibran dalam agenda nasional ${index}`,
+        url: `https://x.com/coverage/status/${index}`,
+        postedAt: "2026-09-01T03:00:00.000Z",
+        matchedQueries: ["Jokowi Gibran"],
+        metricAvailability: ["likes", "comments"],
+        likesCount: 99,
+        commentsCount: 49,
+      })),
+    );
+    internals.enrichScheduledComments = jest.fn(async () => []);
+
+    await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          queryMode: "all_terms",
+          query: "Jokowi Gibran",
+          queries: ["Jokowi Gibran"],
+          targetPerPlatform: 50,
+          displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "twitter",
+              actor: "twitter_search_tweets",
+              mode: "async",
+              params: { keyword: "Jokowi Gibran", limit: 50, lookback_days: 14 },
+            },
+          ],
+        },
+      },
+      [],
+    );
+
+    const twitterCalls = internals.executeTask.mock.calls.filter(
+      (call) => call[1].platform === "twitter",
+    );
+    expect(twitterCalls).toHaveLength(4);
+    expect(twitterCalls.slice(1).map((call) => call[1].params.schedule_query_variant)).toEqual([
+      "twitter-coverage-lane-1",
+      "twitter-coverage-lane-2",
+      "twitter-coverage-lane-3",
+    ]);
+    for (const call of twitterCalls) {
+      expect(call[1].params).not.toHaveProperty("minLikes");
+      expect(call[1].params).not.toHaveProperty("minComments");
+    }
   });
 
   it("continues expansion for material improvement and stops for diminishing returns", () => {
@@ -722,6 +922,7 @@ describe("SchedulerJobProcessor", () => {
       text: `Prabowo membahas kebijakan publik substantif nomor ${index}`,
       url: `https://x.com/qualified/status/${index}`,
       authorUsername: `qualified-${index}`,
+      postedAt: "2026-09-01T03:00:00.000Z",
       likesCount: 100 - index,
       commentsCount: 10 - index,
       viewsCount: 1_000 - index,
@@ -734,6 +935,7 @@ describe("SchedulerJobProcessor", () => {
         text: "Prabowo",
         url: `https://x.com/low-value/status/${size}-${index}`,
         authorUsername: `low-value-${size}-${index}`,
+        postedAt: "2026-09-01T03:00:00.000Z",
         likesCount: 0,
         commentsCount: 0,
         viewsCount: 1,
@@ -1641,7 +1843,6 @@ describe("SchedulerJobProcessor", () => {
       {} as never,
       undefined,
       undefined,
-      {} as never,
     );
     const executeTask = jest.fn(
       async (_message: SchedulerQueueMessage, task: { platform: string }) => ({
@@ -1989,6 +2190,14 @@ describe("SchedulerJobProcessor", () => {
       {
         platform: "tiktok",
         query: "Demo Mahasiswa",
+        caption: "Demo Mahasiswa tanpa metrik dari provider",
+        postedAt: "2026-08-08T03:00:00.000Z",
+        metricAvailability: [],
+        url: "https://www.tiktok.com/@media/video/metrics-unknown",
+      },
+      {
+        platform: "tiktok",
+        query: "Demo Mahasiswa",
         caption: "Demo Mahasiswa lama",
         postedAt: "2026-08-03T03:00:00.000Z",
         url: "https://www.tiktok.com/@media/video/old",
@@ -2013,6 +2222,371 @@ describe("SchedulerJobProcessor", () => {
       "https://www.instagram.com/p/valid/",
       "https://www.tiktok.com/@media/video/valid",
     ]);
+  });
+
+  it("hydrates unknown social metrics before applying the hard engagement filter", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      updateMissionProgress: jest.fn(async () => undefined),
+    };
+    const reports = {
+      scrapingResults: jest.fn(async () => ({
+        pending: 0,
+        items: [
+          {
+            kind: "search",
+            platform: "tiktok",
+            query: "Jokowi Gibran",
+            result: {
+              result: [
+                {
+                  url: "https://www.tiktok.com/@media/video/metric-unknown",
+                  caption: "Jokowi bersama Gibran",
+                  create_time_iso: "2026-08-30T03:00:00.000Z",
+                  digg_count: 150,
+                  comment_count: 75,
+                },
+              ],
+            },
+          },
+        ],
+      })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, reports as never);
+    const executeTask = jest.fn(async (_value, task: { platform: string; actor: string }) => ({
+      jobId: "metric-job",
+      registryJobId: "metric-registry",
+      platform: task.platform,
+      actor: task.actor,
+      query: "Jokowi Gibran",
+      status: "completed",
+      records: 1,
+    }));
+    const internals = processor as unknown as {
+      executeTask: typeof executeTask;
+      hydrateScheduledMetrics(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+        existing: [],
+      ): Promise<{
+        sources: Array<Record<string, unknown>>;
+        jobs: Array<{ purpose?: string }>;
+        attempted: Record<string, number>;
+        succeeded: Record<string, number>;
+      }>;
+      passesScheduledDisplayFilter(
+        value: SchedulerQueueMessage,
+        source: Record<string, unknown>,
+      ): boolean;
+    };
+    internals.executeTask = executeTask;
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Jokowi Gibran",
+        queries: ["Jokowi Gibran"],
+        queryMode: "all_terms",
+        relevanceMode: "broad",
+        dateFrom: "2026-08-20",
+        dateTo: "2026-09-02",
+        targetPerPlatform: 1,
+        displayFilters: { tiktok: { minLikes: 100, minComments: 50 } },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "tiktok",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Jokowi Gibran" },
+          },
+        ],
+      },
+    };
+    const hydrated = await internals.hydrateScheduledMetrics(
+      value,
+      ["Jokowi Gibran"],
+      [
+        {
+          platform: "tiktok",
+          caption: "Jokowi bersama Gibran",
+          postedAt: "2026-08-30T03:00:00.000Z",
+          metricAvailability: [],
+          url: "https://www.tiktok.com/@media/video/metric-unknown",
+        },
+      ],
+      [],
+    );
+
+    expect(executeTask).toHaveBeenCalledTimes(1);
+    expect(executeTask.mock.calls[0]?.[1]).toMatchObject({
+      actor: "video_detail",
+      params: expect.objectContaining({ scheduler_metric_hydration: true }),
+    });
+    expect(hydrated.jobs[0]).toMatchObject({ purpose: "metric_hydration" });
+    expect(hydrated.attempted.tiktok).toBe(1);
+    expect(hydrated.succeeded.tiktok).toBe(1);
+    expect(
+      hydrated.sources.some((source) => internals.passesScheduledDisplayFilter(value, source)),
+    ).toBe(true);
+  });
+
+  it("treats observed zero metrics as known but never as engagement-qualified", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      scheduledDisplayMetricsComplete(
+        value: SchedulerQueueMessage,
+        source: Record<string, unknown>,
+      ): boolean;
+      passesScheduledDisplayFilter(
+        value: SchedulerQueueMessage,
+        source: Record<string, unknown>,
+      ): boolean;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+        tasks: [],
+      },
+    };
+    const source = {
+      platform: "twitter",
+      likesCount: 0,
+      commentsCount: 0,
+      metricAvailability: ["likes", "comments"],
+    };
+
+    expect(internals.scheduledDisplayMetricsComplete(value, source)).toBe(true);
+    expect(internals.passesScheduledDisplayFilter(value, source)).toBe(false);
+  });
+
+  it("rejects display engagement thresholds at the engine dispatch boundary", async () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const executeTask = (
+      processor as unknown as {
+        executeTask(
+          value: SchedulerQueueMessage,
+          task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+          existing: [],
+        ): Promise<unknown>;
+      }
+    ).executeTask.bind(processor);
+
+    await expect(
+      executeTask(
+        message,
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "Jokowi Gibran", minLikes: 100 },
+        },
+        [],
+      ),
+    ).rejects.toThrow("Display engagement filter tidak boleh dikirim ke engine");
+  });
+
+  it("reports raw, date, relevance, hydration, and final counts in one selection funnel", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const funnelForSchedule = (
+      processor as unknown as {
+        selectionFunnelForSchedule(
+          value: SchedulerQueueMessage,
+          queries: string[],
+          candidates: Array<Record<string, unknown>>,
+          finalSources: Array<Record<string, unknown>>,
+          jobs: Array<Record<string, unknown>>,
+          cached: Array<Record<string, unknown>>,
+          hydration: Record<string, unknown>,
+        ): Record<string, Record<string, unknown>>;
+      }
+    ).selectionFunnelForSchedule.bind(processor);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Jokowi Gibran",
+        queries: ["Jokowi Gibran"],
+        queryMode: "all_terms",
+        dateFrom: "2026-08-20",
+        dateTo: "2026-09-02",
+        targetPerPlatform: 50,
+        displayFilters: { tiktok: { minLikes: 100, minComments: 50 } },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "tiktok",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Jokowi Gibran" },
+          },
+        ],
+      },
+    };
+    const funnel = funnelForSchedule(
+      value,
+      ["Jokowi Gibran"],
+      [
+        {
+          platform: "tiktok",
+          caption: "Jokowi Gibran di luar periode",
+          postedAt: "2026-08-03T03:00:00.000Z",
+          metricAvailability: ["likes", "comments"],
+          likesCount: 200,
+          commentsCount: 80,
+          url: "https://tiktok.com/@media/video/old",
+        },
+        {
+          platform: "tiktok",
+          caption: "Jokowi tanpa konsep kedua",
+          postedAt: "2026-08-30T03:00:00.000Z",
+          metricAvailability: ["likes", "comments"],
+          likesCount: 200,
+          commentsCount: 80,
+          url: "https://tiktok.com/@media/video/irrelevant",
+        },
+        {
+          platform: "tiktok",
+          caption: "Jokowi bersama Gibran",
+          postedAt: "2026-08-30T03:00:00.000Z",
+          metricAvailability: [],
+          url: "https://tiktok.com/@media/video/unknown",
+        },
+      ],
+      [],
+      [
+        {
+          platform: "tiktok",
+          status: "completed",
+          records: 3,
+          purpose: "acquisition",
+        },
+        {
+          platform: "tiktok",
+          status: "failed",
+          records: 0,
+          purpose: "metric_hydration",
+        },
+      ],
+      [],
+      {
+        attempted: { tiktok: 1 },
+        succeeded: { tiktok: 0 },
+        failed: { tiktok: 1 },
+      },
+    );
+
+    expect(funnel.tiktok).toMatchObject({
+      raw: 3,
+      cached: 0,
+      unique: 3,
+      inDate: 2,
+      relevant: 1,
+      hydrationAttempted: 1,
+      hydrationSucceeded: 0,
+      metricsComplete: 0,
+      engagementQualified: 0,
+      final: 0,
+      exhausted: false,
+      shortfallReason: "metric_hydration_unavailable",
+    });
+  });
+
+  it("marks a qualified shortfall exhausted only after all four acquisition lanes terminate", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const funnelForSchedule = (
+      processor as unknown as {
+        selectionFunnelForSchedule(
+          value: SchedulerQueueMessage,
+          queries: string[],
+          candidates: Array<Record<string, unknown>>,
+          finalSources: Array<Record<string, unknown>>,
+          jobs: Array<Record<string, unknown>>,
+        ): Record<string, Record<string, unknown>>;
+      }
+    ).selectionFunnelForSchedule.bind(processor);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Jokowi Gibran",
+        queries: ["Jokowi Gibran"],
+        queryMode: "all_terms",
+        dateFrom: "2026-08-20",
+        dateTo: "2026-09-02",
+        targetPerPlatform: 50,
+        displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "twitter",
+            actor: "twitter_search_tweets",
+            mode: "async",
+            params: { keyword: "Jokowi Gibran" },
+          },
+        ],
+      },
+    };
+    const candidates = [
+      {
+        platform: "twitter",
+        text: "Jokowi dan Gibran menghadiri agenda nasional",
+        postedAt: "2026-09-01T03:00:00.000Z",
+        url: "https://x.com/media/status/1",
+        metricAvailability: ["likes", "comments"],
+        likesCount: 99,
+        commentsCount: 49,
+      },
+    ];
+    const lane = (index: number) => ({
+      platform: "twitter",
+      actor: "twitter_search_tweets",
+      query: "Jokowi Gibran",
+      status: "completed",
+      records: index === 0 ? 50 : 10,
+    });
+
+    const pending = funnelForSchedule(
+      value,
+      ["Jokowi Gibran"],
+      candidates,
+      [],
+      [0, 1, 2].map(lane),
+    );
+    const exhausted = funnelForSchedule(
+      value,
+      ["Jokowi Gibran"],
+      candidates,
+      [],
+      [0, 1, 2, 3].map(lane),
+    );
+    const failedLane = funnelForSchedule(
+      value,
+      ["Jokowi Gibran"],
+      candidates,
+      [],
+      [0, 1, 2, 3].map((index) =>
+        index === 3 ? { ...lane(index), status: "failed" } : lane(index),
+      ),
+    );
+
+    expect(pending.twitter).toMatchObject({ attemptedLanes: 3, exhausted: false });
+    expect(exhausted.twitter).toMatchObject({
+      raw: 80,
+      engagementQualified: 0,
+      attemptedLanes: 4,
+      exhausted: true,
+      shortfallReason: "below_engagement_threshold",
+    });
+    expect(failedLane.twitter).toMatchObject({
+      attemptedLanes: 4,
+      exhausted: false,
+      shortfallReason: "source_lane_failed",
+    });
   });
 
   it("treats an editorially spaced acronym as the scheduled query for comment coverage", () => {
@@ -2606,7 +3180,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("removes the Schedule date window from engine collection tasks", () => {
+  it("keeps the rolling Schedule date window on engine collection tasks", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-04T03:00:00.000Z"));
     try {
       const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
@@ -2634,14 +3208,30 @@ describe("SchedulerJobProcessor", () => {
         },
       ]);
 
-      expect(tasks[0]?.params).toEqual({ keyword: "TNI", collection_window: "all_available" });
-      expect(tasks[1]?.params).toEqual({ keyword: "TNI", collection_window: "all_available" });
+      expect(tasks[0]?.params).toEqual({
+        keyword: "TNI",
+        collection_window: "schedule_selection",
+        date_from: "2026-07-29",
+        date_to: "2026-08-04",
+        lookback_days: 7,
+        days: 7,
+      });
+      expect(tasks[1]?.params).toEqual({
+        keyword: "TNI",
+        collection_window: "schedule_selection",
+        date_from: "2026-07-29",
+        date_to: "2026-08-04",
+        lookback_days: 7,
+        days: 7,
+        since: "2026-07-29",
+        until: "2026-08-05",
+      });
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it("keeps a custom source window only in Schedule selection", () => {
+  it("passes a custom source window to Twitter collection and final selection", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const customMessage: SchedulerQueueMessage = {
       ...message,
@@ -2681,7 +3271,13 @@ describe("SchedulerJobProcessor", () => {
 
     expect(tasks[0]?.params).toEqual({
       keyword: "prabowo",
-      collection_window: "all_available",
+      collection_window: "schedule_selection",
+      date_from: "2026-08-01",
+      date_to: "2026-08-09",
+      lookback_days: 9,
+      days: 9,
+      since: "2026-08-01",
+      until: "2026-08-10",
     });
   });
 

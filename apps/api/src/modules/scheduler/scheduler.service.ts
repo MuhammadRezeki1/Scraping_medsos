@@ -192,6 +192,27 @@ export class SchedulerService {
         ? this.archivedSchedulerDisplayName(scheduler.name, id)
         : scheduler.name,
     };
+    const latestExecution = readableScheduler.executions?.[0];
+    const latestQueuePayload = this.jsonRecord(readableScheduler.queueItems?.[0]?.payload);
+    const activeMission = latestExecution
+      ? {
+          ...this.missionProgress(
+            {
+              ...latestExecution,
+              engineJobs: [],
+            },
+            { normalizeOutputs: false },
+          ),
+          type:
+            typeof latestQueuePayload?.missionType === "string"
+              ? latestQueuePayload.missionType
+              : "scheduled",
+          priority:
+            typeof latestQueuePayload?.missionPriority === "string"
+              ? latestQueuePayload.missionPriority
+              : "HIGH",
+        }
+      : null;
     const rawConfiguration = this.jsonRecord(readableScheduler.configuration);
     const previewLoader = (
       this.repository as SchedulerRepository & {
@@ -201,6 +222,7 @@ export class SchedulerService {
     if (rawConfiguration?.type !== "engine_actor_group" || typeof previewLoader !== "function") {
       return {
         ...readableScheduler,
+        activeMission,
         dataFilter: this.safeSchedulerDataFilter(readableScheduler.configuration),
         datasetPreview: null,
       };
@@ -216,6 +238,7 @@ export class SchedulerService {
     if (configuration.type !== "engine_actor_group") {
       return {
         ...readableScheduler,
+        activeMission,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: null,
@@ -243,6 +266,7 @@ export class SchedulerService {
       });
       return {
         ...readableScheduler,
+        activeMission,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: {
@@ -262,6 +286,7 @@ export class SchedulerService {
     } catch (error) {
       return {
         ...readableScheduler,
+        activeMission,
         configuration: configuration as unknown as Prisma.JsonValue,
         dataFilter,
         datasetPreview: {
@@ -1277,10 +1302,63 @@ export class SchedulerService {
           url: post.sourceUrl ?? url,
           imageUrl,
           postedAt: post.postedAt?.toISOString() ?? String(source.postedAt ?? ""),
-          likesCount: Number(post.likeCount),
-          commentsCount: Number(post.commentCount),
-          viewsCount: Number(post.viewCount),
-          sharesCount: Number(post.shareCount),
+          // The report snapshot may contain fresher provider metrics than the
+          // asynchronously persisted Dataset Center row. Hydration enriches
+          // identity, caption, thumbnails, and comments, but must never make
+          // engagement go backwards after the hard display filter selected it.
+          likesCount: Math.max(
+            this.maximumProviderMetric(source.metadata, [
+              "likesCount",
+              "likeCount",
+              "likes_count",
+              "like_count",
+            ]),
+            Number(source.likesCount ?? 0),
+            Number(post.likeCount),
+          ),
+          commentsCount: Math.max(
+            this.maximumProviderMetric(source.metadata, [
+              "commentsCount",
+              "commentCount",
+              "comments_count",
+              "comment_count",
+              "replyCount",
+              "reply_count",
+            ]),
+            Number(source.commentsCount ?? 0),
+            Number(post.commentCount),
+          ),
+          viewsCount: Math.max(
+            this.maximumProviderMetric(source.metadata, [
+              "viewsCount",
+              "viewCount",
+              "views_count",
+              "view_count",
+            ]),
+            Number(source.viewsCount ?? 0),
+            Number(post.viewCount),
+          ),
+          sharesCount: Math.max(
+            this.maximumProviderMetric(source.metadata, [
+              "sharesCount",
+              "shareCount",
+              "shares_count",
+              "share_count",
+              "retweetCount",
+              "retweet_count",
+            ]),
+            Number(source.sharesCount ?? 0),
+            Number(post.shareCount),
+          ),
+          metricAvailability: [
+            ...(Array.isArray(source.metricAvailability)
+              ? source.metricAvailability.map(String)
+              : []),
+            "likes",
+            "comments",
+            "views",
+            "shares",
+          ].filter((value, index, values) => values.indexOf(value) === index),
           query: matchedQueries.join(", ") || String(source.query ?? ""),
           matchedQueries,
           masterTopic: post.masterTopic?.name ?? null,
@@ -1300,6 +1378,22 @@ export class SchedulerService {
       }),
     );
     return { ...report, sources: hydrated };
+  }
+
+  private maximumProviderMetric(value: unknown, acceptedKeys: string[], depth = 0): number {
+    if (depth > 8 || !value || typeof value !== "object" || Array.isArray(value)) return 0;
+    const accepted = new Set(acceptedKeys.map((key) => key.toLocaleLowerCase()));
+    let maximum = 0;
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      if (accepted.has(key.toLocaleLowerCase())) {
+        const metric = Number(nested);
+        if (Number.isFinite(metric)) maximum = Math.max(maximum, metric);
+      }
+      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+        maximum = Math.max(maximum, this.maximumProviderMetric(nested, acceptedKeys, depth + 1));
+      }
+    }
+    return maximum;
   }
 
   private thumbnailFromStoredMetadata(value: unknown, depth = 0): string | null {
@@ -1608,6 +1702,7 @@ export class SchedulerService {
     const normalizeOutputs = options.normalizeOutputs !== false;
     const persistedProgress = this.jsonRecord(execution.progressState);
     const persistedDatasets = this.jsonRecord(persistedProgress?.datasets);
+    const persistedSelectionFunnel = this.jsonRecord(persistedProgress?.selectionFunnel);
     const persistedCommentPlan = this.jsonRecord(persistedProgress?.commentPlan);
     const persistedCommentLimits = this.jsonRecord(persistedCommentPlan?.limits);
     const persistedCommentCoverage = this.jsonRecord(persistedProgress?.commentCoverage);
@@ -1627,6 +1722,11 @@ export class SchedulerService {
       const actor = typeof input?.actor === "string" ? input.actor : "";
       const taskKey = typeof input?.schedulerTaskKey === "string" ? input.schedulerTaskKey : "";
       return /comments|replies/i.test(actor) || taskKey.startsWith("scheduler-comment:");
+    };
+    const isMetricHydrationJob = (job: (typeof execution.engineJobs)[number]) => {
+      const input = this.jsonRecord(job.input);
+      const params = this.jsonRecord(input?.params);
+      return params?.scheduler_metric_hydration === true;
     };
     const allCommentJobs = execution.engineJobs.filter(isCommentJob);
     // A runtime retry creates a new EngineJob for the same schedulerTaskKey.
@@ -1654,7 +1754,9 @@ export class SchedulerService {
       latestCommentAttempts.set(key, job);
     }
     const commentJobs = [...latestCommentAttempts.values()];
-    const searchJobs = execution.engineJobs.filter((job) => !isCommentJob(job));
+    const searchJobs = execution.engineJobs.filter(
+      (job) => !isCommentJob(job) && !isMetricHydrationJob(job),
+    );
     const order = ["instagram", "tiktok", "twitter", "news"];
     const plannedPlatforms = order.filter((platform) => platform in (desiredTargets ?? {}));
     const observedPlatforms = order.filter((platform) =>
@@ -2193,6 +2295,7 @@ export class SchedulerService {
           : execution.createdAt.toISOString()),
       etaSeconds,
       datasets: Object.fromEntries(platformProgress.map((item) => [item.platform, item.records])),
+      selectionFunnel: persistedSelectionFunnel ?? {},
       platforms: platformProgress,
       timeline,
     };

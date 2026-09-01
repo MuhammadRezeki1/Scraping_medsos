@@ -2835,6 +2835,17 @@ export function SchedulerDetail({
     configuration.type === "engine_actor_group"
       ? Math.min(50, Math.max(1, Math.trunc(Number(configuration.targetPerPlatform ?? 50))))
       : 50;
+  const missionFinalCount = (platform: string): number | undefined => {
+    if (!item.activeMission) return undefined;
+    const funnelFinal = Number(item.activeMission.selectionFunnel?.[platform]?.final);
+    if (Number.isFinite(funnelFinal)) return Math.max(0, Math.trunc(funnelFinal));
+    const datasetFinal = Number(item.activeMission.datasets?.[platform]);
+    if (Number.isFinite(datasetFinal)) return Math.max(0, Math.trunc(datasetFinal));
+    const platformFinal = Number(
+      item.activeMission.platforms.find((candidate) => candidate.platform === platform)?.records,
+    );
+    return Number.isFinite(platformFinal) ? Math.max(0, Math.trunc(platformFinal)) : undefined;
+  };
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
@@ -2900,6 +2911,8 @@ export function SchedulerDetail({
                       }
                     >
                       {(() => {
+                        const finalCount = missionFinalCount(task.platform);
+                        if (finalCount !== undefined) return finalCount;
                         const query = String(task.params.keyword ?? task.params.hashtag ?? "");
                         const exactQuery = Object.keys(item.datasetPreview.queryCounts).find(
                           (candidate) => candidate.toLowerCase() === query.toLowerCase(),
@@ -2908,7 +2921,7 @@ export function SchedulerDetail({
                           ? (item.datasetPreview.queryCounts[exactQuery]?.[task.platform] ?? 0)
                           : (item.datasetPreview.counts[task.platform] ?? 0);
                       })()}{" "}
-                      tersedia
+                      {missionFinalCount(task.platform) !== undefined ? "hasil final" : "tersedia"}
                     </Badge>
                   ) : null}
                   <Badge variant="info">{task.actor}</Badge>
@@ -2933,6 +2946,9 @@ export function SchedulerDetail({
         schedulerId={item.id}
         readOnly={readOnly}
         configuredQuery={query}
+        {...(configuration.type === "engine_actor_group" && configuration.queryMode
+          ? { queryMode: configuration.queryMode }
+          : {})}
         maxPostsPerPlatform={maxPostsPerPlatform}
         {...(configuration.type === "engine_actor_group"
           ? {
@@ -3095,6 +3111,7 @@ function SchedulerExecutionResults({
   schedulerId,
   readOnly,
   configuredQuery,
+  queryMode,
   preloadedSources,
   maxPostsPerPlatform,
   displayFilters,
@@ -3107,6 +3124,7 @@ function SchedulerExecutionResults({
   schedulerId: string;
   readOnly: boolean;
   configuredQuery?: string;
+  queryMode?: QueryMode;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
@@ -3204,7 +3222,10 @@ function SchedulerExecutionResults({
           <div className="grid gap-2 lg:grid-cols-2">
             {executions.map((execution) => {
               const active = execution.id === effectiveExecutionId;
-              const records = execution.jobs.reduce((total, job) => total + job.records, 0);
+              const records = execution.mission.platforms.reduce(
+                (total, platform) => total + platform.records,
+                0,
+              );
               const canDelete = !readOnly && execution.status.toLowerCase() === "cancelled";
               return (
                 <div
@@ -3281,6 +3302,7 @@ function SchedulerExecutionResults({
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}
+                {...(queryMode ? { queryMode } : {})}
                 maxPostsPerPlatform={maxPostsPerPlatform}
                 {...(displayFilters ? { displayFilters } : {})}
                 {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
@@ -3551,8 +3573,8 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <h4 className="font-mono text-sm font-bold">Live Collection Status</h4>
           <p className="text-xs text-muted-foreground">{missionTaskLabel(mission.currentTask)}</p>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Jumlah platform adalah hasil scrape engine terbaru. Dataset laporan menggabungkan hasil
-            ini dengan Dataset Center, lalu filter engagement hanya mengatur postingan yang tampil.
+            Jumlah platform adalah hasil final setelah tanggal, Natural AND, deduplikasi, dan filter
+            engagement. Kandidat mentah engine tetap dicatat terpisah di funnel seleksi.
           </p>
         </div>
         <Badge variant={statusVariant(mission.status)} title={statusTitle(mission.status)}>
@@ -3585,7 +3607,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
               {platform.status === "partial" ? "completed" : platform.status} · {platform.records}/
-              {platform.target} hasil scrape baru
+              {platform.target} hasil final
             </p>
             <p className="mt-1 text-muted-foreground">
               {missionPlatformStage(platform)}
@@ -3594,6 +3616,45 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           </div>
         ))}
       </div>
+      {mission.selectionFunnel && Object.keys(mission.selectionFunnel).length > 0 ? (
+        <div className="space-y-2 border-t border-border pt-3">
+          <p className="font-mono text-xs font-bold">Funnel Seleksi Postingan</p>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {mission.platforms.map((platform) => {
+              const funnel = mission.selectionFunnel?.[platform.platform];
+              if (!funnel) return null;
+              return (
+                <div
+                  key={platform.platform}
+                  className="rounded-md border border-border p-3 text-xs"
+                >
+                  <p className="font-semibold">{platformLabel(platform.platform)}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    Mentah {funnel.raw} · cache {funnel.cached} · unik {funnel.unique}
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    Tanggal {funnel.inDate} · relevan {funnel.relevant} · metrik lengkap{" "}
+                    {funnel.metricsComplete}
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    Hydration {funnel.hydrationSucceeded}/{funnel.hydrationAttempted} · lane{" "}
+                    {funnel.attemptedLanes}
+                  </p>
+                  <p className="mt-1 font-semibold text-foreground">
+                    Lolos engagement {funnel.engagementQualified} · final {funnel.final}/
+                    {funnel.desired}
+                  </p>
+                  {funnel.shortfallReason ? (
+                    <p className="mt-1 break-words font-mono text-[10px] text-muted-foreground">
+                      {funnel.shortfallReason}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
       <div className="space-y-2 border-t border-border pt-3">
         <p className="font-mono text-xs font-bold">Collection Timeline · UTC+7</p>
         {mission.timeline.map((event, index) => (

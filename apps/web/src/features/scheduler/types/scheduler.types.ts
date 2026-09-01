@@ -164,6 +164,25 @@ export interface SchedulerMission {
   updatedAt?: string;
   etaSeconds: number;
   datasets: Record<string, number>;
+  selectionFunnel?: Record<
+    string,
+    {
+      raw: number;
+      cached: number;
+      unique: number;
+      inDate: number;
+      relevant: number;
+      hydrationAttempted: number;
+      hydrationSucceeded: number;
+      metricsComplete: number;
+      engagementQualified: number;
+      final: number;
+      desired: number;
+      attemptedLanes: number;
+      exhausted: boolean;
+      shortfallReason: string | null;
+    }
+  >;
   platforms: SchedulerMissionPlatform[];
   timeline: Array<{ event: string; timestamp: string; timestampWib: string }>;
 }
@@ -272,6 +291,10 @@ export interface SchedulerDailyReport {
     matchedQueries?: string[];
     author: string;
     caption: string;
+    title?: string;
+    summary?: string;
+    normalizedCaption?: string;
+    metadata?: Record<string, unknown>;
     url: string;
     imageUrl: string;
     postedAt: string;
