@@ -36,6 +36,51 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("aborts an in-flight scheduled AI analysis when its execution is cancelled", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.CANCELLED })),
+    };
+    let analysisSignal: AbortSignal | undefined;
+    const analyzer = jest.fn(
+      async (
+        _context: string,
+        _title: string,
+        _sources: Array<Record<string, unknown>>,
+        options: { signal: AbortSignal },
+      ) => {
+        analysisSignal = options.signal;
+        return await new Promise<never>((_resolve, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            { once: true },
+          );
+        });
+      },
+    );
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const internals = processor as unknown as {
+      generateScheduledAnalysis(
+        databaseAnalyzer: typeof analyzer,
+        context: string,
+        title: string,
+        sources: Array<Record<string, unknown>>,
+        value: SchedulerQueueMessage,
+      ): Promise<unknown>;
+    };
+
+    await expect(
+      internals.generateScheduledAnalysis(analyzer, "context", "title", [], message),
+    ).rejects.toMatchObject({ name: "SchedulerExecutionCancelledError" });
+    expect(analysisSignal?.aborted).toBe(true);
+    expect(analyzer).toHaveBeenCalledTimes(1);
+  });
+
   it("sums separate keyword scrape coverage without double-counting retries", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -3768,7 +3813,14 @@ describe("SchedulerJobProcessor", () => {
     jest.useFakeTimers();
     try {
       const reports = {};
-      const processor = new SchedulerJobProcessor({} as never, {} as never, reports as never);
+      const repository = {
+        findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      };
+      const processor = new SchedulerJobProcessor(
+        repository as never,
+        {} as never,
+        reports as never,
+      );
       const fallback = {
         analysis: { summary: "Fallback database" },
         intelligence: { executiveSummary: "Fallback database" },
@@ -3794,9 +3846,16 @@ describe("SchedulerJobProcessor", () => {
             context: string,
             title: string,
             sources: Array<Record<string, unknown>>,
+            value: SchedulerQueueMessage,
           ): Promise<typeof fallback>;
         }
-      ).generateScheduledAnalysis(databaseAnalyzer, "context", "title", [{ platform: "news" }]);
+      ).generateScheduledAnalysis(
+        databaseAnalyzer,
+        "context",
+        "title",
+        [{ platform: "news" }],
+        message,
+      );
 
       await jest.advanceTimersByTimeAsync(5_000);
       await expect(resultPromise).resolves.toBe(fallback);

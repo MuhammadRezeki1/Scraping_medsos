@@ -2028,14 +2028,7 @@ export class SchedulerJobProcessor {
     let generated;
     if (typeof databaseAnalyzer === "function") {
       generated = await this.withMissionHeartbeat(
-        this.generateScheduledAnalysis(
-          databaseAnalyzer,
-          analysisContext,
-          title,
-          sources,
-          message.workspaceId,
-          message.executionId,
-        ),
+        this.generateScheduledAnalysis(databaseAnalyzer, analysisContext, title, sources, message),
         message,
         {
           progress: 97,
@@ -2078,6 +2071,7 @@ export class SchedulerJobProcessor {
         },
       );
     }
+    if (await this.isExecutionCancelled(message)) return [];
     const analysisDurationMs = Date.now() - analysisStartedAt;
     const analysis = {
       ...generated.analysis,
@@ -2100,6 +2094,7 @@ export class SchedulerJobProcessor {
       synchronizedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
+    if (await this.isExecutionCancelled(message)) return [];
 
     const savedReport = await this.reports.create(message.workspaceId, message.userId, {
       investigationId: message.investigationId,
@@ -2171,8 +2166,7 @@ export class SchedulerJobProcessor {
     context: string,
     title: string,
     sources: Array<Record<string, unknown>>,
-    workspaceId: string,
-    executionId: string,
+    message: SchedulerQueueMessage,
   ): ReturnType<ReportService["analyzeDatabaseSources"]> {
     const attempts = this.scheduledAnalysisAttempts();
     const timeoutMs = this.scheduledAnalysisTimeoutMs(sources);
@@ -2182,39 +2176,54 @@ export class SchedulerJobProcessor {
       attempted = attempt;
       const controller = new AbortController();
       try {
-        return await this.withTimeout(
-          databaseAnalyzer.call(this.reports, context, title, sources, {
-            requireLiveAi: true,
-            analysisJobId: executionId,
-            signal: controller.signal,
-            onProgress: async (progress) => {
-              const stage = String(progress.stage ?? "analysis");
-              const status = String(progress.status ?? "running");
-              const platform = typeof progress.platform === "string" ? progress.platform : "report";
-              await this.updateMissionProgressFromAiStage(
-                workspaceId,
-                executionId,
-                stage,
-                status,
-                platform,
-                progress.completed,
-                progress.total,
-              );
-            },
-          }),
-          timeoutMs,
-          `Analisis AI schedule melewati batas waktu ${timeoutMs}ms`,
+        return await this.withExecutionCancellation(
+          this.withTimeout(
+            databaseAnalyzer.call(this.reports, context, title, sources, {
+              requireLiveAi: true,
+              analysisJobId: message.executionId,
+              signal: controller.signal,
+              onProgress: async (progress) => {
+                const stage = String(progress.stage ?? "analysis");
+                const status = String(progress.status ?? "running");
+                const platform =
+                  typeof progress.platform === "string" ? progress.platform : "report";
+                await this.updateMissionProgressFromAiStage(
+                  message.workspaceId,
+                  message.executionId,
+                  stage,
+                  status,
+                  platform,
+                  progress.completed,
+                  progress.total,
+                );
+              },
+            }),
+            timeoutMs,
+            `Analisis AI schedule melewati batas waktu ${timeoutMs}ms`,
+            () => controller.abort(),
+          ),
+          message,
           () => controller.abort(),
         );
       } catch (error) {
+        if (
+          this.isExecutionCancellationError(error) ||
+          (await this.isExecutionCancelled(message))
+        ) {
+          controller.abort();
+          throw this.executionCancellationError();
+        }
         lastError = error;
-        const message = error instanceof Error ? error.message : String(error);
+        const errorMessage = error instanceof Error ? error.message : String(error);
         this.logger.warn(
-          `Analisis AI schedule gagal pada percobaan ${attempt}/${attempts}: ${message}`,
+          `Analisis AI schedule gagal pada percobaan ${attempt}/${attempts}: ${errorMessage}`,
         );
         if (this.isScheduledAnalysisTimeout(error)) break;
         if (attempt < attempts) {
-          await this.delay(this.scheduledAnalysisRetryDelayMs(attempt));
+          await this.withExecutionCancellation(
+            this.delay(this.scheduledAnalysisRetryDelayMs(attempt)),
+            message,
+          );
         }
       }
     }
@@ -2252,6 +2261,50 @@ export class SchedulerJobProcessor {
 
   private isScheduledAnalysisTimeout(error: unknown): boolean {
     return error instanceof Error && error.name === "ScheduledAnalysisTimeoutError";
+  }
+
+  private executionCancellationError(): Error {
+    const error = new Error("Scheduler execution cancelled during AI analysis");
+    error.name = "SchedulerExecutionCancelledError";
+    return error;
+  }
+
+  private isExecutionCancellationError(error: unknown): boolean {
+    return error instanceof Error && error.name === "SchedulerExecutionCancelledError";
+  }
+
+  private async withExecutionCancellation<T>(
+    work: Promise<T>,
+    message: SchedulerQueueMessage,
+    onCancel?: () => void,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const cancellation = new Promise<never>((_resolve, reject) => {
+      const check = async (): Promise<void> => {
+        try {
+          const cancelled = await this.isExecutionCancelled(message);
+          if (settled) return;
+          if (cancelled) {
+            onCancel?.();
+            reject(this.executionCancellationError());
+            return;
+          }
+        } catch {
+          // A transient repository read must not abort a valid analysis. The
+          // next poll will retry while the underlying work remains active.
+        }
+        if (!settled) timer = setTimeout(() => void check(), 1_000);
+      };
+      void check();
+    });
+
+    try {
+      return await Promise.race([work, cancellation]);
+    } finally {
+      settled = true;
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async withTimeout<T>(
