@@ -726,7 +726,9 @@ export class SchedulerService {
   async executions(workspaceId: string, id: string) {
     await this.schedulerReadIdentity(workspaceId, id);
     const executions = await this.repository.executions(workspaceId, id);
-    return executions.map((execution) => this.serializeExecution(execution));
+    return executions.map((execution) =>
+      this.serializeExecution(execution, { normalizeOutputs: false }),
+    );
   }
 
   async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
@@ -742,15 +744,22 @@ export class SchedulerService {
         : [];
     // A persisted report already contains the normalized evidence required by
     // the terminal analysis screen. Avoid loading and serializing multi-megabyte
-    // raw provider payloads in that case; active/legacy executions still receive
-    // their job output so live progress and fallback rendering keep working.
-    const execution = await this.repository.executionDetail(
+    // raw provider payloads in that case. Small active/legacy executions still
+    // receive job output for fallback rendering; large missions use persisted
+    // progress and Dataset Center sources so the status endpoint stays responsive.
+    const executionMetadata = await this.repository.executionDetail(
       workspaceId,
       schedulerId,
       executionId,
-      persistedReports.length === 0,
+      false,
     );
-    if (!execution) throw new NotFoundException("Scheduler execution not found");
+    if (!executionMetadata) throw new NotFoundException("Scheduler execution not found");
+    const includeJobOutput =
+      persistedReports.length === 0 && executionMetadata.engineJobs.length <= 40;
+    const execution = includeJobOutput
+      ? ((await this.repository.executionDetail(workspaceId, schedulerId, executionId, true)) ??
+        executionMetadata)
+      : executionMetadata;
     const legacyDailyReport =
       typeof historyLoader === "function"
         ? null
@@ -776,14 +785,15 @@ export class SchedulerService {
         ? []
         : await this.executionLiveSources(workspaceId, execution.engineJobs);
     return {
-      ...this.serializeExecution(execution, { normalizeOutputs: persistedReports.length === 0 }),
+      ...this.serializeExecution(execution, { normalizeOutputs: includeJobOutput }),
       dailyReport: reportHistory[0] ?? null,
       analysisHistory: reportHistory,
       selectionWindow: this.executionSelectionWindow(execution.engineJobs, execution.progressState),
       liveSources,
       jobs: execution.engineJobs.map((job) => {
-        const normalizedOutput =
-          persistedReports.length > 0 ? null : normalizeEngineResult(job.output, job.input);
+        const normalizedOutput = includeJobOutput
+          ? normalizeEngineResult(job.output, job.input)
+          : null;
         const output = this.jsonRecord(normalizedOutput);
         return {
           id: job.id,
@@ -792,10 +802,10 @@ export class SchedulerService {
           actor: this.jobActor(job.input),
           jobId: job.externalJobId ?? job.id,
           status: job.status.toLowerCase(),
-          records: persistedReports.length > 0 ? 0 : engineResultRecords(normalizedOutput),
+          records: includeJobOutput ? engineResultRecords(normalizedOutput) : 0,
           target: job.target,
           errorMessage: job.errorMessage,
-          result: persistedReports.length > 0 ? null : (output?.result ?? normalizedOutput),
+          result: includeJobOutput ? (output?.result ?? normalizedOutput) : null,
           retrievedAt:
             typeof output?.retrievedAt === "string"
               ? output.retrievedAt
@@ -915,7 +925,12 @@ export class SchedulerService {
     executionId: string,
   ) {
     await this.schedulerIdentity(workspaceId, schedulerId);
-    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
+    const execution = await this.repository.executionDetail(
+      workspaceId,
+      schedulerId,
+      executionId,
+      false,
+    );
     if (!execution) throw new NotFoundException("Riwayat eksekusi tidak ditemukan");
     if (execution.status !== JobStatus.CANCELLED) {
       throw new BadRequestException(
@@ -936,7 +951,12 @@ export class SchedulerService {
     executionId: string,
   ) {
     const scheduler = await this.detail(workspaceId, schedulerId);
-    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
+    const execution = await this.repository.executionDetail(
+      workspaceId,
+      schedulerId,
+      executionId,
+      false,
+    );
     if (!execution) throw new NotFoundException("Scheduler execution not found");
     if (["CREATED", "QUEUED", "RUNNING", "RETRYING"].includes(String(execution.status))) {
       throw new ConflictException(

@@ -975,19 +975,48 @@ export class SchedulerRepository {
   }
 
   executions(workspaceId: string, schedulerId: string) {
-    return this.prisma.schedulerExecution.findMany({
-      where: { workspaceId, schedulerId },
-      include: {
-        engineJobs: {
-          include: {
-            engine: { select: { platform: true, name: true } },
+    return this.prisma.schedulerExecution
+      .findMany({
+        where: { workspaceId, schedulerId },
+        select: {
+          id: true,
+          status: true,
+          attempt: true,
+          startedAt: true,
+          finishedAt: true,
+          durationMs: true,
+          errorMessage: true,
+          correlationId: true,
+          validationStatus: true,
+          plannedTargets: true,
+          progressState: true,
+          createdAt: true,
+          engineJobs: {
+            select: {
+              id: true,
+              externalJobId: true,
+              status: true,
+              target: true,
+              input: true,
+              errorMessage: true,
+              startedAt: true,
+              finishedAt: true,
+              createdAt: true,
+              updatedAt: true,
+              engine: { select: { platform: true, name: true } },
+            },
+            orderBy: { createdAt: "asc" },
           },
-          orderBy: { createdAt: "asc" },
         },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 20,
-    });
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      })
+      .then((executions) =>
+        executions.map((execution) => ({
+          ...execution,
+          engineJobs: execution.engineJobs.map((job) => ({ ...job, output: null })),
+        })),
+      );
   }
 
   async executionDetail(

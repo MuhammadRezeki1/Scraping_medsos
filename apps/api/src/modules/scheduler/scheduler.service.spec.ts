@@ -1126,6 +1126,56 @@ describe("SchedulerService", () => {
     expect(repository.findById).toHaveBeenCalledWith("workspace-1", archived.id);
   });
 
+  it("serializes execution history from persisted progress without normalizing raw job output", async () => {
+    const createdAt = new Date("2026-09-02T11:30:00.000Z");
+    const repository = {
+      findIdentityIncludingDeleted: jest.fn(async () => ({ id: "scheduler-1" })),
+      executions: jest.fn(async () => [
+        {
+          id: "execution-1",
+          status: JobStatus.RUNNING,
+          attempt: 1,
+          startedAt: createdAt,
+          finishedAt: null,
+          durationMs: null,
+          errorMessage: null,
+          plannedTargets: { desired: { instagram: 34 }, actual: { instagram: 12 } },
+          progressState: { datasets: { instagram: 12 } },
+          createdAt,
+          engineJobs: [
+            {
+              id: "job-1",
+              externalJobId: "upstream-1",
+              status: JobStatus.COMPLETED,
+              target: "RUU perampasan aset",
+              input: { actor: "keyword_search", params: { keyword: "RUU perampasan aset" } },
+              output: null,
+              errorMessage: null,
+              startedAt: createdAt,
+              finishedAt: createdAt,
+              createdAt,
+              updatedAt: createdAt,
+              engine: { platform: "instagram", name: "Instagram" },
+            },
+          ],
+        },
+      ]),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const executions = await service.executions("workspace-1", "scheduler-1");
+
+    expect(executions[0]?.mission.platforms).toEqual(
+      expect.arrayContaining([expect.objectContaining({ platform: "instagram", records: 12 })]),
+    );
+    expect(executions[0]?.jobs[0]).toMatchObject({ records: 0, resultAvailable: false });
+  });
+
   it("maps broad social collection and official News filters into the detail API", async () => {
     const repository = {
       findById: jest.fn(async () => ({
@@ -2663,6 +2713,61 @@ describe("SchedulerService", () => {
 
     expect(detail.jobs[0]?.records).toBe(20);
     expect((detail.jobs[0]?.result as { posts: unknown[] }).posts).toHaveLength(20);
+  });
+
+  it("keeps large active execution details responsive by omitting raw job payloads", async () => {
+    const createdAt = new Date("2026-09-02T11:30:00.000Z");
+    const engineJobs = Array.from({ length: 41 }, (_, index) => ({
+      id: `job-${index}`,
+      externalJobId: `upstream-${index}`,
+      status: JobStatus.COMPLETED,
+      target: "RUU perampasan aset",
+      input: { actor: "keyword_search", params: { keyword: "RUU perampasan aset" } },
+      output: { result: { posts: Array.from({ length: 100 }, () => ({ caption: "large" })) } },
+      errorMessage: null,
+      startedAt: createdAt,
+      finishedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
+      engine: { platform: "instagram", name: "Instagram" },
+    }));
+    const repository = {
+      findById: jest.fn(async () => ({ id: "scheduler-1", workspaceId: "workspace-1" })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-large",
+        status: JobStatus.RUNNING,
+        attempt: 1,
+        startedAt: createdAt,
+        finishedAt: null,
+        durationMs: null,
+        errorMessage: null,
+        plannedTargets: { desired: { instagram: 50 }, actual: { instagram: 34 } },
+        progressState: { datasets: { instagram: 34 } },
+        createdAt,
+        engineJobs,
+      })),
+      dailyReportForExecution: jest.fn(async () => null),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    const detail = await service.executionDetail("workspace-1", "scheduler-1", "execution-large");
+
+    expect(repository.executionDetail).toHaveBeenCalledTimes(1);
+    expect(repository.executionDetail).toHaveBeenCalledWith(
+      "workspace-1",
+      "scheduler-1",
+      "execution-large",
+      false,
+    );
+    expect(detail.mission.platforms).toEqual(
+      expect.arrayContaining([expect.objectContaining({ platform: "instagram", records: 34 })]),
+    );
+    expect(detail.jobs.every((job) => job.result === null && job.records === 0)).toBe(true);
   });
 
   it("exposes cached social posts and comments while a schedule is still in comment stage", async () => {

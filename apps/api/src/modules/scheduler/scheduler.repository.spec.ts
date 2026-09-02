@@ -61,6 +61,30 @@ describe("SchedulerRepository", () => {
     expect(execution?.engineJobs[0]).toMatchObject({ id: "job-1", output: null });
   });
 
+  it("loads execution history metadata without raw engine output", async () => {
+    let receivedQuery: Record<string, unknown> | undefined;
+    const findMany = jest.fn(async (query: Record<string, unknown>) => {
+      receivedQuery = query;
+      return [
+        {
+          id: "execution-1",
+          engineJobs: [
+            { id: "job-1", input: {}, engine: { platform: "instagram", name: "Instagram" } },
+          ],
+        },
+      ];
+    });
+    const repository = new SchedulerRepository({ schedulerExecution: { findMany } } as never);
+
+    const executions = await repository.executions("workspace-1", "scheduler-1");
+
+    const select = receivedQuery?.select as {
+      engineJobs?: { select?: Record<string, unknown> };
+    };
+    expect(select.engineJobs?.select).not.toHaveProperty("output");
+    expect(executions[0]?.engineJobs[0]).toMatchObject({ id: "job-1", output: null });
+  });
+
   it("loads an archived scheduler only through the read-specific lookup", async () => {
     const findFirst = jest.fn(async () => ({ id: "scheduler-archived" }));
     const repository = new SchedulerRepository({ scheduler: { findFirst } } as never);
