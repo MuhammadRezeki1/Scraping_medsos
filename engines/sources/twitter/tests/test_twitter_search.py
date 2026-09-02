@@ -46,6 +46,29 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(intent.concept_groups[1], ("jakarta",))
         self.assertTrue(tweet_matches_intent(tweet("1", "Aksi demo Jakarta hari ini"), intent))
 
+    def test_ruu_asset_seizure_accepts_validated_root_variations(self) -> None:
+        intent = resolve_twitter_query_intent("ruu AND perampasan AND aset")
+
+        self.assertEqual(intent.kind, "MULTI_CONCEPT")
+        self.assertEqual(intent.concept_groups[0], ("ruu",))
+        self.assertIn("perampas", intent.concept_groups[1])
+        self.assertTrue(tweet_matches_intent(tweet("1", "Draf RUU Perampas kembali dibahas"), intent))
+        self.assertTrue(tweet_matches_intent(tweet("2", "Aset koruptor dirampas lewat RUU"), intent))
+        self.assertTrue(tweet_matches_intent(tweet("3", "Dukung #ruuperampasanaset"), intent))
+        self.assertFalse(tweet_matches_intent(tweet("4", "Rapat RUU kesehatan"), intent))
+        self.assertFalse(tweet_matches_intent(tweet("5", "Perampasan aset negara"), intent))
+
+    def test_ruu_plan_accepts_validated_ai_variants_without_dates(self) -> None:
+        plan = twitter_discovery_plan(
+            "ruu AND perampasan AND aset",
+            query_variants=["ruu merampas", "kesehatan nasional"],
+        )
+
+        queries = [item.query for item in plan]
+        self.assertTrue(any(item.stage == "AI_EXPANSION" and "ruu merampas" in item.query for item in plan))
+        self.assertFalse(any("kesehatan nasional" in query for query in queries))
+        self.assertFalse(any("since:" in query or "until:" in query for query in queries))
+
     def test_rejects_candidate_with_only_karhutla(self) -> None:
         intent = resolve_twitter_query_intent("karhutla riau")
         self.assertFalse(tweet_matches_intent(tweet("1", "Karhutla meluas di Kalimantan"), intent))
@@ -213,7 +236,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         service = self.service()
         irrelevant = [tweet(str(index), f"Karhutla Kalimantan {index}") for index in range(50)]
         valid = tweet("valid", "Karhutla di Riau bertambah")
-        service._search_query = AsyncMock(side_effect=[irrelevant, [valid], *([[]] * 10)])
+        service._search_query = AsyncMock(side_effect=[irrelevant, [valid], *([[]] * 40)])
         result = await service.search_tweets_with_diagnostics("karhutla riau", limit=50)
         self.assertEqual([item["id_str"] for item in result.items], ["valid"])
         self.assertGreaterEqual(service._search_query.await_count, 2)
@@ -223,7 +246,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         service = self.service()
         first = [tweet(str(index), f"Riau tanpa topik {index}") for index in range(10)]
         service._search_query = AsyncMock(
-            side_effect=[first, [tweet("valid", "Kebakaran lahan di Riau")], *([[]] * 10)]
+            side_effect=[first, [tweet("valid", "Kebakaran lahan di Riau")], *([[]] * 40)]
         )
         result = await service.search_tweets_with_diagnostics("karhutla riau", limit=10)
         self.assertEqual(len(result.items), 1)
@@ -306,7 +329,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         service._search_query = AsyncMock(
             side_effect=[
                 [tweet("valid", "Karhutla Riau terpantau")],
-                *([TimeoutError()] * 10),
+                *([TimeoutError()] * 40),
             ]
         )
         result = await service.search_tweets_with_diagnostics("karhutla riau", limit=2)
@@ -316,7 +339,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_deduplicates_across_query_variants(self) -> None:
         service = self.service()
         duplicate = tweet("same", "Karhutla Riau terpantau")
-        service._search_query = AsyncMock(side_effect=[[duplicate], [duplicate], *([[]] * 10)])
+        service._search_query = AsyncMock(side_effect=[[duplicate], [duplicate], *([[]] * 40)])
         result = await service.search_tweets_with_diagnostics("karhutla riau", limit=2)
         self.assertEqual(len(result.items), 1)
         self.assertEqual(result.diagnostics["duplicateRejectedCount"], 1)
@@ -324,7 +347,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_counts_date_rejections_separately(self) -> None:
         service = self.service()
         old = tweet("old", "Karhutla Riau", "2026-08-23T08:00:00+00:00")
-        service._search_query = AsyncMock(side_effect=[[old], *([[]] * 10)])
+        service._search_query = AsyncMock(side_effect=[[old], *([[]] * 40)])
         result = await service.search_tweets_with_diagnostics(
             "karhutla riau", limit=1, since="2026-08-24", until="2026-08-25"
         )
@@ -334,7 +357,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_counts_multi_concept_rejections_separately(self) -> None:
         service = self.service()
         service._search_query = AsyncMock(
-            side_effect=[[tweet("1", "Karhutla Kalimantan")], *([[]] * 10)]
+            side_effect=[[tweet("1", "Karhutla Kalimantan")], *([[]] * 40)]
         )
         result = await service.search_tweets_with_diagnostics("karhutla riau", limit=1)
         self.assertEqual(result.diagnostics["multiConceptRejectedCount"], 1)
@@ -360,6 +383,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actor.input_schema["since"]["format"], "date")
         self.assertEqual(actor.input_schema["until"]["format"], "date")
         self.assertEqual(actor.input_schema["search_scope"]["default"], "strict")
+        self.assertEqual(actor.input_schema["query_variants"]["max_items"], 8)
         self.assertEqual(actor.output_schema, {"type": "tweet_list"})
 
     def test_distributes_one_bounded_pool_across_queries(self) -> None:

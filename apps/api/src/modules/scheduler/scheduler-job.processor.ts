@@ -23,12 +23,14 @@ import {
   type CommentSelectionStrategy,
 } from "../report/comment-selection";
 import { ReportService } from "../report/report.service";
+import { ReportAiService } from "../report/report-ai.service";
 import { PrismaService } from "../../database/prisma.service";
 import { AdaptiveReliabilityService } from "../adaptive-reliability/adaptive-reliability.service";
 import { redistributeAdaptiveTarget } from "../adaptive-reliability/adaptive-planner";
 import { SchedulerRepository } from "./scheduler.repository";
 import {
   matchesSchedulerQuery,
+  schedulerExpandedQueries,
   schedulerQueryTerms,
   type SchedulerQueryMode,
 } from "./scheduler-query";
@@ -40,6 +42,15 @@ const TWITTER_GENERAL_EXPANSION_BATCH = 50;
 const TWITTER_GENERAL_MAX_POOL = 350;
 const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
 const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
+const MAX_INLINE_SCHEDULER_RETRY_MS = 120_000;
+
+export function schedulerInlineRetryDelayMs(
+  reliabilityDelayMs: number,
+  providerCooldownMs: number,
+): number | null {
+  const requested = Math.max(0, reliabilityDelayMs, providerCooldownMs);
+  return requested > MAX_INLINE_SCHEDULER_RETRY_MS ? null : requested;
+}
 
 export function instagramGeneralCandidatePoolLimit(target: number): number {
   const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
@@ -311,6 +322,7 @@ export class SchedulerJobProcessor {
     private readonly reports: ReportService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly reliability?: AdaptiveReliabilityService,
+    @Optional() private readonly reportAi?: ReportAiService,
   ) {}
 
   async process(message: SchedulerQueueMessage): Promise<void> {
@@ -771,8 +783,9 @@ export class SchedulerJobProcessor {
           ];
 
     // Scheduler keywords are authoritative user input. A phrase separated by
-    // spaces remains one query; only comma-separated entries created by the
-    // scheduler form become separate queries. Do not auto-expand variants.
+    // spaces remains one logical query; only comma-separated entries created
+    // by the scheduler form become separate result groups. Twitter retrieval
+    // variants never alter that logical attribution.
     const tasks = await this.withDatasetKeywordContext(
       message,
       this.withGeneralCandidatePool(
@@ -781,7 +794,13 @@ export class SchedulerJobProcessor {
           message,
           this.withInstagramGeneralHashtags(
             message,
-            this.withRelevanceMode(message, this.withNewsCoverage(message, configuredTasks)),
+            this.withRelevanceMode(
+              message,
+              this.withNewsCoverage(
+                message,
+                await this.withAiTwitterQueryVariants(message, configuredTasks),
+              ),
+            ),
           ),
         ),
       ),
@@ -852,7 +871,12 @@ export class SchedulerJobProcessor {
       // Full cache coverage suppresses only the optional adaptive expansion;
       // it never suppresses the required single fresh collection pass below.
       const reuseCachedQuery = queryHasReusableCoverage;
-      if (!reuseCachedQuery) refreshedQueries.add(query);
+      // Twitter/X uses one configured lane plus three complementary discovery
+      // lanes on every run. Cached Dataset Center coverage is selection input;
+      // it must never suppress those fresh, unbounded engine acquisitions.
+      if (!reuseCachedQuery || requiredPlatforms.includes("twitter")) {
+        refreshedQueries.add(query);
+      }
       for (const platform of platformOrder) {
         const platformJobs: SchedulerManagedJob[] = [];
         const matchingTasks = tasks.filter(
@@ -1001,13 +1025,24 @@ export class SchedulerJobProcessor {
               additions.twitter = 0;
             }
           }
+          const hasTwitterTask = tasks.some(
+            (task) =>
+              task.platform === "twitter" &&
+              normalizeEntityText(this.queryFromParams(task.params)) ===
+                normalizeEntityText(logicalQuery),
+          );
+          // Four Twitter acquisition lanes are a collection contract: primary
+          // + three recovery lanes. Schedule date/engagement coverage only
+          // controls final selection and may not stop engine harvesting early.
+          if (hasTwitterTask) additions.twitter = Math.max(1, additions.twitter ?? 0);
           let dispatched = false;
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             if (
+              platform !== "twitter" &&
               this.scheduledQualifiedCoverage(message, preloadedSources, platform, logicalQuery) >=
-              configuredTarget
+                configuredTarget
             ) {
               continue;
             }
@@ -1056,14 +1091,11 @@ export class SchedulerJobProcessor {
                 asre_candidate_pool_round: recoveryRound + 1,
               },
             };
-            // Candidate expansion is best-effort quality improvement. It must not
-            // inherit the mission transport retry/backoff policy: the initial
-            // search may already have returned a valid partial set, and waiting
-            // 30/120/300 seconds cannot manufacture additional qualified posts.
-            // A failed/empty expansion therefore completes this round once and
-            // the scheduler continues with the valid sources already collected.
+            // Social/news adaptive expansion stays best-effort. Twitter is the
+            // exception: transient provider cooldowns must use the mission retry
+            // policy so all four contracted lanes get a fair acquisition attempt.
             const recovery = await this.executeTask(
-              { ...message, maxRetries: 0 },
+              platform === "twitter" ? message : { ...message, maxRetries: 0 },
               recoveryTask,
               existingJobs,
             );
@@ -1206,6 +1238,103 @@ export class SchedulerJobProcessor {
     return { jobs, commentReferences, hydration: recoveryHydration };
   }
 
+  private async withAiTwitterQueryVariants(
+    message: SchedulerQueueMessage,
+    tasks: SchedulerActorTask[],
+  ): Promise<SchedulerActorTask[]> {
+    const cache = new Map<
+      string,
+      { variants: string[]; model: string; degraded: boolean; warning: string | null }
+    >();
+    const output: SchedulerActorTask[] = [];
+    for (const task of tasks) {
+      const logicalQuery = this.queryFromParams(task.params);
+      if (
+        task.platform !== "twitter" ||
+        (this.queryMode(message) !== "all_terms" && !/\sAND\s/i.test(logicalQuery)) ||
+        schedulerQueryTerms(logicalQuery).length < 2
+      ) {
+        output.push(task);
+        continue;
+      }
+      let expansion = cache.get(logicalQuery);
+      if (!expansion) {
+        const isRuuAssetSeizure =
+          new Set(schedulerQueryTerms(logicalQuery)).size === 3 &&
+          ["ruu", "perampasan", "aset"].every((term) =>
+            schedulerQueryTerms(logicalQuery).includes(term),
+          );
+        const rootAware = isRuuAssetSeizure
+          ? [
+              "ruu perampas",
+              "ruu perampasan",
+              "ruu merampas",
+              "ruu dirampas",
+              "#ruuperampas",
+              "#ruuperampasanaset",
+            ]
+          : [];
+        const deterministic = schedulerExpandedQueries(logicalQuery, "all_terms");
+        let aiVariants: string[] = [];
+        let model = "validated-local-expansion";
+        let degraded = true;
+        let warning: string | null = null;
+        if (this.reportAi) {
+          try {
+            const recommendation = await this.reportAi.recommendSearchTerms({
+              url: `https://asmorostudio.my.id/schedulers/${message.schedulerId}`,
+              title: logicalQuery.replace(/\s+AND\s+/gi, " "),
+              description:
+                "Buat variasi pencarian Twitter/X untuk topik ini tanpa menghapus konsep wajib.",
+              content: `Query logis wajib: ${logicalQuery}. Semua hasil tetap divalidasi terhadap kelompok konsep wajib oleh sistem.`,
+              timeoutMs: 12_000,
+            });
+            aiVariants = recommendation.platformQueries.twitter;
+            model = recommendation.model;
+            degraded = recommendation.degraded;
+            warning = recommendation.providerWarning;
+          } catch (error) {
+            warning = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const variants = [...rootAware, ...deterministic, ...aiVariants]
+          .map((variant) => this.sanitizeTwitterQueryVariant(variant))
+          .filter(Boolean)
+          .filter((variant) => matchesSchedulerQuery(variant, logicalQuery, "all_terms"))
+          .filter(
+            (variant, index, values) =>
+              values.findIndex(
+                (candidate) => normalizeEntityText(candidate) === normalizeEntityText(variant),
+              ) === index,
+          )
+          .slice(0, 8);
+        expansion = { variants, model, degraded, warning };
+        cache.set(logicalQuery, expansion);
+      }
+      output.push({
+        ...task,
+        params: {
+          ...task.params,
+          query_variants: expansion.variants,
+          query_variant_model: expansion.model,
+          query_variant_degraded: expansion.degraded,
+          ...(expansion.warning ? { query_variant_warning: expansion.warning } : {}),
+        },
+      });
+    }
+    return output;
+  }
+
+  private sanitizeTwitterQueryVariant(value: string): string {
+    return String(value ?? "")
+      .replace(/(?:^|\s)(?:lang|since|until|from):[^\s)]+/gi, " ")
+      .replace(/(?:^|\s)-filter:(?:retweets|replies)(?=\s|$)/gi, " ")
+      .replace(/[^\p{L}\p{N}\s#"()_-]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180);
+  }
+
   private withRelevanceMode(
     message: SchedulerQueueMessage,
     tasks: SchedulerActorTask[],
@@ -1262,6 +1391,10 @@ export class SchedulerJobProcessor {
         asre_initial_pool_size: candidatePoolLimit,
         asre_candidate_pool_limit: candidatePoolLimit,
         asre_candidate_pool_round: 1,
+        // Every platform lane harvests a reusable source corpus. Date,
+        // engagement, and final result limits are applied only when Schedule
+        // selects from Dataset Center after ingestion.
+        preserve_unfiltered: true,
       };
       if (task.platform === "news") params.max_articles = candidatePoolLimit;
       else if (task.platform === "twitter") {
@@ -1272,9 +1405,6 @@ export class SchedulerJobProcessor {
       } else params.max_posts = candidatePoolLimit;
       if (task.platform === "instagram") {
         params.recent_pages = Math.min(8, Math.max(5, Math.ceil(candidatePoolLimit / 50)));
-        // The scheduler persists the raw corpus and applies date/relevance filters
-        // from Dataset Center. Keep each parallel lane bounded to its harvest budget.
-        params.preserve_unfiltered = true;
       }
       if (task.platform === "tiktok") params.discovery_candidate_limit = candidatePoolLimit;
       return { ...task, params };
@@ -1452,35 +1582,26 @@ export class SchedulerJobProcessor {
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
     if (message.configuration.type !== "engine_actor_group") return tasks;
-    const { from, to } = this.scheduledSourceDateBounds(message);
-    const dateFrom = this.wibDate(from);
-    const dateTo = this.wibDate(to);
-    const until = new Date(`${dateTo}T00:00:00.000+07:00`);
-    until.setUTCDate(until.getUTCDate() + 1);
-    const untilExclusive = this.wibDate(until);
-    const lookbackDays = Math.max(
-      1,
-      Math.round(
-        (new Date(`${dateTo}T00:00:00.000+07:00`).getTime() -
-          new Date(`${dateFrom}T00:00:00.000+07:00`).getTime()) /
-          86_400_000,
-      ) + 1,
-    );
     return tasks.map((task) => {
       const params: Record<string, unknown> = {
         ...task.params,
-        date_from: dateFrom,
-        date_to: dateTo,
-        lookback_days: lookbackDays,
-        days: lookbackDays,
-        collection_window: "schedule_selection",
+        collection_window: "all_available",
       };
-      if (task.platform === "twitter") {
-        params.since = dateFrom;
-        params.until = untilExclusive;
-      } else {
-        delete params.since;
-        delete params.until;
+      // Engine actors populate the reusable Dataset Center corpus without a
+      // schedule date boundary. The scheduler applies its rolling/custom date
+      // window only when reading, ranking, displaying, and reporting that corpus.
+      for (const key of [
+        "date_from",
+        "date_to",
+        "dateFrom",
+        "dateTo",
+        "lookback_days",
+        "lookbackDays",
+        "days",
+        "since",
+        "until",
+      ]) {
+        delete params[key];
       }
       return { ...task, params };
     });
@@ -1544,10 +1665,24 @@ export class SchedulerJobProcessor {
         throw new Error("Scheduler execution cancelled before engine dispatch");
       }
       if (attempt > 0) {
-        const retryWaitMs = Math.max(
+        if (!latest) throw new Error(`${task.platform}:${task.actor} retry has no prior result`);
+        const requestedRetryWaitMs = Math.max(
           this.reliability?.retryDelayMs(attempt) ?? retryDelaySeconds * 1000,
           this.providerCooldownDelayMs(latest?.errorMessage),
         );
+        const retryWaitMs = schedulerInlineRetryDelayMs(requestedRetryWaitMs, 0);
+        if (retryWaitMs === null) {
+          await this.updateMissionProgress(message.workspaceId, message.executionId, {
+            progress,
+            currentPlatform: task.platform,
+            currentTask: `Cooldown ${task.platform} ${Math.ceil(requestedRetryWaitMs / 1000)} detik; lane dilewati agar antrean tetap berjalan`,
+            worker: "Retry Controller",
+            retryCount: attempt,
+            retryAt: new Date(Date.now() + requestedRetryWaitMs).toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+          return this.lastCachedFallback(message, task, latest, minimumTarget);
+        }
         await this.updateMissionProgress(message.workspaceId, message.executionId, {
           progress,
           currentPlatform: task.platform,
@@ -5168,38 +5303,42 @@ export class SchedulerJobProcessor {
     params.retrieval_lane = `${task.platform}-coverage-lane-${round}`;
 
     if (task.platform === "twitter") {
-      const dateFrom = String(params.date_from ?? "");
-      const dateTo = String(params.date_to ?? "");
-      const from = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)
-        ? new Date(`${dateFrom}T00:00:00.000+07:00`)
-        : null;
-      const to = /^\d{4}-\d{2}-\d{2}$/.test(dateTo)
-        ? new Date(`${dateTo}T00:00:00.000+07:00`)
-        : null;
-      const firstSliceEnd =
-        from && to
-          ? new Date(
-              from.getTime() +
-                Math.max(0, Math.ceil(((to.getTime() - from.getTime()) / 86_400_000 + 1) / 2) - 1) *
-                  86_400_000,
-            )
-          : null;
-      const secondSliceStart = firstSliceEnd
-        ? new Date(firstSliceEnd.getTime() + 86_400_000)
-        : null;
-      const sliceFrom = round === 2 ? from : round >= 3 ? secondSliceStart : from;
-      const sliceTo = round === 2 && firstSliceEnd ? firstSliceEnd : to;
-      if (sliceFrom && sliceTo) {
-        const boundedFrom = this.wibDate(sliceFrom);
-        const boundedTo = this.wibDate(sliceTo);
-        const exclusive = new Date(`${boundedTo}T00:00:00.000+07:00`);
-        exclusive.setUTCDate(exclusive.getUTCDate() + 1);
-        params.date_from = boundedFrom;
-        params.date_to = boundedTo;
-        params.since = boundedFrom;
-        params.until = this.wibDate(exclusive);
+      for (const key of [
+        "date_from",
+        "date_to",
+        "dateFrom",
+        "dateTo",
+        "lookback_days",
+        "lookbackDays",
+        "days",
+        "since",
+        "until",
+      ]) {
+        delete params[key];
       }
-      params.product = round === 1 || round === 4 ? "Latest" : "Top";
+      params.collection_window = "all_available";
+      const configuredVariants = Array.isArray(params.query_variants)
+        ? params.query_variants.map(String)
+        : [];
+      const plain = logicalQuery.replace(/\s+AND\s+/gi, " ").trim();
+      const compact = `#${normalizeEntityText(plain).replace(/\s+/g, "")}`;
+      const laneVariants = [...configuredVariants, plain, compact]
+        .map((variant) => this.sanitizeTwitterQueryVariant(variant))
+        .filter(Boolean)
+        .filter((variant) => matchesSchedulerQuery(variant, logicalQuery, this.queryMode(message)))
+        .filter(
+          (variant, index, values) =>
+            values.findIndex(
+              (candidate) => normalizeEntityText(candidate) === normalizeEntityText(variant),
+            ) === index,
+        );
+      const laneVariant = laneVariants[(round - 1) % Math.max(1, laneVariants.length)] ?? plain;
+      for (const key of ["keyword", "hashtag", "query", "search", "target"]) {
+        delete params[key];
+      }
+      params.keyword = laneVariant;
+      params.retrieval_query_variant = laneVariant;
+      params.product = ["Latest", "Media", "Top"][round - 1] ?? "Latest";
       return { actor, params };
     }
 

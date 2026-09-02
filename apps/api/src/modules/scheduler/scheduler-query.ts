@@ -3,7 +3,13 @@ export type SchedulerQueryMode = "single" | "all_terms" | "separate";
 const SCHEDULER_CONCEPT_ALIASES = new Map<string, string[]>([
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
+  ["perampasan", ["perampasan", "perampas", "merampas", "dirampas", "rampas"]],
+  ["perampas", ["perampas", "perampasan", "merampas", "dirampas", "rampas"]],
+  ["merampas", ["merampas", "perampasan", "perampas", "dirampas", "rampas"]],
+  ["dirampas", ["dirampas", "perampasan", "perampas", "merampas", "rampas"]],
 ]);
+
+const RUU_ASSET_SEIZURE_TERMS = new Set(["ruu", "perampasan", "aset"]);
 
 export function normalizeSchedulerQueryText(value: string): string {
   return value
@@ -29,6 +35,18 @@ export function schedulerRequiredTermGroups(query: string, mode: SchedulerQueryM
   const terms = schedulerQueryTerms(query);
   if (terms.length === 0) return [];
   if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[terms.join(" ")]];
+  // Editorial posts often shorten "RUU Perampasan Aset" to "RUU Perampas".
+  // Keep RUU mandatory and bind it to the distinctive perampas* concept, while
+  // allowing the trailing word "aset" to be omitted only for this known issue.
+  if (
+    terms.length === RUU_ASSET_SEIZURE_TERMS.size &&
+    terms.every((term) => RUU_ASSET_SEIZURE_TERMS.has(term))
+  ) {
+    return [
+      ["ruu"],
+      ["perampasan aset", "perampasan", "perampas", "merampas", "dirampas", "rampas aset"],
+    ];
+  }
   return terms.map((term) => SCHEDULER_CONCEPT_ALIASES.get(term) ?? [term]);
 }
 

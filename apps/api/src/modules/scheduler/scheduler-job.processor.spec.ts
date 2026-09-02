@@ -3,6 +3,7 @@ import {
   adaptiveGeneralCandidatePoolLimit,
   instagramGeneralCandidatePoolLimit,
   schedulerCandidatePoolLimit,
+  schedulerInlineRetryDelayMs,
   SchedulerJobProcessor,
   twitterGeneralCandidatePoolLimit,
   twitterGeneralExpansionDecision,
@@ -36,6 +37,12 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("keeps short retries automatic without blocking the scheduler for a day", () => {
+    expect(schedulerInlineRetryDelayMs(60_000, 96_000)).toBe(96_000);
+    expect(schedulerInlineRetryDelayMs(120_000, 0)).toBe(120_000);
+    expect(schedulerInlineRetryDelayMs(120_000, 86_400_000)).toBeNull();
+  });
+
   it("retries an empty Twitter cooldown result but preserves partial results", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -313,6 +320,52 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
+  it("marks Twitter acquisition as an unfiltered Dataset Center harvest", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withGeneralCandidatePool(
+        value: SchedulerQueueMessage,
+        tasks: Array<{
+          type: "engine_actor";
+          platform: "twitter";
+          actor: string;
+          mode: "async";
+          params: Record<string, unknown>;
+        }>,
+      ): Array<{ params: Record<string, unknown> }>;
+    };
+
+    const [task] = internals.withGeneralCandidatePool(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          queryMode: "all_terms",
+          targetPerPlatform: 20,
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: { keyword: "ruu AND perampasan AND aset" },
+        },
+      ],
+    );
+
+    expect(task?.params).toMatchObject({
+      limit: 250,
+      schedule_output_limit: 20,
+      dataset_collection_limit: 250,
+      preserve_unfiltered: true,
+      product: "Top",
+    });
+  });
+
   it("links Schedule tasks to the matching Dataset Center keyword", async () => {
     const findMany = jest
       .fn()
@@ -513,7 +566,7 @@ describe("SchedulerJobProcessor", () => {
     expect(task?.params).not.toHaveProperty("minComments");
   });
 
-  it("uses distinct date-aware Twitter recovery lanes without forwarding display filters", () => {
+  it("uses four unbounded Twitter surfaces without forwarding date or display filters", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withRecoveryAcquisitionLane(
@@ -550,21 +603,25 @@ describe("SchedulerJobProcessor", () => {
         date_to: "2026-09-02",
         since: "2026-08-20",
         until: "2026-09-03",
+        query_variants: ["Jokowi Gibran", "#jokowigibran", "Gibran Jokowi"],
       },
     };
     const lanes = [1, 2, 3].map((round) =>
       internals.withRecoveryAcquisitionLane(value, task, "Jokowi Gibran", [], round),
     );
 
-    expect(lanes.map((lane) => lane.params.product)).toEqual(["Latest", "Top", "Top"]);
+    expect(lanes.map((lane) => lane.params.product)).toEqual(["Latest", "Media", "Top"]);
     expect(lanes.map((lane) => lane.params.schedule_query_variant)).toEqual([
       "twitter-coverage-lane-1",
       "twitter-coverage-lane-2",
       "twitter-coverage-lane-3",
     ]);
-    expect(lanes[1]?.params).toMatchObject({ since: "2026-08-20", date_to: "2026-08-26" });
-    expect(lanes[2]?.params).toMatchObject({ since: "2026-08-27", date_to: "2026-09-02" });
     for (const lane of lanes) {
+      expect(lane.params.collection_window).toBe("all_available");
+      expect(lane.params).not.toHaveProperty("date_from");
+      expect(lane.params).not.toHaveProperty("date_to");
+      expect(lane.params).not.toHaveProperty("since");
+      expect(lane.params).not.toHaveProperty("until");
       expect(lane.params).not.toHaveProperty("minLikes");
       expect(lane.params).not.toHaveProperty("minComments");
     }
@@ -684,7 +741,7 @@ describe("SchedulerJobProcessor", () => {
       .fn()
       .mockResolvedValueOnce(sources(5))
       .mockResolvedValueOnce(sources(16))
-      .mockResolvedValueOnce(sources(16));
+      .mockResolvedValue(sources(16));
     internals.enrichScheduledComments = jest.fn(async () => []);
 
     await internals.executeEngineJobs(
@@ -713,7 +770,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(2);
+    expect(twitterCalls).toHaveLength(4);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
       limit: 150,
       asre_requested_output: 10,
@@ -724,10 +781,10 @@ describe("SchedulerJobProcessor", () => {
       asre_adaptive_recovery: true,
       asre_candidate_pool_round: 2,
     });
-    expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: 0 });
+    expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: message.maxRetries });
   });
 
-  it("does not expand Twitter when the initial pool already has a healthy buffer", async () => {
+  it("runs all four Twitter lanes even when Dataset Center already has a healthy buffer", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -800,7 +857,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(1);
+    expect(twitterCalls).toHaveLength(4);
     expect(twitterCalls[0]?.[1].params.limit).toBe(150);
   });
 
@@ -1030,7 +1087,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350, 350, 350]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
@@ -3212,7 +3269,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("keeps the rolling Schedule date window on engine collection tasks", () => {
+  it("removes the rolling Schedule date window from engine collection tasks", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-04T03:00:00.000Z"));
     try {
       const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
@@ -3242,28 +3299,18 @@ describe("SchedulerJobProcessor", () => {
 
       expect(tasks[0]?.params).toEqual({
         keyword: "TNI",
-        collection_window: "schedule_selection",
-        date_from: "2026-07-29",
-        date_to: "2026-08-04",
-        lookback_days: 7,
-        days: 7,
+        collection_window: "all_available",
       });
       expect(tasks[1]?.params).toEqual({
         keyword: "TNI",
-        collection_window: "schedule_selection",
-        date_from: "2026-07-29",
-        date_to: "2026-08-04",
-        lookback_days: 7,
-        days: 7,
-        since: "2026-07-29",
-        until: "2026-08-05",
+        collection_window: "all_available",
       });
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it("passes a custom source window to Twitter collection and final selection", () => {
+  it("keeps a custom source window only in final Dataset Center selection", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const customMessage: SchedulerQueueMessage = {
       ...message,
@@ -3276,14 +3323,18 @@ describe("SchedulerJobProcessor", () => {
         tasks: [],
       },
     };
-    const tasks = (
-      processor as unknown as {
-        withDynamicDateWindow(
-          value: SchedulerQueueMessage,
-          input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
-        ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
-      }
-    ).withDynamicDateWindow(customMessage, [
+    const internals = processor as unknown as {
+      withDynamicDateWindow(
+        value: SchedulerQueueMessage,
+        input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
+      ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const tasks = internals.withDynamicDateWindow(customMessage, [
       {
         type: "engine_actor",
         platform: "twitter",
@@ -3303,14 +3354,27 @@ describe("SchedulerJobProcessor", () => {
 
     expect(tasks[0]?.params).toEqual({
       keyword: "prabowo",
-      collection_window: "schedule_selection",
-      date_from: "2026-08-01",
-      date_to: "2026-08-09",
-      lookback_days: 9,
-      days: 9,
-      since: "2026-08-01",
-      until: "2026-08-10",
+      collection_window: "all_available",
     });
+    const selected = internals.limitSourcesForSchedule(
+      customMessage,
+      ["prabowo"],
+      [
+        {
+          platform: "twitter",
+          text: "Prabowo membahas kebijakan",
+          url: "https://x.com/a/status/1",
+          postedAt: "2026-08-05T03:00:00.000Z",
+        },
+        {
+          platform: "twitter",
+          text: "Prabowo membahas kebijakan lama",
+          url: "https://x.com/a/status/2",
+          postedAt: "2026-07-31T03:00:00.000Z",
+        },
+      ],
+    );
+    expect(selected.map((source) => source.url)).toEqual(["https://x.com/a/status/1"]);
   });
 
   it("caps the configured per-post retrieval budget at 200 for each social platform", () => {

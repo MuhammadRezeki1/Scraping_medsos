@@ -214,15 +214,28 @@ function looksLikeContent(value: unknown): value is JsonRecord {
 
 function requestedLimit(input: unknown): number | null {
   if (!isRecord(input) || !isRecord(input.params)) return null;
-  for (const key of [
-    "asre_requested_output",
-    "max_posts",
-    "max_articles",
-    "max_comments",
-    "limit",
-    "max_results",
-    "max_total",
-  ]) {
+  const datasetHarvest =
+    input.params.preserve_unfiltered === true || input.params.dataset_require_all_terms === true;
+  const keys = datasetHarvest
+    ? [
+        "dataset_collection_limit",
+        "max_posts",
+        "max_articles",
+        "limit",
+        "max_results",
+        "max_total",
+        "asre_requested_output",
+      ]
+    : [
+        "asre_requested_output",
+        "max_posts",
+        "max_articles",
+        "max_comments",
+        "limit",
+        "max_results",
+        "max_total",
+      ];
+  for (const key of keys) {
     const value = input.params[key];
     if (typeof value === "number" && Number.isFinite(value) && value > 0) {
       return Math.trunc(value);
@@ -3901,6 +3914,11 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
   const officialSources = requestedOfficialSources(input);
   const preserveUnfiltered = requestedPreserveUnfiltered(input);
   const datasetRequireAllTerms = requestedDatasetRequireAllTerms(input);
+  // Scheduler dataset collection already supplies explicit semantic groups and
+  // requires every group to match. Running the generic entity resolver again
+  // can misclassify Boolean topic phrases (for example, "RUU AND perampasan
+  // AND aset") as a named entity and discard otherwise valid source records.
+  const evidenceResolutionApplied = evidenceResolutionEnabled && !datasetRequireAllTerms;
   const entityPhrase = requestedEntityPhrase(input);
   const language = requestedLanguage(input);
   const policy =
@@ -3940,51 +3958,52 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
             : dateFiltered;
   const entityFiltered = preserveUnfiltered
     ? relevanceFiltered
-    : evidenceResolutionEnabled
+    : evidenceResolutionApplied
       ? filterByEvidenceQuery(relevanceFiltered, searchText)
       : dynamicEntityProfile === null
         ? relevanceFiltered
         : filterByDynamicEntity(relevanceFiltered, dynamicEntityProfile);
-  const platformRanked = preserveUnfiltered
-    ? filterDatasetCandidates(
-        entityFiltered,
-        actor === "twitter_search_tweets",
-        mediaOnly,
-        officialSources,
-        language,
-      )
-    : commentActor
-      ? filterDeduplicateAndRank(
+  const platformRanked =
+    preserveUnfiltered || datasetRequireAllTerms
+      ? filterDatasetCandidates(
           entityFiltered,
-          false,
-          false,
+          actor === "twitter_search_tweets",
+          mediaOnly,
           officialSources,
-          requiredTermGroups,
-          platform,
-          relevanceMode,
-          entityPhrase,
           language,
-          false,
-          limit,
         )
-      : actor === "twitter_search_tweets" ||
-          actor === "keyword_search" ||
-          actor === "hashtag_search"
+      : commentActor
         ? filterDeduplicateAndRank(
             entityFiltered,
-            actor === "twitter_search_tweets",
-            mediaOnly,
+            false,
+            false,
             officialSources,
             requiredTermGroups,
             platform,
             relevanceMode,
             entityPhrase,
             language,
-            true,
+            false,
             limit,
-            requestedScheduleInclusive(input),
           )
-        : entityFiltered;
+        : actor === "twitter_search_tweets" ||
+            actor === "keyword_search" ||
+            actor === "hashtag_search"
+          ? filterDeduplicateAndRank(
+              entityFiltered,
+              actor === "twitter_search_tweets",
+              mediaOnly,
+              officialSources,
+              requiredTermGroups,
+              platform,
+              relevanceMode,
+              entityPhrase,
+              language,
+              true,
+              limit,
+              requestedScheduleInclusive(input),
+            )
+          : entityFiltered;
   const cappedResult =
     limit === null ? platformRanked : capResult(platformRanked, { value: limit });
   const result = synchronizeSearchMetadata(cappedResult, actor);
@@ -4052,7 +4071,7 @@ export function normalizeEngineResult(payload: unknown, input: unknown): unknown
           },
         }
       : {}),
-    ...(evidenceResolutionEnabled
+    ...(evidenceResolutionApplied
       ? {
           entityMatching: {
             ...resolveEvidenceQuery(searchText, primaryItems(dateFiltered)).observability,

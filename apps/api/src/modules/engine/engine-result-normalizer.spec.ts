@@ -605,6 +605,86 @@ describe("engine result normalizer", () => {
     expect(normalized.records).toBe(1);
   });
 
+  it("does not discard an explicit Twitter issue query in the generic entity resolver", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "twitter",
+        result: [
+          {
+            tweet_id: "ruu-perampas",
+            content: "Draf RUU Perampas harus diawasi publik dan DPR.",
+            created_at: "2026-09-02T03:00:00.000Z",
+          },
+          {
+            tweet_id: "ruu-perampasan-aset",
+            content: "Pembahasan RUU Perampasan Aset kembali menjadi sorotan.",
+            created_at: "2026-09-02T04:00:00.000Z",
+          },
+          {
+            tweet_id: "unrelated-ruu",
+            content: "RUU lain dibahas dalam rapat hari ini.",
+            created_at: "2026-09-02T05:00:00.000Z",
+          },
+          {
+            tweet_id: "unrelated-assets",
+            content: "Perampasan aset terjadi tanpa membahas rancangan undang-undang.",
+            created_at: "2026-09-02T06:00:00.000Z",
+          },
+        ],
+      },
+      {
+        actor: "twitter_search_tweets",
+        params: {
+          keyword: "ruu AND perampasan AND aset",
+          relevance_mode: "broad",
+          schedule_output_limit: 20,
+          dataset_require_all_terms: true,
+          required_term_groups: [
+            ["ruu"],
+            ["perampasan aset", "perampasan", "perampas", "merampas", "dirampas", "rampas aset"],
+          ],
+          limit: 50,
+        },
+      },
+    ) as {
+      records: number;
+      result: Array<{ tweet_id: string }>;
+      entityMatching?: unknown;
+    };
+
+    expect(normalized.records).toBe(2);
+    expect(normalized.result.map((item) => item.tweet_id)).toEqual([
+      "ruu-perampas",
+      "ruu-perampasan-aset",
+    ]);
+    expect(normalized.entityMatching).toBeUndefined();
+  });
+
+  it("uses the collection-pool limit before the Schedule display target", () => {
+    const result = Array.from({ length: 40 }, (_, index) => ({
+      tweet_id: `ruu-${index}`,
+      content: `RUU Perampasan Aset dibahas publik nomor ${index}`,
+    }));
+    const normalized = normalizeEngineResult(
+      { platform: "twitter", result },
+      {
+        actor: "twitter_search_tweets",
+        params: {
+          keyword: "ruu AND perampasan AND aset",
+          schedule_output_limit: 20,
+          asre_requested_output: 20,
+          dataset_collection_limit: 250,
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["ruu"], ["perampasan", "perampas"]],
+        },
+      },
+    ) as { records: number; result: unknown[] };
+
+    expect(normalized.records).toBe(40);
+    expect(normalized.result).toHaveLength(40);
+  });
+
   it("requires the primary keyword concept for a broad dataset corpus", () => {
     const normalized = normalizeEngineResult(
       {

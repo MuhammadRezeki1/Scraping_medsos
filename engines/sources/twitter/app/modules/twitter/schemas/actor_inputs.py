@@ -13,6 +13,21 @@ class TwitterSearchTweetsInput(BaseModel):
     session_concurrency: int = Field(default=1, ge=1, le=5)
     use_all_sessions: bool = False
     search_scope: Literal["strict", "broad"] = "strict"
+    query_variants: list[str] = Field(default_factory=list, max_length=8)
+
+    @field_validator("query_variants")
+    @classmethod
+    def clean_query_variants(cls, values: list[str]) -> list[str]:
+        unique: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            normalized = " ".join(str(value).split()).strip()[:180]
+            key = normalized.casefold()
+            if not normalized or key in seen:
+                continue
+            seen.add(key)
+            unique.append(normalized)
+        return unique
 
 
 class TwitterProfileInput(BaseModel):

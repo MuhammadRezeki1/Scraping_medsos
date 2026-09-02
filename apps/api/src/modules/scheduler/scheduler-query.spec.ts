@@ -40,4 +40,23 @@ describe("scheduler query semantics", () => {
       expect.arrayContaining(["demonstrasi", "demo", "demojakarta", "demonstrasijakarta"]),
     );
   });
+
+  it("keeps RUU mandatory while accepting validated perampas root variations", () => {
+    const query = "ruu AND perampasan AND aset";
+    expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([
+      ["ruu"],
+      ["perampasan aset", "perampasan", "perampas", "merampas", "dirampas", "rampas aset"],
+    ]);
+    expect(matchesSchedulerQuery("Draf RUU Perampas kembali dibahas", query, "all_terms")).toBe(
+      true,
+    );
+    expect(matchesSchedulerQuery("Aset koruptor akan dirampas lewat RUU", query, "all_terms")).toBe(
+      true,
+    );
+    expect(matchesSchedulerQuery("Dukungan untuk #ruuperampasanaset", query, "all_terms")).toBe(
+      true,
+    );
+    expect(matchesSchedulerQuery("Perampasan aset negara", query, "all_terms")).toBe(false);
+    expect(matchesSchedulerQuery("Rapat RUU kesehatan", query, "all_terms")).toBe(false);
+  });
 });

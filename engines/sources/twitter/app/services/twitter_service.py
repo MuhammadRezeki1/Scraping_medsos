@@ -39,6 +39,10 @@ SEMANTIC_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
         "kebakaran hutan",
         "kebakaran lahan",
     ),
+    "perampasan": ("perampas", "merampas", "dirampas", "rampas"),
+    "perampas": ("perampasan", "merampas", "dirampas", "rampas"),
+    "merampas": ("perampasan", "perampas", "dirampas", "rampas"),
+    "dirampas": ("perampasan", "perampas", "merampas", "rampas"),
 }
 
 
@@ -159,6 +163,22 @@ def resolve_twitter_query_intent(keyword: str) -> TwitterQueryIntent:
         return TwitterQueryIntent("SINGLE_TOPIC", "", ())
 
     normalized_phrase = " ".join(words)
+    if set(words) == {"ruu", "perampasan", "aset"} and len(words) == 3:
+        return TwitterQueryIntent(
+            "MULTI_CONCEPT",
+            phrase,
+            (
+                ("ruu",),
+                (
+                    "perampasan aset",
+                    "perampasan",
+                    "perampas",
+                    "merampas",
+                    "dirampas",
+                    "rampas aset",
+                ),
+            ),
+        )
     direct_aliases = SEMANTIC_QUERY_ALIASES.get(normalized_phrase, ())
     if len(words) == 1 or direct_aliases:
         return TwitterQueryIntent(
@@ -193,7 +213,10 @@ def resolve_twitter_query_intent(keyword: str) -> TwitterQueryIntent:
         candidate, aliases = semantic_prefix
         groups.append(_unique_phrases([candidate, *aliases]))
         consumed = len(_normalized_words(candidate))
-    groups.extend((word,) for word in words[consumed:])
+    groups.extend(
+        _unique_phrases([word, *SEMANTIC_QUERY_ALIASES.get(word, ())])
+        for word in words[consumed:]
+    )
     return TwitterQueryIntent("MULTI_CONCEPT", phrase, tuple(groups))
 
 
@@ -212,6 +235,7 @@ def twitter_discovery_plan(
     since: str | None = None,
     until: str | None = None,
     search_scope: str = "strict",
+    query_variants: list[str] | tuple[str, ...] | None = None,
 ) -> list[TwitterDiscoveryQuery]:
     intent = resolve_twitter_query_intent(keyword)
     if not intent.phrase or not intent.concept_groups:
@@ -257,6 +281,33 @@ def twitter_discovery_plan(
     else:
         if alias_and != exact:
             stage_terms.append(("VALIDATED_ALIAS", alias_and))
+
+    compact_variants = [""]
+    for group in intent.concept_groups:
+        compact_variants = [
+            f"{prefix}{''.join(_normalized_words(term))}"
+            for prefix in compact_variants
+            for term in group
+        ][:8]
+    for compact_variant in compact_variants:
+        if compact_variant and compact_variant != compact:
+            stage_terms.append(
+                (
+                    "HASHTAG_VARIANT",
+                    _with_source_constraint(f"#{compact_variant}", source_constraint),
+                )
+            )
+
+    for raw_variant in query_variants or ():
+        variant = _FROM_OPERATOR_PATTERN.sub(" ", _without_managed_operators(str(raw_variant)))
+        variant = re.sub(r"\bNOT\b", " ", variant, flags=re.IGNORECASE)
+        variant = re.sub(r"[^0-9A-Za-z_#\s\"()\-]+", " ", variant)
+        variant = re.sub(r"\s+", " ", variant).strip()[:180]
+        if not variant or not tweet_matches_intent({"text": variant}, intent):
+            continue
+        stage_terms.append(
+            ("AI_EXPANSION", _with_source_constraint(variant, source_constraint))
+        )
 
     plan: list[TwitterDiscoveryQuery] = []
     if search_scope.lower() == "broad":
@@ -342,7 +393,26 @@ def tweet_matches_intent(
     source = _tweet_text(tweet)
     if search_scope.lower() == "broad" and intent.kind == "SINGLE_ENTITY":
         return all(_contains_phrase(source, word) for word in _normalized_words(intent.phrase))
-    return all(any(_contains_phrase(source, term) for term in group) for group in intent.concept_groups)
+    if all(
+        any(_contains_phrase(source, term) for term in group)
+        for group in intent.concept_groups
+    ):
+        return True
+
+    # Hashtags concatenate every required concept (for example
+    # #ruuperampasanaset). Validate the complete compact combination instead
+    # of weakening individual required groups to arbitrary substring matches.
+    compact_source = "".join(_normalized_words(source))
+    compact_variants = [""]
+    for group in intent.concept_groups:
+        compact_variants = [
+            f"{prefix}{''.join(_normalized_words(term))}"
+            for prefix in compact_variants
+            for term in group
+        ][:32]
+    return any(
+        len(variant) >= 4 and variant in compact_source for variant in compact_variants
+    )
 
 
 def _tweet_datetime(tweet: dict[str, Any]) -> datetime | None:
@@ -471,6 +541,7 @@ class TwitterService:
         search_scope: str = "strict",
         session_concurrency: int = 1,
         use_all_sessions: bool = False,
+        query_variants: list[str] | tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         result = await self.search_tweets_with_diagnostics(
             keyword=keyword,
@@ -482,6 +553,7 @@ class TwitterService:
             search_scope=search_scope,
             session_concurrency=session_concurrency,
             use_all_sessions=use_all_sessions,
+            query_variants=query_variants,
         )
         return result.items
 
@@ -496,10 +568,18 @@ class TwitterService:
         search_scope: str = "strict",
         session_concurrency: int = 1,
         use_all_sessions: bool = False,
+        query_variants: list[str] | tuple[str, ...] | None = None,
     ) -> TwitterSearchResult:
         started_at = time.monotonic()
         intent = resolve_twitter_query_intent(keyword)
-        query_plan = twitter_discovery_plan(keyword, lang, since, until, search_scope)
+        query_plan = twitter_discovery_plan(
+            keyword,
+            lang,
+            since,
+            until,
+            search_scope,
+            query_variants,
+        )
         cooldown_until = await self._search_queue_cooldown()
         if cooldown_until:
             diagnostics = {

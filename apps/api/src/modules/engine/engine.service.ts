@@ -573,7 +573,28 @@ export class EngineService {
   private normalizeSearchInput(platform: string, input: CrawlEngineDto): CrawlEngineDto {
     const params = { ...input.params };
     const isCommentActor = /comment|repl(?:y|ies)/i.test(input.actor);
-    if (!isCommentActor) {
+    const allAvailableCollection =
+      String(params.collection_window ?? "")
+        .trim()
+        .toLocaleLowerCase() === "all_available";
+    if (allAvailableCollection) {
+      // Dataset harvesting is intentionally unbounded. Date windows belong to
+      // downstream schedule selection and must not be reintroduced by the
+      // generic 30-day defaults at this API boundary.
+      for (const key of [
+        "date_from",
+        "date_to",
+        "dateFrom",
+        "dateTo",
+        "lookback_days",
+        "lookbackDays",
+        "days",
+        "since",
+        "until",
+      ]) {
+        delete params[key];
+      }
+    } else if (!isCommentActor) {
       params.lookback_days ??= 30;
       params.days ??= 30;
     }
