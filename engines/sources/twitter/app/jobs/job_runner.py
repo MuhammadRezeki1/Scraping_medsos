@@ -95,6 +95,12 @@ class TwitterJobRunner:
                     "Twitter provider parser is incompatible with the current X web build"
                 )
             transient_reason = stop_reason if stop_reason in transient_stop_reasons else None
+            cooldown_until = str((diagnostics or {}).get("cooldownUntil") or "").strip()
+            transient_detail = (
+                f"; cooldown until {cooldown_until}"
+                if transient_reason == "PROVIDER_COOLDOWN" and cooldown_until
+                else ""
+            )
             self.job_repository.update_status(
                 job_uid,
                 "completed",
@@ -104,7 +110,9 @@ class TwitterJobRunner:
                 # post-normalization count that is one item below the raw target.
                 error_code=stop_reason or None,
                 error_message=(
-                    f"Twitter discovery {transient_reason}; partial results preserved"
+                    f"Twitter discovery {transient_reason}; "
+                    f"{'partial results preserved' if raw_items else 'zero results are transient'}"
+                    f"{transient_detail}"
                     if transient_reason
                     else None
                 ),

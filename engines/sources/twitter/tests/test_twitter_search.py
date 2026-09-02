@@ -250,6 +250,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.diagnostics["stopReason"], "PROVIDER_COOLDOWN")
         self.assertTrue(result.diagnostics["providerCooldown"])
         self.assertTrue(result.diagnostics["timedOut"])
+        self.assertEqual(result.diagnostics["cooldownUntil"], "18:35:24")
 
     def test_uses_sixty_second_per_query_timeout(self) -> None:
         self.assertEqual(DISCOVERY_QUERY_TIMEOUT_SECONDS, 60.0)

@@ -48,6 +48,28 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["data"]["valid"])
         self.assertEqual(result["data"]["account_pool_active"], 0)
 
+    async def test_locked_search_queue_is_reported_as_cooldown(self) -> None:
+        api = MagicMock()
+        api.pool.accounts_info = AsyncMock(
+            return_value=[
+                {
+                    "username": "sios-cookie-session",
+                    "active": True,
+                    "logged_in": True,
+                }
+            ]
+        )
+        api.pool.stats = AsyncMock(
+            return_value={"active": 1, "locked_SearchTimeline": 1}
+        )
+        api.pool.next_available_at = AsyncMock(return_value="14:18:08")
+        with patch("twscrape.API", return_value=api):
+            result = await _status([])
+
+        self.assertTrue(result["data"]["valid"])
+        self.assertEqual(result["data"]["sessions"][0]["status"], "cooldown")
+        self.assertEqual(result["data"]["sessions"][0]["cooldown_until"], "14:18:08")
+
     async def test_cookie_editor_payload_persists_to_twscrape_account_pool(self) -> None:
         original_database = settings.TWITTER_DB_PATH
         original_session_file = os.environ.get("TWITTER_SESSION_FILE")

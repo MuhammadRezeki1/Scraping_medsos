@@ -64,6 +64,14 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
     expect(classifyScrapingFailure("HTTP 429 too many requests").code).toBe("RATE_LIMIT");
   });
 
+  it("classifies an explicit provider cooldown as a retryable rate limit", () => {
+    expect(classifyScrapingFailure("Twitter discovery PROVIDER_COOLDOWN")).toEqual({
+      code: "RATE_LIMIT",
+      retryable: true,
+      platformOffline: false,
+    });
+  });
+
   it("stops retrying TikTok CAPTCHA and upstream 422 session failures", () => {
     expect(classifyScrapingFailure("TikTok CAPTCHA/verification memblokir session.")).toEqual({
       code: "LOGIN_REQUIRED",

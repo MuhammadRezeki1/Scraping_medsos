@@ -22,7 +22,7 @@ export function classifyScrapingFailure(value: unknown): ClassifiedFailure {
   ) {
     return { code: ScrapingFailureCode.LOGIN_REQUIRED, retryable: false, platformOffline: false };
   }
-  if (/429|rate.?limit|too many requests/.test(normalized)) {
+  if (/429|rate.?limit|too many requests|provider_cooldown|provider cooldown/.test(normalized)) {
     return { code: ScrapingFailureCode.RATE_LIMIT, retryable: true, platformOffline: false };
   }
   if (/login required|login wall|authentication|unauthorized|\b401\b|\b403\b/.test(normalized)) {

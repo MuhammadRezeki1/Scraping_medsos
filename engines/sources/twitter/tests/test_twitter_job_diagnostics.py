@@ -122,6 +122,44 @@ class TwitterJobDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["error_code"], "SCRAPER_FAILED")
         self.assertIn("incompatible", result["error_message"].casefold())
 
+    async def test_empty_provider_cooldown_is_exposed_for_scheduler_retry(self) -> None:
+        job = {
+            "id": "internal-id",
+            "job_uid": "tw_cooldown",
+            "client_id": "client-id",
+            "actor_id": "twitter_search_tweets",
+            "status": "queued",
+            "params": {"keyword": "ruu perampasan aset", "lang": "id", "limit": 20},
+            "requested_fields": [],
+            "callback_url": None,
+        }
+        repository = MagicMock()
+        repository.get_job.side_effect = lambda _uid: dict(job)
+
+        def update_status(_uid: str, status: str, **kwargs) -> None:
+            job["status"] = status
+            job["error_code"] = kwargs.get("error_code")
+            job["error_message"] = kwargs.get("error_message")
+
+        repository.update_status.side_effect = update_status
+
+        class Service:
+            async def search_tweets_with_diagnostics(self, **_kwargs) -> TwitterSearchResult:
+                return TwitterSearchResult(
+                    items=[],
+                    diagnostics={
+                        "stopReason": "PROVIDER_COOLDOWN",
+                        "cooldownUntil": "14:18:08",
+                    },
+                )
+
+        result = await TwitterJobRunner(repository, Service()).run(job["job_uid"])
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["error_code"], "PROVIDER_COOLDOWN")
+        self.assertIn("zero results are transient", result["error_message"])
+        self.assertIn("cooldown until 14:18:08", result["error_message"])
+
 
 if __name__ == "__main__":
     unittest.main()

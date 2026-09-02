@@ -36,6 +36,38 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("retries an empty Twitter cooldown result but preserves partial results", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      isAcceptedTerminalResult(job: {
+        status: string;
+        records: number;
+        errorMessage?: string | null;
+      }): boolean;
+      providerCooldownDelayMs(message?: string | null): number;
+    };
+    const transient = "Twitter discovery PROVIDER_COOLDOWN; zero results are transient";
+
+    expect(
+      internals.isAcceptedTerminalResult({
+        status: "completed",
+        records: 0,
+        errorMessage: transient,
+      }),
+    ).toBe(false);
+    expect(
+      internals.isAcceptedTerminalResult({
+        status: "completed",
+        records: 3,
+        errorMessage: transient,
+      }),
+    ).toBe(true);
+    const cooldown = new Date(Date.now() + 60_000).toISOString();
+    expect(
+      internals.providerCooldownDelayMs(`provider cooldown until ${cooldown}`),
+    ).toBeGreaterThan(60_000);
+  });
+
   it("aborts an in-flight scheduled AI analysis when its execution is cancelled", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.CANCELLED })),

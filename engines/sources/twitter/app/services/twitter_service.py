@@ -668,6 +668,8 @@ class TwitterService:
                 break
 
         elapsed = time.monotonic() - started_at
+        if provider_reason == "PROVIDER_COOLDOWN" and not cooldown_until:
+            cooldown_until = await self._search_queue_cooldown()
         if stop_reason is None:
             if provider_reason:
                 stop_reason = provider_reason
@@ -703,6 +705,7 @@ class TwitterService:
             "qualifiedCount": len(qualified),
             "timedOut": timed_out_count > 0,
             "providerCooldown": stop_reason == "PROVIDER_COOLDOWN",
+            "cooldownUntil": cooldown_until if stop_reason == "PROVIDER_COOLDOWN" else None,
             "sourceExhausted": stop_reason == "SOURCE_EXHAUSTED",
             "stopReason": stop_reason,
             "durationMs": round(elapsed * 1000, 2),

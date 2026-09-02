@@ -111,14 +111,28 @@ def _account_value(account: Any, key: str, default: Any = None) -> Any:
 async def account_pool_summary() -> dict[str, Any]:
     from twscrape import API
 
-    accounts = await API(settings.TWITTER_DB_PATH).pool.accounts_info()
+    api = API(settings.TWITTER_DB_PATH)
+    accounts = await api.pool.accounts_info()
+    active = sum(1 for account in accounts if bool(_account_value(account, "active", False)))
+    search_cooldown_until = None
+    try:
+        stats = await api.pool.stats()
+        locked = max(0, int(stats.get("locked_SearchTimeline", 0)))
+        if active > 0 and locked >= active:
+            search_cooldown_until = (
+                str(await api.pool.next_available_at("SearchTimeline") or "") or None
+            )
+    except Exception:
+        # Older compatible twscrape pools do not expose queue lock details.
+        pass
     return {
         "total": len(accounts),
-        "active": sum(1 for account in accounts if bool(_account_value(account, "active", False))),
+        "active": active,
         "logged_in": sum(
             1 for account in accounts if bool(_account_value(account, "logged_in", False))
         ),
         "accounts": accounts,
+        "search_cooldown_until": search_cooldown_until,
     }
 
 
@@ -131,6 +145,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
     pool_logged_in = 0
     pool_total = 0
     pool_error: str | None = None
+    search_cooldown_until: str | None = None
     account_rows: list[Any] = []
     try:
         pool = await account_pool_summary()
@@ -138,6 +153,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         pool_active = int(pool["active"])
         pool_logged_in = int(pool["logged_in"])
         account_rows = list(pool.get("accounts") or [])
+        search_cooldown_until = pool.get("search_cooldown_until")
         # A session file may survive an image restart while an older deployment put
         # the twscrape database outside the persistent volume. Repair it on read.
         if cookie_valid and pool_active == 0:
@@ -147,6 +163,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             pool_active = int(pool["active"])
             pool_logged_in = int(pool["logged_in"])
             account_rows = list(pool.get("accounts") or [])
+            search_cooldown_until = pool.get("search_cooldown_until")
     except Exception as exc:  # status must remain available during pool recovery
         pool_error = type(exc).__name__
     valid = pool_active > 0
@@ -163,16 +180,17 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         managed_accounts.add(account_name)
         account = accounts_by_name.get(account_name)
         active = bool(_account_value(account, "active", False)) if account is not None else False
+        cooldown_until = search_cooldown_until if active else None
         sessions.append(
             {
                 "id": str(entry.get("id") or ""),
                 "username": str(entry.get("username") or entry.get("label") or "Session"),
                 "label": str(entry.get("label") or entry.get("username") or "Session"),
-                "status": "ready" if active else "invalid",
+                "status": "cooldown" if cooldown_until else "ready" if active else "invalid",
                 "active": active,
                 "updated_at": entry.get("saved_at"),
                 "last_used_at": _account_value(account, "last_used", None),
-                "cooldown_until": _account_value(account, "locks", None),
+                "cooldown_until": cooldown_until,
                 "failure_count": int(entry.get("failure_count") or 0),
             }
         )
@@ -180,16 +198,17 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         if not account_name or account_name in managed_accounts:
             continue
         active = bool(_account_value(account, "active", False))
+        cooldown_until = search_cooldown_until if active else None
         sessions.append(
             {
                 "id": _account_session_id(account_name),
                 "username": "Session lama",
                 "label": "Session lama",
-                "status": "ready" if active else "invalid",
+                "status": "cooldown" if cooldown_until else "ready" if active else "invalid",
                 "active": active,
                 "updated_at": None,
                 "last_used_at": _account_value(account, "last_used", None),
-                "cooldown_until": _account_value(account, "locks", None),
+                "cooldown_until": cooldown_until,
                 "failure_count": 0,
             }
         )

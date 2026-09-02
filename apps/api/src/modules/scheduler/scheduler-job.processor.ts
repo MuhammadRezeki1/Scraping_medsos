@@ -1544,7 +1544,10 @@ export class SchedulerJobProcessor {
         throw new Error("Scheduler execution cancelled before engine dispatch");
       }
       if (attempt > 0) {
-        const retryWaitMs = this.reliability?.retryDelayMs(attempt) ?? retryDelaySeconds * 1000;
+        const retryWaitMs = Math.max(
+          this.reliability?.retryDelayMs(attempt) ?? retryDelaySeconds * 1000,
+          this.providerCooldownDelayMs(latest?.errorMessage),
+        );
         await this.updateMissionProgress(message.workspaceId, message.executionId, {
           progress,
           currentPlatform: task.platform,
@@ -1726,11 +1729,29 @@ export class SchedulerJobProcessor {
   }
 
   private isAcceptedTerminalResult(job: SchedulerManagedJob): boolean {
+    const transientEmptyResult =
+      job.records <= 0 &&
+      /\b(?:SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
+        job.errorMessage ?? "",
+      );
     return (
-      job.status === "completed" ||
+      (!transientEmptyResult && job.status === "completed") ||
       job.status === "partial_success" ||
       (job.status === "failed" && job.records > 0)
     );
+  }
+
+  private providerCooldownDelayMs(message?: string | null): number {
+    const match = message?.match(
+      /cooldown until\s+(?:(\d{4}-\d{2}-\d{2})[T ]?)?(\d{2}):(\d{2}):(\d{2})(?:Z|[+-]\d{2}:?\d{2})?/i,
+    );
+    if (!match) return 0;
+    const now = new Date();
+    const date = match[1] ?? now.toISOString().slice(0, 10);
+    let target = Date.parse(`${date}T${match[2]}:${match[3]}:${match[4]}Z`);
+    if (!Number.isFinite(target)) return 0;
+    if (!match[1] && target <= now.getTime()) target += 86_400_000;
+    return Math.max(0, target - now.getTime() + 5_000);
   }
 
   private async updateMissionProgress(
