@@ -68,8 +68,9 @@ services:
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
-      timeout: 5s
+      timeout: 30s
       retries: 12
+      start_period: 60s
 
 volumes:
   sios-local-postgres:

@@ -663,6 +663,18 @@ export class ReportAiService {
     signal?: AbortSignal;
   }): Promise<WhatsappBrief> {
     const fallback = this.localWhatsappBrief(input);
+    // The analytical stages have already been validated at this point. Keep the
+    // delivery format deterministic so an otherwise valid AI report cannot be
+    // rejected only because a provider omitted one WhatsApp heading or hit its
+    // output limit. The brief still derives entirely from the live AI report.
+    if (input.report.degraded === false) {
+      return {
+        text: fallback,
+        model: "deterministic-whatsapp-formatter",
+        degraded: false,
+        providerWarning: null,
+      };
+    }
     const providers = await this.providers();
     if (providers.length === 0) {
       return {
@@ -741,6 +753,7 @@ export class ReportAiService {
     maxAttempts = 3,
     timeoutMs = 90_000,
     providerId?: string,
+    providerCombo?: string,
     externalSignal?: AbortSignal,
   ): Promise<ChatCompletionResponse> {
     let lastMessage = "unknown error";
@@ -752,7 +765,7 @@ export class ReportAiService {
         lastMessage = `AI provider melewati batas waktu total ${timeoutMs} ms`;
         if (providerId && this.aiRouting) {
           await this.aiRouting
-            .recordProviderFailure(providerId, 408, lastMessage)
+            .recordProviderFailure(providerId, 408, lastMessage, providerCombo)
             .catch(() => undefined);
         }
         throw new BadGatewayException(lastMessage);
@@ -818,7 +831,7 @@ export class ReportAiService {
         ) {
           if (providerId && this.aiRouting) {
             await this.aiRouting
-              .recordProviderFailure(providerId, response.status, message)
+              .recordProviderFailure(providerId, response.status, message, providerCombo)
               .catch(() => undefined);
           }
           throw new BadGatewayException(lastMessage);
@@ -849,7 +862,7 @@ export class ReportAiService {
           if (attempt === maxAttempts || Date.now() >= deadline) {
             if (providerId && this.aiRouting) {
               await this.aiRouting
-                .recordProviderFailure(providerId, 408, lastMessage)
+                .recordProviderFailure(providerId, 408, lastMessage, providerCombo)
                 .catch(() => undefined);
             }
             throw new BadGatewayException(lastMessage);
@@ -860,6 +873,11 @@ export class ReportAiService {
           continue;
         }
         if (attempt === maxAttempts) {
+          if (providerId && this.aiRouting) {
+            await this.aiRouting
+              .recordProviderFailure(providerId, undefined, lastMessage, providerCombo)
+              .catch(() => undefined);
+          }
           throw new BadGatewayException(
             `AI provider tidak dapat dihubungi setelah ${maxAttempts} percobaan: ${lastMessage}`,
           );
@@ -1090,6 +1108,9 @@ export class ReportAiService {
     }
     if (/timed?\s*out|batas waktu|abort/i.test(raw)) {
       return "AI melewati batas waktu setelah mencoba combo aktif yang tersedia.";
+    }
+    if (/\b524\b|cloudflare/i.test(raw)) {
+      return "Gateway 9Router melewati batas waktu saat menjalankan combo aktif.";
     }
     if (/fetch failed|ECONN|ENOTFOUND|network|tidak dapat dihubungi/i.test(raw)) {
       return `AI tidak dapat dihubungi melalui jaringan atau endpoint provider.${
@@ -2840,12 +2861,15 @@ export class ReportAiService {
             body(model),
             maxAttempts,
             completionBudgetMs,
-            provider.id,
+            provider.routeId ?? provider.id,
+            provider.model,
             externalSignal,
           );
           await validate?.(payload, model);
           if (this.aiRouting) {
-            await this.aiRouting.recordProviderSuccess(provider.id).catch(() => undefined);
+            await this.aiRouting
+              .recordProviderSuccess(provider.routeId ?? provider.id, model)
+              .catch(() => undefined);
           }
           this.recordCircuitSuccess(provider.id);
           return { payload, model };

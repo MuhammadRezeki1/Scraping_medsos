@@ -895,6 +895,70 @@ describe("engine result normalizer", () => {
     ]);
   });
 
+  it("keeps current Habib Bahar coverage from verified national publisher families", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "news",
+        result: {
+          articles: [
+            {
+              article_id: "viva",
+              title: "Ditantang Habib Bahar, Hercules memilih berdamai",
+              source: "VIVA.co.id",
+              publish_date: "2026-08-31T07:47:04",
+              url: "https://news.google.com/rss/articles/viva?oc=5",
+            },
+            {
+              article_id: "warta-ekonomi",
+              title: "Habib Bahar dan Hercules merespons kericuhan",
+              source: "Warta Ekonomi",
+              publish_date: "2026-08-31T08:53:00",
+              url: "https://news.google.com/rss/articles/warta-ekonomi?oc=5",
+            },
+            {
+              article_id: "wartakota",
+              title: "Jawab tantangan Habib Bahar, Hercules pilih damai",
+              source: "Wartakotalive.com",
+              publish_date: "2026-08-31T12:34:00",
+              url: "https://news.google.com/rss/articles/wartakota?oc=5",
+            },
+            {
+              article_id: "unverified",
+              title: "Habib Bahar dan Hercules",
+              source: "Portal Tidak Dikenal",
+              publish_date: "2026-08-31T12:35:00",
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "Habib Bahar",
+          schedule_query: "Habib Bahar",
+          date_from: "2026-08-27",
+          date_to: "2026-09-02",
+          relevance_mode: "broad",
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["habib bahar"]],
+          media_only: true,
+          official_media_domains: ["viva.co.id", "wartaekonomi.co.id", "tribunnews.com"],
+          max_articles: 31,
+          schedule_output_limit: 31,
+          crawl_mode: "SCHEDULE_REFRESH",
+        },
+      },
+    ) as { records: number; result: { articles: Array<{ article_id: string }> } };
+
+    expect(normalized.records).toBe(3);
+    expect(normalized.result.articles.map((article) => article.article_id)).toEqual([
+      "viva",
+      "warta-ekonomi",
+      "wartakota",
+    ]);
+  });
+
   it("keeps dated official News that repeatedly uses an issue acronym", () => {
     const normalized = normalizeEngineResult(
       {

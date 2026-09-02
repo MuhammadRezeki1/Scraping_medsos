@@ -891,6 +891,43 @@ describe("SchedulerService", () => {
     });
   });
 
+  it("keeps an explicit Instagram keyword phrase on keyword search", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const configuration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          tasks: Array<{ actor: string; params: Record<string, unknown> }>;
+        };
+      }
+    ).engineConfiguration({
+      type: "engine_actor_group",
+      searchType: "keyword",
+      queryMode: "separate",
+      relevanceMode: "broad",
+      queries: ["Habib Bahar", "Hercules"],
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "hashtag_search",
+          mode: "async",
+          params: { hashtag: "habibbahar", schedule_query: "Habib Bahar", max_posts: 31 },
+        },
+      ],
+    });
+
+    expect(configuration.tasks[0]).toMatchObject({
+      actor: "keyword_search",
+      params: {
+        keyword: "Habib Bahar",
+        schedule_query: "Habib Bahar",
+        dataset_keyword: "Habib Bahar",
+        media_only: false,
+      },
+    });
+    expect(configuration.tasks[0]?.params).not.toHaveProperty("hashtag");
+  });
+
   it("enforces every verified publisher for strict schedules at the API boundary", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
@@ -2784,7 +2821,7 @@ describe("SchedulerService", () => {
     expect(repository.deleteExecution).not.toHaveBeenCalled();
   });
 
-  it("runs reanalysis in the background and returns the newly generated report when polled", async () => {
+  it("runs reanalysis in the background and returns a compact completed ticket when polled", async () => {
     const service = new SchedulerService(
       {} as never,
       {} as never,
@@ -2797,7 +2834,9 @@ describe("SchedulerService", () => {
     };
     jest.spyOn(service, "detail").mockResolvedValue({ id: "scheduler-1" } as never);
     jest.spyOn(service, "reanalyzeExecution").mockResolvedValue(nextDetail as never);
-    jest.spyOn(service, "executionDetail").mockResolvedValue(nextDetail as never);
+    const executionDetail = jest
+      .spyOn(service, "executionDetail")
+      .mockResolvedValue(nextDetail as never);
 
     const ticket = await service.startReanalysis(
       "workspace-1",
@@ -2818,7 +2857,8 @@ describe("SchedulerService", () => {
     expect(completed).toMatchObject({
       status: "COMPLETED",
       reportId: "report-new",
-      detail: nextDetail,
     });
+    expect(completed).not.toHaveProperty("detail");
+    expect(executionDetail).not.toHaveBeenCalled();
   });
 });

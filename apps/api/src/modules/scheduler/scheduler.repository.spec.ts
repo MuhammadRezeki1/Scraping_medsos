@@ -1,6 +1,66 @@
 import { SchedulerRepository } from "./scheduler.repository";
 
 describe("SchedulerRepository", () => {
+  it("filters execution reports in PostgreSQL instead of loading workspace report bodies", async () => {
+    const findMany = jest.fn(async () => []);
+    const repository = new SchedulerRepository({ report: { findMany } } as never);
+
+    await repository.dailyReportsForExecution("workspace-1", "execution-1");
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId: "workspace-1",
+          deletedAt: null,
+          AND: [
+            { content: { path: ["scraping", "source"], equals: "scheduler" } },
+            {
+              content: {
+                path: ["scraping", "schedulerExecutionId"],
+                equals: "execution-1",
+              },
+            },
+          ],
+        },
+        take: 20,
+      }),
+    );
+  });
+
+  it("omits raw engine output when a persisted report can serve execution evidence", async () => {
+    let receivedQuery: Record<string, unknown> | undefined;
+    const findFirst = jest.fn(async (query: Record<string, unknown>) => {
+      receivedQuery = query;
+      return {
+        id: "execution-1",
+        engineJobs: [{ id: "job-1", input: {}, engine: { platform: "news", name: "News" } }],
+      };
+    });
+    const repository = new SchedulerRepository({ schedulerExecution: { findFirst } } as never);
+
+    const execution = await repository.executionDetail(
+      "workspace-1",
+      "scheduler-1",
+      "execution-1",
+      false,
+    );
+
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: {
+          engineJobs: expect.objectContaining({
+            select: expect.objectContaining({ input: true, engine: expect.any(Object) }),
+          }),
+        },
+      }),
+    );
+    const include = receivedQuery?.include as {
+      engineJobs?: { select?: Record<string, unknown> };
+    };
+    expect(include.engineJobs?.select).not.toHaveProperty("output");
+    expect(execution?.engineJobs[0]).toMatchObject({ id: "job-1", output: null });
+  });
+
   it("loads an archived scheduler only through the read-specific lookup", async () => {
     const findFirst = jest.fn(async () => ({ id: "scheduler-archived" }));
     const repository = new SchedulerRepository({ scheduler: { findFirst } } as never);

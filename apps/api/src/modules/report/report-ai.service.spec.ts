@@ -901,6 +901,31 @@ describe("ReportAiService", () => {
     expect(result.text).toContain("Distribusi berjalan.");
   });
 
+  it("formats an already validated live AI report deterministically", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const fetchMock = jest.spyOn(global, "fetch");
+
+    const result = await new ReportAiService().summarizeWhatsapp({
+      title: "Issue: Jokowi dan Gibran",
+      report: {
+        executiveSummary: "Percakapan publik memuat dukungan dan kritik yang beragam.",
+        findings: ["Narasi hubungan politik menjadi salah satu tema utama."],
+        priorityActions: ["Siapkan klarifikasi berbasis fakta untuk klaim yang dominan."],
+        sentiment: "Campuran",
+        model: "ChatabotMini",
+        degraded: false,
+      },
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("deterministic-whatsapp-formatter");
+    expect(result.providerWarning).toBeNull();
+    expect(result.text).toContain("LAPORAN LENGKAP");
+    expect(result.text).toContain("Narasi hubungan politik");
+  });
+
   it("rejects a truncated live WhatsApp brief and returns the complete local fallback", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";

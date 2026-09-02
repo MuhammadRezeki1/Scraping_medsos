@@ -731,37 +731,59 @@ export class SchedulerService {
 
   async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
     await this.schedulerReadIdentity(workspaceId, schedulerId);
-    const execution = await this.repository.executionDetail(workspaceId, schedulerId, executionId);
-    if (!execution) throw new NotFoundException("Scheduler execution not found");
     const historyLoader = (
       this.repository as SchedulerRepository & {
         dailyReportsForExecution?: SchedulerRepository["dailyReportsForExecution"];
       }
     ).dailyReportsForExecution;
+    const persistedReports =
+      typeof historyLoader === "function"
+        ? await historyLoader.call(this.repository, workspaceId, executionId)
+        : [];
+    // A persisted report already contains the normalized evidence required by
+    // the terminal analysis screen. Avoid loading and serializing multi-megabyte
+    // raw provider payloads in that case; active/legacy executions still receive
+    // their job output so live progress and fallback rendering keep working.
+    const execution = await this.repository.executionDetail(
+      workspaceId,
+      schedulerId,
+      executionId,
+      persistedReports.length === 0,
+    );
+    if (!execution) throw new NotFoundException("Scheduler execution not found");
     const legacyDailyReport =
       typeof historyLoader === "function"
         ? null
         : await this.repository.dailyReportForExecution(workspaceId, executionId);
     const dailyReports =
       typeof historyLoader === "function"
-        ? await historyLoader.call(this.repository, workspaceId, executionId)
+        ? persistedReports
         : legacyDailyReport
           ? [legacyDailyReport]
           : [];
     const reportHistory = await Promise.all(
       dailyReports.map((report) =>
-        this.hydrateDailyReportSources(workspaceId, this.serializeDailyReport(report)),
+        this.hydrateDailyReportSources(
+          workspaceId,
+          this.serializeDailyReport(report),
+          false,
+          false,
+        ),
       ),
     );
-    const liveSources = await this.executionLiveSources(workspaceId, execution.engineJobs);
+    const liveSources =
+      reportHistory.length > 0
+        ? []
+        : await this.executionLiveSources(workspaceId, execution.engineJobs);
     return {
-      ...this.serializeExecution(execution),
+      ...this.serializeExecution(execution, { normalizeOutputs: persistedReports.length === 0 }),
       dailyReport: reportHistory[0] ?? null,
       analysisHistory: reportHistory,
       selectionWindow: this.executionSelectionWindow(execution.engineJobs, execution.progressState),
       liveSources,
       jobs: execution.engineJobs.map((job) => {
-        const normalizedOutput = normalizeEngineResult(job.output, job.input);
+        const normalizedOutput =
+          persistedReports.length > 0 ? null : normalizeEngineResult(job.output, job.input);
         const output = this.jsonRecord(normalizedOutput);
         return {
           id: job.id,
@@ -770,10 +792,10 @@ export class SchedulerService {
           actor: this.jobActor(job.input),
           jobId: job.externalJobId ?? job.id,
           status: job.status.toLowerCase(),
-          records: engineResultRecords(normalizedOutput),
+          records: persistedReports.length > 0 ? 0 : engineResultRecords(normalizedOutput),
           target: job.target,
           errorMessage: job.errorMessage,
-          result: output?.result ?? normalizedOutput,
+          result: persistedReports.length > 0 ? null : (output?.result ?? normalizedOutput),
           retrievedAt:
             typeof output?.retrievedAt === "string"
               ? output.retrievedAt
@@ -1065,12 +1087,11 @@ export class SchedulerService {
     ) {
       throw new NotFoundException("Job analisis ulang tidak ditemukan atau API baru dimulai ulang");
     }
-    return {
-      ...this.serializeReanalysisJob(job),
-      ...(job.status === "COMPLETED"
-        ? { detail: await this.executionDetail(workspaceId, schedulerId, executionId) }
-        : {}),
-    };
+    // Keep polling responses small and fast. A completed report can contain hundreds
+    // of hydrated sources; embedding it here makes the status request vulnerable to
+    // reverse-proxy timeouts. The web client fetches executionDetail separately with
+    // its dedicated long timeout after observing COMPLETED.
+    return this.serializeReanalysisJob(job);
   }
 
   private serializeReanalysisJob(job: {
@@ -1207,6 +1228,7 @@ export class SchedulerService {
     workspaceId: string,
     report: T,
     includeUnlikedComments = false,
+    resolveThumbnails = true,
   ): Promise<T> {
     const sources = report.sources
       .map((source) => this.jsonRecord(source))
@@ -1240,7 +1262,11 @@ export class SchedulerService {
         const sourceImageUrl = String(source.imageUrl ?? "").trim() || null;
         const metadataImageUrl = this.thumbnailFromStoredMetadata(post.metadata) ?? sourceImageUrl;
         let imageUrl = post.thumbnailUrl ?? sourceImageUrl ?? "";
-        if (this.thumbnails && ["instagram", "tiktok", "twitter"].includes(platform)) {
+        if (
+          resolveThumbnails &&
+          this.thumbnails &&
+          ["instagram", "tiktok", "twitter"].includes(platform)
+        ) {
           const resolved = await this.thumbnails.resolveForPost(
             platform,
             post.thumbnailUrl,
@@ -1616,35 +1642,39 @@ export class SchedulerService {
     return null;
   }
 
-  private serializeExecution(execution: {
-    id: string;
-    status: JobStatus;
-    attempt: number;
-    startedAt: Date | null;
-    finishedAt: Date | null;
-    durationMs: number | null;
-    errorMessage: string | null;
-    correlationId?: string | null;
-    validationStatus?: string;
-    plannedTargets?: Prisma.JsonValue | null;
-    progressState?: Prisma.JsonValue | null;
-    createdAt: Date;
-    engineJobs: Array<{
+  private serializeExecution(
+    execution: {
       id: string;
-      externalJobId: string | null;
       status: JobStatus;
-      target: string;
-      input: Prisma.JsonValue;
-      output: Prisma.JsonValue | null;
-      errorMessage: string | null;
+      attempt: number;
       startedAt: Date | null;
       finishedAt: Date | null;
+      durationMs: number | null;
+      errorMessage: string | null;
+      correlationId?: string | null;
+      validationStatus?: string;
+      plannedTargets?: Prisma.JsonValue | null;
+      progressState?: Prisma.JsonValue | null;
       createdAt: Date;
-      updatedAt: Date;
-      engine: { platform: string; name: string };
-    }>;
-  }) {
-    const mission = this.missionProgress(execution);
+      engineJobs: Array<{
+        id: string;
+        externalJobId: string | null;
+        status: JobStatus;
+        target: string;
+        input: Prisma.JsonValue;
+        output: Prisma.JsonValue | null;
+        errorMessage: string | null;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+        createdAt: Date;
+        updatedAt: Date;
+        engine: { platform: string; name: string };
+      }>;
+    },
+    options: { normalizeOutputs?: boolean } = {},
+  ) {
+    const normalizeOutputs = options.normalizeOutputs !== false;
+    const mission = this.missionProgress(execution, { normalizeOutputs });
     return {
       id: execution.id,
       status: execution.status.toLowerCase(),
@@ -1660,7 +1690,9 @@ export class SchedulerService {
       createdAt: execution.createdAt.toISOString(),
       mission,
       jobs: execution.engineJobs.map((job) => {
-        const normalizedOutput = normalizeEngineResult(job.output, job.input);
+        const normalizedOutput = normalizeOutputs
+          ? normalizeEngineResult(job.output, job.input)
+          : null;
         return {
           id: job.id,
           platform: job.engine.platform,
@@ -1668,10 +1700,11 @@ export class SchedulerService {
           actor: this.jobActor(job.input),
           jobId: job.externalJobId ?? job.id,
           status: job.status.toLowerCase(),
-          records: engineResultRecords(normalizedOutput),
+          records: normalizeOutputs ? engineResultRecords(normalizedOutput) : 0,
           target: job.target,
           errorMessage: job.errorMessage,
-          resultAvailable: job.status === JobStatus.COMPLETED && job.output !== null,
+          resultAvailable:
+            normalizeOutputs && job.status === JobStatus.COMPLETED && job.output !== null,
         };
       }),
     };
@@ -2653,11 +2686,11 @@ export class SchedulerService {
             );
           }
         }
-        const instagramKeywordAnd =
+        const instagramKeywordSearch =
           normalized.platform === "instagram" &&
           value.searchType !== "hashtag" &&
-          (queryMode === "all_terms" || taskUsesAnd);
-        if (instagramKeywordAnd) {
+          (value.searchType === "keyword" || queryMode === "all_terms" || taskUsesAnd);
+        if (instagramKeywordSearch) {
           const keyword = (taskQuery || String(params.schedule_query ?? ""))
             .replace(/^#+/, "")
             .replace(/\s+AND\s+/gi, " ")
@@ -2678,7 +2711,7 @@ export class SchedulerService {
         }
         const instagramHashtag =
           normalized.platform === "instagram" &&
-          !instagramKeywordAnd &&
+          !instagramKeywordSearch &&
           (value.searchType === "hashtag" ||
             (relevanceMode === "broad" && queryMode !== "all_terms" && !taskUsesAnd));
         if (instagramHashtag) {
@@ -2715,7 +2748,7 @@ export class SchedulerService {
         }
         return {
           ...normalized,
-          ...(instagramKeywordAnd
+          ...(instagramKeywordSearch
             ? { actor: "keyword_search" }
             : instagramHashtag
               ? { actor: "hashtag_search" }

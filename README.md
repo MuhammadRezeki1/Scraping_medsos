@@ -183,10 +183,18 @@ Contoh konfigurasi:
 ```env
 AI_API_BASE_URL=https://9router.netkrida.cloud/v1
 AI_API_KEY=isi-api-key-provider
-AI_MODEL=ComboChatBot
+AI_MODEL=ChatabotMini
+AI_ANALYSIS_CHUNK_CONCURRENCY=1
+AI_ROUTER_PREFLIGHT_INTERVAL_MS=900000
+AI_ROUTER_AUTO_CHECK_INTERVAL_MS=86400000
+SCHEDULER_AI_ANALYSIS_ATTEMPTS=2
 ```
 
 Kalau `AI_MODEL` dikosongkan, Core API akan mencoba membaca model yang tersedia dari provider. Jadi model tidak dikunci di source code.
+Sebelum laporan memakai AI, Core API menyinkronkan daftar combo aktif secara otomatis. Route
+yang gagal karena timeout atau gangguan sementara tetap tersedia untuk reconnect/retry, sedangkan
+route dengan key ditolak atau kuota habis dinonaktifkan. Inferensi combo aktif juga diuji ulang
+otomatis setiap 24 jam; combo sehat lain pada route yang sama menjadi failover.
 
 ## Setup Lokal
 

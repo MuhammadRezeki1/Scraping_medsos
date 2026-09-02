@@ -1,7 +1,10 @@
 import {
   BadGatewayException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
@@ -54,6 +57,7 @@ export interface AiRouteInput {
 
 export interface AiProviderCandidate {
   id: string;
+  routeId?: string;
   name: string;
   baseUrl: string;
   model: string;
@@ -61,8 +65,29 @@ export interface AiProviderCandidate {
 }
 
 @Injectable()
-export class AiRoutingService {
+export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(AiRoutingService.name);
+  private automaticCheckTimer?: ReturnType<typeof setInterval>;
+  private preflightInFlight?: Promise<void>;
+  private lastPreflightAt = 0;
+
   constructor(private readonly prisma: PrismaService) {}
+
+  onModuleInit() {
+    const intervalMs = this.envTimeoutMs(
+      "AI_ROUTER_AUTO_CHECK_INTERVAL_MS",
+      24 * 60 * 60_000,
+      7 * 24 * 60 * 60_000,
+    );
+    this.automaticCheckTimer = setInterval(() => {
+      void this.testEnabledRoutesAutomatically();
+    }, intervalMs);
+    this.automaticCheckTimer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.automaticCheckTimer) clearInterval(this.automaticCheckTimer);
+  }
 
   async list() {
     return (await this.withEnvironmentRoute()).map((item) => this.publicRoute(item));
@@ -177,6 +202,7 @@ export class AiRoutingService {
     const index = routes.findIndex((item) => item.id === id);
     if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
     const route = routes[index]!;
+    const wasEnabled = route.enabled;
     const testedAt = new Date().toISOString();
     try {
       const apiKey = this.apiKey(route);
@@ -214,7 +240,6 @@ export class AiRoutingService {
       await this.save(routes);
       return this.publicRoute(route);
     } catch (error) {
-      route.enabled = false;
       route.lastTestAt = testedAt;
       route.lastTestStatus = "failed";
       const failureMessage = this.safeErrorMessage(error);
@@ -226,6 +251,12 @@ export class AiRoutingService {
       );
       if (!classified || route.quotaStatus === "rate_limited") {
         route.lastTestMessage = failureMessage;
+      }
+      if (!classified || route.quotaStatus === "rate_limited") {
+        // A timeout, 5xx, or temporary rate limit must not permanently remove
+        // an otherwise configured route. Runtime requests and the daily probe
+        // will reconnect automatically; only auth/quota failures disable it.
+        route.enabled = wasEnabled;
       }
       if (route.combo) {
         this.setComboHealth(route, route.combo, "failed", testedAt, undefined, failureMessage);
@@ -337,26 +368,31 @@ export class AiRoutingService {
       route.availableCombos = combos;
       route.lastDiscoveryAt = checkedAt;
       this.reconcileComboHealth(route, combos);
-      const results = await Promise.all(
-        combos.map(async (item) => {
-          try {
-            const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, item);
-            return {
-              combo: item,
-              status: "healthy" as const,
-              latencyMs,
-              message: "Inferensi JSON valid",
-            };
-          } catch (error) {
-            return {
-              combo: item,
-              status: "failed" as const,
-              latencyMs: undefined,
-              message: this.safeErrorMessage(error),
-            };
-          }
-        }),
-      );
+      const results: Array<{
+        combo: string;
+        status: "healthy" | "failed";
+        latencyMs?: number;
+        message: string;
+      }> = [];
+      // 9Router can reject simultaneous probes as high-frequency traffic.
+      // Test sequentially so the health check itself does not create an outage.
+      for (const item of combos) {
+        try {
+          const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, item);
+          results.push({
+            combo: item,
+            status: "healthy",
+            latencyMs,
+            message: "Inferensi JSON valid",
+          });
+        } catch (error) {
+          results.push({
+            combo: item,
+            status: "failed",
+            message: this.safeErrorMessage(error),
+          });
+        }
+      }
       for (const result of results) {
         this.setComboHealth(
           route,
@@ -368,12 +404,19 @@ export class AiRoutingService {
         );
       }
       const healthyCount = results.filter((item) => item.status === "healthy").length;
-      if (route.combo && route.comboHealth?.[route.combo]?.status !== "healthy") {
-        route.enabled = false;
+      const selectedResult = results.find((item) => item.combo === route.combo);
+      const replacement = results.find((item) => item.status === "healthy");
+      const previousCombo = route.combo;
+      if (selectedResult?.status === "failed" && replacement) {
+        route.combo = replacement.combo;
+        route.enabled = true;
       }
       route.lastTestAt = checkedAt;
       route.lastTestStatus = healthyCount > 0 ? "healthy" : "failed";
-      route.lastTestMessage = `${healthyCount} dari ${results.length} combo/model lulus uji inferensi JSON`;
+      route.lastTestMessage =
+        previousCombo !== route.combo
+          ? `${healthyCount} dari ${results.length} combo/model sehat; otomatis beralih dari ${previousCombo} ke ${route.combo}`
+          : `${healthyCount} dari ${results.length} combo/model lulus uji inferensi JSON`;
       route.updatedAt = checkedAt;
       await this.save(routes);
       return this.publicRoute(route);
@@ -388,19 +431,22 @@ export class AiRoutingService {
     }
   }
 
-  async recordProviderSuccess(id: string) {
+  async recordProviderSuccess(id: string, combo?: string) {
     await this.updateRuntimeState(id, (route, now) => {
+      const testedCombo = combo || route.combo;
       route.quotaStatus = "available";
       route.quotaMessage = "Permintaan AI terakhir berhasil";
       route.quotaCheckedAt = now;
       delete route.retryAfter;
-      route.lastTestAt = now;
-      route.lastTestStatus = "healthy";
-      route.lastTestMessage = `Inferensi laporan berhasil melalui ${route.combo}`;
-      if (route.combo) {
+      if (!combo || combo === route.combo) {
+        route.lastTestAt = now;
+        route.lastTestStatus = "healthy";
+        route.lastTestMessage = `Inferensi laporan berhasil melalui ${testedCombo}`;
+      }
+      if (testedCombo) {
         this.setComboHealth(
           route,
-          route.combo,
+          testedCombo,
           "healthy",
           now,
           undefined,
@@ -410,21 +456,31 @@ export class AiRoutingService {
     });
   }
 
-  async recordProviderFailure(id: string, status: number | undefined, message: string) {
+  async recordProviderFailure(
+    id: string,
+    status: number | undefined,
+    message: string,
+    combo?: string,
+  ) {
     await this.updateRuntimeState(id, (route, now) => {
+      const testedCombo = combo || route.combo;
       const classified = this.applyProviderFailureState(route, status, message, now);
-      route.lastTestAt = now;
-      route.lastTestStatus = "failed";
-      route.lastTestMessage = classified
+      const failureMessage = classified
         ? (route.quotaMessage ?? message)
         : this.safeErrorMessage(message);
-      if (route.combo) {
-        this.setComboHealth(route, route.combo, "failed", now, undefined, route.lastTestMessage);
+      if (!combo || combo === route.combo || classified) {
+        route.lastTestAt = now;
+        route.lastTestStatus = "failed";
+        route.lastTestMessage = failureMessage;
+      }
+      if (testedCombo) {
+        this.setComboHealth(route, testedCombo, "failed", now, undefined, failureMessage);
       }
     });
   }
 
   async candidates(): Promise<AiProviderCandidate[]> {
+    if (process.env.NODE_ENV !== "test") await this.preflightEnabledRoutes();
     const routes = await this.withEnvironmentRoute();
     let routeStateChanged = false;
     let decryptionFailure = false;
@@ -444,15 +500,18 @@ export class AiRoutingService {
       .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))
       .flatMap((item): AiProviderCandidate[] => {
         try {
-          return [
-            {
-              id: item.id,
-              name: item.name,
-              baseUrl: item.baseUrl,
-              model: item.combo,
-              apiKey: this.apiKey(item),
-            },
-          ];
+          const apiKey = this.apiKey(item);
+          const healthyAlternatives = (item.availableCombos ?? []).filter(
+            (combo) => combo !== item.combo && item.comboHealth?.[combo]?.status === "healthy",
+          );
+          return [item.combo, ...healthyAlternatives].map((combo, index) => ({
+            id: index === 0 ? item.id : `${item.id}::${combo}`,
+            ...(index === 0 ? {} : { routeId: item.id }),
+            name: index === 0 ? item.name : `${item.name} / ${combo}`,
+            baseUrl: item.baseUrl,
+            model: combo,
+            apiKey,
+          }));
         } catch {
           // A changed VPS encryption secret must not turn every AI-backed API
           // request into HTTP 500. Disable only the unreadable route and allow
@@ -490,6 +549,73 @@ export class AiRoutingService {
       where: { key: SETTING_KEY },
     });
     return Array.isArray(setting?.value) ? (setting.value as unknown as StoredAiRoute[]) : [];
+  }
+
+  private async preflightEnabledRoutes(): Promise<void> {
+    const intervalMs = this.envTimeoutMs(
+      "AI_ROUTER_PREFLIGHT_INTERVAL_MS",
+      15 * 60_000,
+      24 * 60 * 60_000,
+    );
+    if (Date.now() - this.lastPreflightAt < intervalMs) return;
+    if (this.preflightInFlight) return this.preflightInFlight;
+    this.preflightInFlight = this.refreshEnabledRouteDiscovery().finally(() => {
+      this.lastPreflightAt = Date.now();
+      delete this.preflightInFlight;
+    });
+    return this.preflightInFlight;
+  }
+
+  private async refreshEnabledRouteDiscovery(): Promise<void> {
+    const routes = await this.withEnvironmentRoute();
+    const enabled = routes.filter((route) => route.enabled && Boolean(route.combo));
+    if (enabled.length === 0) return;
+    const checkedAt = new Date().toISOString();
+    let changed = false;
+    for (const route of enabled) {
+      try {
+        const combos = await this.fetchCombos(route.baseUrl, this.apiKey(route));
+        route.availableCombos = combos;
+        this.reconcileComboHealth(route, combos);
+        route.lastDiscoveryAt = checkedAt;
+        route.updatedAt = checkedAt;
+        changed = true;
+        if (!combos.includes(route.combo)) {
+          route.enabled = false;
+          route.lastTestStatus = "failed";
+          route.lastTestAt = checkedAt;
+          route.lastTestMessage = `Combo ${route.combo} tidak lagi tersedia pada provider.`;
+        }
+      } catch (error) {
+        const message = this.safeErrorMessage(error);
+        const classified = this.applyProviderFailureState(
+          route,
+          this.statusFromError(error),
+          message,
+          checkedAt,
+        );
+        route.lastDiscoveryAt = checkedAt;
+        route.updatedAt = checkedAt;
+        if (!classified || route.quotaStatus === "rate_limited") {
+          route.lastTestMessage = `Preflight otomatis gagal sementara; route tetap aktif dan akan dicoba ulang. ${message}`;
+        }
+        changed = true;
+      }
+    }
+    if (changed) await this.save(routes);
+  }
+
+  private async testEnabledRoutesAutomatically(): Promise<void> {
+    const routes = await this.withEnvironmentRoute().catch(() => []);
+    for (const route of routes.filter((item) => item.enabled && Boolean(item.combo))) {
+      try {
+        await this.testAll(route.id);
+      } catch (error) {
+        this.logger.warn(
+          `Pemeriksaan harian route ${route.name} gagal: ${this.safeErrorMessage(error)}`,
+        );
+      }
+    }
   }
 
   private async withEnvironmentRoute(): Promise<StoredAiRoute[]> {

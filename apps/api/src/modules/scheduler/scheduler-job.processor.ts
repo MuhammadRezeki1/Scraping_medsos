@@ -1336,7 +1336,10 @@ export class SchedulerJobProcessor {
   ): SchedulerActorTask[] {
     if (message.configuration.relevanceMode !== "broad") return tasks;
 
-    if (message.configuration.queryMode === "all_terms") {
+    if (
+      message.configuration.queryMode === "all_terms" ||
+      message.configuration.searchType === "keyword"
+    ) {
       return tasks.map((task) => {
         if (task.platform !== "instagram") return task;
         const logicalQuery = String(
@@ -2369,15 +2372,39 @@ export class SchedulerJobProcessor {
     this.logger.warn(
       `Provider AI belum stabil setelah ${attempted} percobaan (${finalMessage}); laporan schedule tetap dibentuk dengan fallback terstruktur dari data valid yang tersedia`,
     );
-    return databaseAnalyzer.call(this.reports, context, title, sources, {
+    const fallback = await databaseAnalyzer.call(this.reports, context, title, sources, {
       requireLiveAi: false,
       skipLiveAi: true,
     });
+    const providerWarning = this.scheduledAiFailureMessage(lastError);
+    return {
+      ...fallback,
+      analysis: { ...fallback.analysis, providerWarning },
+      intelligence: { ...fallback.intelligence, providerWarning },
+      whatsapp: { ...fallback.whatsapp, providerWarning },
+    };
   }
 
   private scheduledAnalysisAttempts(): number {
-    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 1);
-    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 1;
+    const configured = Number(process.env.SCHEDULER_AI_ANALYSIS_ATTEMPTS ?? 2);
+    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+  }
+
+  private scheduledAiFailureMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (/\b(?:401|403)\b|unauthori[sz]ed|invalid.*(?:key|token)/i.test(message)) {
+      return "Pemeriksaan otomatis gagal: API key atau hak akses combo ditolak provider.";
+    }
+    if (/\b429\b|quota|credit|balance|token.*(?:habis|exhaust|limit)/i.test(message)) {
+      return "Pemeriksaan otomatis gagal: kuota combo habis atau terkena pembatasan sementara.";
+    }
+    if (/\b524\b|cloudflare|timed?\s*out|batas waktu|abort/i.test(message)) {
+      return "Pemeriksaan otomatis gagal: combo aktif melewati batas waktu provider setelah reconnect dan retry.";
+    }
+    if (/tidak ada combo|belum dikonfigurasi/i.test(message)) {
+      return "Pemeriksaan otomatis gagal: tidak ada combo AI aktif yang dapat digunakan.";
+    }
+    return "Pemeriksaan otomatis gagal: seluruh route AI tidak menyelesaikan analisis; laporan lokal terstruktur digunakan.";
   }
 
   private scheduledAnalysisTimeoutMs(sources: Array<Record<string, unknown>>): number {
@@ -5169,7 +5196,20 @@ export class SchedulerJobProcessor {
       for (const key of ["keyword", "hashtag", "query", "search", "target"]) {
         delete params[key];
       }
-      if (round <= 2) {
+      const originalKeywordActor = task.actor === "keyword_search";
+      const useKeywordActor = originalKeywordActor
+        ? round === 1 || round === 3
+        : round === 2 || round === 4;
+      if (useKeywordActor) {
+        actor = "keyword_search";
+        params.keyword = String(params.retrieval_query_variant ?? logicalQuery).trim();
+        params.media_only = false;
+        params.preserve_unfiltered = true;
+        delete params.sort;
+        delete params.include_top;
+        delete params.include_recent;
+        delete params.recent_pages;
+      } else if (round <= 2) {
         actor = "hashtag_search";
         params.hashtag = hashtagVariants[0] ?? compact;
         params.sort = round === 1 ? "top" : "recent";

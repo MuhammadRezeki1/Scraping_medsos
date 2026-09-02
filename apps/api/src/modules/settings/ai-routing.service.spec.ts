@@ -358,4 +358,109 @@ describe("AiRoutingService", () => {
     if (originalModel === undefined) delete process.env.AI_MODEL;
     else process.env.AI_MODEL = originalModel;
   });
+
+  it("keeps an enabled route available after a transient inference timeout", async () => {
+    const originalApiKey = process.env.AI_API_KEY;
+    const originalModel = process.env.AI_MODEL;
+    process.env.AI_API_KEY = "environment-provider-key";
+    process.env.AI_MODEL = "ChatabotMini";
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "ChatabotMini" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("gateway timeout", { status: 524 });
+    });
+    const service = new AiRoutingService(prisma as never);
+
+    await expect(service.test("environment")).rejects.toThrow("batas waktu");
+    await expect(service.list()).resolves.toEqual([
+      expect.objectContaining({
+        id: "environment",
+        enabled: true,
+        lastTestStatus: "failed",
+      }),
+    ]);
+    await expect(service.candidates()).resolves.toEqual([
+      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+    ]);
+
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = originalApiKey;
+    if (originalModel === undefined) delete process.env.AI_MODEL;
+    else process.env.AI_MODEL = originalModel;
+  });
+
+  it("automatically switches to the healthy combo after a full route check", async () => {
+    const originalApiKey = process.env.AI_API_KEY;
+    const originalModel = process.env.AI_MODEL;
+    process.env.AI_API_KEY = "environment-provider-key";
+    process.env.AI_MODEL = "analyst";
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "analyst" }, { id: "ChatabotMini" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      if (body.model === "analyst") return new Response("gateway timeout", { status: 524 });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"status":"OK"}' } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const service = new AiRoutingService(prisma as never);
+
+    await expect(service.testAll("environment")).resolves.toMatchObject({
+      enabled: true,
+      combo: "ChatabotMini",
+      lastTestStatus: "healthy",
+      comboHealth: expect.arrayContaining([
+        expect.objectContaining({ combo: "analyst", status: "failed" }),
+        expect.objectContaining({ combo: "ChatabotMini", status: "healthy" }),
+      ]),
+    });
+    await service.recordProviderFailure("environment", 408, "alternate combo timed out", "analyst");
+    await expect(service.list()).resolves.toEqual([
+      expect.objectContaining({
+        combo: "ChatabotMini",
+        lastTestStatus: "healthy",
+        comboHealth: expect.arrayContaining([
+          expect.objectContaining({ combo: "analyst", status: "failed" }),
+          expect.objectContaining({ combo: "ChatabotMini", status: "healthy" }),
+        ]),
+      }),
+    ]);
+    await expect(service.candidates()).resolves.toEqual([
+      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+    ]);
+
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = originalApiKey;
+    if (originalModel === undefined) delete process.env.AI_MODEL;
+    else process.env.AI_MODEL = originalModel;
+  });
 });

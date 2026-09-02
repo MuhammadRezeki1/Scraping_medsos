@@ -1036,6 +1036,9 @@ export class ReportService {
           this.rethrowIfOverallCancelled(options.signal, error);
           analysis = this.ai.summarizeLocally(aiInput);
         }
+        if (options.requireLiveAi) {
+          this.assertLiveAiResult(`analisis platform ${chunk.platform}`, analysis);
+        }
         this.throwIfOverallCancelled(options.signal);
         completedChunks += 1;
         this.logger.log(
@@ -1107,6 +1110,7 @@ export class ReportService {
       this.rethrowIfOverallCancelled(options.signal, error);
       synthesized = this.ai.summarizeLocally(synthesisInput);
     }
+    if (options.requireLiveAi) this.assertLiveAiResult("sintesis lintas platform", synthesized);
     this.throwIfOverallCancelled(options.signal);
     const analysis: ReportAiAnalysis = {
       ...synthesized,
@@ -1149,6 +1153,9 @@ export class ReportService {
     } catch (error) {
       this.rethrowIfOverallCancelled(options.signal, error);
       generatedIntelligence = this.ai.generateIntelligenceLocally(intelligenceInput);
+    }
+    if (options.requireLiveAi) {
+      this.assertLiveAiResult("laporan eksekutif", generatedIntelligence);
     }
     this.throwIfOverallCancelled(options.signal);
     const intelligence = {
@@ -1331,8 +1338,8 @@ export class ReportService {
   }
 
   private analysisConcurrency(): number {
-    const configured = Number(process.env.AI_ANALYSIS_CHUNK_CONCURRENCY ?? 2);
-    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 2;
+    const configured = Number(process.env.AI_ANALYSIS_CHUNK_CONCURRENCY ?? 1);
+    return Number.isFinite(configured) ? Math.min(4, Math.max(1, Math.trunc(configured))) : 1;
   }
 
   private aiRequestTimeoutMs(): number {

@@ -336,7 +336,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("converts broad Instagram phrases and comma-separated topics into direct hashtags", () => {
+  it("keeps explicit broad Instagram keyword searches on the keyword actor", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withInstagramGeneralHashtags(
@@ -357,6 +357,7 @@ describe("SchedulerJobProcessor", () => {
         configuration: {
           type: "engine_actor_group",
           relevanceMode: "broad",
+          searchType: "keyword",
           tasks: [],
         },
       },
@@ -371,22 +372,16 @@ describe("SchedulerJobProcessor", () => {
       ],
     );
 
-    expect(tasks).toHaveLength(2);
-    expect(tasks).toEqual([
-      expect.objectContaining({
-        actor: "hashtag_search",
-        params: expect.objectContaining({
-          schedule_query: "Prabowo Subianto",
-          hashtag: "prabowosubianto",
-          sort: "top",
-        }),
-      }),
-      expect.objectContaining({
-        actor: "hashtag_search",
-        params: expect.objectContaining({ schedule_query: "Karhutla", hashtag: "karhutla" }),
-      }),
-    ]);
-    expect(tasks[0]?.params).not.toHaveProperty("keyword");
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      actor: "keyword_search",
+      params: {
+        schedule_query: "Prabowo Subianto, Karhutla",
+        dataset_keyword: "Prabowo Subianto, Karhutla",
+        keyword: "Prabowo Subianto, Karhutla",
+      },
+    });
+    expect(tasks[0]?.params).not.toHaveProperty("hashtag");
   });
 
   it("canonicalizes stored Natural AND Instagram hashtag tasks to one keyword query", () => {
@@ -584,17 +579,22 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(lanes.map((lane) => lane.actor)).toEqual([
+      "keyword_search",
       "hashtag_search",
-      "hashtag_search",
-      "hashtag_search",
+      "keyword_search",
     ]);
-    expect(lanes.map((lane) => lane.params.hashtag)).toEqual([
-      "jokowigibran",
-      "jokowigibran",
-      "jokowi",
-    ]);
-    expect(lanes.map((lane) => lane.params.sort)).toEqual(["top", "recent", "recent"]);
-    expect(lanes[2]?.params).toMatchObject({ preserve_unfiltered: true });
+    expect(lanes[0]?.params).toMatchObject({
+      keyword: "Jokowi Gibran",
+      preserve_unfiltered: true,
+    });
+    expect(lanes[1]?.params).toMatchObject({
+      hashtag: "jokowigibran",
+      sort: "recent",
+    });
+    expect(lanes[2]?.params).toMatchObject({
+      keyword: "Jokowi Gibran",
+      preserve_unfiltered: true,
+    });
   });
 
   it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
@@ -4464,7 +4464,21 @@ describe("SchedulerJobProcessor", () => {
       );
 
       await jest.advanceTimersByTimeAsync(5_000);
-      await expect(resultPromise).resolves.toBe(fallback);
+      await expect(resultPromise).resolves.toEqual({
+        ...fallback,
+        analysis: {
+          ...fallback.analysis,
+          providerWarning: expect.stringContaining("melewati batas waktu provider"),
+        },
+        intelligence: {
+          ...fallback.intelligence,
+          providerWarning: expect.stringContaining("melewati batas waktu provider"),
+        },
+        whatsapp: {
+          ...fallback.whatsapp,
+          providerWarning: expect.stringContaining("melewati batas waktu provider"),
+        },
+      });
       expect(databaseAnalyzer).toHaveBeenCalledTimes(2);
       expect(databaseAnalyzer).toHaveBeenNthCalledWith(
         2,

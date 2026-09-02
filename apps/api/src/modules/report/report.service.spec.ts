@@ -439,7 +439,7 @@ describe("ReportService scraping", () => {
         ],
         { requireLiveAi: true },
       ),
-    ).rejects.toThrow("Analisis ulang dihentikan pada rangkuman dan isu utama");
+    ).rejects.toThrow("Analisis ulang dihentikan pada analisis platform instagram");
   });
 
   it("caps stance classification while retaining every available platform", () => {

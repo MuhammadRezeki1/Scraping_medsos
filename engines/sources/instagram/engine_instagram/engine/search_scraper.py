@@ -110,6 +110,62 @@ MAX_RETRIES              = 3
 RETRY_BASE_DELAY         = 2.0
 
 
+def parse_search_grid_cards(cards: List[Dict], limit: int) -> List[Dict]:
+    """Convert Instagram's current keyword-search grid into canonical posts."""
+    posts: List[Dict] = []
+    seen: set = set()
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        href = str(card.get("href") or "").strip()
+        match = re.search(r"/(p|reel|reels)/([^/?#]+)", href, re.IGNORECASE)
+        if not match:
+            continue
+        shortcode = match.group(2)
+        if shortcode in seen:
+            continue
+        seen.add(shortcode)
+        alt = str(card.get("alt") or card.get("label") or "").strip()
+        taken_at_iso = ""
+        taken_at = 0
+        date_match = re.search(
+            r"\bon\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\b",
+            alt,
+        )
+        if date_match:
+            try:
+                parsed = datetime.strptime(date_match.group(1), "%B %d, %Y").replace(
+                    tzinfo=timezone.utc
+                )
+                taken_at = int(parsed.timestamp())
+                taken_at_iso = parsed.isoformat()
+            except ValueError:
+                pass
+        canonical_kind = "reel" if match.group(1).lower().startswith("reel") else "p"
+        posts.append({
+            "media_id": shortcode,
+            "post_id": shortcode,
+            "shortcode": shortcode,
+            "url": f"https://www.instagram.com/{canonical_kind}/{shortcode}/",
+            "caption": alt,
+            "thumbnail_url": str(card.get("src") or "").strip(),
+            "owner_username": "",
+            "media_type": "VIDEO" if canonical_kind == "reel" else "PHOTO",
+            "is_video": canonical_kind == "reel",
+            "taken_at": taken_at,
+            "taken_at_iso": taken_at_iso,
+            "like_count": 0,
+            "comment_count": 0,
+            "view_count": 0,
+            "play_count": 0,
+            "source": "search_grid",
+            "rank": len(posts) + 1,
+        })
+        if len(posts) >= max(1, limit):
+            break
+    return posts
+
+
 class InstagramSearchScraper:
 
     def __init__(self):
@@ -990,6 +1046,45 @@ class InstagramSearchScraper:
     def _has_owner_info(posts: List[Dict]) -> bool:
         return any((p.get("owner_username") or "").strip() for p in (posts or []))
 
+    def _fetch_hashtag_via_search_grid(
+        self,
+        tag: str,
+        max_posts: int,
+        recent_pages: int,
+    ) -> List[Dict]:
+        """Fallback for Instagram's current /explore/search/keyword grid UI."""
+        page = self._require_page()
+        url = (
+            "https://www.instagram.com/explore/search/keyword/?q="
+            + quote(f"#{tag}", safe="")
+        )
+        try:
+            page.goto(url, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
+            time.sleep(max(1.0, after_nav_sleep()))
+            self._close_popups()
+            cards: List[Dict] = []
+            scroll_rounds = max(1, min(8, recent_pages))
+            for round_index in range(scroll_rounds):
+                cards = page.evaluate(r"""() => Array.from(
+                    document.querySelectorAll('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]')
+                ).map((anchor) => {
+                    const image = anchor.querySelector('img');
+                    return {
+                        href: anchor.href || anchor.getAttribute('href') || '',
+                        alt: image?.alt || anchor.getAttribute('aria-label') || anchor.innerText || '',
+                        src: image?.currentSrc || image?.src || '',
+                    };
+                })""")
+                posts = parse_search_grid_cards(cards, max_posts)
+                if len(posts) >= max_posts or round_index + 1 >= scroll_rounds:
+                    return posts
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                time.sleep(page_gap_sleep())
+            return parse_search_grid_cards(cards, max_posts)
+        except Exception as error:
+            print(Fore.YELLOW + f"   Search grid fallback error: {error}")
+            return []
+
     def _collect_hashtag_posts(
         self,
         tag: str,
@@ -1067,6 +1162,13 @@ class InstagramSearchScraper:
             return out
 
         print(Fore.RED + f"   ❌ Semua strategy gagal untuk #{tag}")
+        grid_posts = self._fetch_hashtag_via_search_grid(tag, max_posts, recent_pages)
+        if grid_posts:
+            out["posts"] = grid_posts[:max_posts]
+            out["recent_count"] = len(out["posts"])
+            out["method"] = "search_grid"
+            out["error"] = None
+            return out
         out["error"] = "all_strategies_failed"
         return out
 

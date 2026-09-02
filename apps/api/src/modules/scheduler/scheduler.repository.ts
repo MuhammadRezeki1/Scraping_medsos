@@ -990,7 +990,40 @@ export class SchedulerRepository {
     });
   }
 
-  executionDetail(workspaceId: string, schedulerId: string, executionId: string) {
+  async executionDetail(
+    workspaceId: string,
+    schedulerId: string,
+    executionId: string,
+    includeJobOutput = true,
+  ) {
+    if (!includeJobOutput) {
+      const execution = await this.prisma.schedulerExecution.findFirst({
+        where: { id: executionId, workspaceId, schedulerId },
+        include: {
+          engineJobs: {
+            select: {
+              id: true,
+              externalJobId: true,
+              status: true,
+              target: true,
+              input: true,
+              errorMessage: true,
+              startedAt: true,
+              finishedAt: true,
+              createdAt: true,
+              updatedAt: true,
+              engine: { select: { platform: true, name: true } },
+            },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      });
+      if (!execution) return null;
+      return {
+        ...execution,
+        engineJobs: execution.engineJobs.map((job) => ({ ...job, output: null })),
+      };
+    }
     return this.prisma.schedulerExecution.findFirst({
       where: { id: executionId, workspaceId, schedulerId },
       include: {
@@ -1016,8 +1049,20 @@ export class SchedulerRepository {
   }
 
   async dailyReportsForExecution(workspaceId: string, executionId: string) {
-    const reports = await this.prisma.report.findMany({
-      where: { workspaceId, deletedAt: null },
+    return this.prisma.report.findMany({
+      where: {
+        workspaceId,
+        deletedAt: null,
+        AND: [
+          { content: { path: ["scraping", "source"], equals: "scheduler" } },
+          {
+            content: {
+              path: ["scraping", "schedulerExecutionId"],
+              equals: executionId,
+            },
+          },
+        ],
+      },
       select: {
         id: true,
         title: true,
@@ -1026,25 +1071,8 @@ export class SchedulerRepository {
         updatedAt: true,
       },
       orderBy: { updatedAt: "desc" },
-      take: 200,
+      take: 20,
     });
-    return reports
-      .filter((report) => {
-        const content =
-          typeof report.content === "object" &&
-          report.content !== null &&
-          !Array.isArray(report.content)
-            ? (report.content as Record<string, unknown>)
-            : null;
-        const scraping =
-          typeof content?.scraping === "object" &&
-          content.scraping !== null &&
-          !Array.isArray(content.scraping)
-            ? (content.scraping as Record<string, unknown>)
-            : null;
-        return scraping?.source === "scheduler" && scraping.schedulerExecutionId === executionId;
-      })
-      .slice(0, 20);
   }
 
   dailySourceDatasetPosts(
