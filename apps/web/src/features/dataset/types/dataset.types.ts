@@ -88,6 +88,8 @@ export interface DatasetOverview {
     draining: boolean;
     batchSize: number;
     mode: string;
+    collectionWindow: "all_available";
+    dateFilterScope: "display_only";
   };
 }
 

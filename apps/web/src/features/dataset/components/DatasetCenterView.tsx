@@ -286,7 +286,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       ? "Menghentikan setelah job aktif tersimpan"
       : collector.paused
         ? "Collector dihentikan"
-        : `Collector otomatis, budget batch awal ${collector.batchSize}; harvest adaptif`;
+        : `Collector otomatis tanpa batas tanggal, budget batch awal ${collector.batchSize}; harvest adaptif`;
   const keywordTotalPages = keywords.data?.totalPages ?? 1;
   const platformOverview = (
     view === "saved"
@@ -695,7 +695,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
               <p className="text-sm font-semibold">Keyword prioritas Schedule Report</p>
               <p className="text-xs text-muted-foreground">
                 Tanpa batas jumlah; urutan keyword lama tetap didahulukan dan keyword baru dari
-                Schedule Report otomatis ditambahkan ke antrean.
+                Schedule Report otomatis ditambahkan ke antrean. Engine mengambil semua periode yang
+                tersedia; filter tanggal hanya memengaruhi tampilan Dataset Center.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

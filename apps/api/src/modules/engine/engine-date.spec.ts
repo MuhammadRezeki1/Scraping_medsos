@@ -36,10 +36,19 @@ describe("engine date boundaries", () => {
         relevance_mode: "broad",
         date_from: "2026-08-21",
         date_to: "2026-09-03",
+        dateFrom: "2026-08-21",
+        dateTo: "2026-09-03",
         since: "2026-08-21",
         until: "2026-09-04",
         lookback_days: 14,
+        lookbackDays: 14,
         days: 14,
+        watermark_from: "2026-08-20T00:00:00.000Z",
+        watermarkFrom: "2026-08-20T00:00:00.000Z",
+        start_date: "2026-08-21",
+        end_date: "2026-09-03",
+        startDate: "2026-08-21",
+        endDate: "2026-09-03",
       },
     });
 
@@ -47,7 +56,23 @@ describe("engine date boundaries", () => {
       collection_window: "all_available",
       keyword: "ruu AND perampasan AND aset -filter:retweets",
     });
-    for (const key of ["date_from", "date_to", "since", "until", "lookback_days", "days"]) {
+    for (const key of [
+      "date_from",
+      "date_to",
+      "dateFrom",
+      "dateTo",
+      "since",
+      "until",
+      "lookback_days",
+      "lookbackDays",
+      "days",
+      "watermark_from",
+      "watermarkFrom",
+      "start_date",
+      "end_date",
+      "startDate",
+      "endDate",
+    ]) {
       expect(normalized.params).not.toHaveProperty(key);
     }
   });

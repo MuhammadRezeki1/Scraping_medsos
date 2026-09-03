@@ -1600,6 +1600,12 @@ export class SchedulerJobProcessor {
         "days",
         "since",
         "until",
+        "watermark_from",
+        "watermarkFrom",
+        "start_date",
+        "end_date",
+        "startDate",
+        "endDate",
       ]) {
         delete params[key];
       }
@@ -5335,6 +5341,12 @@ export class SchedulerJobProcessor {
         "days",
         "since",
         "until",
+        "watermark_from",
+        "watermarkFrom",
+        "start_date",
+        "end_date",
+        "startDate",
+        "endDate",
       ]) {
         delete params[key];
       }

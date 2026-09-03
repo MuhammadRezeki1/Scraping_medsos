@@ -3479,6 +3479,12 @@ describe("SchedulerJobProcessor", () => {
           days: 9,
           since: "2026-08-01",
           until: "2026-08-10",
+          watermark_from: "2026-07-31T00:00:00.000Z",
+          watermarkFrom: "2026-07-31T00:00:00.000Z",
+          start_date: "2026-08-01",
+          end_date: "2026-08-09",
+          startDate: "2026-08-01",
+          endDate: "2026-08-09",
         },
       },
     ]);

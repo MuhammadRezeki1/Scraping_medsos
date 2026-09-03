@@ -154,7 +154,7 @@ describe("DatasetService today-first orchestration", () => {
     ).resolves.toMatchObject({ requested });
   });
 
-  it("moves to the first historical day only after every today platform is terminal", async () => {
+  it("activates the keyword after every all-available bootstrap platform is terminal", async () => {
     const jobs = jest.fn(async (query: Record<string, unknown>) => {
       const where = query.where as { AND: Array<{ input: { equals: string } }> };
       const operationKey = where.AND[1]?.input.equals ?? "";
@@ -170,7 +170,7 @@ describe("DatasetService today-first orchestration", () => {
         },
       ];
     });
-    const { service } = serviceFor("BOOTSTRAPPING", { jobs });
+    const { service, prisma } = serviceFor("BOOTSTRAPPING", { jobs });
     const plan = (
       service as unknown as {
         planKeywordCrawlTask(
@@ -183,11 +183,19 @@ describe("DatasetService today-first orchestration", () => {
       }
     ).planKeywordCrawlTask.bind(service);
 
-    await expect(plan("workspace-1", keyword)).resolves.toEqual(
+    await expect(plan("workspace-1", keyword)).resolves.toBeNull();
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        mode: "BOOTSTRAP_BACKFILL",
-        dateFrom: shiftDateKey(jakartaDateKey(), -1),
+        create: expect.objectContaining({
+          value: expect.objectContaining({ lifecycle: "ACTIVE" }),
+        }),
+        update: expect.objectContaining({
+          value: expect.objectContaining({ lifecycle: "ACTIVE" }),
+        }),
       }),
+    );
+    expect(prisma.datasetKeyword.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "COMPLETED" }) }),
     );
   });
 
@@ -594,36 +602,6 @@ describe("DatasetService today-first orchestration", () => {
     await expect(resolve("workspace-1", keyword.id, input)).resolves.toEqual(
       expect.objectContaining({ status: "READY" }),
     );
-  });
-
-  it("detects only the missing date between known neighboring coverage", async () => {
-    const today = jakartaDateKey();
-    const missing = shiftDateKey(today, -3);
-    const { service } = serviceFor("ACTIVE", {
-      posts: [
-        {
-          platform: "twitter",
-          postedAt: new Date(`${shiftDateKey(missing, -1)}T12:00:00.000+07:00`),
-        },
-        {
-          platform: "twitter",
-          postedAt: new Date(`${shiftDateKey(missing, 1)}T12:00:00.000+07:00`),
-        },
-      ],
-    });
-    const detect = (
-      service as unknown as {
-        knownHistoricalGap(
-          workspaceId: string,
-          keywordId: string,
-          platforms: Array<"instagram" | "tiktok" | "twitter" | "news">,
-          date: string,
-        ): Promise<unknown>;
-      }
-    ).knownHistoricalGap.bind(service);
-    await expect(
-      detect("workspace-1", keyword.id, ["instagram", "tiktok", "twitter", "news"], today),
-    ).resolves.toEqual({ platform: "twitter", date: missing });
   });
 
   it("rotates platform order from the persisted cursor", () => {

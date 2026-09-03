@@ -282,12 +282,12 @@ describe("DatasetService keyword lifecycle", () => {
         workspaceId: string,
         normalizedKeyword: string,
         relevanceMode: string | null,
-      ): Promise<{ relevanceMode: "strict" | "broad"; targetPerPlatform: number }>;
+      ): Promise<{ relevanceMode: "strict" | "broad" }>;
     };
 
     await expect(
       internals.operationalKeywordCollectionSpec("workspace-1", "pertamina", "strict"),
-    ).resolves.toMatchObject({ relevanceMode: "strict", targetPerPlatform: 50 });
+    ).resolves.toEqual({ relevanceMode: "strict" });
   });
 
   it("keeps the stored keyword filter authoritative when a scheduler also matches", async () => {
@@ -313,16 +313,12 @@ describe("DatasetService keyword lifecycle", () => {
         workspaceId: string,
         normalizedKeyword: string,
         relevanceMode: string | null,
-      ): Promise<{
-        relevanceMode: "strict" | "broad";
-        targetPerPlatform: number;
-        lookbackDays: number;
-      }>;
+      ): Promise<{ relevanceMode: "strict" | "broad" }>;
     };
 
     await expect(
       internals.operationalKeywordCollectionSpec("workspace-1", "pertamina", "broad"),
-    ).resolves.toEqual({ relevanceMode: "broad", targetPerPlatform: 10, lookbackDays: 7 });
+    ).resolves.toEqual({ relevanceMode: "broad" });
   });
 
   it("isolates keyword-cycle progress by the effective source filter", async () => {

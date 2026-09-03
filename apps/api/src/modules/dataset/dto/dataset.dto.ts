@@ -15,12 +15,18 @@ import {
 } from "class-validator";
 
 export class DatasetPostsQueryDto {
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      "Filter awal tanggal untuk membaca/menampilkan DatasetPost tersimpan; tidak diteruskan ke engine scraping",
+  })
   @IsOptional()
   @IsString()
   keywordId?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      "Filter akhir tanggal untuk membaca/menampilkan DatasetPost tersimpan; tidak diteruskan ke engine scraping",
+  })
   @IsOptional()
   @IsString()
   topicId?: string;
@@ -75,7 +81,12 @@ export class DatasetPostsQueryDto {
   @IsString()
   to?: string;
 
-  @ApiPropertyOptional({ enum: ["all", "7d", "14d", "30d"], default: "30d" })
+  @ApiPropertyOptional({
+    enum: ["all", "7d", "14d", "30d"],
+    default: "30d",
+    description:
+      "Rentang tampilan/ekspor DatasetPost tersimpan; tidak membatasi penarikan data oleh engine",
+  })
   @IsOptional()
   @IsIn(["all", "7d", "14d", "30d"])
   range?: "all" | "7d" | "14d" | "30d";

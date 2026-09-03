@@ -48,7 +48,6 @@ import {
   effectivePriority,
   harvestRequestForRound,
   incrementalWatermark,
-  initialBackfillDateKeys,
   jakartaDateKey,
   shiftDateKey,
   type DatasetCrawlMode,
@@ -330,7 +329,9 @@ export class DatasetService {
         priorityActive: !collectorState.paused && collectorScope === "priority",
         draining: collectorState.paused && running > 0,
         batchSize: DATASET_KEYWORD_TARGET_PER_PLATFORM,
-        mode: "rotating",
+        mode: "all_available_adaptive",
+        collectionWindow: "all_available",
+        dateFilterScope: "display_only",
       },
     });
   }
@@ -1481,25 +1482,11 @@ export class DatasetService {
         keyword: keyword.keyword,
         search_scope: collectionSpec.relevanceMode,
         relevance_mode: collectionSpec.relevanceMode,
+        // Dataset Center is a reusable corpus. Calendar windows are only
+        // internal cycle identities and downstream display/report filters;
+        // they must never constrain provider discovery.
+        collection_window: "all_available",
         preserve_unfiltered: true,
-        lookback_days: Math.max(
-          1,
-          Math.round(
-            (new Date(`${plannedTask.dateTo}T00:00:00.000Z`).getTime() -
-              new Date(`${plannedTask.dateFrom}T00:00:00.000Z`).getTime()) /
-              86_400_000,
-          ) + 1,
-        ),
-        days: Math.max(
-          1,
-          Math.round(
-            (new Date(`${plannedTask.dateTo}T00:00:00.000Z`).getTime() -
-              new Date(`${plannedTask.dateFrom}T00:00:00.000Z`).getTime()) /
-              86_400_000,
-          ) + 1,
-        ),
-        date_from: plannedTask.dateFrom,
-        date_to: plannedTask.dateTo,
         dataset_cycle_day: cycleDay,
         dataset_operation_key: plannedTask.operationKey,
         dataset_keyword: keyword.keyword,
@@ -1507,7 +1494,6 @@ export class DatasetService {
         crawl_mode: plannedTask.mode,
         harvest_round: plannedTask.round,
         harvest_budget: plannedTask.requested,
-        ...(plannedTask.watermark ? { watermark_from: plannedTask.watermark.toISOString() } : {}),
         required_term_groups: this.collectorRequiredTermGroups(keyword.keyword),
         excluded_terms: this.collectorExcludedTerms(keyword.keyword),
         dataset_context_terms: this.collectorContextTerms(keyword.keyword),
@@ -1543,8 +1529,6 @@ export class DatasetService {
         params.limit = plannedTask.requested;
         params.lang = "id";
         params.product = "Latest";
-        params.since = plannedTask.dateFrom;
-        params.until = shiftDateKey(plannedTask.dateTo, 1);
       } else if (platform === "news") {
         params.keyword = `"${keyword.keyword.replace(/"/g, " ").trim()}"`;
         params.max_articles = plannedTask.requested;
@@ -1558,8 +1542,8 @@ export class DatasetService {
           params.include_recent = true;
           params.recent_pages = Math.min(8, Math.max(2, Math.ceil(plannedTask.requested / 25)));
         }
-        // Keep strict TikTok discovery bounded. Date and required-concept
-        // validation still happen in the shared result normalizer.
+        // Keep strict TikTok discovery bounded. Required-concept validation
+        // still happens in the shared result normalizer.
         if (platform === "tiktok") {
           params.discovery_candidate_limit = plannedTask.requested;
         }
@@ -2528,8 +2512,8 @@ export class DatasetService {
                 { input: { path: ["params", "dataset_platform"], equals: platform } },
                 {
                   input: {
-                    path: ["params", "date_to"],
-                    equals: manualRun?.dateTo ?? today,
+                    path: ["params", "collection_window"],
+                    equals: "all_available",
                   },
                 },
                 ...(manualRun
@@ -2603,20 +2587,6 @@ export class DatasetService {
     }
 
     if (state.lifecycle === "BOOTSTRAPPING") {
-      for (const date of initialBackfillDateKeys(today)) {
-        for (const platform of platforms) {
-          const task = await this.resolveDatasetCrawlTask(workspaceId, keyword.id, {
-            platform,
-            mode: "BOOTSTRAP_BACKFILL",
-            dateFrom: date,
-            dateTo: date,
-            cycle: `bootstrap-${date}`,
-            priority: 1,
-          });
-          if (task.status === "READY") return task.task;
-          if (task.status === "BUSY") hasPendingRecovery = true;
-        }
-      }
       if (hasPendingRecovery) {
         await this.deferKeywordForTransientRecovery(workspaceId, keyword.id);
         return null;
@@ -2629,19 +2599,6 @@ export class DatasetService {
       };
       await this.saveKeywordCrawlLifecycleState(workspaceId, keyword.id, state);
     } else {
-      const gap = await this.knownHistoricalGap(workspaceId, keyword.id, platforms, today);
-      if (gap) {
-        const task = await this.resolveDatasetCrawlTask(workspaceId, keyword.id, {
-          platform: gap.platform,
-          mode: "GAP_RECOVERY",
-          dateFrom: gap.date,
-          dateTo: gap.date,
-          cycle: `gap-${gap.date}`,
-          priority: 2,
-        });
-        if (task.status === "READY") return task.task;
-        if (task.status === "BUSY") hasPendingRecovery = true;
-      }
       if (state.scheduleUrgent) {
         await this.saveKeywordCrawlLifecycleState(workspaceId, keyword.id, {
           ...state,
@@ -3136,45 +3093,6 @@ export class DatasetService {
     ) as DatasetPlatform[];
   }
 
-  private async knownHistoricalGap(
-    workspaceId: string,
-    keywordId: string,
-    platforms: DatasetPlatform[],
-    today: string,
-  ): Promise<{ platform: DatasetPlatform; date: string } | null> {
-    const posts = await this.prisma.datasetPost.findMany({
-      where: {
-        workspaceId,
-        keywordId,
-        archivedAt: null,
-        postedAt: { gte: new Date(`${shiftDateKey(today, -6)}T00:00:00.000+07:00`) },
-      },
-      select: { platform: true, postedAt: true },
-      orderBy: { postedAt: "desc" },
-      take: 5_000,
-    });
-    const dates = new Map<string, Set<string>>();
-    for (const post of posts) {
-      if (!post.postedAt) continue;
-      const current = dates.get(post.platform) ?? new Set<string>();
-      current.add(jakartaDateKey(post.postedAt));
-      dates.set(post.platform, current);
-    }
-    for (const platform of platforms) {
-      const available = dates.get(platform) ?? new Set<string>();
-      for (const date of initialBackfillDateKeys(today).slice(0, -1)) {
-        if (
-          !available.has(date) &&
-          available.has(shiftDateKey(date, -1)) &&
-          available.has(shiftDateKey(date, 1))
-        ) {
-          return { platform, date };
-        }
-      }
-    }
-    return null;
-  }
-
   private delay(milliseconds: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
@@ -3184,8 +3102,6 @@ export class DatasetService {
     normalizedKeyword: string,
     keywordRelevanceMode: string | null,
   ): Promise<{
-    targetPerPlatform: number;
-    lookbackDays: number;
     relevanceMode: "broad" | "strict";
   }> {
     const schedulers = await this.prisma.scheduler.findMany({
@@ -3212,26 +3128,12 @@ export class DatasetService {
     });
     if (!matched) {
       if (keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad") {
-        return {
-          targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
-          lookbackDays: 30,
-          relevanceMode: keywordRelevanceMode,
-        };
+        return { relevanceMode: keywordRelevanceMode };
       }
-      return {
-        targetPerPlatform: DATASET_KEYWORD_TARGET_PER_PLATFORM,
-        lookbackDays: 30,
-        relevanceMode: "broad",
-      };
+      return { relevanceMode: "broad" };
     }
     const configuration = this.record(matched.configuration);
-    const target = Number(configuration.targetPerPlatform);
-    const lookback = Number(configuration.lookbackDays);
     return {
-      targetPerPlatform:
-        Number.isFinite(target) && target > 0 ? Math.min(100, Math.trunc(target)) : 5,
-      lookbackDays:
-        Number.isFinite(lookback) && lookback > 0 ? Math.min(30, Math.trunc(lookback)) : 7,
       relevanceMode:
         keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad"
           ? keywordRelevanceMode
@@ -3331,9 +3233,9 @@ export class DatasetService {
     const params: Record<string, unknown> = {
       username: sourceUsername,
       dataset_corpus: true,
+      collection_window: "all_available",
       preserve_unfiltered: true,
       media_only: true,
-      lookback_days: 30,
       official_media_name: source.name,
       official_media_domain: source.newsDomain,
       ...(platform === "instagram"

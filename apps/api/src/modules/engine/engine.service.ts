@@ -591,6 +591,12 @@ export class EngineService {
         "days",
         "since",
         "until",
+        "watermark_from",
+        "watermarkFrom",
+        "start_date",
+        "end_date",
+        "startDate",
+        "endDate",
       ]) {
         delete params[key];
       }
