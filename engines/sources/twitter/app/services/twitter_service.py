@@ -501,18 +501,21 @@ class TwitterService:
     def __init__(self):
         self.api = API(settings.TWITTER_DB_PATH)
 
-    async def _search_queue_cooldown(self) -> str | None:
+    async def _queue_cooldown(self, queue: str) -> str | None:
         try:
             stats = await self.api.pool.stats()
             active = int(stats.get("active", 0))
-            locked = int(stats.get("locked_SearchTimeline", 0))
+            locked = int(stats.get(f"locked_{queue}", 0))
             if active <= 0 or locked < active:
                 return None
-            next_available = await self.api.pool.next_available_at("SearchTimeline")
+            next_available = await self.api.pool.next_available_at(queue)
             return str(next_available or "pending")
         except Exception:
             # Older compatible twscrape builds may not expose queue statistics.
             return None
+
+    async def _search_queue_cooldown(self) -> str | None:
+        return await self._queue_cooldown("SearchTimeline")
 
     async def _candidate_session_lanes(
         self,
@@ -828,6 +831,11 @@ class TwitterService:
         batch_size: int = 20,
         confidence_threshold: float = 0.92,
     ) -> list[dict[str, Any]]:
+        cooldown_until = await self._queue_cooldown("TweetDetail")
+        if cooldown_until:
+            raise RuntimeError(
+                f"PROVIDER_COOLDOWN: Twitter reply queue is locked until {cooldown_until}"
+            )
         if adaptive:
             maximum = max(1, int(limit))
             batch_size = 20

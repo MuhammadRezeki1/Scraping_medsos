@@ -324,6 +324,20 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.diagnostics["sourceExhausted"])
         service._search_query.assert_not_awaited()
 
+    async def test_locked_reply_queue_fails_fast_before_opening_stream(self) -> None:
+        service = self.service()
+        service.api.pool.stats = AsyncMock(
+            return_value={"active": 1, "locked_TweetDetail": 1}
+        )
+        service.api.pool.next_available_at = AsyncMock(return_value="23:51:12")
+        service.api.tweet_replies = MagicMock()
+
+        with self.assertRaisesRegex(RuntimeError, "PROVIDER_COOLDOWN"):
+            await service.get_tweet_replies("123", limit=20, adaptive=True)
+
+        service.api.pool.next_available_at.assert_awaited_once_with("TweetDetail")
+        service.api.tweet_replies.assert_not_called()
+
     async def test_partial_result_is_preserved_after_later_timeout(self) -> None:
         service = self.service()
         service._search_query = AsyncMock(

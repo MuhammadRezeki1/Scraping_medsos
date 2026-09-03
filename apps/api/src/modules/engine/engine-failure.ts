@@ -36,7 +36,11 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
     };
   }
 
-  if (/rate.?limit|too many requests|\b429\b|temporarily blocked/i.test(message)) {
+  if (
+    /rate.?limit|too many requests|\b429\b|temporarily blocked|provider[_\s-]?cooldown/i.test(
+      message,
+    )
+  ) {
     return {
       code: "rate_limited",
       // Provider cooldown is authoritative. Redispatching the same request in

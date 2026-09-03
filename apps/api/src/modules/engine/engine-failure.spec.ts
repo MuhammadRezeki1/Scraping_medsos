@@ -65,6 +65,16 @@ describe("classifyEngineFailure", () => {
     );
   });
 
+  it("treats an explicit provider cooldown as non-retryable rate limiting", () => {
+    expect(
+      classifyEngineFailure("PROVIDER_COOLDOWN: Twitter reply queue is locked until 15:42:00"),
+    ).toEqual({
+      code: "rate_limited",
+      retryable: false,
+      requiresSessionUpdate: true,
+    });
+  });
+
   it("retries capacity conflicts without incorrectly invalidating the session", () => {
     expect(classifyEngineFailure("Max concurrent queued/running jobs exceeded")).toEqual(
       expect.objectContaining({

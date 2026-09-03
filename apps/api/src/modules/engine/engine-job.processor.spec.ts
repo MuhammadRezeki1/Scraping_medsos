@@ -755,4 +755,95 @@ describe("EngineJobProcessor", () => {
       expect.objectContaining({ status: "COMPLETED", errorMessage: null }),
     );
   });
+
+  it("cancels and fails a running Twitter comment job after its hard deadline", async () => {
+    const originalTimeout = process.env.ENGINE_TWITTER_COMMENT_JOB_TIMEOUT_MS;
+    const originalRetries = process.env.ENGINE_COMMENT_TERMINAL_RETRIES;
+    process.env.ENGINE_TWITTER_COMMENT_JOB_TIMEOUT_MS = "30000";
+    process.env.ENGINE_COMMENT_TERMINAL_RETRIES = "0";
+    try {
+      const repository = {
+        getJob: jest.fn(async () => ({
+          id: "stuck-twitter-comment",
+          status: "RUNNING",
+          startedAt: new Date(Date.now() - 31_000),
+        })),
+        updateJob: jest.fn(async () => undefined),
+      };
+      const orchestrator = {
+        status: jest.fn(),
+        cancel: jest.fn(async () => ({
+          jobId: "twitter-comment-upstream",
+          status: "cancelled",
+          records: 0,
+        })),
+      };
+      const processor = new EngineJobProcessor(
+        repository as never,
+        orchestrator as never,
+        { record: jest.fn() } as never,
+        { notifyEngineAction: jest.fn() } as never,
+      );
+      const terminal = await (
+        processor as unknown as {
+          waitForTerminal(
+            message: {
+              registryJobId: string;
+              workspaceId: string;
+              userId: string;
+              platform: string;
+              request: { actor: string; mode: "async"; params: Record<string, unknown> };
+            },
+            registryJobId: string,
+            initial: {
+              jobId: string;
+              status: "running";
+              records: number;
+              startedAt: string;
+            },
+          ): Promise<{ status: string; errorCode?: string; errorMessage?: string }>;
+        }
+      ).waitForTerminal(
+        {
+          registryJobId: "stuck-twitter-comment",
+          workspaceId: "workspace-1",
+          userId: "user-1",
+          platform: "twitter",
+          request: {
+            actor: "twitter_tweet_replies",
+            mode: "async",
+            params: { tweet_id: "123" },
+          },
+        },
+        "stuck-twitter-comment",
+        {
+          jobId: "twitter-comment-upstream",
+          status: "running",
+          records: 0,
+          startedAt: new Date(Date.now() - 31_000).toISOString(),
+        },
+      );
+
+      expect(orchestrator.cancel).toHaveBeenCalledWith("twitter", "twitter-comment-upstream");
+      expect(orchestrator.status).not.toHaveBeenCalled();
+      expect(terminal).toEqual(
+        expect.objectContaining({
+          status: "failed",
+          errorCode: "TIME_BUDGET_EXCEEDED",
+          errorMessage: expect.stringContaining("timed out after 30 seconds"),
+        }),
+      );
+    } finally {
+      if (originalTimeout === undefined) {
+        delete process.env.ENGINE_TWITTER_COMMENT_JOB_TIMEOUT_MS;
+      } else {
+        process.env.ENGINE_TWITTER_COMMENT_JOB_TIMEOUT_MS = originalTimeout;
+      }
+      if (originalRetries === undefined) {
+        delete process.env.ENGINE_COMMENT_TERMINAL_RETRIES;
+      } else {
+        process.env.ENGINE_COMMENT_TERMINAL_RETRIES = originalRetries;
+      }
+    }
+  });
 });

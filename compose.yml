@@ -79,6 +79,7 @@ services:
       API_KEY_PEPPER: ${TWITTER_API_KEY_PEPPER:?TWITTER_API_KEY_PEPPER is required}
       REDIS_URL: redis://redis:6379/2
       TWITTER_DB_PATH: /data/twitter_accounts.db
+      TWITTER_COMMENT_TIMEOUT_SECONDS: ${TWITTER_COMMENT_TIMEOUT_SECONDS:-120}
       TWS_HTTP_BACKEND: curl
       TWS_TELEMETRY: "0"
     extra_hosts:

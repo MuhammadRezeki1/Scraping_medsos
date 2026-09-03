@@ -237,6 +237,7 @@ export class EngineJobProcessor {
     registryJobId: string,
     initial: Awaited<ReturnType<EngineOrchestratorClient["status"]>>,
   ) {
+    const commentAttemptTimeoutMs = this.commentAttemptTimeout(message);
     const warningIntervalMs = Math.max(
       60_000,
       Number(process.env.ENGINE_JOB_TIMEOUT_MS ?? 1_800_000),
@@ -252,8 +253,14 @@ export class EngineJobProcessor {
     let recoveryAttempts = 0;
     let terminalRetryAttempts = 0;
     const maximumTerminalRetries = this.maximumTerminalRetries(message);
-    let pollImmediately = true;
     let result = initial;
+    const persisted = await this.repository.getJob(registryJobId);
+    let attemptStartedAt =
+      this.timestamp(persisted?.startedAt) ??
+      this.timestamp(result.startedAt) ??
+      this.timestamp(result.createdAt) ??
+      Date.now();
+    let pollImmediately = true;
     while (
       result.status !== "completed" &&
       result.status !== "failed" &&
@@ -283,6 +290,7 @@ export class EngineJobProcessor {
         await this.orchestrator.cancel(message.platform, result.jobId).catch(() => undefined);
         result = await this.dispatchWithRetry(message);
         queuedSince = this.timestamp(result.createdAt) ?? Date.now();
+        attemptStartedAt = Date.now();
         pollImmediately = true;
         if (
           !(await this.updateActiveJob(registryJobId, {
@@ -297,17 +305,35 @@ export class EngineJobProcessor {
         }
         continue;
       }
-      if (Date.now() >= nextWarningAt) {
+      if (
+        commentAttemptTimeoutMs !== null &&
+        Date.now() - attemptStartedAt >= commentAttemptTimeoutMs
+      ) {
+        const timedOutJobId = result.jobId;
+        const errorMessage = `TIME_BUDGET_EXCEEDED: ${message.platform} comment job timed out after ${Math.round(commentAttemptTimeoutMs / 1_000)} seconds; safe retry required`;
+        this.logger.warn(
+          `${message.platform} comment job ${timedOutJobId} melewati batas ${commentAttemptTimeoutMs}ms; upstream dibatalkan agar antrean tidak macet`,
+        );
+        await this.orchestrator.cancel(message.platform, timedOutJobId).catch(() => undefined);
+        result = {
+          ...result,
+          status: "failed" as const,
+          errorCode: "TIME_BUDGET_EXCEEDED",
+          errorMessage,
+          finishedAt: new Date().toISOString(),
+        };
+      } else if (Date.now() >= nextWarningAt) {
         this.logger.warn(
           `${message.platform} job ${result.jobId} masih berjalan setelah ${warningIntervalMs}ms; polling dilanjutkan tanpa membatalkan scraper`,
         );
         nextWarningAt = Date.now() + warningIntervalMs;
+      } else {
+        if (!pollImmediately) {
+          await this.delay(this.pollInterval(message.platform));
+        }
+        pollImmediately = false;
+        result = await this.statusWithRetry(message.platform, result.jobId);
       }
-      if (!pollImmediately) {
-        await this.delay(this.pollInterval(message.platform));
-      }
-      pollImmediately = false;
-      result = await this.statusWithRetry(message.platform, result.jobId);
       const terminalFailure =
         result.status === "failed" ? classifyEngineFailure(result.errorMessage) : null;
       if (
@@ -322,6 +348,7 @@ export class EngineJobProcessor {
         await this.delay(this.retryDelay(terminalRetryAttempts));
         result = await this.dispatchWithRetry(message);
         queuedSince = this.timestamp(result.createdAt) ?? Date.now();
+        attemptStartedAt = Date.now();
         pollImmediately = true;
         if (
           !(await this.updateActiveJob(registryJobId, {
@@ -353,6 +380,21 @@ export class EngineJobProcessor {
       }
     }
     return result;
+  }
+
+  private commentAttemptTimeout(message: EngineQueueMessage): number | null {
+    if (!/comment|repl(?:y|ies)/i.test(message.request.actor)) return null;
+    const platformKey = message.platform.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+    const isTwitter = platformKey === "TWITTER";
+    const configured = Number(
+      process.env[`ENGINE_${platformKey}_COMMENT_JOB_TIMEOUT_MS`] ??
+        process.env.ENGINE_COMMENT_JOB_TIMEOUT_MS ??
+        (isTwitter ? 180_000 : 300_000),
+    );
+    const fallback = isTwitter ? 180_000 : 300_000;
+    return Number.isFinite(configured) && configured > 0
+      ? Math.max(30_000, Math.min(Math.trunc(configured), 900_000))
+      : fallback;
   }
 
   private maximumTerminalRetries(message: EngineQueueMessage): number {
@@ -398,7 +440,7 @@ export class EngineJobProcessor {
     }
   }
 
-  private timestamp(value?: string): number | null {
+  private timestamp(value?: string | Date | null): number | null {
     if (!value) return null;
     const parsed = new Date(value).getTime();
     return Number.isFinite(parsed) ? parsed : null;

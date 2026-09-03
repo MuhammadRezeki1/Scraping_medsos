@@ -1,6 +1,7 @@
 import asyncio
 from typing import Any
 
+from app.core.config import settings
 from app.jobs.job_ids import new_delivery_uid
 from app.modules.twitter.actors.registry import get_actor
 from app.modules.twitter.services.twitter_field_selector import select_fields
@@ -52,7 +53,15 @@ class TwitterJobRunner:
         )
 
         try:
-            actor_result = await self._run_actor(job["actor_id"], job["params"])
+            actor_operation = self._run_actor(job["actor_id"], job["params"])
+            actor_result = (
+                await asyncio.wait_for(
+                    actor_operation,
+                    timeout=settings.TWITTER_COMMENT_TIMEOUT_SECONDS,
+                )
+                if job["actor_id"] == "twitter_tweet_replies"
+                else await actor_operation
+            )
             diagnostics = actor_result.diagnostics if isinstance(actor_result, TwitterSearchResult) else None
             raw_items = actor_result.items if isinstance(actor_result, TwitterSearchResult) else actor_result
             current_job = self.job_repository.get_job(job_uid)
@@ -131,6 +140,24 @@ class TwitterJobRunner:
                     progress_message="Job cancelled",
                 )
             return self.job_repository.get_job(job_uid)
+        except TimeoutError:
+            current_job = self.job_repository.get_job(job_uid)
+            if current_job and current_job["status"] == "cancelled":
+                return current_job
+            self.job_repository.update_status(
+                job_uid,
+                "failed",
+                progress_message="Twitter comment job timed out",
+                error_code="TIME_BUDGET_EXCEEDED",
+                error_message=(
+                    "TIME_BUDGET_EXCEEDED: Twitter comment retrieval timed out after "
+                    f"{settings.TWITTER_COMMENT_TIMEOUT_SECONDS:g} seconds; safe retry required"
+                ),
+            )
+            failed_job = self.job_repository.get_job(job_uid)
+            if failed_job and failed_job.get("callback_url"):
+                self._create_webhook_delivery(failed_job, "twitter.job.failed")
+            return failed_job
         except Exception as exc:  # noqa: BLE001 - persist scraper failures as job state
             current_job = self.job_repository.get_job(job_uid)
             if current_job and current_job["status"] == "cancelled":
@@ -139,7 +166,11 @@ class TwitterJobRunner:
                 job_uid,
                 "failed",
                 progress_message="Job failed",
-                error_code="SCRAPER_FAILED",
+                error_code=(
+                    "PROVIDER_COOLDOWN"
+                    if "PROVIDER_COOLDOWN" in str(exc).upper()
+                    else "SCRAPER_FAILED"
+                ),
                 error_message=str(exc),
             )
             failed_job = self.job_repository.get_job(job_uid)

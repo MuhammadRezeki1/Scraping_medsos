@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import unittest
@@ -8,11 +9,48 @@ from unittest.mock import MagicMock
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
 
+from app.core.config import settings  # noqa: E402
 from app.jobs.job_runner import TwitterJobRunner  # noqa: E402
 from app.services.twitter_service import TwitterSearchResult  # noqa: E402
 
 
 class TwitterJobDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_job_timeout_is_terminal_and_retryable_by_core(self) -> None:
+        job = {
+            "id": "internal-id",
+            "job_uid": "tw_reply_timeout",
+            "client_id": "client-id",
+            "actor_id": "twitter_tweet_replies",
+            "status": "queued",
+            "params": {"tweet_id": "123", "limit": 20},
+            "requested_fields": [],
+            "callback_url": None,
+        }
+        repository = MagicMock()
+        repository.get_job.side_effect = lambda _uid: dict(job)
+
+        def update_status(_uid: str, status: str, **kwargs) -> None:
+            job["status"] = status
+            job["error_code"] = kwargs.get("error_code")
+            job["error_message"] = kwargs.get("error_message")
+
+        repository.update_status.side_effect = update_status
+
+        class Service:
+            async def get_tweet_replies(self, **_kwargs):
+                await asyncio.Event().wait()
+
+        original_timeout = settings.TWITTER_COMMENT_TIMEOUT_SECONDS
+        settings.TWITTER_COMMENT_TIMEOUT_SECONDS = 0.01
+        try:
+            result = await TwitterJobRunner(repository, Service()).run(job["job_uid"])
+        finally:
+            settings.TWITTER_COMMENT_TIMEOUT_SECONDS = original_timeout
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error_code"], "TIME_BUDGET_EXCEEDED")
+        self.assertIn("timed out", result["error_message"])
+
     async def test_completed_partial_search_keeps_results_and_exposes_transient_status(self) -> None:
         job = {
             "id": "internal-id",
