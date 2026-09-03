@@ -273,4 +273,42 @@ describe("SchedulerRepository", () => {
     });
     expect(preview.items.map((item) => item.datasetPostId)).toEqual(["high-engagement"]);
   });
+
+  it("backfills duplicate multi-query preview winners with zero-engagement matches", async () => {
+    const record = (id: string, text: string, engagement: bigint) => ({
+      id,
+      platform: "instagram",
+      official: false,
+      sourceUrl: `https://instagram.com/p/${id}`,
+      thumbnailUrl: null,
+      authorDisplayName: id,
+      authorUsername: id,
+      text,
+      postedAt: new Date("2026-09-02T05:00:00.000Z"),
+      likeCount: engagement,
+      commentCount: engagement,
+      viewCount: engagement,
+      shareCount: 0n,
+      keyword: { keyword: text },
+      masterTopic: { name: "Politik" },
+    });
+    const findMany = jest.fn(async () => [
+      record("shared-1", "Prabowo membahas RUU Perampasan Aset", 10_000n),
+      record("shared-2", "Prabowo mendukung RUU Perampasan Aset", 9_000n),
+      record("low-1", "Prabowo menyampaikan agenda pemerintahan", 0n),
+      record("low-2", "Prabowo menghadiri kegiatan publik", 0n),
+    ]);
+    const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
+
+    const preview = await repository.datasetPreviewForSchedule("workspace-1", {
+      queries: ["RUU Perampasan Aset", "Prabowo"],
+      platforms: ["instagram"],
+      limitPerPlatform: 2,
+      queryMode: "separate",
+      relevanceMode: "broad",
+    });
+
+    expect(preview.items).toHaveLength(4);
+    expect(preview.items.filter((item) => item.likesCount === 0)).toHaveLength(2);
+  });
 });

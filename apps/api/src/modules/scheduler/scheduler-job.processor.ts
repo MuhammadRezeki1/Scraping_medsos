@@ -4061,7 +4061,11 @@ export class SchedulerJobProcessor {
           const ranked = rankGeneralSearchCandidatesWithDiagnostics(
             platformCandidates,
             query,
-            queryTarget,
+            // Rank the complete relevant pool. The per-query display cap is
+            // applied below after global URL deduplication, so candidates
+            // shared by two configured queries cannot consume both quotas and
+            // hide the next lower-engagement (but still relevant) posts.
+            Math.max(queryTarget, platformCandidates.length),
             [],
             { selectionPolicy: "inclusive" },
           );
@@ -4113,12 +4117,11 @@ export class SchedulerJobProcessor {
             }),
           );
         } else {
-          candidates = platformCandidates
-            .sort(
-              (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
-            )
-            .slice(0, queryTarget);
+          candidates = platformCandidates.sort(
+            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
+          );
         }
+        let addedForQuery = 0;
         for (const source of candidates) {
           const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
           const current = selected.get(key);
@@ -4126,12 +4129,21 @@ export class SchedulerJobProcessor {
             Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
             [query],
           );
+          if (current) {
+            selected.set(key, {
+              ...current,
+              query: matchedQueries.join(", "),
+              matchedQueries,
+            });
+            continue;
+          }
           selected.set(key, {
-            ...(current ?? source),
             ...source,
             query: matchedQueries.join(", "),
             matchedQueries,
           });
+          addedForQuery += 1;
+          if (addedForQuery >= queryTarget) break;
         }
       }
     }
@@ -4629,7 +4641,10 @@ export class SchedulerJobProcessor {
               const ranking = rankGeneralSearchCandidatesWithDiagnostics(
                 platformCandidates,
                 searchTerm,
-                maximumPerKeywordPerPlatform,
+                // Keep the complete relevant ordering here. The display cap
+                // is enforced only after the cross-query URL map below has
+                // skipped records already selected for another keyword.
+                Math.max(maximumPerKeywordPerPlatform, platformCandidates.length),
                 [],
                 { selectionPolicy: "inclusive" },
               );
@@ -4714,16 +4729,23 @@ export class SchedulerJobProcessor {
         }
         const key = `${post.platform}|${this.normalizedSourceUrl(post.sourceUrl ?? "")}`;
         const current = selected.get(key);
-        const currentCount = perPlatform.get(post.platform) ?? 0;
-        const queryTarget = this.scheduledQueryTarget(message);
-        if (currentCount >= queryTarget) continue;
-        perPlatform.set(post.platform, currentCount + 1);
         const matchedQueries = this.mergeMatchedQueries(
           Array.isArray(current?.matchedQueries) ? current.matchedQueries.map(String) : [],
           [searchTerm],
         );
+        if (current) {
+          selected.set(key, {
+            ...current,
+            query: matchedQueries.join(", "),
+            matchedQueries,
+          });
+          continue;
+        }
+        const currentCount = perPlatform.get(post.platform) ?? 0;
+        const queryTarget = this.scheduledQueryTarget(message);
+        if (currentCount >= queryTarget) continue;
+        perPlatform.set(post.platform, currentCount + 1);
         selected.set(key, {
-          ...(current ?? {}),
           datasetPostId: post.id,
           platform: post.platform,
           query: matchedQueries.join(", "),

@@ -363,17 +363,34 @@ export class SchedulerRepository {
       }
       return result;
     }, {});
-    const usedByQueryPlatform = new Map<string, number>();
-    const selectedMatches = matches.flatMap((match) => {
-      const selectedQueries = match.matchedQueries.filter((query) => {
-        const key = `${normalizeEntityText(query)}:${match.post.platform}`;
-        const used = usedByQueryPlatform.get(key) ?? 0;
-        if (used >= options.limitPerPlatform) return false;
-        usedByQueryPlatform.set(key, used + 1);
-        return true;
-      });
-      return selectedQueries.length > 0 ? [{ ...match, matchedQueries: selectedQueries }] : [];
-    });
+    const selectedById = new Map<string, (typeof matches)[number]>();
+    for (const query of queries) {
+      for (const platform of platforms) {
+        let addedForQuery = 0;
+        for (const match of matches) {
+          if (
+            match.post.platform !== platform ||
+            !match.matchedQueries.some(
+              (candidate) => normalizeEntityText(candidate) === normalizeEntityText(query),
+            )
+          ) {
+            continue;
+          }
+          const current = selectedById.get(match.post.id);
+          if (current) {
+            selectedById.set(match.post.id, {
+              ...current,
+              matchedQueries: [...new Set([...current.matchedQueries, query])],
+            });
+            continue;
+          }
+          if (addedForQuery >= options.limitPerPlatform) break;
+          selectedById.set(match.post.id, match);
+          addedForQuery += 1;
+        }
+      }
+    }
+    const selectedMatches = [...selectedById.values()];
     const items = selectedMatches.map(({ post, matchedQueries }) => ({
       datasetPostId: post.id,
       platform: post.platform,

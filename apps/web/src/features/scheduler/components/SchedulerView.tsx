@@ -2833,7 +2833,16 @@ export function SchedulerDetail({
   const platforms = [...new Set(tasks.map((task) => task.platform))];
   const maxPostsPerPlatform =
     configuration.type === "engine_actor_group"
-      ? Math.min(50, Math.max(1, Math.trunc(Number(configuration.targetPerPlatform ?? 50))))
+      ? Math.min(
+          500,
+          Math.max(1, Math.trunc(Number(configuration.targetPerPlatform ?? 50))) *
+            Math.max(
+              1,
+              configuration.queryMode === "separate"
+                ? (configuration.queries ?? [configuration.query]).filter(Boolean).length
+                : 1,
+            ),
+        )
       : 50;
   const missionFinalCount = (platform: string): number | undefined => {
     if (!item.activeMission) return undefined;

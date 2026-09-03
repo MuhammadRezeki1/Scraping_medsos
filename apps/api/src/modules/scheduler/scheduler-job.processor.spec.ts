@@ -1350,6 +1350,80 @@ describe("SchedulerJobProcessor", () => {
     expect(internals.scheduledPostLimits(multiKeywordMessage)).toEqual({ instagram: 20 });
   });
 
+  it("backfills duplicate Dataset Center winners instead of treating engagement as a minimum", async () => {
+    const post = (id: string, text: string, engagement: number) => ({
+      id,
+      platform: "instagram",
+      text,
+      normalizedCaption: text.toLocaleLowerCase("id-ID"),
+      sourceUrl: `https://instagram.com/p/${id}`,
+      authorDisplayName: id,
+      authorUsername: id,
+      thumbnailUrl: null,
+      postedAt: new Date(),
+      likeCount: BigInt(engagement),
+      viewCount: BigInt(engagement),
+      commentCount: BigInt(engagement),
+      shareCount: BigInt(0),
+      aiTopic: null,
+      metadata: {},
+      keyword: { keyword: text },
+      comments: [],
+    });
+    const shared = [
+      post("shared-1", "Prabowo membahas RUU Perampasan Aset", 10_000),
+      post("shared-2", "Prabowo mendukung RUU Perampasan Aset", 9_000),
+    ];
+    const lowEngagement = [
+      post("low-1", "Prabowo menyampaikan agenda pemerintahan", 0),
+      post("low-2", "Prabowo menghadiri kegiatan publik", 0),
+    ];
+    const prisma = {
+      datasetPost: {
+        findMany: jest.fn(
+          async (args: { where?: { platform?: string; OR?: Array<Record<string, unknown>> } }) => {
+            if (args.where?.platform !== "instagram") return [];
+            const serialized = JSON.stringify(args.where.OR ?? []);
+            return serialized.toLocaleLowerCase("id-ID").includes("prabowo")
+              ? [...shared, ...lowEngagement]
+              : shared;
+          },
+        ),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "broad",
+        queryMode: "separate",
+        queries: ["RUU Perampasan Aset", "Prabowo"],
+        targetPerPlatform: 2,
+        tasks: [],
+      },
+    };
+
+    const sources = await internals.datasetSourcesForSchedule(value, [
+      "RUU Perampasan Aset",
+      "Prabowo",
+    ]);
+
+    expect(sources).toHaveLength(4);
+    expect(sources.filter((source) => Number(source.likesCount) === 0)).toHaveLength(2);
+  });
+
   it("validates the platform target once for every configured keyword", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -1816,6 +1890,63 @@ describe("SchedulerJobProcessor", () => {
     expect(limited.some((source) => source.authorUsername === "kompascom")).toBe(true);
     expect(limited.some((source) => source.authorUsername === "detikcom")).toBe(true);
     expect(limited.some((source) => source.authorUsername === "unrelated")).toBe(false);
+  });
+
+  it("backfills duplicate broad-query winners with lower-engagement posts when no minimum is set", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      limitSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+        sources: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>>;
+    };
+    const queries = ["RUU Perampasan Aset", "Prabowo"];
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        relevanceMode: "broad",
+        queryMode: "separate",
+        queries,
+        targetPerPlatform: 2,
+        tasks: [],
+      },
+    };
+    const sources = (["instagram", "twitter"] as const).flatMap((platform) => [
+      ...Array.from({ length: 2 }, (_, index) => ({
+        platform,
+        caption: `Prabowo membahas RUU Perampasan Aset ${index}`,
+        authorUsername: `${platform}-shared-${index}`,
+        url:
+          platform === "instagram"
+            ? `https://instagram.com/p/shared-${index}`
+            : `https://x.com/shared/status/${index}`,
+        likesCount: 10_000 - index,
+        commentsCount: 1_000 - index,
+        metricAvailability: ["likes", "comments"],
+      })),
+      ...Array.from({ length: 2 }, (_, index) => ({
+        platform,
+        caption: `Prabowo menyampaikan agenda pemerintahan ${index}`,
+        authorUsername: `${platform}-low-${index}`,
+        url:
+          platform === "instagram"
+            ? `https://instagram.com/p/low-${index}`
+            : `https://x.com/low/status/${index + 10}`,
+        likesCount: 0,
+        commentsCount: 0,
+        metricAvailability: ["likes", "comments"],
+      })),
+    ]);
+
+    const limited = internals.limitSourcesForSchedule(value, queries, sources);
+
+    for (const platform of ["instagram", "twitter"]) {
+      const platformSources = limited.filter((source) => source.platform === platform);
+      expect(platformSources).toHaveLength(4);
+      expect(platformSources.filter((source) => Number(source.likesCount) === 0)).toHaveLength(2);
+    }
   });
 
   it("uses Dataset Center first and still refreshes a platform whose stored target is met", async () => {

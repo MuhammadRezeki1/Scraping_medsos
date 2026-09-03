@@ -563,6 +563,21 @@ describe("SchedulerService", () => {
     expect(
       engineConfiguration({
         ...base,
+        displayFilters: {
+          instagram: { minLikes: 0, minComments: 0 },
+          tiktok: {},
+        },
+      }),
+    ).not.toHaveProperty("displayFilters");
+    expect(
+      engineConfiguration({
+        ...base,
+        displayFilters: { instagram: { minLikes: 10, minComments: 0 } },
+      }),
+    ).toMatchObject({ displayFilters: { instagram: { minLikes: 10 } } });
+    expect(
+      engineConfiguration({
+        ...base,
         recurrenceMode: "monthly",
         scheduleMonthlyDays: [1, 10, 31],
       }),

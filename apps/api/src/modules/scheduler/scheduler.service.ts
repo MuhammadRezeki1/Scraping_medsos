@@ -3205,6 +3205,9 @@ export class SchedulerService {
         if (!Number.isFinite(number) || number < 0 || number > 1_000_000_000) {
           throw new BadRequestException("Nilai filter engagement harus 0 sampai 1.000.000.000");
         }
+        // Zero has the same public meaning as an empty optional field. Do not
+        // persist it as an apparent active threshold in subsequent API reads.
+        if (number === 0) continue;
         filter[key] = number;
       }
       if (Object.keys(filter).length > 0) result[platform] = filter;
