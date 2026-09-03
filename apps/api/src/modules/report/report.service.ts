@@ -247,6 +247,8 @@ export class ReportService {
         const normalizedOutput =
           reference.kind === "comments" ? job.output : normalizeEngineResult(job.output, job.input);
         const output = this.jsonRecord(normalizedOutput);
+        const successfulTerminal =
+          job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS;
         const failure = classifyEngineFailure(job.errorMessage);
         const rawResult = output?.result ?? normalizedOutput;
         const topComments = reference.kind === "comments" ? this.topComments(rawResult) : [];
@@ -273,7 +275,7 @@ export class ReportService {
           finishedAt: job.finishedAt?.toISOString() ?? null,
           records:
             reference.kind === "comments"
-              ? job.status === JobStatus.COMPLETED
+              ? successfulTerminal
                 ? topComments.length
                 : engineResultRecords(normalizedOutput)
               : engineResultRecords(normalizedOutput),
@@ -281,7 +283,7 @@ export class ReportService {
           failureCode: failure?.code ?? null,
           requiresSessionUpdate: failure?.requiresSessionUpdate ?? false,
           result:
-            job.status === JobStatus.COMPLETED && output
+            successfulTerminal && output
               ? {
                   platform: job.engine.platform,
                   jobId: job.externalJobId ?? job.id,
@@ -289,7 +291,7 @@ export class ReportService {
                   status: "completed",
                   records:
                     reference.kind === "comments"
-                      ? job.status === JobStatus.COMPLETED
+                      ? successfulTerminal
                         ? topComments.length
                         : engineResultRecords(normalizedOutput)
                       : engineResultRecords(normalizedOutput),
@@ -319,10 +321,12 @@ export class ReportService {
     });
     return {
       total: items.length,
-      completed: items.filter((item) => item.status === "completed").length,
-      failed: items.filter((item) => ["failed", "cancelled"].includes(item.status)).length,
-      pending: items.filter((item) => !["completed", "failed", "cancelled"].includes(item.status))
+      completed: items.filter((item) => ["completed", "partial_success"].includes(item.status))
         .length,
+      failed: items.filter((item) => ["failed", "cancelled"].includes(item.status)).length,
+      pending: items.filter(
+        (item) => !["completed", "partial_success", "failed", "cancelled"].includes(item.status),
+      ).length,
       items,
     };
   }
@@ -1867,7 +1871,12 @@ export class ReportService {
         adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
-        ...(finalRecovery ? { allow_partial_results: true, exhaustive_fallback: true } : {}),
+        // Instagram's public comment count includes comments that may already
+        // be deleted, hidden, or unavailable to the authenticated session.
+        // Keep every comment the engine can actually retrieve instead of
+        // retrying a valid 7/9 (or similar) result as a total failure.
+        allow_partial_results: true,
+        ...(finalRecovery ? { exhaustive_fallback: true } : {}),
         ...(expectedComments > 0 ? { expected_comment_count: Math.trunc(expectedComments) } : {}),
       };
     }

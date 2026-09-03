@@ -77,7 +77,6 @@ export function EngineSessionManagerView() {
   const [selectedPlatform, setSelectedPlatform] = useState<SourcePlatform>(DEFAULT_PLATFORM);
   const [sessionText, setSessionText] = useState("");
   const [sessionLabel, setSessionLabel] = useState("");
-  const [sessionLabels, setSessionLabels] = useState<Record<string, string>>({});
   const [twitterFileName, setTwitterFileName] = useState("");
   const [twitterDbBase64, setTwitterDbBase64] = useState("");
   const [localError, setLocalError] = useState("");
@@ -86,19 +85,28 @@ export function EngineSessionManagerView() {
   const sessionLabelsStorageKey = activeWorkspaceId
     ? `${SESSION_LABELS_STORAGE_PREFIX}:${activeWorkspaceId}:${selectedPlatform}`
     : "";
-  useEffect(() => {
-    if (!sessionLabelsStorageKey) {
-      setSessionLabels({});
-      return;
-    }
-    try {
-      const stored = window.localStorage.getItem(sessionLabelsStorageKey);
-      const parsed = stored ? (JSON.parse(stored) as unknown) : {};
-      setSessionLabels(isLabelMap(parsed) ? parsed : {});
-    } catch {
-      setSessionLabels({});
-    }
-  }, [sessionLabelsStorageKey]);
+  const [sessionLabelsByKey, setSessionLabelsByKey] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const sessionLabels = useMemo(
+    () =>
+      sessionLabelsStorageKey
+        ? (sessionLabelsByKey[sessionLabelsStorageKey] ??
+          readSessionLabels(sessionLabelsStorageKey))
+        : {},
+    [sessionLabelsByKey, sessionLabelsStorageKey],
+  );
+  const setSessionLabels = (
+    update: Record<string, string> | ((current: Record<string, string>) => Record<string, string>),
+  ) => {
+    if (!sessionLabelsStorageKey) return;
+    setSessionLabelsByKey((currentByKey) => {
+      const current =
+        currentByKey[sessionLabelsStorageKey] ?? readSessionLabels(sessionLabelsStorageKey);
+      const next = typeof update === "function" ? update(current) : update;
+      return { ...currentByKey, [sessionLabelsStorageKey]: next };
+    });
+  };
   const [copiedActorId, setCopiedActorId] = useState("");
   const { enginesQuery, actorsQuery, sessionQuery, updateSession, clearSession } =
     useEngineSessions(activeWorkspaceId, selectedPlatform);
@@ -637,6 +645,17 @@ function isLabelMap(value: unknown): value is Record<string, string> {
     !Array.isArray(value) &&
     Object.values(value).every((item) => typeof item === "string")
   );
+}
+
+function readSessionLabels(key: string): Record<string, string> {
+  if (typeof window === "undefined" || !key) return {};
+  try {
+    const stored = window.localStorage.getItem(key);
+    const parsed = stored ? (JSON.parse(stored) as unknown) : {};
+    return isLabelMap(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 function persistSessionLabels(key: string, labels: Record<string, string>): void {

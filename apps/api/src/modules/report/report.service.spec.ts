@@ -74,6 +74,46 @@ describe("ReportService scraping", () => {
     expect(result.completed).toBe(1);
   });
 
+  it("treats partial-success comment jobs as terminal usable results", async () => {
+    const partialJob = {
+      id: "partial-comment-job",
+      externalJobId: "external-partial",
+      status: "PARTIAL_SUCCESS",
+      input: { actor: "post_comments_only" },
+      output: { result: { comments: [{ id: "comment-1", text: "Komentar tersedia" }] } },
+      errorMessage: null,
+      target: "https://www.instagram.com/p/Example/",
+      investigationId: "investigation-1",
+      createdAt: new Date("2026-09-03T00:00:00.000Z"),
+      startedAt: new Date("2026-09-03T00:00:01.000Z"),
+      finishedAt: new Date("2026-09-03T00:00:02.000Z"),
+      engine: { platform: "instagram" },
+    };
+    const repository = { findScrapingJobs: jest.fn(async () => [partialJob]) };
+    const partialService = new ReportService(
+      repository as never,
+      audit as never,
+      engines as never,
+      ai as never,
+    );
+
+    const result = await partialService.scrapingResults("workspace-1", {
+      jobs: [
+        {
+          platform: "instagram",
+          registryJobId: "partial-comment-job",
+          query: "Prabowo",
+          kind: "comments",
+          parentPostUrl: "https://www.instagram.com/p/Example/",
+        },
+      ],
+    });
+
+    expect(engines.status).not.toHaveBeenCalled();
+    expect(result).toEqual(expect.objectContaining({ completed: 1, failed: 0, pending: 0 }));
+    expect(result.items[0]).toEqual(expect.objectContaining({ status: "partial_success" }));
+  });
+
   it("polls active scraping jobs and reloads their persisted state", async () => {
     const runningJob = {
       id: "running-job",
@@ -541,6 +581,7 @@ describe("ReportService scraping", () => {
           reel_url: "https://www.instagram.com/reel/Example123/",
           max_comments: 100,
           adaptive: true,
+          allow_partial_results: true,
           batch_size: 20,
           confidence_threshold: 0.92,
         },
@@ -578,6 +619,7 @@ describe("ReportService scraping", () => {
         params: expect.objectContaining({
           post_url: "https://www.instagram.com/p/ExamplePost/",
           max_comments: 100,
+          allow_partial_results: true,
           expected_comment_count: 436,
         }),
       }),

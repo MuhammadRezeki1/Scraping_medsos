@@ -662,7 +662,7 @@ describe("EngineJobProcessor", () => {
     expect(orchestrator.result).toHaveBeenCalledWith("instagram", "replacement-upstream-job");
   });
 
-  it("retries two transient Instagram comment failures before marking the registry job terminal", async () => {
+  it("retries a transient Instagram comment failure once before marking the registry job terminal", async () => {
     const repository = {
       getJob: jest.fn(async () => ({
         id: "instagram-comment-job",
@@ -696,31 +696,17 @@ describe("EngineJobProcessor", () => {
         })
         .mockResolvedValueOnce({
           jobId: "instagram-comment-upstream-2",
-          status: "failed",
-          records: 0,
-          errorMessage: transientMessage,
-        })
-        .mockResolvedValueOnce({
-          jobId: "instagram-comment-upstream-3",
           status: "completed",
           records: 5,
         }),
-      crawl: jest
-        .fn()
-        .mockResolvedValueOnce({
-          jobId: "instagram-comment-upstream-2",
-          status: "queued",
-          records: 0,
-          createdAt: new Date().toISOString(),
-        })
-        .mockResolvedValueOnce({
-          jobId: "instagram-comment-upstream-3",
-          status: "queued",
-          records: 0,
-          createdAt: new Date().toISOString(),
-        }),
+      crawl: jest.fn().mockResolvedValueOnce({
+        jobId: "instagram-comment-upstream-2",
+        status: "queued",
+        records: 0,
+        createdAt: new Date().toISOString(),
+      }),
       result: jest.fn(async () => ({
-        jobId: "instagram-comment-upstream-3",
+        jobId: "instagram-comment-upstream-2",
         status: "completed",
         records: 5,
         result: { comments: [{ id: "comment-1", text: "Komentar berhasil" }] },
@@ -748,8 +734,8 @@ describe("EngineJobProcessor", () => {
       },
     });
 
-    expect(orchestrator.crawl).toHaveBeenCalledTimes(2);
-    expect(orchestrator.result).toHaveBeenCalledWith("instagram", "instagram-comment-upstream-3");
+    expect(orchestrator.crawl).toHaveBeenCalledTimes(1);
+    expect(orchestrator.result).toHaveBeenCalledWith("instagram", "instagram-comment-upstream-2");
     expect(repository.updateJob).toHaveBeenLastCalledWith(
       "instagram-comment-job",
       expect.objectContaining({ status: "COMPLETED", errorMessage: null }),

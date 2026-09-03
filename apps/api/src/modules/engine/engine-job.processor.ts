@@ -399,13 +399,19 @@ export class EngineJobProcessor {
 
   private maximumTerminalRetries(message: EngineQueueMessage): number {
     if (!/comment|repl(?:y|ies)/i.test(message.request.actor)) return 0;
-    // Instagram can transiently return an empty/partial comment endpoint after
-    // several scheduled posts share one authenticated session. Give this actor
-    // two redispatches (three total attempts) while retaining one retry for the
-    // other social engines. No deployment environment change is required.
-    const defaultRetries = message.platform === "instagram" ? 2 : 1;
-    const configured = Number(process.env.ENGINE_COMMENT_TERMINAL_RETRIES ?? defaultRetries);
-    return Number.isFinite(configured) ? Math.max(0, Math.min(Math.trunc(configured), 2)) : 1;
+    // A cooldown/session failure is already non-retryable. For other failures,
+    // one fresh Instagram session is useful, but redispatching Twitter/TikTok
+    // reply jobs just keeps the serial queue busy and delays every later post.
+    const defaultRetries = message.platform === "instagram" ? 1 : 0;
+    const platformKey = message.platform.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+    const configured = Number(
+      process.env[`ENGINE_${platformKey}_COMMENT_TERMINAL_RETRIES`] ??
+        process.env.ENGINE_COMMENT_TERMINAL_RETRIES ??
+        defaultRetries,
+    );
+    return Number.isFinite(configured)
+      ? Math.max(0, Math.min(Math.trunc(configured), 1))
+      : defaultRetries;
   }
 
   private async updateActiveJob(

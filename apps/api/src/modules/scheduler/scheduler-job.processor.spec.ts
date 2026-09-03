@@ -3666,7 +3666,113 @@ describe("SchedulerJobProcessor", () => {
     ).resolves.toEqual([expect.objectContaining({ registryJobId: "comment-ok" })]);
   });
 
-  it("retries a failed Instagram comment job for the same selected post", async () => {
+  it("opens a platform circuit and cancels queued comments after provider cooldown", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      updateMissionProgress: jest.fn(async () => undefined),
+      cancelExecutionEngineJobs: jest.fn(async () => undefined),
+    };
+    const engines = { cancel: jest.fn(async () => undefined) };
+    const reports = {
+      enrichComments: jest.fn(async () => ({
+        requestedPosts: 2,
+        queuedJobs: 2,
+        jobs: [
+          { platform: "twitter", registryJobId: "twitter-cooldown", query: "Prabowo" },
+          { platform: "twitter", registryJobId: "twitter-queued", query: "Prabowo" },
+        ],
+        errors: [],
+      })),
+      scrapingResults: jest
+        .fn()
+        .mockResolvedValueOnce({
+          pending: 1,
+          items: [
+            {
+              platform: "twitter",
+              registryJobId: "twitter-cooldown",
+              query: "Prabowo",
+              status: "failed",
+              errorMessage: "PROVIDER_COOLDOWN: Twitter reply queue is locked",
+            },
+            {
+              platform: "twitter",
+              registryJobId: "twitter-queued",
+              query: "Prabowo",
+              status: "queued",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          pending: 0,
+          items: [
+            {
+              platform: "twitter",
+              registryJobId: "twitter-cooldown",
+              query: "Prabowo",
+              status: "failed",
+              errorMessage: "PROVIDER_COOLDOWN: Twitter reply queue is locked",
+            },
+            {
+              platform: "twitter",
+              registryJobId: "twitter-queued",
+              query: "Prabowo",
+              status: "cancelled",
+            },
+          ],
+        }),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      engines as never,
+      reports as never,
+    );
+    const internals = processor as unknown as {
+      delay(milliseconds: number): Promise<void>;
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: Array<{
+          platform: "twitter";
+          registryJobId: string;
+          query: string;
+          kind: "search";
+        }>,
+      ): Promise<unknown>;
+    };
+    internals.delay = jest.fn(async () => undefined);
+
+    await expect(
+      internals.enrichScheduledComments(
+        {
+          ...message,
+          configuration: {
+            ...message.configuration,
+            includeTopComments: true,
+            commentLimits: { twitter: 100 },
+          },
+        },
+        [{ platform: "twitter", registryJobId: "search-job", query: "Prabowo", kind: "search" }],
+      ),
+    ).resolves.toEqual([]);
+
+    expect(engines.cancel).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "twitter",
+      "twitter-queued",
+      undefined,
+      { force: true },
+    );
+    expect(repository.cancelExecutionEngineJobs).not.toHaveBeenCalled();
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({ worker: "Comment Circuit Breaker" }),
+      undefined,
+    );
+  });
+
+  it("does not multiply scheduler retries after a terminal comment failure", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
       updateMissionProgress: jest.fn(async () => undefined),
@@ -3780,11 +3886,8 @@ describe("SchedulerJobProcessor", () => {
           },
         ],
       ),
-    ).resolves.toEqual([expect.objectContaining({ registryJobId: "instagram-comment-2" })]);
-    expect(enrichDatasetComments).toHaveBeenCalledTimes(2);
-    expect(enrichDatasetComments.mock.calls[1]?.[3]).toEqual(
-      expect.objectContaining({ maxRetries: 0, retryCount: 1, finalRecovery: true }),
-    );
+    ).resolves.toEqual([]);
+    expect(enrichDatasetComments).toHaveBeenCalledTimes(1);
   });
 
   it("reports comment progress with the active platform total instead of the cross-platform total", async () => {
@@ -4634,7 +4737,7 @@ describe("SchedulerJobProcessor", () => {
         }
       ).commentEnrichmentTimeout(references);
 
-      expect(timeout).toBe(2_550_000);
+      expect(timeout).toBe(795_000);
     } finally {
       if (configuredTimeout === undefined) {
         delete process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS;

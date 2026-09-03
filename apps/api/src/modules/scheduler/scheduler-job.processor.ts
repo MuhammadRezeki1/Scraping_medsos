@@ -2909,9 +2909,12 @@ export class SchedulerJobProcessor {
     if (references.length === 0) return [];
 
     const timeoutMs = this.commentEnrichmentTimeout(references);
-    let nextWarningAt = Date.now() + timeoutMs;
+    const commentDeadlineAt = Date.now() + timeoutMs;
+    const warningIntervalMs = Math.min(300_000, Math.max(60_000, Math.trunc(timeoutMs / 2)));
+    let nextWarningAt = Date.now() + warningIntervalMs;
     let pendingReferences = references;
     let commentRetryAttempt = 0;
+    const stoppedPlatforms = new Set<string>();
     for (;;) {
       if (await this.isExecutionCancelled(message)) {
         await this.cancelCommentReferences(message, references);
@@ -2920,6 +2923,86 @@ export class SchedulerJobProcessor {
       const batch = await this.reports.scrapingResults(message.workspaceId, {
         jobs: references,
       });
+      const terminalStatuses = new Set(["completed", "partial_success", "failed", "cancelled"]);
+      const pendingItems = batch.items.filter((item) => !terminalStatuses.has(String(item.status)));
+
+      // A provider cooldown or invalid session applies to the platform lane,
+      // not only to the first post. Stop the rest of that lane immediately so
+      // 100 queued posts do not repeat the same known failure one by one.
+      const newlyStoppedPlatforms = new Set(
+        batch.items
+          .filter((item) => ["failed", "cancelled"].includes(String(item.status)))
+          .flatMap((item) => {
+            const failure = classifyEngineFailure(String(item.errorMessage ?? ""));
+            const platform = String(item.platform ?? "");
+            return failure?.retryable === false && platform && !stoppedPlatforms.has(platform)
+              ? [platform]
+              : [];
+          }),
+      );
+      for (const platform of newlyStoppedPlatforms) {
+        stoppedPlatforms.add(platform);
+        const blockedReferences = pendingItems
+          .filter((item) => String(item.platform) === platform)
+          .map((item) => ({
+            platform: item.platform,
+            registryJobId: item.registryJobId,
+            query: item.query,
+            kind: "comments" as const,
+            ...(typeof item.parentPostUrl === "string"
+              ? { parentPostUrl: item.parentPostUrl }
+              : {}),
+          }));
+        if (blockedReferences.length === 0) continue;
+        await this.cancelCommentReferences(message, blockedReferences, false);
+        this.logger.warn(
+          JSON.stringify({
+            event: "scheduler_comment_platform_circuit_open",
+            executionId: message.executionId,
+            platform,
+            cancelledJobs: blockedReferences.length,
+          }),
+        );
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          currentPlatform: platform,
+          currentTask: `${this.commentPlatformLabel(platform)} dihentikan: cooldown/session tidak tersedia; lanjutkan platform lain`,
+          worker: "Comment Circuit Breaker",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      if (batch.pending > 0 && Date.now() >= commentDeadlineAt) {
+        const timedOutReferences = pendingItems.map((item) => ({
+          platform: item.platform,
+          registryJobId: item.registryJobId,
+          query: item.query,
+          kind: "comments" as const,
+          ...(typeof item.parentPostUrl === "string" ? { parentPostUrl: item.parentPostUrl } : {}),
+        }));
+        await this.cancelCommentReferences(message, timedOutReferences, false);
+        const successfulIds = new Set(
+          batch.items
+            .filter((item) => ["completed", "partial_success"].includes(String(item.status)))
+            .map((item) => String(item.registryJobId)),
+        );
+        this.logger.warn(
+          JSON.stringify({
+            event: "scheduler_comment_deadline_reached",
+            executionId: message.executionId,
+            timeoutMs,
+            completedJobs: successfulIds.size,
+            cancelledJobs: timedOutReferences.length,
+          }),
+        );
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          progress: 96,
+          currentPlatform: "comments",
+          currentTask: `Batas waktu komentar tercapai; lanjut dengan ${successfulIds.size}/${references.length} postingan berhasil`,
+          worker: "Comment Deadline Controller",
+          updatedAt: new Date().toISOString(),
+        });
+        return references.filter((reference) => successfulIds.has(reference.registryJobId));
+      }
       if (batch.pending === 0) {
         const failedComments = batch.items.filter((item) =>
           ["failed", "cancelled"].includes(String(item.status)),
@@ -2928,7 +3011,7 @@ export class SchedulerJobProcessor {
           const failure = classifyEngineFailure(String(item.errorMessage ?? ""));
           return failure?.retryable !== false;
         });
-        const maximumCommentRetries = Math.max(0, Math.trunc(Number(message.maxRetries ?? 0)));
+        const maximumCommentRetries = this.maximumScheduledCommentRetries();
         if (
           retryableFailedComments.length > 0 &&
           typeof datasetEnricher === "function" &&
@@ -3037,7 +3120,6 @@ export class SchedulerJobProcessor {
                 ...retryReferences,
               ];
               pendingReferences = retryReferences;
-              nextWarningAt = Date.now() + this.commentEnrichmentTimeout(references);
               continue;
             }
           }
@@ -3061,7 +3143,7 @@ export class SchedulerJobProcessor {
         return references.filter((reference) => !failedIds.has(reference.registryJobId));
       }
       pendingReferences = batch.items
-        .filter((item) => !["completed", "failed", "cancelled"].includes(String(item.status)))
+        .filter((item) => !terminalStatuses.has(String(item.status)))
         .map((item) => ({
           platform: item.platform,
           registryJobId: item.registryJobId,
@@ -3104,7 +3186,7 @@ export class SchedulerJobProcessor {
         this.logger.warn(
           `Masih menunggu ${pendingReferences.length} job komentar untuk execution ${message.executionId}; platform berikutnya belum akan dijalankan`,
         );
-        nextWarningAt = Date.now() + timeoutMs;
+        nextWarningAt = Date.now() + warningIntervalMs;
       }
       await this.delay(2_000);
     }
@@ -3832,7 +3914,7 @@ export class SchedulerJobProcessor {
   private commentEnrichmentTimeout(references: ScrapingJobReferenceDto[]): number {
     const configured = Number(process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS);
     if (Number.isFinite(configured) && configured > 0) {
-      return Math.min(Math.max(configured, 30_000), 3_600_000);
+      return Math.min(Math.max(configured, 30_000), 1_800_000);
     }
     const jobsByPlatform = new Map<string, number>();
     for (const reference of references) {
@@ -3841,19 +3923,24 @@ export class SchedulerJobProcessor {
     const estimatedQueueTime = Math.max(
       0,
       ...[...jobsByPlatform.entries()].map(([platform, jobs]) => {
-        const perJobMs =
-          platform === "tiktok" ? 150_000 : platform === "instagram" ? 120_000 : 90_000;
+        const perJobMs = platform === "twitter" ? 30_000 : 45_000;
         return jobs * perJobMs;
       }),
     );
-    // Engine jobs are serialized per platform to protect scraper sessions. Add
-    // a queue cushion for search jobs already ahead of comment enrichment.
-    return Math.min(Math.max(900_000, estimatedQueueTime + 300_000), 3_600_000);
+    // Comment engines serialize work to protect authenticated sessions. The
+    // phase remains best-effort and must never hold the entire report forever.
+    return Math.min(Math.max(300_000, estimatedQueueTime + 120_000), 1_800_000);
+  }
+
+  private maximumScheduledCommentRetries(): number {
+    const configured = Number(process.env.SCHEDULER_COMMENT_TERMINAL_RETRIES ?? 0);
+    return Number.isFinite(configured) ? Math.max(0, Math.min(Math.trunc(configured), 1)) : 0;
   }
 
   private async cancelCommentReferences(
     message: SchedulerQueueMessage,
     references: ScrapingJobReferenceDto[],
+    cancelExecutionJobs = true,
   ) {
     await Promise.allSettled(
       references.map((reference) =>
@@ -3867,7 +3954,9 @@ export class SchedulerJobProcessor {
         ),
       ),
     );
-    await this.repository.cancelExecutionEngineJobs(message.workspaceId, message.executionId);
+    if (cancelExecutionJobs) {
+      await this.repository.cancelExecutionEngineJobs(message.workspaceId, message.executionId);
+    }
   }
 
   private async isExecutionCancelled(message: SchedulerQueueMessage): Promise<boolean> {
