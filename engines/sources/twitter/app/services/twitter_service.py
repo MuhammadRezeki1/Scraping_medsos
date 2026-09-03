@@ -833,6 +833,11 @@ class TwitterService:
     ) -> list[dict[str, Any]]:
         cooldown_until = await self._queue_cooldown("TweetDetail")
         if cooldown_until:
+            logger.warning(
+                "twitter_reply_queue_cooldown tweet_id=%s cooldown_until=%s",
+                tweet_id,
+                cooldown_until,
+            )
             raise RuntimeError(
                 f"PROVIDER_COOLDOWN: Twitter reply queue is locked until {cooldown_until}"
             )

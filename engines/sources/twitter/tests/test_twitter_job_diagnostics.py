@@ -43,13 +43,15 @@ class TwitterJobDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         original_timeout = settings.TWITTER_COMMENT_TIMEOUT_SECONDS
         settings.TWITTER_COMMENT_TIMEOUT_SECONDS = 0.01
         try:
-            result = await TwitterJobRunner(repository, Service()).run(job["job_uid"])
+            with self.assertLogs("uvicorn.error", level="WARNING") as logs:
+                result = await TwitterJobRunner(repository, Service()).run(job["job_uid"])
         finally:
             settings.TWITTER_COMMENT_TIMEOUT_SECONDS = original_timeout
 
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["error_code"], "TIME_BUDGET_EXCEEDED")
         self.assertIn("timed out", result["error_message"])
+        self.assertIn("twitter_comment_job_timeout", "\n".join(logs.output))
 
     async def test_completed_partial_search_keeps_results_and_exposes_transient_status(self) -> None:
         job = {

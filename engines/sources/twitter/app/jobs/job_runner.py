@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import Any
 
 from app.core.config import settings
@@ -13,6 +14,9 @@ from app.modules.twitter.services.twitter_mapper import (
 from app.repositories.job_repository import JobRepository
 from app.repositories.webhook_repository import WebhookRepository
 from app.services.twitter_service import TwitterSearchResult, TwitterService
+
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class TwitterJobRunner:
@@ -144,6 +148,12 @@ class TwitterJobRunner:
             current_job = self.job_repository.get_job(job_uid)
             if current_job and current_job["status"] == "cancelled":
                 return current_job
+            logger.warning(
+                "twitter_comment_job_timeout job_uid=%s tweet_id=%s timeout_seconds=%s",
+                job_uid,
+                job["params"].get("tweet_id"),
+                settings.TWITTER_COMMENT_TIMEOUT_SECONDS,
+            )
             self.job_repository.update_status(
                 job_uid,
                 "failed",

@@ -332,11 +332,13 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         service.api.pool.next_available_at = AsyncMock(return_value="23:51:12")
         service.api.tweet_replies = MagicMock()
 
-        with self.assertRaisesRegex(RuntimeError, "PROVIDER_COOLDOWN"):
-            await service.get_tweet_replies("123", limit=20, adaptive=True)
+        with self.assertLogs("uvicorn.error", level="WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, "PROVIDER_COOLDOWN"):
+                await service.get_tweet_replies("123", limit=20, adaptive=True)
 
         service.api.pool.next_available_at.assert_awaited_once_with("TweetDetail")
         service.api.tweet_replies.assert_not_called()
+        self.assertIn("twitter_reply_queue_cooldown", "\n".join(logs.output))
 
     async def test_partial_result_is_preserved_after_later_timeout(self) -> None:
         service = self.service()
