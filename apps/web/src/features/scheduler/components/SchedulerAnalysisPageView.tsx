@@ -2,15 +2,25 @@
 
 import {
   ArrowLeft,
+  BrainCircuit,
   CheckCircle2,
+  Clock3,
   Copy,
+  Database,
   Download,
+  FileText,
+  History,
+  ListChecks,
   LoaderCircle,
+  Search,
+  ShieldAlert,
   RefreshCw,
   Sparkles,
+  Target,
+  TrendingUp,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { AlertDialog } from "../../../components/ui/alert-dialog";
 import { Badge } from "../../../components/ui/badge";
 import { Button, buttonVariants } from "../../../components/ui/button";
@@ -34,6 +44,8 @@ function isExtractiveFallbackSentiment(value: string): boolean {
   return normalized.includes("ekstraktif") || normalized === "campuran/netral";
 }
 
+type AnalysisSection = "overview" | "deep-analysis" | "sources" | "history";
+
 export function SchedulerAnalysisPageView({
   schedulerId,
   executionId,
@@ -49,6 +61,7 @@ export function SchedulerAnalysisPageView({
   const [notice, setNotice] = useState<"copy" | "pdf" | "reanalyze" | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [resumedReanalysis, setResumedReanalysis] = useState(false);
+  const [activeSection, setActiveSection] = useState<AnalysisSection>("overview");
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -120,28 +133,39 @@ export function SchedulerAnalysisPageView({
 
       {report ? (
         <>
-          <section className="min-w-0 space-y-5 overflow-hidden rounded-md border border-border bg-card p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <h2 className="break-words text-lg font-bold [overflow-wrap:anywhere]">
+          <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+            <div className="grid gap-5 border-b border-border p-5 xl:grid-cols-[minmax(0,1fr)_auto] xl:p-6">
+              <div className="min-w-0">
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <Badge variant="outline">{report.status}</Badge>
+                  {report.confidence ? (
+                    <Badge variant="secondary">Kepercayaan: {report.confidence}</Badge>
+                  ) : null}
+                  {report.aiDegraded ? (
+                    <Badge variant="warning">AI terdegradasi</Badge>
+                  ) : report.aiModel ? (
+                    <Badge variant="success">AI terhubung</Badge>
+                  ) : null}
+                </div>
+                <h2 className="max-w-5xl break-words text-xl font-bold leading-tight text-foreground [overflow-wrap:anywhere] lg:text-2xl">
                   {report.title}
                 </h2>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {formatDate(report.updatedAt)} | {report.sources.length} postingan terhimpun
-                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock3 className="h-3.5 w-3.5" />
+                    Diperbarui {formatDate(report.updatedAt)}
+                  </span>
+                  {report.queries.length > 0 ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Search className="h-3.5 w-3.5" />
+                      {report.queries.join(", ")}
+                    </span>
+                  ) : null}
+                </div>
               </div>
-              <div className="flex min-w-0 flex-wrap gap-2">
-                {!isExtractiveFallbackSentiment(report.sentiment) ? (
-                  <Badge
-                    className="max-w-full whitespace-normal break-words text-left [overflow-wrap:anywhere]"
-                    variant="info"
-                  >
-                    {report.sentiment}
-                  </Badge>
-                ) : null}
+              <div className="flex flex-wrap content-start gap-2 xl:max-w-md xl:justify-end">
                 <Button
                   size="sm"
-                  variant="outline"
                   className="gap-2"
                   disabled={isAnalyzing}
                   onClick={() =>
@@ -150,6 +174,7 @@ export function SchedulerAnalysisPageView({
                         setSelectedReportId(result.dailyReport?.id ?? null);
                         const refreshed = await detail.refetch();
                         setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
+                        setActiveSection("overview");
                         setNotice("reanalyze");
                       },
                     })
@@ -219,111 +244,285 @@ export function SchedulerAnalysisPageView({
             </div>
 
             {report.aiDegraded ? (
-              <div className="min-w-0 rounded-md border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-200">
-                <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-                  <p className="font-semibold">Output AI belum lengkap.</p>
-                  <p className="mt-0.5 text-xs text-amber-100/80">
-                    {report.aiProviderWarning ||
-                      "Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur."}
-                  </p>
-                </div>
+              <div className="border-b border-amber-500/25 bg-amber-500/10 px-5 py-3 text-sm text-amber-200 xl:px-6">
+                <p className="font-semibold">Output AI belum lengkap.</p>
+                <p className="mt-0.5 text-xs text-amber-100/80">
+                  {report.aiProviderWarning ||
+                    "Laporan tetap dibuat dari data valid menggunakan analisis lokal terstruktur."}
+                </p>
               </div>
             ) : report.aiModel ? (
-              <div className="flex items-center gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+              <div className="flex items-center gap-2 border-b border-emerald-500/20 bg-emerald-500/10 px-5 py-3 text-xs text-emerald-300 xl:px-6">
                 <CheckCircle2 className="h-4 w-4" />
                 AI terhubung · {report.aiModel}
               </div>
             ) : null}
 
-            <AnalysisText title="Konteks Analisis" value={report.context} />
-            {report.proContra.overview ? (
-              <div className="space-y-3">
-                <AnalysisText title="Analisis Pro dan Kontra" value={report.proContra.overview} />
-                <div className="grid min-w-0 gap-4 xl:grid-cols-3">
-                  <AnalysisText
-                    title={`Pro (${report.proContra.proCount})`}
-                    value={report.proContra.proAnalysis}
-                  />
-                  <AnalysisText
-                    title={`Kontra (${report.proContra.kontraCount})`}
-                    value={report.proContra.kontraAnalysis}
-                  />
-                  <AnalysisText
-                    title={`Netral (${report.proContra.neutralCount})`}
-                    value={report.proContra.neutralAnalysis}
+            {!isExtractiveFallbackSentiment(report.sentiment) ? (
+              <div className="grid gap-2 bg-primary/5 px-5 py-4 md:grid-cols-[10rem_minmax(0,1fr)] xl:px-6">
+                <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                  Sinyal sentimen
+                </p>
+                <p className="max-w-5xl break-words text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
+                  {report.sentiment}
+                </p>
+              </div>
+            ) : null}
+          </section>
+
+          <section
+            aria-label="Ikhtisar laporan"
+            className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+          >
+            <ReportMetric
+              icon={<Database className="h-4 w-4" />}
+              label="Sumber data"
+              value={report.sources.length.toLocaleString("id-ID")}
+              description="postingan terhimpun"
+            />
+            <ReportMetric
+              icon={<Search className="h-4 w-4" />}
+              label="Cakupan pencarian"
+              value={report.queries.length.toLocaleString("id-ID")}
+              description="kata kunci dipantau"
+            />
+            <ReportMetric
+              icon={<ListChecks className="h-4 w-4" />}
+              label="Klasifikasi opini"
+              value={(
+                report.proContra.proCount +
+                report.proContra.kontraCount +
+                report.proContra.neutralCount
+              ).toLocaleString("id-ID")}
+              description={`${report.proContra.proCount} pro · ${report.proContra.kontraCount} kontra · ${report.proContra.neutralCount} netral`}
+            />
+            <ReportMetric
+              icon={<Clock3 className="h-4 w-4" />}
+              label="Durasi pemrosesan"
+              value={formatDuration(report.processingMetrics.totalDurationMs)}
+              description={
+                report.failedJobs > 0 ? `${report.failedJobs} job gagal` : "seluruh job selesai"
+              }
+            />
+          </section>
+
+          <nav
+            aria-label="Navigasi laporan analisis"
+            className="sticky top-20 z-20 rounded-xl border border-border bg-background/95 p-1.5 shadow-sm backdrop-blur"
+          >
+            <div className="flex gap-1 overflow-x-auto" role="tablist">
+              <AnalysisTabButton
+                active={activeSection === "overview"}
+                icon={<FileText className="h-4 w-4" />}
+                label="Ringkasan Eksekutif"
+                onClick={() => setActiveSection("overview")}
+              />
+              <AnalysisTabButton
+                active={activeSection === "deep-analysis"}
+                icon={<BrainCircuit className="h-4 w-4" />}
+                label="Analisis Mendalam"
+                onClick={() => setActiveSection("deep-analysis")}
+              />
+              <AnalysisTabButton
+                active={activeSection === "sources"}
+                icon={<Database className="h-4 w-4" />}
+                label="Sumber Data"
+                badge={report.sources.length}
+                onClick={() => setActiveSection("sources")}
+              />
+              <AnalysisTabButton
+                active={activeSection === "history"}
+                icon={<History className="h-4 w-4" />}
+                label="Riwayat"
+                badge={history.length}
+                onClick={() => setActiveSection("history")}
+              />
+            </div>
+          </nav>
+
+          {activeSection === "overview" ? (
+            <section className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(18rem,0.75fr)]">
+              <div className="min-w-0 space-y-5">
+                <AnalysisText
+                  title="Ringkasan Eksekutif"
+                  value={report.executiveSummary}
+                  prominent
+                  sourceLinksAtBottom
+                  fallbackSources={report.sources.map((source, index) => ({
+                    label: `SOURCE ${index + 1}`,
+                    url: source.url,
+                  }))}
+                />
+                <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+                  <AnalysisText title="Gambaran Situasi" value={report.situationOverview} />
+                  <AnalysisText title="Penilaian Dampak" value={report.impactAssessment} />
+                  <AnalysisText title="Ancaman dan Risiko" value={report.threatAssessment} />
+                  <AnalysisText title="Proyeksi" value={report.outlook} />
+                </div>
+              </div>
+              <aside className="min-w-0 space-y-5 xl:sticky xl:top-36">
+                <AnalysisList
+                  title="Penilaian Kunci"
+                  items={report.keyJudgments}
+                  icon={<Target className="h-4 w-4" />}
+                />
+                <AnalysisList
+                  title="Tindakan Prioritas"
+                  items={report.priorityActions}
+                  icon={<ListChecks className="h-4 w-4" />}
+                />
+              </aside>
+            </section>
+          ) : null}
+
+          {activeSection === "deep-analysis" ? (
+            <section className="min-w-0 space-y-5">
+              <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(16rem,0.7fr)_minmax(0,1.3fr)]">
+                <AnalysisText title="Konteks Analisis" value={report.context} />
+                <AnalysisText title="Gambaran Umum" value={report.summary} prominent />
+              </div>
+
+              {report.proContra.overview ? (
+                <div className="space-y-4 rounded-xl border border-border bg-card p-5 shadow-sm">
+                  <div>
+                    <h2 className="text-base font-bold text-foreground">Pemetaan Pro dan Kontra</h2>
+                    <p className="mt-1 max-w-5xl text-sm leading-6 text-muted-foreground">
+                      {report.proContra.overview}
+                    </p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <StanceMetric label="Pro" value={report.proContra.proCount} tone="positive" />
+                    <StanceMetric
+                      label="Kontra"
+                      value={report.proContra.kontraCount}
+                      tone="negative"
+                    />
+                    <StanceMetric
+                      label="Netral"
+                      value={report.proContra.neutralCount}
+                      tone="neutral"
+                    />
+                  </div>
+                  <div className="grid min-w-0 gap-4 xl:grid-cols-3">
+                    <AnalysisText title="Analisis Pro" value={report.proContra.proAnalysis} />
+                    <AnalysisText title="Analisis Kontra" value={report.proContra.kontraAnalysis} />
+                    <AnalysisText
+                      title="Analisis Netral"
+                      value={report.proContra.neutralAnalysis}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+                <AnalysisList title="Isu Utama" items={report.issues} />
+                <AnalysisList title="Temuan" items={report.findings} />
+                <div className="lg:col-span-2">
+                  <AnalysisList
+                    title="Kebutuhan Analisis Lanjutan"
+                    items={report.recommendations}
+                    icon={<BrainCircuit className="h-4 w-4" />}
                   />
                 </div>
               </div>
-            ) : null}
-            <AnalysisText title="Gambaran Umum" value={report.summary} prominent />
-            <div className="grid min-w-0 gap-4 xl:grid-cols-3">
-              <AnalysisList title="Isu Utama" items={report.issues} />
-              <AnalysisList title="Temuan" items={report.findings} />
-              <AnalysisList title="Kebutuhan Analisis Lanjutan" items={report.recommendations} />
-            </div>
-          </section>
 
-          <section className="space-y-4 rounded-md border border-border bg-card p-5">
-            <h2 className="text-lg font-bold">Laporan Eksekutif</h2>
-            <AnalysisText
-              title="Ringkasan Eksekutif"
-              value={report.executiveSummary}
-              prominent
-              sourceLinksAtBottom
-              fallbackSources={report.sources.map((source, index) => ({
-                label: `SOURCE ${index + 1}`,
-                url: source.url,
-              }))}
-            />
-            <div className="grid gap-4 lg:grid-cols-2">
-              <AnalysisText title="Gambaran Situasi" value={report.situationOverview} />
-              <AnalysisText title="Penilaian Dampak" value={report.impactAssessment} />
-              <AnalysisText title="Ancaman dan Risiko" value={report.threatAssessment} />
-              <AnalysisText title="Proyeksi" value={report.outlook} />
-              <AnalysisList title="Penilaian Kunci" items={report.keyJudgments} />
-              <AnalysisList title="Tindakan Prioritas" items={report.priorityActions} />
-            </div>
-          </section>
-
-          {history.length > 0 && (
-            <section className="rounded-md border border-border bg-card p-5">
-              <h2 className="text-sm font-semibold">Riwayat Analisis</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Setiap analisis ulang membuat versi baru tanpa mengubah hasil scraping eksekusi.
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {history.map((entry, index) => (
-                  <Button
-                    key={entry.id}
-                    size="sm"
-                    variant={report.id === entry.id ? "default" : "outline"}
-                    onClick={() => setSelectedReportId(entry.id)}
-                  >
-                    {index === 0 ? "Versi terbaru" : `Versi ${history.length - index}`} ·{" "}
-                    {formatDate(entry.updatedAt)}
-                  </Button>
-                ))}
+              <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+                <AnalysisList
+                  title="Indikator yang Perlu Dipantau"
+                  items={report.indicators}
+                  icon={<TrendingUp className="h-4 w-4" />}
+                />
+                <AnalysisList
+                  title="Kesenjangan Informasi"
+                  items={report.intelligenceGaps}
+                  icon={<ShieldAlert className="h-4 w-4" />}
+                />
               </div>
             </section>
-          )}
+          ) : null}
+
+          {activeSection === "sources" ? (
+            <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
+              <div className="mb-5 border-b border-border pb-4">
+                <h2 className="text-base font-bold text-foreground">Sumber Data Pendukung</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Telusuri postingan, platform, dan komentar yang menjadi dasar laporan ini.
+                </p>
+              </div>
+              <DailyReportWorkspace
+                detail={detail.data}
+                schedulerId={schedulerId}
+                executionId={executionId}
+              />
+            </section>
+          ) : null}
+
+          {activeSection === "history" ? (
+            <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
+              <div className="border-b border-border pb-4">
+                <h2 className="text-base font-bold text-foreground">Riwayat Analisis</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Setiap analisis ulang membuat versi baru tanpa mengubah hasil scraping eksekusi.
+                </p>
+              </div>
+              {history.length > 0 ? (
+                <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {history.map((entry, index) => {
+                    const selected = report.id === entry.id;
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        aria-current={selected ? "true" : undefined}
+                        className={`rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          selected
+                            ? "border-primary bg-primary/10"
+                            : "border-border bg-background hover:border-primary/50 hover:bg-muted/30"
+                        }`}
+                        onClick={() => {
+                          setSelectedReportId(entry.id);
+                          setActiveSection("overview");
+                        }}
+                      >
+                        <span className="flex items-center justify-between gap-3">
+                          <span className="text-sm font-semibold text-foreground">
+                            {index === 0 ? "Versi terbaru" : `Versi ${history.length - index}`}
+                          </span>
+                          {selected ? <Badge variant="success">Aktif</Badge> : null}
+                        </span>
+                        <span className="mt-2 block text-xs text-muted-foreground">
+                          {formatDate(entry.updatedAt)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-4 rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  Belum ada versi analisis tersimpan.
+                </p>
+              )}
+            </section>
+          ) : null}
         </>
       ) : (
-        <div className="rounded-md border border-dashed border-border p-10 text-center">
-          <Sparkles className="mx-auto h-8 w-8 text-muted-foreground" />
-          <p className="mt-3 text-sm font-semibold">Analisis AI belum tersedia</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Eksekusi masih berjalan atau belum memiliki sumber yang cukup.
-          </p>
-        </div>
+        <>
+          <div className="rounded-xl border border-dashed border-border p-10 text-center">
+            <Sparkles className="mx-auto h-8 w-8 text-muted-foreground" />
+            <p className="mt-3 text-sm font-semibold">Analisis AI belum tersedia</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Eksekusi masih berjalan atau belum memiliki sumber yang cukup.
+            </p>
+          </div>
+          <section className="rounded-xl border border-border bg-card p-5">
+            <DailyReportWorkspace
+              detail={detail.data}
+              schedulerId={schedulerId}
+              executionId={executionId}
+            />
+          </section>
+        </>
       )}
-
-      <section className="rounded-md border border-border bg-card p-5">
-        <DailyReportWorkspace
-          detail={detail.data}
-          schedulerId={schedulerId}
-          executionId={executionId}
-        />
-      </section>
 
       <AlertDialog
         open={notice !== null}
@@ -358,6 +557,92 @@ export function SchedulerAnalysisPageView({
   );
 }
 
+function ReportMetric({
+  icon,
+  label,
+  value,
+  description,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string;
+  description: string;
+}) {
+  return (
+    <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <span className="text-primary">{icon}</span>
+        {label}
+      </div>
+      <p className="mt-3 text-2xl font-bold tabular-nums text-foreground">{value}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+    </div>
+  );
+}
+
+function AnalysisTabButton({
+  active,
+  icon,
+  label,
+  badge,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  badge?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex h-10 shrink-0 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        active
+          ? "bg-card text-foreground shadow-sm ring-1 ring-border"
+          : "text-muted-foreground hover:bg-card/60 hover:text-foreground"
+      }`}
+    >
+      <span className={active ? "text-primary" : ""}>{icon}</span>
+      <span>{label}</span>
+      {typeof badge === "number" ? (
+        <span
+          className={`rounded-full px-2 py-0.5 font-mono text-[10px] tabular-nums ${
+            active ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+          }`}
+        >
+          {badge.toLocaleString("id-ID")}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function StanceMetric({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone: "positive" | "negative" | "neutral";
+}) {
+  const toneClass =
+    tone === "positive"
+      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
+      : tone === "negative"
+        ? "border-rose-500/25 bg-rose-500/10 text-rose-400"
+        : "border-slate-500/25 bg-slate-500/10 text-slate-300";
+  return (
+    <div className={`rounded-lg border p-4 ${toneClass}`}>
+      <p className="text-xs font-bold uppercase tracking-wider">{label}</p>
+      <p className="mt-2 text-2xl font-bold tabular-nums">{value.toLocaleString("id-ID")}</p>
+    </div>
+  );
+}
+
 function AnalysisText({
   title,
   value,
@@ -378,10 +663,10 @@ function AnalysisText({
       : deduplicateSources(fallbackSources);
   return (
     <div
-      className={`min-w-0 overflow-hidden rounded-md border border-border ${prominent ? "bg-primary/5" : "bg-background"} p-4`}
+      className={`min-w-0 overflow-hidden rounded-xl border border-border ${prominent ? "bg-primary/5" : "bg-card"} p-5 shadow-sm`}
     >
-      <h3 className="text-xs font-bold uppercase text-primary">{title}</h3>
-      <p className="mt-2 whitespace-pre-line break-words text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-primary">{title}</h3>
+      <p className="mt-3 max-w-[90ch] whitespace-pre-line break-words text-sm leading-7 text-foreground [overflow-wrap:anywhere]">
         {separated?.text || value || "Belum ada analisis."}
       </p>
       {sourceLinksAtBottom && supportingSources.length > 0 ? (
@@ -444,12 +729,23 @@ function deduplicateSources(sources: Array<{ label: string; url: string }>) {
   });
 }
 
-function AnalysisList({ title, items }: { title: string; items: string[] }) {
+function AnalysisList({
+  title,
+  items,
+  icon,
+}: {
+  title: string;
+  items: string[];
+  icon?: ReactNode;
+}) {
   return (
-    <div className="min-w-0 overflow-hidden rounded-md border border-border bg-background p-4">
-      <h3 className="text-xs font-bold uppercase text-primary">{title}</h3>
+    <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-card p-5 shadow-sm">
+      <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+        {icon}
+        {title}
+      </h3>
       {items.length > 0 ? (
-        <ul className="mt-3 space-y-2 text-sm leading-5 text-foreground">
+        <ul className="mt-4 space-y-3 text-sm leading-6 text-foreground">
           {items.map((item) => (
             <li key={item} className="flex min-w-0 gap-2">
               <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
@@ -462,6 +758,15 @@ function AnalysisList({ title, items }: { title: string; items: string[] }) {
       )}
     </div>
   );
+}
+
+function formatDuration(value: number | null) {
+  if (value === null || !Number.isFinite(value) || value < 0) return "-";
+  const seconds = Math.round(value / 1000);
+  if (seconds < 60) return `${seconds} detik`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}d` : `${minutes} menit`;
 }
 
 function formatDate(value: string) {

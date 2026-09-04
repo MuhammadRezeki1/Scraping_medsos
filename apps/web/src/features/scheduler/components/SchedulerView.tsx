@@ -90,6 +90,8 @@ import {
 const PAGE_SIZE = 8;
 const REPORT_PAGE_SIZE = 5;
 const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
+const EXECUTION_HISTORY_PAGE_SIZE = 4;
+const EXECUTION_HISTORY_PAGE_SIZE_OPTIONS = [4, 8, 12];
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
@@ -3148,12 +3150,22 @@ function SchedulerExecutionResults({
   const [copyAlertOpen, setCopyAlertOpen] = useState(false);
   const [pdfAlertOpen, setPdfAlertOpen] = useState(false);
   const [pendingDeleteExecutionId, setPendingDeleteExecutionId] = useState("");
+  const [executionPage, setExecutionPage] = useState(1);
+  const [executionPageSize, setExecutionPageSize] = useState(EXECUTION_HISTORY_PAGE_SIZE);
   const executionsQuery = useSchedulerExecutions(workspaceId, schedulerId);
   const deleteExecution = useDeleteSchedulerExecution(workspaceId, schedulerId);
   const executions = executionsQuery.data ?? [];
-  const effectiveExecutionId = executions.some((execution) => execution.id === selectedExecutionId)
+  const executionPages = Math.max(1, Math.ceil(executions.length / executionPageSize));
+  const normalizedExecutionPage = Math.min(executionPage, executionPages);
+  const paginatedExecutions = executions.slice(
+    (normalizedExecutionPage - 1) * executionPageSize,
+    normalizedExecutionPage * executionPageSize,
+  );
+  const effectiveExecutionId = paginatedExecutions.some(
+    (execution) => execution.id === selectedExecutionId,
+  )
     ? selectedExecutionId
-    : (executions[0]?.id ?? "");
+    : (paginatedExecutions[0]?.id ?? "");
   const detailQuery = useSchedulerExecutionDetail(workspaceId, schedulerId, effectiveExecutionId);
   const readLegacyDetail = () => detailQuery.data;
   const scheduledCommentGroups = useMemo(() => {
@@ -3229,7 +3241,7 @@ function SchedulerExecutionResults({
       ) : (
         <>
           <div className="grid gap-2 lg:grid-cols-2">
-            {executions.map((execution) => {
+            {paginatedExecutions.map((execution) => {
               const active = execution.id === effectiveExecutionId;
               const records = execution.mission.platforms.reduce(
                 (total, platform) => total + platform.records,
@@ -3285,6 +3297,30 @@ function SchedulerExecutionResults({
                 </div>
               );
             })}
+          </div>
+
+          <div className="border-t border-border pt-4">
+            <Pagination
+              page={normalizedExecutionPage}
+              totalPages={executionPages}
+              onPageChange={(nextPage) => {
+                const nextExecution = executions[(nextPage - 1) * executionPageSize];
+                setExecutionPage(nextPage);
+                setSelectedExecutionId(nextExecution?.id ?? "");
+                setSelectedJobPlatform("");
+              }}
+              label="Riwayat hasil eksekusi laporan harian"
+              totalItems={executions.length}
+              itemLabel="eksekusi"
+              pageSize={executionPageSize}
+              pageSizeOptions={EXECUTION_HISTORY_PAGE_SIZE_OPTIONS}
+              onPageSizeChange={(nextPageSize) => {
+                setExecutionPageSize(nextPageSize);
+                setExecutionPage(1);
+                setSelectedExecutionId(executions[0]?.id ?? "");
+                setSelectedJobPlatform("");
+              }}
+            />
           </div>
 
           {deleteExecution.isError ? (
