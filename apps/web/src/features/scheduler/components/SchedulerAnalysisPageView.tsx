@@ -300,9 +300,7 @@ export function SchedulerAnalysisPageView({
               icon={<Clock3 className="h-4 w-4" />}
               label="Durasi pemrosesan"
               value={formatDuration(report.processingMetrics.totalDurationMs)}
-              description={
-                report.failedJobs > 0 ? `${report.failedJobs} job gagal` : "seluruh job selesai"
-              }
+              description="scrape hingga laporan"
             />
           </section>
 
