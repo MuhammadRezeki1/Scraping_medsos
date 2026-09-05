@@ -28,6 +28,8 @@ import {
   Instagram,
   Music2,
   Twitter,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -132,7 +134,16 @@ interface SchedulerFormDraft {
   scheduleMonthlyDay: number;
   scheduleMonthlyDays: number[];
   displayFilters: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>;
+  formStep?: number;
 }
+
+const SCHEDULER_FORM_STEPS = [
+  { label: "Informasi", description: "Nama dan keyword" },
+  { label: "Sumber Data", description: "Platform dan filter" },
+  { label: "Analisis AI", description: "Konteks laporan" },
+  { label: "Jadwal", description: "Waktu eksekusi" },
+  { label: "Review", description: "Periksa dan simpan" },
+] as const;
 
 function schedulerDraftKey(workspaceId: string) {
   return `omega:scheduler-form-draft:v${SCHEDULER_DRAFT_VERSION}:${workspaceId}`;
@@ -865,6 +876,8 @@ export function SchedulerView() {
   // UX Redesign v4.0: Default is Dashboard View (form hidden by default)
   const [showCreate, setShowCreate] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formStep, setFormStep] = useState(0);
+  const [showFormStepError, setShowFormStepError] = useState(false);
 
   // Form State
   const [name, setName] = useState("");
@@ -951,6 +964,11 @@ export function SchedulerView() {
         if (draft.version !== SCHEDULER_DRAFT_VERSION) return;
         setShowCreate(draft.showCreate === true);
         setEditingId(typeof draft.editingId === "string" ? draft.editingId : null);
+        setFormStep(
+          Number.isInteger(draft.formStep)
+            ? Math.min(SCHEDULER_FORM_STEPS.length - 1, Math.max(0, Number(draft.formStep)))
+            : 0,
+        );
         setName(typeof draft.name === "string" ? draft.name : "");
         setTriggerType(draft.triggerType === "INTERVAL" ? "INTERVAL" : "CRON");
         setSearchType("keyword");
@@ -1074,6 +1092,7 @@ export function SchedulerView() {
       scheduleMonthlyDay,
       scheduleMonthlyDays,
       displayFilters,
+      formStep,
     };
     window.localStorage.setItem(schedulerDraftKey(activeWorkspaceId), JSON.stringify(draft));
   }, [
@@ -1107,6 +1126,7 @@ export function SchedulerView() {
     scheduleMonthlyDay,
     scheduleMonthlyDays,
     displayFilters,
+    formStep,
   ]);
 
   // Summary KPI Calculations
@@ -1170,6 +1190,8 @@ export function SchedulerView() {
 
   const resetForm = () => {
     setEditingId(null);
+    setFormStep(0);
+    setShowFormStepError(false);
     setName("");
     setTriggerType("CRON");
     setSearchType("keyword");
@@ -1293,6 +1315,7 @@ export function SchedulerView() {
     );
     setDisplayFilters(configuration.displayFilters ?? {});
     setShowCreate(true);
+    setFormStep(0);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -1409,6 +1432,50 @@ export function SchedulerView() {
     ) &&
     (triggerType !== "CRON" ||
       (scheduleTimes.length > 0 && (frequencyMode !== "weekly" || scheduleWeekdays.length > 0)));
+
+  const formStepReady = [
+    Boolean(name.trim() && queryModeError(queryText, queryMode) === null),
+    Boolean(
+      selectedPlatforms.length > 0 &&
+      dateFrom &&
+      dateTo &&
+      dateFrom <= dateTo &&
+      dateTo <= jakartaCalendarDate(),
+    ),
+    true,
+    triggerType !== "CRON" ||
+      (scheduleTimes.length > 0 && (frequencyMode !== "weekly" || scheduleWeekdays.length > 0)),
+    canSubmit,
+  ];
+  const formStepError = [
+    !name.trim()
+      ? "Isi nama pantauan terlebih dahulu."
+      : (queryModeError(queryText, queryMode) ?? ""),
+    selectedPlatforms.length === 0
+      ? "Pilih minimal satu platform."
+      : !dateFrom || !dateTo || dateFrom > dateTo || dateTo > jakartaCalendarDate()
+        ? "Periksa kembali rentang tanggal sumber."
+        : "",
+    "",
+    triggerType === "CRON" && scheduleTimes.length === 0
+      ? "Tambahkan minimal satu waktu eksekusi."
+      : triggerType === "CRON" && frequencyMode === "weekly" && scheduleWeekdays.length === 0
+        ? "Pilih minimal satu hari untuk jadwal mingguan."
+        : "",
+    "",
+  ];
+
+  const moveFormStep = (nextStep: number) => {
+    const bounded = Math.min(SCHEDULER_FORM_STEPS.length - 1, Math.max(0, nextStep));
+    setFormStep(bounded);
+    setShowFormStepError(false);
+    window.requestAnimationFrame(() => {
+      document.getElementById("scheduler-form-wizard")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  };
 
   const confirmationContent = schedulerConfirmationContent(confirmation);
   const confirmSchedulerAction = () => {
@@ -1564,7 +1631,10 @@ export function SchedulerView() {
 
       {/* ── SECTION FORM CREATION (CONDITIONALLY RENDERED) ───────────────── */}
       {showCreate && (
-        <div className="space-y-6 rounded-2xl border border-primary/30 bg-primary/5 p-6 shadow-sm">
+        <div
+          id="scheduler-form-wizard"
+          className="scroll-mt-4 space-y-5 rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-sm sm:p-6"
+        >
           {/* Form Header */}
           <div className="flex items-center justify-between border-b border-border pb-3">
             <div>
@@ -1589,765 +1659,895 @@ export function SchedulerView() {
             </Button>
           </div>
 
-          {/* SECTION 1 — INFORMASI LAPORAN */}
-          <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 border-b border-border pb-3">
-              <Radio className="h-5 w-5 text-primary animate-pulse" />
-              <div>
-                <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                  SEKSI 01 — INFORMASI LAPORAN
-                </h3>
-                <p className="font-sans text-xs text-muted-foreground">
-                  Identifikasi target monitoring, nama laporan eksekutif, dan jenis pencarian OSINT
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-5 md:grid-cols-2">
-              {/* Report Name */}
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-name"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
-                  Nama Pantauan Issue
-                </Label>
-                <Input
-                  id="scheduler-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Contoh: Pantau Prabowo lintas media sosial"
-                  className="font-mono text-xs"
-                />
-                <p className="font-sans text-[11px] text-muted-foreground">
-                  Digunakan sebagai identitas utama laporan eksekutif harian pimpinan.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                  Jenis Pencarian
-                </Label>
-                <div className="flex h-9 items-center rounded-md border border-primary/40 bg-primary/10 px-3 font-mono text-xs text-primary">
-                  Kata kunci dan frasa
-                </div>
-                <p className="font-sans text-[11px] text-muted-foreground">
-                  Pencarian menggunakan kata kunci atau frasa pada seluruh kanal yang dipilih.
-                </p>
-              </div>
-
-              {searchType === "keyword" ? (
-                <div className="space-y-1.5 md:col-span-2">
-                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                    Mode Keyword
-                  </Label>
-                  <div className="grid grid-cols-3 rounded-md border border-input bg-background p-1">
-                    {(
-                      [
-                        ["single", "Single"],
-                        ["all_terms", "AND"],
-                        ["separate", "Terpisah"],
-                      ] as const
-                    ).map(([mode, label]) => (
-                      <Button
-                        key={mode}
-                        type="button"
-                        variant={queryMode === mode ? "default" : "ghost"}
-                        size="sm"
-                        className="h-8 rounded-sm text-xs"
-                        onClick={() => {
-                          setQueryMode(mode);
-                          setRecommendation(null);
-                        }}
-                      >
-                        {label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-relevance-mode"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
-                  Cakupan Sumber
-                </Label>
-                <select
-                  id="scheduler-relevance-mode"
-                  value={relevanceMode}
-                  onChange={(event) =>
-                    setRelevanceMode(event.target.value === "broad" ? "broad" : "strict")
-                  }
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-                >
-                  <option value="strict">Media Resmi - seluruh sumber terverifikasi</option>
-                  <option value="broad">Umum - seluruh akun publik</option>
-                </select>
-                <p className="font-sans text-[11px] text-muted-foreground">
-                  Pilihan ini mengatur sumber akun. Aturan kecocokan keyword mengikuti mode di atas.
-                </p>
-              </div>
-
-              {relevanceMode === "strict" ? (
-                <div className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4 md:col-span-2">
-                  <p className="font-mono text-xs font-bold uppercase text-foreground">
-                    Seluruh Media Resmi Aktif
-                  </p>
-                  <p className="text-[11px] leading-5 text-muted-foreground">
-                    Schedule akan mencari ke seluruh {OFFICIAL_MEDIA_OPTIONS.length} sumber
-                    terverifikasi, lalu menampilkan posting relevan dengan total views, komentar,
-                    likes, dan shares tertinggi.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {OFFICIAL_MEDIA_OPTIONS.map((source) => (
+          <nav aria-label="Tahapan pembuatan pantauan harian">
+            <ol className="grid grid-cols-5 overflow-hidden rounded-xl border border-border bg-card">
+              {SCHEDULER_FORM_STEPS.map((step, index) => {
+                const active = formStep === index;
+                const complete = index < formStep;
+                return (
+                  <li key={step.label} className="min-w-0 border-r border-border last:border-r-0">
+                    <button
+                      type="button"
+                      onClick={() => moveFormStep(index)}
+                      className={`flex w-full items-center gap-2 px-2 py-3 text-left transition-colors sm:px-4 ${
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-card text-muted-foreground hover:bg-muted/60"
+                      }`}
+                      aria-current={active ? "step" : undefined}
+                    >
                       <span
-                        key={source.id}
-                        className="rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-foreground"
+                        className={`grid h-7 w-7 shrink-0 place-items-center rounded-full border font-mono text-[11px] font-bold ${
+                          active
+                            ? "border-primary-foreground/50 bg-primary-foreground/10"
+                            : complete
+                              ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
+                              : "border-border"
+                        }`}
                       >
-                        {source.name}
+                        {complete ? <CheckCircle2 className="h-4 w-4" /> : index + 1}
                       </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Query Input */}
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-query"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
-                  Kata Kunci / Frasa
-                </Label>
-                <textarea
-                  id="scheduler-query"
-                  value={queryText}
-                  onChange={(e) => {
-                    setQueryText(e.target.value);
-                    setRecommendation(null);
-                  }}
-                  placeholder={
-                    queryMode === "single"
-                      ? "Masukkan satu kata tanpa spasi, contoh: Jokowi"
-                      : queryMode === "all_terms"
-                        ? "Contoh: Prabowo Keracunan Program MBG"
-                        : "Contoh: Polemik Data Desil, Bansos Tidak Tepat Sasaran"
-                  }
-                  rows={2}
-                  maxLength={1000}
-                  className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-                />
-                <div className="flex items-center justify-between text-[11px]">
-                  <span
-                    className={`font-sans ${queryModeError(queryText, queryMode) ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {queryModeError(queryText, queryMode) ??
-                      (queryMode === "single"
-                        ? "Satu keyword tanpa spasi."
-                        : queryMode === "all_terms"
-                          ? "Semua keyword wajib muncul; AND diterapkan otomatis."
-                          : "Setiap query dipisahkan koma dan memiliki hasil masing-masing.")}
-                  </span>
-                  <span
-                    className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {parseQueries(queryText).length}/10 query
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-3 lg:col-span-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowUrlRecommendation((current) => !current)}
-                  className="gap-2"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  Rekomendasi kata kunci dari URL
-                </Button>
-
-                {showUrlRecommendation ? (
-                  <div className="rounded-lg border border-primary/30 bg-primary/5 p-4">
-                    <div className="flex flex-col gap-3 md:flex-row">
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <Label
-                          htmlFor="scheduler-recommendation-url"
-                          className="font-mono text-xs font-bold uppercase tracking-wider"
+                      <span className="hidden min-w-0 sm:block">
+                        <span className="block truncate font-mono text-xs font-bold">
+                          {step.label}
+                        </span>
+                        <span
+                          className={`block truncate text-[10px] ${
+                            active ? "text-primary-foreground/75" : "text-muted-foreground"
+                          }`}
                         >
-                          URL berita atau postingan
-                        </Label>
-                        <div className="relative">
-                          <Link2 className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                          <Input
-                            id="scheduler-recommendation-url"
-                            type="url"
-                            value={recommendationSourceUrl}
-                            onChange={(event) => {
-                              setRecommendationSourceUrl(event.target.value);
-                              setRecommendation(null);
-                              recommendationMutation.reset();
-                            }}
-                            placeholder="https://contoh.id/berita-atau-postingan"
-                            className="pl-9 font-mono text-xs"
-                          />
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        className="self-end gap-2"
-                        disabled={
-                          recommendationMutation.isPending ||
-                          !/^https?:\/\//i.test(recommendationSourceUrl.trim())
-                        }
-                        onClick={() =>
-                          recommendationMutation.mutate(recommendationSourceUrl.trim())
-                        }
-                      >
-                        <Bot className="h-4 w-4" />
-                        {recommendationMutation.isPending ? "Menganalisis..." : "Analisis URL"}
-                      </Button>
-                    </div>
-
-                    {recommendationMutation.isError ? (
-                      <p className="mt-3 text-xs text-destructive">
-                        {recommendationMutation.error.message}
-                      </p>
-                    ) : null}
-
-                    {recommendation ? (
-                      <div className="mt-4 space-y-3 border-t border-border pt-3">
-                        <div>
-                          <p className="font-mono text-xs font-bold text-foreground">
-                            {recommendation.title}
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {recommendation.summary}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {recommendation.requiredTermGroups.map((group, index) => (
-                            <Badge key={`${index}-${group.join("-")}`} variant="outline">
-                              Wajib {index + 1}: {group.join(" / ")}
-                            </Badge>
-                          ))}
-                          {recommendation.excludedTerms.length > 0 ? (
-                            <Badge variant="destructive">
-                              Noise ditolak: {recommendation.excludedTerms.join(", ")}
-                            </Badge>
-                          ) : null}
-                          <Badge variant={recommendation.degraded ? "warning" : "success"}>
-                            {recommendation.degraded
-                              ? "Ekstraksi cadangan"
-                              : `AI ${recommendation.model}`}
-                          </Badge>
-                        </div>
-                        <div className="grid gap-2 md:grid-cols-2">
-                          {(["instagram", "tiktok", "twitter", "news"] as const).map((platform) => (
-                            <div key={platform} className="rounded border border-border p-2">
-                              <p className="text-[10px] font-bold uppercase text-muted-foreground">
-                                {platform === "news" ? "News (query berita)" : platform}
-                              </p>
-                              {recommendation.platformQueries[platform].map((item) => (
-                                <p key={item} className="mt-1 break-words font-mono text-[11px]">
-                                  {item}
-                                </p>
-                              ))}
-                            </div>
-                          ))}
-                        </div>
-                        <p className="text-[11px] text-muted-foreground">
-                          Hasil setiap engine akan disaring ulang: minimal satu istilah dari setiap
-                          kelompok wajib harus muncul dan tanggal posting harus berada dalam rentang
-                          yang dipilih.
-                        </p>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+                          {step.description}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+            <div className="mt-2 flex items-center justify-between px-1 sm:hidden">
+              <span className="font-mono text-xs font-bold">
+                Langkah {formStep + 1} dari {SCHEDULER_FORM_STEPS.length}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {SCHEDULER_FORM_STEPS[formStep]?.label}
+              </span>
             </div>
-          </section>
+          </nav>
 
-          {/* SECTION 2 — SUMBER DATA */}
-          <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-5">
-            <div className="flex items-center gap-2 border-b border-border pb-3">
-              <Layers className="h-5 w-5 text-primary" />
-              <div>
-                <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                  SEKSI 02 — SUMBER DATA
-                </h3>
-                <p className="font-sans text-xs text-muted-foreground">
-                  Konfigurasi kanal media sosial, batasan postingan, dan rentang waktu sumber
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-5 lg:grid-cols-[1fr_240px]">
-              {/* Platform Selection Cards */}
-              <div className="space-y-3">
-                <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
-                  Kanal Platform Media OSINT
-                </Label>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {SEARCH_PLATFORM_OPTIONS.map((platform) => {
-                    const isUnsupported = searchType === "hashtag" && platform === "news";
-                    const isSelected = selectedPlatforms.includes(platform);
-
-                    return (
-                      <PlatformCard
-                        key={platform}
-                        platform={platform}
-                        label={platform === "twitter" ? "Twitter / X" : platform}
-                        selected={isSelected}
-                        disabled={isUnsupported}
-                        onToggle={() => {
-                          if (isUnsupported) return;
-                          setSelectedPlatforms((current) =>
-                            current.includes(platform)
-                              ? current.filter((p) => p !== platform)
-                              : [...current, platform],
-                          );
-                        }}
-                      />
-                    );
-                  })}
+          {/* SECTION 1 — INFORMASI LAPORAN */}
+          {formStep === 0 ? (
+            <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-4">
+              <div className="flex items-center gap-2 border-b border-border pb-3">
+                <Radio className="h-5 w-5 text-primary animate-pulse" />
+                <div>
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                    SEKSI 01 — INFORMASI LAPORAN
+                  </h3>
+                  <p className="font-sans text-xs text-muted-foreground">
+                    Identifikasi target monitoring, nama laporan eksekutif, dan jenis pencarian
+                    OSINT
+                  </p>
                 </div>
               </div>
 
-              {/* Posts per Platform & Source Window */}
-              <div className="space-y-4 rounded-xl border border-border bg-muted/30 p-4">
+              <div className="grid gap-5 md:grid-cols-2">
+                {/* Report Name */}
                 <div className="space-y-1.5">
                   <Label
-                    htmlFor="scheduler-limit"
-                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block"
+                    htmlFor="scheduler-name"
+                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
                   >
-                    Jumlah Postingan per Keyword / Platform
+                    Nama Pantauan Issue
                   </Label>
                   <Input
-                    id="scheduler-limit"
-                    type="number"
-                    min={SCHEDULER_POST_MIN}
-                    max={SCHEDULER_POST_MAX}
-                    value={maxItems}
-                    onChange={(e) =>
-                      setMaxItems(
-                        clampSchedulerPostLimit(Number(e.target.value) || SCHEDULER_POST_MIN),
-                      )
-                    }
+                    id="scheduler-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Contoh: Pantau Prabowo lintas media sosial"
                     className="font-mono text-xs"
                   />
                   <p className="font-sans text-[11px] text-muted-foreground">
-                    Top 1-50 postingan untuk setiap keyword pada setiap platform setelah filter,
-                    deduplikasi, dan ranking kandidat.
+                    Digunakan sebagai identitas utama laporan eksekutif harian pimpinan.
                   </p>
                 </div>
 
-                <div className="space-y-4 border-t border-border pt-5">
-                  <Label className="font-mono text-sm font-bold uppercase tracking-wider text-foreground block">
-                    Filter tampilan hasil (opsional)
+                <div className="space-y-1.5">
+                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                    Jenis Pencarian
                   </Label>
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    Hanya menyaring hasil yang ditampilkan di schedule. Pengambilan engine tetap
-                    berjalan seperti biasa.
+                  <div className="flex h-9 items-center rounded-md border border-primary/40 bg-primary/10 px-3 font-mono text-xs text-primary">
+                    Kata kunci dan frasa
+                  </div>
+                  <p className="font-sans text-[11px] text-muted-foreground">
+                    Pencarian menggunakan kata kunci atau frasa pada seluruh kanal yang dipilih.
                   </p>
-                  <div className="space-y-3">
-                    {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
-                      const PlatformIcon =
-                        platform === "instagram"
-                          ? Instagram
-                          : platform === "tiktok"
-                            ? Music2
-                            : Twitter;
-                      return (
-                        <div
-                          key={platform}
-                          className="space-y-3 rounded-xl border border-border bg-background/60 p-4"
+                </div>
+
+                {searchType === "keyword" ? (
+                  <div className="space-y-1.5 md:col-span-2">
+                    <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                      Mode Keyword
+                    </Label>
+                    <div className="grid grid-cols-3 rounded-md border border-input bg-background p-1">
+                      {(
+                        [
+                          ["single", "Single"],
+                          ["all_terms", "AND"],
+                          ["separate", "Terpisah"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <Button
+                          key={mode}
+                          type="button"
+                          variant={queryMode === mode ? "default" : "ghost"}
+                          size="sm"
+                          className="h-8 rounded-sm text-xs"
+                          onClick={() => {
+                            setQueryMode(mode);
+                            setRecommendation(null);
+                          }}
                         >
-                          <div className="flex items-center gap-3">
-                            <span className="grid h-9 w-9 place-items-center rounded-lg border border-border bg-muted/60 text-primary">
-                              <PlatformIcon className="h-5 w-5" aria-hidden="true" />
-                            </span>
-                            <span className="font-mono text-sm font-bold uppercase text-foreground">
-                              {platform === "twitter" ? "Twitter / X" : platform}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-3">
-                            {(
-                              [
-                                ["minLikes", "Like minimum"],
-                                ["minComments", "Komentar minimum"],
-                              ] as const
-                            ).map(([key, label]) => (
-                              <Input
-                                key={key}
-                                type="number"
-                                min={0}
-                                placeholder={label}
-                                value={displayFilters[platform]?.[key] ?? ""}
-                                onChange={(event) => {
-                                  const value =
-                                    event.target.value === ""
-                                      ? undefined
-                                      : Math.max(0, Math.trunc(Number(event.target.value)));
-                                  setDisplayFilters((current) => ({
-                                    ...current,
-                                    [platform]: { ...current[platform], [key]: value },
-                                  }));
-                                }}
-                                className="h-10 font-mono text-xs"
-                              />
-                            ))}
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="scheduler-relevance-mode"
+                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                  >
+                    Cakupan Sumber
+                  </Label>
+                  <select
+                    id="scheduler-relevance-mode"
+                    value={relevanceMode}
+                    onChange={(event) =>
+                      setRelevanceMode(event.target.value === "broad" ? "broad" : "strict")
+                    }
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  >
+                    <option value="strict">Media Resmi - seluruh sumber terverifikasi</option>
+                    <option value="broad">Umum - seluruh akun publik</option>
+                  </select>
+                  <p className="font-sans text-[11px] text-muted-foreground">
+                    Pilihan ini mengatur sumber akun. Aturan kecocokan keyword mengikuti mode di
+                    atas.
+                  </p>
+                </div>
+
+                {relevanceMode === "strict" ? (
+                  <div className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4 md:col-span-2">
+                    <p className="font-mono text-xs font-bold uppercase text-foreground">
+                      Seluruh Media Resmi Aktif
+                    </p>
+                    <p className="text-[11px] leading-5 text-muted-foreground">
+                      Schedule akan mencari ke seluruh {OFFICIAL_MEDIA_OPTIONS.length} sumber
+                      terverifikasi, lalu menampilkan posting relevan dengan total views, komentar,
+                      likes, dan shares tertinggi.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {OFFICIAL_MEDIA_OPTIONS.map((source) => (
+                        <span
+                          key={source.id}
+                          className="rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-foreground"
+                        >
+                          {source.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Query Input */}
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="scheduler-query"
+                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                  >
+                    Kata Kunci / Frasa
+                  </Label>
+                  <textarea
+                    id="scheduler-query"
+                    value={queryText}
+                    onChange={(e) => {
+                      setQueryText(e.target.value);
+                      setRecommendation(null);
+                    }}
+                    placeholder={
+                      queryMode === "single"
+                        ? "Masukkan satu kata tanpa spasi, contoh: Jokowi"
+                        : queryMode === "all_terms"
+                          ? "Contoh: Prabowo Keracunan Program MBG"
+                          : "Contoh: Polemik Data Desil, Bansos Tidak Tepat Sasaran"
+                    }
+                    rows={2}
+                    maxLength={1000}
+                    className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span
+                      className={`font-sans ${queryModeError(queryText, queryMode) ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {queryModeError(queryText, queryMode) ??
+                        (queryMode === "single"
+                          ? "Satu keyword tanpa spasi."
+                          : queryMode === "all_terms"
+                            ? "Semua keyword wajib muncul; AND diterapkan otomatis."
+                            : "Setiap query dipisahkan koma dan memiliki hasil masing-masing.")}
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${parseQueries(queryText).length > 10 ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {parseQueries(queryText).length}/10 query
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-3 lg:col-span-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowUrlRecommendation((current) => !current)}
+                    className="gap-2"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Rekomendasi kata kunci dari URL
+                  </Button>
+
+                  {showUrlRecommendation ? (
+                    <div className="rounded-lg border border-primary/30 bg-primary/5 p-4">
+                      <div className="flex flex-col gap-3 md:flex-row">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <Label
+                            htmlFor="scheduler-recommendation-url"
+                            className="font-mono text-xs font-bold uppercase tracking-wider"
+                          >
+                            URL berita atau postingan
+                          </Label>
+                          <div className="relative">
+                            <Link2 className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                            <Input
+                              id="scheduler-recommendation-url"
+                              type="url"
+                              value={recommendationSourceUrl}
+                              onChange={(event) => {
+                                setRecommendationSourceUrl(event.target.value);
+                                setRecommendation(null);
+                                recommendationMutation.reset();
+                              }}
+                              placeholder="https://contoh.id/berita-atau-postingan"
+                              className="pl-9 font-mono text-xs"
+                            />
                           </div>
                         </div>
+                        <Button
+                          type="button"
+                          className="self-end gap-2"
+                          disabled={
+                            recommendationMutation.isPending ||
+                            !/^https?:\/\//i.test(recommendationSourceUrl.trim())
+                          }
+                          onClick={() =>
+                            recommendationMutation.mutate(recommendationSourceUrl.trim())
+                          }
+                        >
+                          <Bot className="h-4 w-4" />
+                          {recommendationMutation.isPending ? "Menganalisis..." : "Analisis URL"}
+                        </Button>
+                      </div>
+
+                      {recommendationMutation.isError ? (
+                        <p className="mt-3 text-xs text-destructive">
+                          {recommendationMutation.error.message}
+                        </p>
+                      ) : null}
+
+                      {recommendation ? (
+                        <div className="mt-4 space-y-3 border-t border-border pt-3">
+                          <div>
+                            <p className="font-mono text-xs font-bold text-foreground">
+                              {recommendation.title}
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {recommendation.summary}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {recommendation.requiredTermGroups.map((group, index) => (
+                              <Badge key={`${index}-${group.join("-")}`} variant="outline">
+                                Wajib {index + 1}: {group.join(" / ")}
+                              </Badge>
+                            ))}
+                            {recommendation.excludedTerms.length > 0 ? (
+                              <Badge variant="destructive">
+                                Noise ditolak: {recommendation.excludedTerms.join(", ")}
+                              </Badge>
+                            ) : null}
+                            <Badge variant={recommendation.degraded ? "warning" : "success"}>
+                              {recommendation.degraded
+                                ? "Ekstraksi cadangan"
+                                : `AI ${recommendation.model}`}
+                            </Badge>
+                          </div>
+                          <div className="grid gap-2 md:grid-cols-2">
+                            {(["instagram", "tiktok", "twitter", "news"] as const).map(
+                              (platform) => (
+                                <div key={platform} className="rounded border border-border p-2">
+                                  <p className="text-[10px] font-bold uppercase text-muted-foreground">
+                                    {platform === "news" ? "News (query berita)" : platform}
+                                  </p>
+                                  {recommendation.platformQueries[platform].map((item) => (
+                                    <p
+                                      key={item}
+                                      className="mt-1 break-words font-mono text-[11px]"
+                                    >
+                                      {item}
+                                    </p>
+                                  ))}
+                                </div>
+                              ),
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Hasil setiap engine akan disaring ulang: minimal satu istilah dari
+                            setiap kelompok wajib harus muncul dan tanggal posting harus berada
+                            dalam rentang yang dipilih.
+                          </p>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {/* SECTION 2 — SUMBER DATA */}
+          {formStep === 1 ? (
+            <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-5">
+              <div className="flex items-center gap-2 border-b border-border pb-3">
+                <Layers className="h-5 w-5 text-primary" />
+                <div>
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                    SEKSI 02 — SUMBER DATA
+                  </h3>
+                  <p className="font-sans text-xs text-muted-foreground">
+                    Konfigurasi kanal media sosial, batasan postingan, dan rentang waktu sumber
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-5 lg:grid-cols-[1fr_240px]">
+                {/* Platform Selection Cards */}
+                <div className="space-y-3">
+                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+                    Kanal Platform Media OSINT
+                  </Label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {SEARCH_PLATFORM_OPTIONS.map((platform) => {
+                      const isUnsupported = searchType === "hashtag" && platform === "news";
+                      const isSelected = selectedPlatforms.includes(platform);
+
+                      return (
+                        <PlatformCard
+                          key={platform}
+                          platform={platform}
+                          label={platform === "twitter" ? "Twitter / X" : platform}
+                          selected={isSelected}
+                          disabled={isUnsupported}
+                          onToggle={() => {
+                            if (isUnsupported) return;
+                            setSelectedPlatforms((current) =>
+                              current.includes(platform)
+                                ? current.filter((p) => p !== platform)
+                                : [...current, platform],
+                            );
+                          }}
+                        />
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
-                    Rentang Waktu Sumber
-                  </Label>
-                  <div className="grid grid-cols-3 rounded-lg border border-border p-1 bg-background">
-                    {(
-                      [
-                        { days: 7, label: "7 Hari" },
-                        { days: 14, label: "14 Hari" },
-                        { days: 30, label: "30 Hari" },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.days}
-                        type="button"
-                        onClick={() => {
-                          const nextWindow = presetDateWindow(item.days);
-                          setLookbackDays(item.days);
-                          setDateRangeMode("rolling");
-                          setDateFrom(nextWindow.from);
-                          setDateTo(nextWindow.to);
-                        }}
-                        className={`h-7 rounded text-[11px] font-mono font-bold transition-all ${
-                          dateFrom === presetDateWindow(item.days).from &&
-                          dateTo === presetDateWindow(item.days).to
-                            ? "bg-primary text-primary-foreground shadow-xs"
-                            : "text-muted-foreground hover:bg-muted"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="pt-2">
-                    <SchedulerDateRangePicker
-                      from={dateFrom}
-                      to={dateTo}
-                      max={jakartaCalendarDate()}
-                      onApply={(range) => {
-                        setDateRangeMode("custom");
-                        setDateFrom(range.from);
-                        setDateTo(range.to);
-                        const selectedDays = dateWindow(range.from, range.to).days;
-                        setLookbackDays(selectedDays <= 7 ? 7 : selectedDays <= 14 ? 14 : 30);
-                      }}
+                {/* Posts per Platform & Source Window */}
+                <div className="space-y-4 rounded-xl border border-border bg-muted/30 p-4">
+                  <div className="space-y-1.5">
+                    <Label
+                      htmlFor="scheduler-limit"
+                      className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block"
+                    >
+                      Jumlah Postingan per Keyword / Platform
+                    </Label>
+                    <Input
+                      id="scheduler-limit"
+                      type="number"
+                      min={SCHEDULER_POST_MIN}
+                      max={SCHEDULER_POST_MAX}
+                      value={maxItems}
+                      onChange={(e) =>
+                        setMaxItems(
+                          clampSchedulerPostLimit(Number(e.target.value) || SCHEDULER_POST_MIN),
+                        )
+                      }
+                      className="font-mono text-xs"
                     />
+                    <p className="font-sans text-[11px] text-muted-foreground">
+                      Top 1-50 postingan untuk setiap keyword pada setiap platform setelah filter,
+                      deduplikasi, dan ranking kandidat.
+                    </p>
                   </div>
-                  <p className="text-[10px] text-muted-foreground">
-                    Hasil di luar {dateFrom}–{dateTo} dan hasil tanpa tanggal otomatis dibuang.
-                  </p>
-                </div>
-              </div>
-            </div>
 
-            {/* Top Comments Settings Box */}
-            {can("report.comments.enrich") && (
-              <div className="rounded-xl border border-border bg-muted/40 p-4 space-y-3">
-                <label className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeTopComments}
-                    onChange={(e) => setIncludeTopComments(e.target.checked)}
-                    className="h-4 w-4 rounded border-border accent-primary"
-                  />
-                  <span>Tampilkan komentar teratas</span>
-                </label>
-
-                {includeTopComments && (
-                  <div className="space-y-4 border-t border-border pt-4">
-                    <label className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>Jumlah komentar ditampilkan per posting</span>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={10}
-                        value={topCommentsLimit}
-                        onChange={(event) =>
-                          setTopCommentsLimit(
-                            Math.min(10, Math.max(1, Math.trunc(Number(event.target.value) || 1))),
-                          )
-                        }
-                        className="h-9 w-20 font-mono"
-                      />
-                    </label>
-                    <fieldset className="space-y-2">
-                      <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                        Strategi Pemilihan
-                      </legend>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        {(
-                          [
-                            {
-                              value: "top_engagement",
-                              label: "Prioritas engagement postingan",
-                              description:
-                                "Default. Dahulukan postingan ber-engagement tinggi, lalu pilih komentar berdasarkan like dan balasan.",
-                            },
-                            {
-                              value: "latest_activity",
-                              label: "Komentar terbaru",
-                              description:
-                                "Dahulukan komentar paling baru dengan engagement sebagai penguat peringkat.",
-                            },
-                          ] as const
-                        ).map((option) => (
-                          <label
-                            key={option.value}
-                            className={`cursor-pointer rounded-lg border p-3 transition-colors ${
-                              commentSelectionStrategy === option.value
-                                ? "border-primary bg-primary/10"
-                                : "border-border bg-background hover:border-primary/50"
-                            }`}
+                  <div className="space-y-4 border-t border-border pt-5">
+                    <Label className="font-mono text-sm font-bold uppercase tracking-wider text-foreground block">
+                      Filter tampilan hasil (opsional)
+                    </Label>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      Hanya menyaring hasil yang ditampilkan di schedule. Pengambilan engine tetap
+                      berjalan seperti biasa.
+                    </p>
+                    <div className="space-y-3">
+                      {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
+                        const PlatformIcon =
+                          platform === "instagram"
+                            ? Instagram
+                            : platform === "tiktok"
+                              ? Music2
+                              : Twitter;
+                        return (
+                          <div
+                            key={platform}
+                            className="space-y-3 rounded-xl border border-border bg-background/60 p-4"
                           >
-                            <span className="flex items-start gap-2">
-                              <input
-                                type="radio"
-                                name="scheduler-comment-selection-strategy"
-                                value={option.value}
-                                checked={commentSelectionStrategy === option.value}
-                                onChange={() => setCommentSelectionStrategy(option.value)}
-                                className="mt-0.5 h-4 w-4 accent-primary"
-                              />
-                              <span className="space-y-1">
-                                <span className="block text-xs font-semibold text-foreground">
-                                  {option.label}
-                                </span>
-                                <span className="block text-[10px] leading-relaxed text-muted-foreground">
-                                  {option.description}
-                                </span>
+                            <div className="flex items-center gap-3">
+                              <span className="grid h-9 w-9 place-items-center rounded-lg border border-border bg-muted/60 text-primary">
+                                <PlatformIcon className="h-5 w-5" aria-hidden="true" />
                               </span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </fieldset>
-                    <div className="space-y-2">
-                      <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                        Jumlah Maksimal Kandidat
-                      </p>
-                      <p className="text-[10px] leading-relaxed text-muted-foreground">
-                        Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
-                        duplikasi, lalu memilih maksimal 10 komentar sesuai strategi di atas untuk
-                        analisis.
-                      </p>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
-                          const enabled = selectedPlatforms.includes(platform);
-                          const cap = COMMENT_BUDGET_CAPS[platform];
-                          return (
-                            <div
-                              key={platform}
-                              className={`space-y-2 rounded-md border border-border p-3 text-xs ${
-                                enabled ? "" : "opacity-45"
-                              }`}
-                            >
-                              <Label
-                                htmlFor={`scheduler-comment-budget-${platform}`}
-                                className="font-mono text-xs font-semibold"
-                              >
-                                {SOCIAL_PLATFORM_LABELS[platform]}
-                              </Label>
-                              <div className="flex items-center gap-2">
+                              <span className="font-mono text-sm font-bold uppercase text-foreground">
+                                {platform === "twitter" ? "Twitter / X" : platform}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                              {(
+                                [
+                                  ["minLikes", "Like minimum"],
+                                  ["minComments", "Komentar minimum"],
+                                ] as const
+                              ).map(([key, label]) => (
                                 <Input
-                                  id={`scheduler-comment-budget-${platform}`}
+                                  key={key}
                                   type="number"
-                                  min={1}
-                                  max={cap}
-                                  step={10}
-                                  disabled={!enabled}
-                                  value={commentLimits[platform]}
+                                  min={0}
+                                  placeholder={label}
+                                  value={displayFilters[platform]?.[key] ?? ""}
                                   onChange={(event) => {
-                                    const value = Number(event.target.value);
-                                    setCommentLimits((current) => ({
+                                    const value =
+                                      event.target.value === ""
+                                        ? undefined
+                                        : Math.max(0, Math.trunc(Number(event.target.value)));
+                                    setDisplayFilters((current) => ({
                                       ...current,
-                                      [platform]: Math.min(
-                                        cap,
-                                        Math.max(1, Number.isFinite(value) ? Math.trunc(value) : 1),
-                                      ),
+                                      [platform]: { ...current[platform], [key]: value },
                                     }));
                                   }}
-                                  className="h-9 font-mono text-xs tabular-nums"
+                                  className="h-10 font-mono text-xs"
                                 />
-                                <span className="whitespace-nowrap text-muted-foreground">
-                                  / post
-                                </span>
-                              </div>
+                              ))}
                             </div>
-                          );
-                        })}
-                      </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                )}
+
+                  <div className="space-y-1.5">
+                    <Label className="font-mono text-xs font-bold uppercase tracking-wider text-foreground block">
+                      Rentang Waktu Sumber
+                    </Label>
+                    <div className="grid grid-cols-3 rounded-lg border border-border p-1 bg-background">
+                      {(
+                        [
+                          { days: 7, label: "7 Hari" },
+                          { days: 14, label: "14 Hari" },
+                          { days: 30, label: "30 Hari" },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.days}
+                          type="button"
+                          onClick={() => {
+                            const nextWindow = presetDateWindow(item.days);
+                            setLookbackDays(item.days);
+                            setDateRangeMode("rolling");
+                            setDateFrom(nextWindow.from);
+                            setDateTo(nextWindow.to);
+                          }}
+                          className={`h-7 rounded text-[11px] font-mono font-bold transition-all ${
+                            dateFrom === presetDateWindow(item.days).from &&
+                            dateTo === presetDateWindow(item.days).to
+                              ? "bg-primary text-primary-foreground shadow-xs"
+                              : "text-muted-foreground hover:bg-muted"
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pt-2">
+                      <SchedulerDateRangePicker
+                        from={dateFrom}
+                        to={dateTo}
+                        max={jakartaCalendarDate()}
+                        onApply={(range) => {
+                          setDateRangeMode("custom");
+                          setDateFrom(range.from);
+                          setDateTo(range.to);
+                          const selectedDays = dateWindow(range.from, range.to).days;
+                          setLookbackDays(selectedDays <= 7 ? 7 : selectedDays <= 14 ? 14 : 30);
+                        }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-muted-foreground">
+                      Hasil di luar {dateFrom}–{dateTo} dan hasil tanpa tanggal otomatis dibuang.
+                    </p>
+                  </div>
+                </div>
               </div>
-            )}
-          </section>
+
+              {/* Top Comments Settings Box */}
+              {can("report.comments.enrich") && (
+                <div className="rounded-xl border border-border bg-muted/40 p-4 space-y-3">
+                  <label className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeTopComments}
+                      onChange={(e) => setIncludeTopComments(e.target.checked)}
+                      className="h-4 w-4 rounded border-border accent-primary"
+                    />
+                    <span>Tampilkan komentar teratas</span>
+                  </label>
+
+                  {includeTopComments && (
+                    <div className="space-y-4 border-t border-border pt-4">
+                      <label className="flex items-center gap-3 text-xs text-muted-foreground">
+                        <span>Jumlah komentar ditampilkan per posting</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={topCommentsLimit}
+                          onChange={(event) =>
+                            setTopCommentsLimit(
+                              Math.min(
+                                10,
+                                Math.max(1, Math.trunc(Number(event.target.value) || 1)),
+                              ),
+                            )
+                          }
+                          className="h-9 w-20 font-mono"
+                        />
+                      </label>
+                      <fieldset className="space-y-2">
+                        <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                          Strategi Pemilihan
+                        </legend>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {(
+                            [
+                              {
+                                value: "top_engagement",
+                                label: "Prioritas engagement postingan",
+                                description:
+                                  "Default. Dahulukan postingan ber-engagement tinggi, lalu pilih komentar berdasarkan like dan balasan.",
+                              },
+                              {
+                                value: "latest_activity",
+                                label: "Komentar terbaru",
+                                description:
+                                  "Dahulukan komentar paling baru dengan engagement sebagai penguat peringkat.",
+                              },
+                            ] as const
+                          ).map((option) => (
+                            <label
+                              key={option.value}
+                              className={`cursor-pointer rounded-lg border p-3 transition-colors ${
+                                commentSelectionStrategy === option.value
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border bg-background hover:border-primary/50"
+                              }`}
+                            >
+                              <span className="flex items-start gap-2">
+                                <input
+                                  type="radio"
+                                  name="scheduler-comment-selection-strategy"
+                                  value={option.value}
+                                  checked={commentSelectionStrategy === option.value}
+                                  onChange={() => setCommentSelectionStrategy(option.value)}
+                                  className="mt-0.5 h-4 w-4 accent-primary"
+                                />
+                                <span className="space-y-1">
+                                  <span className="block text-xs font-semibold text-foreground">
+                                    {option.label}
+                                  </span>
+                                  <span className="block text-[10px] leading-relaxed text-muted-foreground">
+                                    {option.description}
+                                  </span>
+                                </span>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                      <div className="space-y-2">
+                        <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                          Jumlah Maksimal Kandidat
+                        </p>
+                        <p className="text-[10px] leading-relaxed text-muted-foreground">
+                          Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
+                          duplikasi, lalu memilih maksimal 10 komentar sesuai strategi di atas untuk
+                          analisis.
+                        </p>
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
+                            const enabled = selectedPlatforms.includes(platform);
+                            const cap = COMMENT_BUDGET_CAPS[platform];
+                            return (
+                              <div
+                                key={platform}
+                                className={`space-y-2 rounded-md border border-border p-3 text-xs ${
+                                  enabled ? "" : "opacity-45"
+                                }`}
+                              >
+                                <Label
+                                  htmlFor={`scheduler-comment-budget-${platform}`}
+                                  className="font-mono text-xs font-semibold"
+                                >
+                                  {SOCIAL_PLATFORM_LABELS[platform]}
+                                </Label>
+                                <div className="flex items-center gap-2">
+                                  <Input
+                                    id={`scheduler-comment-budget-${platform}`}
+                                    type="number"
+                                    min={1}
+                                    max={cap}
+                                    step={10}
+                                    disabled={!enabled}
+                                    value={commentLimits[platform]}
+                                    onChange={(event) => {
+                                      const value = Number(event.target.value);
+                                      setCommentLimits((current) => ({
+                                        ...current,
+                                        [platform]: Math.min(
+                                          cap,
+                                          Math.max(
+                                            1,
+                                            Number.isFinite(value) ? Math.trunc(value) : 1,
+                                          ),
+                                        ),
+                                      }));
+                                    }}
+                                    className="h-9 font-mono text-xs tabular-nums"
+                                  />
+                                  <span className="whitespace-nowrap text-muted-foreground">
+                                    / post
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          ) : null}
 
           {/* SECTION 3 — KONFIGURASI ANALISIS AI */}
-          <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 border-b border-border pb-3">
-              <Bot className="h-5 w-5 text-purple-500" />
-              <div>
-                <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                  SEKSI 03 — KONFIGURASI ANALISIS AI
-                </h3>
-                <p className="font-sans text-xs text-muted-foreground">
-                  Instruksi prompt kontekstual untuk sintesis AI dan pembuatan laporan eksekutif
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-5 lg:grid-cols-[1fr_260px]">
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="scheduler-context"
-                  className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
-                >
-                  Konteks Analisis AI
-                </Label>
-                <textarea
-                  id="scheduler-context"
-                  value={analysisContext}
-                  onChange={(e) => setAnalysisContext(e.target.value)}
-                  placeholder="Contoh: analisa respons publik terhadap kebijakan MBG dan aktor politik yang dominan."
-                  rows={3}
-                  maxLength={3000}
-                  className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-                />
-              </div>
-
-              <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-4 space-y-2 font-mono text-xs">
-                <span className="font-bold text-purple-500 uppercase block tracking-wider">
-                  Spesifikasi Pipeline AI:
-                </span>
-                <div className="space-y-1 text-muted-foreground text-[11px]">
-                  <p>
-                    Model AI:{" "}
-                    <strong className="text-foreground">Mengikuti konfigurasi server</strong>
-                  </p>
-                  <p>
-                    Analisis Komentar:{" "}
-                    <strong className="text-foreground">
-                      {includeTopComments
-                        ? commentSelectionStrategy === "latest_activity"
-                          ? "Aktif - Komentar terbaru"
-                          : "Aktif - Prioritas engagement"
-                        : "Nonaktif"}
-                    </strong>
-                  </p>
-                  <p>
-                    Maks Postingan/Keyword/Platform:{" "}
-                    <strong className="text-foreground">{maxItems}</strong>
-                  </p>
-                  <p>
-                    Output Analisis:{" "}
-                    <strong className="text-foreground">Laporan Eksekutif & Deck Insight</strong>
+          {formStep === 2 ? (
+            <section className="rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs space-y-4">
+              <div className="flex items-center gap-2 border-b border-border pb-3">
+                <Bot className="h-5 w-5 text-purple-500" />
+                <div>
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                    SEKSI 03 — KONFIGURASI ANALISIS AI
+                  </h3>
+                  <p className="font-sans text-xs text-muted-foreground">
+                    Instruksi prompt kontekstual untuk sintesis AI dan pembuatan laporan eksekutif
                   </p>
                 </div>
               </div>
-            </div>
-          </section>
+
+              <div className="grid gap-5 lg:grid-cols-[1fr_260px]">
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="scheduler-context"
+                    className="font-mono text-xs font-bold uppercase tracking-wider text-foreground"
+                  >
+                    Konteks Analisis AI
+                  </Label>
+                  <textarea
+                    id="scheduler-context"
+                    value={analysisContext}
+                    onChange={(e) => setAnalysisContext(e.target.value)}
+                    placeholder="Contoh: analisa respons publik terhadap kebijakan MBG dan aktor politik yang dominan."
+                    rows={3}
+                    maxLength={3000}
+                    className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+
+                <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-4 space-y-2 font-mono text-xs">
+                  <span className="font-bold text-purple-500 uppercase block tracking-wider">
+                    Spesifikasi Pipeline AI:
+                  </span>
+                  <div className="space-y-1 text-muted-foreground text-[11px]">
+                    <p>
+                      Model AI:{" "}
+                      <strong className="text-foreground">Mengikuti konfigurasi server</strong>
+                    </p>
+                    <p>
+                      Analisis Komentar:{" "}
+                      <strong className="text-foreground">
+                        {includeTopComments
+                          ? commentSelectionStrategy === "latest_activity"
+                            ? "Aktif - Komentar terbaru"
+                            : "Aktif - Prioritas engagement"
+                          : "Nonaktif"}
+                      </strong>
+                    </p>
+                    <p>
+                      Maks Postingan/Keyword/Platform:{" "}
+                      <strong className="text-foreground">{maxItems}</strong>
+                    </p>
+                    <p>
+                      Output Analisis:{" "}
+                      <strong className="text-foreground">Laporan Eksekutif & Deck Insight</strong>
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {/* SECTION 4 — JADWAL EKSEKUSI */}
-          <SchedulePresets
-            selectedSlots={scheduleTimes}
-            onSlotsChange={setScheduleTimes}
-            frequencyMode={frequencyMode}
-            onFrequencyModeChange={setFrequencyMode}
-            scheduleWeekdays={scheduleWeekdays}
-            onScheduleWeekdaysChange={setScheduleWeekdays}
-            onScheduleMonthlyDayChange={setScheduleMonthlyDay}
-            scheduleMonthlyDays={scheduleMonthlyDays}
-            onScheduleMonthlyDaysChange={setScheduleMonthlyDays}
-            triggerType={triggerType}
-            onTriggerTypeChange={setTriggerType}
-            intervalMinutes={intervalMinutes}
-            onIntervalMinutesChange={setIntervalMinutes}
-          />
+          {formStep === 3 ? (
+            <SchedulePresets
+              selectedSlots={scheduleTimes}
+              onSlotsChange={setScheduleTimes}
+              frequencyMode={frequencyMode}
+              onFrequencyModeChange={setFrequencyMode}
+              scheduleWeekdays={scheduleWeekdays}
+              onScheduleWeekdaysChange={setScheduleWeekdays}
+              onScheduleMonthlyDayChange={setScheduleMonthlyDay}
+              scheduleMonthlyDays={scheduleMonthlyDays}
+              onScheduleMonthlyDaysChange={setScheduleMonthlyDays}
+              triggerType={triggerType}
+              onTriggerTypeChange={setTriggerType}
+              intervalMinutes={intervalMinutes}
+              onIntervalMinutesChange={setIntervalMinutes}
+            />
+          ) : null}
 
           {/* SECTION 5 — RINGKASAN JADWAL (LIVE PREVIEW) */}
-          <ExecutionPreviewCard
-            name={name}
-            searchType={searchType}
-            queryText={queryText}
-            selectedPlatforms={selectedPlatforms}
-            lookbackDays={lookbackDays}
-            maxItems={maxItems}
-            includeTopComments={includeTopComments}
-            commentLimits={commentLimits}
-            commentSelectionStrategy={commentSelectionStrategy}
-            triggerType={triggerType}
-            selectedSlots={scheduleTimes}
-            intervalMinutes={intervalMinutes}
-          />
+          {formStep === 4 ? (
+            <ExecutionPreviewCard
+              name={name}
+              searchType={searchType}
+              queryText={queryText}
+              selectedPlatforms={selectedPlatforms}
+              lookbackDays={lookbackDays}
+              maxItems={maxItems}
+              includeTopComments={includeTopComments}
+              commentLimits={commentLimits}
+              commentSelectionStrategy={commentSelectionStrategy}
+              triggerType={triggerType}
+              selectedSlots={scheduleTimes}
+              intervalMinutes={intervalMinutes}
+              queryMode={queryMode}
+              relevanceMode={relevanceMode}
+              dateRangeMode={dateRangeMode}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              analysisContext={analysisContext}
+              displayFilters={displayFilters}
+              frequencyMode={frequencyMode}
+              scheduleWeekdays={scheduleWeekdays}
+              scheduleMonthlyDays={scheduleMonthlyDays}
+            />
+          ) : null}
 
           {/* FORM ACTION BUTTONS */}
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-            {scheduleTimeError ? (
-              <p className="mr-auto w-full rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {scheduleTimeError}
+          <div className="sticky bottom-3 z-10 rounded-xl border border-border bg-card/95 p-3 shadow-lg backdrop-blur">
+            {scheduleTimeError || (showFormStepError && formStepError[formStep]) ? (
+              <p className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {scheduleTimeError || formStepError[formStep]}
               </p>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setConfirmation({ kind: "cancel-create" })}
-              className="font-mono text-xs"
-            >
-              Batal
-            </Button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="hidden text-xs text-muted-foreground sm:block">
+                <span className="font-mono font-bold text-foreground">
+                  {SCHEDULER_FORM_STEPS[formStep]?.label}
+                </span>{" "}
+                · Draft tersimpan otomatis
+              </div>
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                {formStep > 0 ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => moveFormStep(formStep - 1)}
+                    className="gap-1.5 font-mono text-xs"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Sebelumnya
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setConfirmation({ kind: "cancel-create" })}
+                    className="font-mono text-xs"
+                  >
+                    Batal
+                  </Button>
+                )}
 
-            {can("scheduler.run") && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setConfirmation({ kind: "create-run" })}
-                disabled={
-                  actions.create.isPending ||
-                  actions.update.isPending ||
-                  actions.run.isPending ||
-                  !canSubmit
-                }
-                className="gap-2 font-mono text-xs border-primary/40 text-primary hover:bg-primary/10"
-              >
-                <Play className="h-3.5 w-3.5" />
-                Jalankan Sekarang
-              </Button>
-            )}
-
-            <Button
-              type="button"
-              onClick={() => setConfirmation({ kind: "create" })}
-              disabled={actions.create.isPending || actions.update.isPending || !canSubmit}
-              className="gap-2 font-mono text-xs font-bold"
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              {actions.create.isPending || actions.update.isPending
-                ? "Menyimpan..."
-                : "Simpan Jadwal"}
-            </Button>
+                {formStep < SCHEDULER_FORM_STEPS.length - 1 ? (
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      if (!formStepReady[formStep]) {
+                        setShowFormStepError(true);
+                        return;
+                      }
+                      moveFormStep(formStep + 1);
+                    }}
+                    className="gap-1.5 font-mono text-xs font-bold"
+                  >
+                    Berikutnya
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                ) : (
+                  <>
+                    {can("scheduler.run") && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setConfirmation({ kind: "create-run" })}
+                        disabled={
+                          actions.create.isPending ||
+                          actions.update.isPending ||
+                          actions.run.isPending ||
+                          !canSubmit
+                        }
+                        className="gap-2 border-primary/40 font-mono text-xs text-primary hover:bg-primary/10"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Simpan & Jalankan
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      onClick={() => setConfirmation({ kind: "create" })}
+                      disabled={actions.create.isPending || actions.update.isPending || !canSubmit}
+                      className="gap-2 font-mono text-xs font-bold"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      {actions.create.isPending || actions.update.isPending
+                        ? "Menyimpan..."
+                        : editingId
+                          ? "Simpan Perubahan"
+                          : "Simpan Jadwal"}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

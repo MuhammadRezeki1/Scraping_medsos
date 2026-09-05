@@ -4,7 +4,8 @@ import React from "react";
 import { Eye, Cpu, ShieldCheck } from "lucide-react";
 import { IntelligenceBadge } from "../../monitoring/components/intelligence/IntelligenceBadge";
 import type { SourcePlatform } from "@sios/engine-contracts";
-import type { DailyScheduleSlot } from "../types/scheduler.types";
+import type { DailyScheduleSlot, SchedulerDisplayFilter } from "../types/scheduler.types";
+import type { FrequencyMode } from "./SchedulePresets";
 
 interface ExecutionPreviewCardProps {
   name: string;
@@ -20,6 +21,16 @@ interface ExecutionPreviewCardProps {
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
   selectedSlots: DailyScheduleSlot[];
   intervalMinutes: number;
+  queryMode: "single" | "all_terms" | "separate";
+  relevanceMode: "strict" | "broad";
+  dateRangeMode: "rolling" | "custom";
+  dateFrom: string;
+  dateTo: string;
+  analysisContext: string;
+  displayFilters: Partial<Record<SourcePlatform, SchedulerDisplayFilter>>;
+  frequencyMode: FrequencyMode;
+  scheduleWeekdays: number[];
+  scheduleMonthlyDays: number[];
 }
 
 export function ExecutionPreviewCard({
@@ -35,11 +46,22 @@ export function ExecutionPreviewCard({
   triggerType,
   selectedSlots,
   intervalMinutes,
+  queryMode,
+  relevanceMode,
+  dateRangeMode,
+  dateFrom,
+  dateTo,
+  analysisContext,
+  displayFilters,
+  frequencyMode,
+  scheduleWeekdays,
+  scheduleMonthlyDays,
 }: ExecutionPreviewCardProps) {
-  const queryCount = queryText
+  const queries = queryText
     .split(/[,\n;]/)
     .map((q) => q.trim())
-    .filter(Boolean).length;
+    .filter(Boolean);
+  const queryCount = queries.length;
 
   const estimatedJobsPerRun = queryCount * selectedPlatforms.length;
   const estimatedPostsPerRun = queryCount * selectedPlatforms.length * maxItems;
@@ -65,6 +87,40 @@ export function ExecutionPreviewCard({
   } else if (triggerType === "INTERVAL") {
     scheduleSummary = `Setiap ${intervalMinutes} Menit`;
   }
+
+  if (triggerType === "CRON" && frequencyMode === "weekly") {
+    const weekdayLabels = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+    scheduleSummary = `Mingguan ${scheduleWeekdays.map((day) => weekdayLabels[day]).join(", ")} · ${selectedSlots
+      .map(
+        (slot) => `${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`,
+      )
+      .join(", ")} WIB`;
+  } else if (triggerType === "CRON" && frequencyMode === "monthly") {
+    scheduleSummary = `Bulanan tanggal ${scheduleMonthlyDays.join(", ")} · ${selectedSlots
+      .map(
+        (slot) => `${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`,
+      )
+      .join(", ")} WIB`;
+  }
+
+  const queryModeLabel =
+    queryMode === "all_terms"
+      ? "Semua kata wajib (AND)"
+      : queryMode === "separate"
+        ? "Keyword terpisah"
+        : "Satu keyword";
+  const activeDisplayFilters = Object.entries(displayFilters).flatMap(([platform, filter]) => {
+    if (!filter) return [];
+    const values = [
+      filter.minLikes ? `like ≥ ${filter.minLikes}` : "",
+      filter.minComments ? `komentar ≥ ${filter.minComments}` : "",
+      filter.minViews ? `views ≥ ${filter.minViews}` : "",
+      filter.minShares ? `share ≥ ${filter.minShares}` : "",
+    ].filter(Boolean);
+    return values.length > 0
+      ? [`${platform === "twitter" ? "X" : platform}: ${values.join(", ")}`]
+      : [];
+  });
 
   return (
     <div className="rounded-xl border border-border bg-card text-card-foreground p-5 shadow-xs space-y-4 transition-colors duration-200">
@@ -136,6 +192,59 @@ export function ExecutionPreviewCard({
           <span className="font-sans text-[11px] text-muted-foreground block">
             Rentang: {lookbackDays} Hari Terakhir
           </span>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-lg border border-border bg-muted/20 p-4">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            Keyword yang dipantau
+          </span>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {queries.length > 0 ? (
+              queries.map((query) => (
+                <span
+                  key={query}
+                  className="rounded-full border border-primary/30 bg-primary/10 px-3 py-1 font-mono text-[11px] font-semibold text-primary"
+                >
+                  {query}
+                </span>
+              ))
+            ) : (
+              <span className="text-xs text-muted-foreground">Belum ada keyword.</span>
+            )}
+          </div>
+          <dl className="mt-4 grid grid-cols-[120px_1fr] gap-x-3 gap-y-2 text-xs">
+            <dt className="text-muted-foreground">Mode keyword</dt>
+            <dd className="font-semibold text-foreground">{queryModeLabel}</dd>
+            <dt className="text-muted-foreground">Relevansi</dt>
+            <dd className="font-semibold text-foreground">
+              {relevanceMode === "strict" ? "Ketat" : "Luas"}
+            </dd>
+            <dt className="text-muted-foreground">Rentang data</dt>
+            <dd className="font-semibold text-foreground">
+              {dateFrom} – {dateTo} ({dateRangeMode === "rolling" ? "bergulir" : "tetap"})
+            </dd>
+            <dt className="text-muted-foreground">Filter tampilan</dt>
+            <dd className="font-semibold text-foreground">
+              {activeDisplayFilters.length > 0
+                ? activeDisplayFilters.join(" · ")
+                : "Tidak ada filter minimum"}
+            </dd>
+          </dl>
+        </div>
+
+        <div className="rounded-lg border border-border bg-muted/20 p-4">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            Instruksi analisis
+          </span>
+          <p className="mt-3 line-clamp-5 whitespace-pre-wrap text-xs leading-5 text-foreground">
+            {analysisContext.trim() || "Tidak ada konteks analisis tambahan."}
+          </p>
+          <div className="mt-4 rounded-md border border-border bg-background/60 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Jadwal: </span>
+            <strong className="text-foreground">{scheduleSummary}</strong>
+          </div>
         </div>
       </div>
 
