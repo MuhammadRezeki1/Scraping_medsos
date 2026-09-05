@@ -342,7 +342,7 @@ describe("SchedulerService", () => {
     }
   });
 
-  it("preserves custom scheduler dates and rolls only an explicit rolling window", () => {
+  it("rolls preset and custom-duration scheduler windows on every execution", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-21T03:00:00.000Z"));
     try {
       const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
@@ -388,12 +388,27 @@ describe("SchedulerService", () => {
       const legacyCustom = resolve(base, new Date("2026-08-10T03:00:00.000Z"));
       expect(legacyCustom).toMatchObject({
         dateRangeMode: "custom",
-        dateFrom: "2026-08-01",
-        dateTo: "2026-08-07",
+        lookbackDays: 7,
+        dateFrom: "2026-08-15",
+        dateTo: "2026-08-21",
       });
       expect(legacyCustom.tasks[0]?.params).toMatchObject({
-        date_from: "2026-08-01",
-        date_to: "2026-08-07",
+        date_from: "2026-08-15",
+        date_to: "2026-08-21",
+      });
+
+      const customDuration = resolve({
+        ...base,
+        dateRangeMode: "custom",
+        lookbackDays: 7,
+        dateFrom: "2026-08-04",
+        dateTo: "2026-08-07",
+      });
+      expect(customDuration).toMatchObject({
+        dateRangeMode: "custom",
+        lookbackDays: 4,
+        dateFrom: "2026-08-18",
+        dateTo: "2026-08-21",
       });
 
       const rolling = resolve({ ...base, dateRangeMode: "rolling", lookbackDays: 14 });

@@ -1154,47 +1154,52 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.filter((source) => source.platform === "news")).toHaveLength(5);
   });
 
-  it("queries Dataset Center with the scheduler custom date range", async () => {
-    const findMany = jest.fn(async (input: { where: { postedAt: { gte: Date; lte: Date } } }) => {
-      void input;
-      return [];
-    });
-    const processor = new SchedulerJobProcessor(
-      {} as never,
-      {} as never,
-      {} as never,
-      { datasetPost: { findMany } } as never,
-    );
-    const internals = processor as unknown as {
-      datasetSourcesForSchedule(
-        value: SchedulerQueueMessage,
-        queries: string[],
-      ): Promise<Array<Record<string, unknown>>>;
-    };
-
-    await internals.datasetSourcesForSchedule(
-      {
-        ...message,
-        configuration: {
-          type: "engine_actor_group",
-          query: "BEM UI",
-          queries: ["BEM UI"],
-          dateRangeMode: "custom",
-          dateFrom: "2026-08-01",
-          dateTo: "2026-08-09",
-          targetPerPlatform: 10,
-          tasks: [],
-        },
-      },
-      ["BEM UI"],
-    );
-
-    expect(findMany).toHaveBeenCalled();
-    for (const [input] of findMany.mock.calls) {
-      expect(input.where.postedAt).toEqual({
-        gte: new Date("2026-08-01T00:00:00.000+07:00"),
-        lte: new Date("2026-08-09T23:59:59.999+07:00"),
+  it("queries Dataset Center with the current custom-duration date range", async () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-09T03:00:00.000Z"));
+    try {
+      const findMany = jest.fn(async (input: { where: { postedAt: { gte: Date; lte: Date } } }) => {
+        void input;
+        return [];
       });
+      const processor = new SchedulerJobProcessor(
+        {} as never,
+        {} as never,
+        {} as never,
+        { datasetPost: { findMany } } as never,
+      );
+      const internals = processor as unknown as {
+        datasetSourcesForSchedule(
+          value: SchedulerQueueMessage,
+          queries: string[],
+        ): Promise<Array<Record<string, unknown>>>;
+      };
+
+      await internals.datasetSourcesForSchedule(
+        {
+          ...message,
+          configuration: {
+            type: "engine_actor_group",
+            query: "BEM UI",
+            queries: ["BEM UI"],
+            dateRangeMode: "custom",
+            dateFrom: "2026-08-01",
+            dateTo: "2026-08-09",
+            targetPerPlatform: 10,
+            tasks: [],
+          },
+        },
+        ["BEM UI"],
+      );
+
+      expect(findMany).toHaveBeenCalled();
+      for (const [input] of findMany.mock.calls) {
+        expect(input.where.postedAt).toEqual({
+          gte: new Date("2026-08-01T00:00:00.000+07:00"),
+          lte: new Date("2026-08-09T23:59:59.999+07:00"),
+        });
+      }
+    } finally {
+      jest.useRealTimers();
     }
   });
 
@@ -1653,54 +1658,61 @@ describe("SchedulerJobProcessor", () => {
   });
 
   it("excludes fresh engine records outside the scheduler date range", () => {
-    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
-    const internals = processor as unknown as {
-      limitSourcesForSchedule(
-        value: SchedulerQueueMessage,
-        queries: string[],
-        sources: Array<Record<string, unknown>>,
-      ): Array<Record<string, unknown>>;
-    };
-    const value: SchedulerQueueMessage = {
-      ...message,
-      configuration: {
-        type: "engine_actor_group",
-        queries: ["BEM UI"],
-        dateFrom: "2026-08-01",
-        dateTo: "2026-08-09",
-        targetPerPlatform: 10,
-        tasks: [],
-      },
-    };
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-09T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const internals = processor as unknown as {
+        limitSourcesForSchedule(
+          value: SchedulerQueueMessage,
+          queries: string[],
+          sources: Array<Record<string, unknown>>,
+        ): Array<Record<string, unknown>>;
+      };
+      const value: SchedulerQueueMessage = {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          queries: ["BEM UI"],
+          dateRangeMode: "custom",
+          lookbackDays: 9,
+          dateFrom: "2026-08-01",
+          dateTo: "2026-08-09",
+          targetPerPlatform: 10,
+          tasks: [],
+        },
+      };
 
-    const limited = internals.limitSourcesForSchedule(
-      value,
-      ["BEM UI"],
-      [
-        {
-          platform: "instagram",
-          caption: "BEM UI menyampaikan aspirasi mahasiswa",
-          postedAt: "2026-08-09T10:00:00.000+07:00",
-          url: "https://www.instagram.com/p/in-range/",
-        },
-        {
-          platform: "instagram",
-          caption: "BEM UI menyampaikan aspirasi mahasiswa",
-          postedAt: "2026-07-31T23:59:59.000+07:00",
-          url: "https://www.instagram.com/p/out-of-range/",
-        },
-        {
-          platform: "news",
-          caption: "BEM UI menyampaikan aspirasi mahasiswa",
-          postedAt: "",
-          url: "https://news.example.com/missing-date",
-        },
-      ],
-    );
+      const limited = internals.limitSourcesForSchedule(
+        value,
+        ["BEM UI"],
+        [
+          {
+            platform: "instagram",
+            caption: "BEM UI menyampaikan aspirasi mahasiswa",
+            postedAt: "2026-08-09T10:00:00.000+07:00",
+            url: "https://www.instagram.com/p/in-range/",
+          },
+          {
+            platform: "instagram",
+            caption: "BEM UI menyampaikan aspirasi mahasiswa",
+            postedAt: "2026-07-31T23:59:59.000+07:00",
+            url: "https://www.instagram.com/p/out-of-range/",
+          },
+          {
+            platform: "news",
+            caption: "BEM UI menyampaikan aspirasi mahasiswa",
+            postedAt: "",
+            url: "https://news.example.com/missing-date",
+          },
+        ],
+      );
 
-    expect(limited).toEqual([
-      expect.objectContaining({ url: "https://www.instagram.com/p/in-range/" }),
-    ]);
+      expect(limited).toEqual([
+        expect.objectContaining({ url: "https://www.instagram.com/p/in-range/" }),
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the highest total engagement across views, comments, likes, and shares", () => {
@@ -2356,92 +2368,99 @@ describe("SchedulerJobProcessor", () => {
   });
 
   it("selects comment targets only from schedule platforms, query, date range, and exclusions", () => {
-    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
-    const internals = processor as unknown as {
-      eligibleScheduledCommentSources(
-        value: SchedulerQueueMessage,
-        sources: Array<Record<string, unknown>>,
-      ): Array<Record<string, unknown>>;
-    };
-    const value: SchedulerQueueMessage = {
-      ...message,
-      configuration: {
-        type: "engine_actor_group",
-        query: "Demo Mahasiswa",
-        queries: ["Demo Mahasiswa"],
-        dateFrom: "2026-08-04",
-        dateTo: "2026-08-10",
-        excludedTerms: ["spam"],
-        displayFilters: { tiktok: { minLikes: 100 } },
-        targetPerPlatform: 50,
-        tasks: ["instagram", "tiktok"].map((platform) => ({
-          type: "engine_actor" as const,
-          platform: platform as "instagram" | "tiktok",
-          actor: "keyword_search",
-          mode: "async" as const,
-          params: { keyword: "Demo Mahasiswa", max_posts: 50 },
-        })),
-      },
-    };
-    const selected = internals.eligibleScheduledCommentSources(value, [
-      {
-        platform: "instagram",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa berlangsung tertib",
-        postedAt: "2026-08-09T03:00:00.000Z",
-        url: "https://www.instagram.com/p/valid/",
-      },
-      {
-        platform: "tiktok",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa terbaru",
-        postedAt: "2026-08-08T03:00:00.000Z",
-        likesCount: 150,
-        url: "https://www.tiktok.com/@media/video/valid",
-      },
-      {
-        platform: "tiktok",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa di bawah ambang engagement",
-        postedAt: "2026-08-08T03:00:00.000Z",
-        likesCount: 99,
-        url: "https://www.tiktok.com/@media/video/below-threshold",
-      },
-      {
-        platform: "tiktok",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa tanpa metrik dari provider",
-        postedAt: "2026-08-08T03:00:00.000Z",
-        metricAvailability: [],
-        url: "https://www.tiktok.com/@media/video/metrics-unknown",
-      },
-      {
-        platform: "tiktok",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa lama",
-        postedAt: "2026-08-03T03:00:00.000Z",
-        url: "https://www.tiktok.com/@media/video/old",
-      },
-      {
-        platform: "tiktok",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa spam promosi",
-        postedAt: "2026-08-08T03:00:00.000Z",
-        url: "https://www.tiktok.com/@media/video/spam",
-      },
-      {
-        platform: "twitter",
-        query: "Demo Mahasiswa",
-        caption: "Demo Mahasiswa",
-        postedAt: "2026-08-08T03:00:00.000Z",
-        url: "https://x.com/media/status/not-selected",
-      },
-    ]);
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-10T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const internals = processor as unknown as {
+        eligibleScheduledCommentSources(
+          value: SchedulerQueueMessage,
+          sources: Array<Record<string, unknown>>,
+        ): Array<Record<string, unknown>>;
+      };
+      const value: SchedulerQueueMessage = {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Demo Mahasiswa",
+          queries: ["Demo Mahasiswa"],
+          dateRangeMode: "custom",
+          lookbackDays: 7,
+          dateFrom: "2026-08-04",
+          dateTo: "2026-08-10",
+          excludedTerms: ["spam"],
+          displayFilters: { tiktok: { minLikes: 100 } },
+          targetPerPlatform: 50,
+          tasks: ["instagram", "tiktok"].map((platform) => ({
+            type: "engine_actor" as const,
+            platform: platform as "instagram" | "tiktok",
+            actor: "keyword_search",
+            mode: "async" as const,
+            params: { keyword: "Demo Mahasiswa", max_posts: 50 },
+          })),
+        },
+      };
+      const selected = internals.eligibleScheduledCommentSources(value, [
+        {
+          platform: "instagram",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa berlangsung tertib",
+          postedAt: "2026-08-09T03:00:00.000Z",
+          url: "https://www.instagram.com/p/valid/",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa terbaru",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          likesCount: 150,
+          url: "https://www.tiktok.com/@media/video/valid",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa di bawah ambang engagement",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          likesCount: 99,
+          url: "https://www.tiktok.com/@media/video/below-threshold",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa tanpa metrik dari provider",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          metricAvailability: [],
+          url: "https://www.tiktok.com/@media/video/metrics-unknown",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa lama",
+          postedAt: "2026-08-03T03:00:00.000Z",
+          url: "https://www.tiktok.com/@media/video/old",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa spam promosi",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          url: "https://www.tiktok.com/@media/video/spam",
+        },
+        {
+          platform: "twitter",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          url: "https://x.com/media/status/not-selected",
+        },
+      ]);
 
-    expect(selected.map((source) => source.url)).toEqual([
-      "https://www.instagram.com/p/valid/",
-      "https://www.tiktok.com/@media/video/valid",
-    ]);
+      expect(selected.map((source) => source.url)).toEqual([
+        "https://www.instagram.com/p/valid/",
+        "https://www.tiktok.com/@media/video/valid",
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("hydrates unknown social metrics before applying the hard engagement filter", async () => {
@@ -3441,77 +3460,175 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
-  it("keeps a custom source window only in final Dataset Center selection", () => {
-    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
-    const customMessage: SchedulerQueueMessage = {
-      ...message,
-      configuration: {
-        type: "engine_actor_group",
-        dateRangeMode: "custom",
-        lookbackDays: 14,
-        dateFrom: "2026-08-01",
-        dateTo: "2026-08-09",
-        tasks: [],
-      },
-    };
-    const internals = processor as unknown as {
-      withDynamicDateWindow(
-        value: SchedulerQueueMessage,
-        input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
-      ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
-      limitSourcesForSchedule(
-        value: SchedulerQueueMessage,
-        queries: string[],
-        sources: Array<Record<string, unknown>>,
-      ): Array<Record<string, unknown>>;
-    };
-    const tasks = internals.withDynamicDateWindow(customMessage, [
-      {
-        type: "engine_actor",
-        platform: "twitter",
-        actor: "twitter_search_tweets",
-        mode: "async",
-        params: {
-          keyword: "prabowo",
-          date_from: "2026-08-01",
-          date_to: "2026-08-09",
-          lookback_days: 9,
-          days: 9,
-          since: "2026-08-01",
-          until: "2026-08-10",
-          watermark_from: "2026-07-31T00:00:00.000Z",
-          watermarkFrom: "2026-07-31T00:00:00.000Z",
-          start_date: "2026-08-01",
-          end_date: "2026-08-09",
-          startDate: "2026-08-01",
-          endDate: "2026-08-09",
-        },
-      },
-    ]);
+  it.each(["daily", "weekly", "monthly"] as const)(
+    "recalculates a 7-day rolling filter on every %s execution",
+    (recurrenceMode) => {
+      jest.useFakeTimers().setSystemTime(new Date("2026-09-05T03:00:00.000Z"));
+      try {
+        const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+        const rollingMessage: SchedulerQueueMessage = {
+          ...message,
+          configuration: {
+            type: "engine_actor_group",
+            recurrenceMode,
+            dateRangeMode: "rolling",
+            lookbackDays: 7,
+            dateFrom: "2026-08-01",
+            dateTo: "2026-08-07",
+            tasks: [],
+          },
+        };
+        const internals = processor as unknown as {
+          scheduledSourceDateBounds(value: SchedulerQueueMessage): { from: Date; to: Date };
+        };
+        const bounds = internals.scheduledSourceDateBounds(rollingMessage);
 
-    expect(tasks[0]?.params).toEqual({
-      keyword: "prabowo",
-      collection_window: "all_available",
-    });
-    const selected = internals.limitSourcesForSchedule(
-      customMessage,
-      ["prabowo"],
-      [
-        {
-          platform: "twitter",
-          text: "Prabowo membahas kebijakan",
-          url: "https://x.com/a/status/1",
-          postedAt: "2026-08-05T03:00:00.000Z",
+        expect(bounds.from.toISOString()).toBe("2026-08-29T17:00:00.000Z");
+        expect(bounds.to.toISOString()).toBe("2026-09-05T16:59:59.999Z");
+
+        jest.setSystemTime(new Date("2026-09-06T03:00:00.000Z"));
+        const nextDayBounds = internals.scheduledSourceDateBounds(rollingMessage);
+        expect(nextDayBounds.from.toISOString()).toBe("2026-08-30T17:00:00.000Z");
+        expect(nextDayBounds.to.toISOString()).toBe("2026-09-06T16:59:59.999Z");
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    [14, "2026-08-22T17:00:00.000Z"],
+    [30, "2026-08-06T17:00:00.000Z"],
+  ] as const)("uses an inclusive %i-day WIB rolling filter", (lookbackDays, expectedFrom) => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-09-05T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const bounds = (
+        processor as unknown as {
+          scheduledSourceDateBounds(value: SchedulerQueueMessage): { from: Date; to: Date };
+        }
+      ).scheduledSourceDateBounds({
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          dateRangeMode: "rolling",
+          lookbackDays,
+          dateFrom: "2026-08-01",
+          dateTo: "2026-08-07",
+          tasks: [],
         },
-        {
-          platform: "twitter",
-          text: "Prabowo membahas kebijakan lama",
-          url: "https://x.com/a/status/2",
-          postedAt: "2026-07-31T03:00:00.000Z",
+      });
+
+      expect(bounds.from.toISOString()).toBe(expectedFrom);
+      expect(bounds.to.toISOString()).toBe("2026-09-05T16:59:59.999Z");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("turns a custom date selection into a dynamic inclusive duration", () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-09-08T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const bounds = (
+        processor as unknown as {
+          scheduledSourceDateBounds(value: SchedulerQueueMessage): { from: Date; to: Date };
+        }
+      ).scheduledSourceDateBounds({
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          dateRangeMode: "custom",
+          lookbackDays: 7,
+          dateFrom: "2026-09-04",
+          dateTo: "2026-09-07",
+          tasks: [],
         },
-      ],
-    );
-    expect(selected.map((source) => source.url)).toEqual(["https://x.com/a/status/1"]);
+      });
+
+      expect(bounds.from.toISOString()).toBe("2026-09-04T17:00:00.000Z");
+      expect(bounds.to.toISOString()).toBe("2026-09-08T16:59:59.999Z");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps a custom source window only in final Dataset Center selection", () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-08-09T03:00:00.000Z"));
+    try {
+      const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+      const customMessage: SchedulerQueueMessage = {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          dateRangeMode: "custom",
+          lookbackDays: 9,
+          dateFrom: "2026-08-01",
+          dateTo: "2026-08-09",
+          tasks: [],
+        },
+      };
+      const internals = processor as unknown as {
+        withDynamicDateWindow(
+          value: SchedulerQueueMessage,
+          input: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
+        ): NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>;
+        limitSourcesForSchedule(
+          value: SchedulerQueueMessage,
+          queries: string[],
+          sources: Array<Record<string, unknown>>,
+        ): Array<Record<string, unknown>>;
+      };
+      const tasks = internals.withDynamicDateWindow(customMessage, [
+        {
+          type: "engine_actor",
+          platform: "twitter",
+          actor: "twitter_search_tweets",
+          mode: "async",
+          params: {
+            keyword: "prabowo",
+            date_from: "2026-08-01",
+            date_to: "2026-08-09",
+            lookback_days: 9,
+            days: 9,
+            since: "2026-08-01",
+            until: "2026-08-10",
+            watermark_from: "2026-07-31T00:00:00.000Z",
+            watermarkFrom: "2026-07-31T00:00:00.000Z",
+            start_date: "2026-08-01",
+            end_date: "2026-08-09",
+            startDate: "2026-08-01",
+            endDate: "2026-08-09",
+          },
+        },
+      ]);
+
+      expect(tasks[0]?.params).toEqual({
+        keyword: "prabowo",
+        collection_window: "all_available",
+      });
+      const selected = internals.limitSourcesForSchedule(
+        customMessage,
+        ["prabowo"],
+        [
+          {
+            platform: "twitter",
+            text: "Prabowo membahas kebijakan",
+            url: "https://x.com/a/status/1",
+            postedAt: "2026-08-05T03:00:00.000Z",
+          },
+          {
+            platform: "twitter",
+            text: "Prabowo membahas kebijakan lama",
+            url: "https://x.com/a/status/2",
+            postedAt: "2026-07-31T03:00:00.000Z",
+          },
+        ],
+      );
+      expect(selected.map((source) => source.url)).toEqual(["https://x.com/a/status/1"]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("caps the configured per-post retrieval budget at 200 for each social platform", () => {

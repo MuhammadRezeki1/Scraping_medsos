@@ -74,7 +74,7 @@ export function DailyReportWorkspace({
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
-  scheduleLookbackDays?: 7 | 14 | 30;
+  scheduleLookbackDays?: number;
   scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const report = detail.dailyReport;

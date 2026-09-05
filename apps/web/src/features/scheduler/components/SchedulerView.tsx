@@ -181,7 +181,7 @@ function missionTimelineLabel(event: string): string {
     .trim();
 }
 
-type LookbackDays = 7 | 14 | 30;
+type LookbackDays = number;
 type DateRangeMode = "rolling" | "custom";
 type SocialPlatform = "instagram" | "tiktok" | "twitter";
 type CommentSelectionStrategy =
@@ -518,7 +518,8 @@ function jakartaCalendarDate(value = new Date()) {
 function presetDateWindow(lookbackDays: LookbackDays) {
   const to = jakartaCalendarDate();
   const from = new Date(`${to}T00:00:00.000Z`);
-  from.setUTCDate(from.getUTCDate() - (lookbackDays - 1));
+  const duration = Math.max(1, Math.trunc(lookbackDays));
+  from.setUTCDate(from.getUTCDate() - (duration - 1));
   return { from: from.toISOString().slice(0, 10), to };
 }
 
@@ -954,6 +955,18 @@ export function SchedulerView() {
   }, [isTodayLimitError]);
 
   useEffect(() => {
+    const refreshDynamicWindow = () => {
+      const current = presetDateWindow(lookbackDays);
+      setDateFrom((value) => (value === current.from ? value : current.from));
+      setDateTo((value) => (value === current.to ? value : current.to));
+    };
+    refreshDynamicWindow();
+    // Keep an open form/review accurate when the WIB calendar day changes.
+    const timer = window.setInterval(refreshDynamicWindow, 60_000);
+    return () => window.clearInterval(timer);
+  }, [lookbackDays]);
+
+  useEffect(() => {
     if (!activeWorkspaceId || draftHydratedWorkspaceRef.current === activeWorkspaceId) return;
     draftHydratedWorkspaceRef.current = activeWorkspaceId;
     const timer = window.setTimeout(() => {
@@ -1003,14 +1016,24 @@ export function SchedulerView() {
             : [...SEARCH_PLATFORM_OPTIONS],
         );
         setMaxItems(Number.isFinite(draft.maxItems) ? Number(draft.maxItems) : 20);
-        const restoredLookback = [7, 14, 30].includes(Number(draft.lookbackDays))
-          ? (Number(draft.lookbackDays) as LookbackDays)
-          : 30;
+        const restoredMode: DateRangeMode = draft.dateRangeMode === "custom" ? "custom" : "rolling";
+        const restoredCustomDays =
+          restoredMode === "custom" &&
+          typeof draft.dateFrom === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(draft.dateFrom) &&
+          typeof draft.dateTo === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(draft.dateTo) &&
+          draft.dateFrom <= draft.dateTo
+            ? dateWindow(draft.dateFrom, draft.dateTo).days
+            : null;
+        const restoredDays = restoredCustomDays ?? Number(draft.lookbackDays);
+        const restoredLookback =
+          Number.isInteger(restoredDays) && restoredDays > 0 ? restoredDays : 30;
         setLookbackDays(restoredLookback);
-        setDateRangeMode(draft.dateRangeMode === "custom" ? "custom" : "rolling");
+        setDateRangeMode(restoredMode);
         const fallbackWindow = presetDateWindow(restoredLookback);
-        setDateFrom(typeof draft.dateFrom === "string" ? draft.dateFrom : fallbackWindow.from);
-        setDateTo(typeof draft.dateTo === "string" ? draft.dateTo : fallbackWindow.to);
+        setDateFrom(fallbackWindow.from);
+        setDateTo(fallbackWindow.to);
         setIncludeTopComments(draft.includeTopComments !== false);
         setTopCommentsLimit(
           Math.min(10, Math.max(1, Math.trunc(Number(draft.topCommentsLimit) || 10))),
@@ -1321,6 +1344,7 @@ export function SchedulerView() {
 
   const submit = (runImmediately = false) => {
     const normalizedQueries = parseQueries(queryText);
+    const effectiveDateWindow = presetDateWindow(lookbackDays);
     if (
       !name.trim() ||
       queryModeError(queryText, queryMode) !== null ||
@@ -1328,7 +1352,13 @@ export function SchedulerView() {
     ) {
       return;
     }
-    if (!dateFrom || !dateTo || dateFrom > dateTo || dateTo > jakartaCalendarDate()) return;
+    if (
+      !effectiveDateWindow.from ||
+      !effectiveDateWindow.to ||
+      effectiveDateWindow.from > effectiveDateWindow.to ||
+      effectiveDateWindow.to > jakartaCalendarDate()
+    )
+      return;
     if (
       triggerType === "CRON" &&
       (scheduleTimes.length === 0 || (frequencyMode === "weekly" && scheduleWeekdays.length === 0))
@@ -1353,8 +1383,8 @@ export function SchedulerView() {
       maxItems,
       lookbackDays,
       dateRangeMode,
-      dateFrom,
-      dateTo,
+      effectiveDateWindow.from,
+      effectiveDateWindow.to,
       analysisContext,
       can("report.comments.enrich") && includeTopComments,
       topCommentsLimit,
@@ -2166,8 +2196,7 @@ export function SchedulerView() {
                             setDateTo(nextWindow.to);
                           }}
                           className={`h-7 rounded text-[11px] font-mono font-bold transition-all ${
-                            dateFrom === presetDateWindow(item.days).from &&
-                            dateTo === presetDateWindow(item.days).to
+                            dateRangeMode === "rolling" && lookbackDays === item.days
                               ? "bg-primary text-primary-foreground shadow-xs"
                               : "text-muted-foreground hover:bg-muted"
                           }`}
@@ -2182,16 +2211,20 @@ export function SchedulerView() {
                         to={dateTo}
                         max={jakartaCalendarDate()}
                         onApply={(range) => {
-                          setDateRangeMode("custom");
-                          setDateFrom(range.from);
-                          setDateTo(range.to);
                           const selectedDays = dateWindow(range.from, range.to).days;
-                          setLookbackDays(selectedDays <= 7 ? 7 : selectedDays <= 14 ? 14 : 30);
+                          const currentWindow = presetDateWindow(selectedDays);
+                          setDateRangeMode("custom");
+                          setLookbackDays(selectedDays);
+                          setDateFrom(currentWindow.from);
+                          setDateTo(currentWindow.to);
                         }}
                       />
                     </div>
                     <p className="text-[10px] text-muted-foreground">
-                      Hasil di luar {dateFrom}–{dateTo} dan hasil tanpa tanggal otomatis dibuang.
+                      {dateRangeMode === "rolling"
+                        ? `Dihitung ulang pada setiap eksekusi: ${dateFrom}–${dateTo} (${lookbackDays} hari kalender WIB, inklusif).`
+                        : `Durasi custom ${lookbackDays} hari, dihitung ulang pada setiap eksekusi: ${dateFrom}–${dateTo}.`}{" "}
+                      Hasil di luar rentang dan hasil tanpa tanggal otomatis dibuang.
                     </p>
                   </div>
                 </div>
@@ -3085,7 +3118,7 @@ export function SchedulerDetail({
             <p className="mt-1 font-bold text-foreground">
               {configuration.type === "engine_actor_group"
                 ? configuration.dateRangeMode === "custom"
-                  ? `${configuration.dateFrom} – ${configuration.dateTo}`
+                  ? `${configuration.lookbackDays} hari terakhir (durasi custom)`
                   : `${configuration.lookbackDays} hari terakhir`
                 : "Parameter actor"}
             </p>
@@ -3341,7 +3374,7 @@ function SchedulerExecutionResults({
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
-  scheduleLookbackDays?: 7 | 14 | 30;
+  scheduleLookbackDays?: number;
   scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const router = useRouter();

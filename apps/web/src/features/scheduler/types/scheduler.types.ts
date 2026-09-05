@@ -41,7 +41,7 @@ export interface EngineActorGroupSchedulerConfiguration {
   officialSources?: string[];
   query: string;
   queries: string[];
-  lookbackDays: 7 | 14 | 30;
+  lookbackDays: number;
   dateRangeMode?: "rolling" | "custom";
   dateFrom: string;
   dateTo: string;
@@ -313,7 +313,7 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
   selectionWindow?: {
     dateFrom: string;
     dateTo: string;
-    lookbackDays: 7 | 14 | 30;
+    lookbackDays: number;
     dateRangeMode: "rolling" | "custom";
   } | null;
   liveSources?: SchedulerDailyReport["sources"];

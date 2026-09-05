@@ -275,7 +275,7 @@ export interface SchedulerQueueMessage {
     relevanceMode?: "strict" | "broad";
     query?: string;
     queries?: string[];
-    lookbackDays?: 7 | 14 | 30;
+    lookbackDays?: number;
     dateRangeMode?: "rolling" | "custom";
     dateFrom?: string;
     dateTo?: string;
@@ -379,7 +379,7 @@ export class SchedulerJobProcessor {
           selectionWindow: {
             dateFrom: this.wibDate(selectionWindow.from),
             dateTo: this.wibDate(selectionWindow.to),
-            lookbackDays: message.configuration.lookbackDays ?? 7,
+            lookbackDays: this.scheduledSourceLookbackDays(message.configuration),
             dateRangeMode: message.configuration.dateRangeMode ?? "rolling",
           },
           updatedAt: new Date().toISOString(),
@@ -3635,17 +3635,43 @@ export class SchedulerJobProcessor {
   private scheduledSourceDateBounds(message: SchedulerQueueMessage): { from: Date; to: Date } {
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const fallbackTo = nowWib.toISOString().slice(0, 10);
-    const lookbackDays = [7, 14, 30].includes(Number(message.configuration.lookbackDays))
-      ? Number(message.configuration.lookbackDays)
-      : 7;
+    const lookbackDays = this.scheduledSourceLookbackDays(message.configuration);
     nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
     const fallbackFrom = nowWib.toISOString().slice(0, 10);
-    const dateFrom = message.configuration.dateFrom ?? fallbackFrom;
-    const dateTo = message.configuration.dateTo ?? fallbackTo;
+    // Every Schedule range is anchored to the WIB execution day. Presets use
+    // 7/14/30 days, while Custom uses the inclusive duration selected by the
+    // user. Recurrence only decides when execution happens and never freezes
+    // the Dataset Center display window.
     return {
-      from: new Date(`${dateFrom}T00:00:00.000+07:00`),
-      to: new Date(`${dateTo}T23:59:59.999+07:00`),
+      from: new Date(`${fallbackFrom}T00:00:00.000+07:00`),
+      to: new Date(`${fallbackTo}T23:59:59.999+07:00`),
     };
+  }
+
+  private scheduledSourceLookbackDays(
+    configuration: SchedulerQueueMessage["configuration"],
+  ): number {
+    const configuredFrom = configuration.dateFrom;
+    const configuredTo = configuration.dateTo;
+    let inclusiveConfiguredDays: number | null = null;
+    if (
+      typeof configuredFrom === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(configuredFrom) &&
+      typeof configuredTo === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(configuredTo)
+    ) {
+      const from = new Date(`${configuredFrom}T00:00:00.000Z`);
+      const to = new Date(`${configuredTo}T00:00:00.000Z`);
+      const inclusiveDays = Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1;
+      if (inclusiveDays > 0) inclusiveConfiguredDays = inclusiveDays;
+    }
+    if (configuration.dateRangeMode !== "rolling" && inclusiveConfiguredDays) {
+      return inclusiveConfiguredDays;
+    }
+    const configuredDays = Number(configuration.lookbackDays);
+    if (Number.isInteger(configuredDays) && configuredDays > 0) return configuredDays;
+    if (inclusiveConfiguredDays) return inclusiveConfiguredDays;
+    return 7;
   }
 
   private wibDate(value: Date): string {

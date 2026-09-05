@@ -76,7 +76,7 @@ interface EngineActorGroupSchedule {
   officialSources?: string[];
   query?: string;
   queries?: string[];
-  lookbackDays: 7 | 14 | 30;
+  lookbackDays: number;
   dateRangeMode?: "rolling" | "custom";
   dateFrom?: string;
   dateTo?: string;
@@ -152,9 +152,21 @@ export class SchedulerService {
     return schedulers.map(({ executions, queueItems, ...scheduler }) => {
       const latestExecution = executions[0];
       const payload = this.jsonRecord(queueItems[0]?.payload);
+      let configuration = scheduler.configuration;
+      try {
+        const parsedConfiguration = this.engineConfiguration(scheduler.configuration);
+        configuration = this.resolveExecutionDateConfiguration(
+          parsedConfiguration,
+          scheduler.createdAt,
+        ) as unknown as Prisma.JsonValue;
+      } catch {
+        // Keep legacy or malformed rows visible in the list; detail validation
+        // will still report their exact configuration error when opened.
+      }
       return {
         ...scheduler,
-        dataFilter: this.safeSchedulerDataFilter(scheduler.configuration),
+        configuration,
+        dataFilter: this.safeSchedulerDataFilter(configuration),
         activeMission: latestExecution
           ? {
               // The list view only needs progress metadata. Parsing every
@@ -821,7 +833,7 @@ export class SchedulerService {
   ): {
     dateFrom: string;
     dateTo: string;
-    lookbackDays: 7 | 14 | 30;
+    lookbackDays: number;
     dateRangeMode: "rolling" | "custom";
   } | null {
     const persistedWindow = this.jsonRecord(this.jsonRecord(progressState)?.selectionWindow);
@@ -832,14 +844,13 @@ export class SchedulerService {
       return {
         dateFrom: persistedFrom,
         dateTo: persistedTo,
-        lookbackDays:
-          persistedDays === 7 || persistedDays === 14 || persistedDays === 30 ? persistedDays : 7,
+        lookbackDays: Number.isInteger(persistedDays) && persistedDays > 0 ? persistedDays : 7,
         dateRangeMode: persistedWindow?.dateRangeMode === "custom" ? "custom" : "rolling",
       };
     }
     let dateFrom = "";
     let dateTo = "";
-    let lookbackDays: 7 | 14 | 30 | undefined;
+    let lookbackDays: number | undefined;
     for (const job of jobs) {
       const params = this.jsonRecord(this.jsonRecord(job.input)?.params);
       const candidateFrom = String(params?.date_from ?? params?.dateFrom ?? "");
@@ -847,7 +858,7 @@ export class SchedulerService {
       const candidateDays = Number(params?.lookback_days ?? params?.lookbackDays ?? params?.days);
       if (!dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(candidateFrom)) dateFrom = candidateFrom;
       if (!dateTo && /^\d{4}-\d{2}-\d{2}$/.test(candidateTo)) dateTo = candidateTo;
-      if (!lookbackDays && (candidateDays === 7 || candidateDays === 14 || candidateDays === 30)) {
+      if (!lookbackDays && Number.isInteger(candidateDays) && candidateDays > 0) {
         lookbackDays = candidateDays;
       }
       if (dateFrom && dateTo && lookbackDays) break;
@@ -2515,11 +2526,15 @@ export class SchedulerService {
     if (configuration.type !== "engine_actor_group") return configuration;
     const dateRangeMode =
       configuration.dateRangeMode ?? this.legacyDateRangeMode(configuration, createdAt);
-    if (dateRangeMode === "custom" && configuration.dateFrom && configuration.dateTo) {
-      return { ...configuration, dateRangeMode };
-    }
-
-    const lookbackDays = configuration.lookbackDays;
+    const customDuration =
+      dateRangeMode === "custom" && configuration.dateFrom && configuration.dateTo
+        ? this.inclusiveDateRangeDays(configuration.dateFrom, configuration.dateTo)
+        : null;
+    const lookbackDays =
+      customDuration ??
+      (Number.isInteger(configuration.lookbackDays) && configuration.lookbackDays > 0
+        ? configuration.lookbackDays
+        : 7);
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const dateTo = nowWib.toISOString().slice(0, 10);
     nowWib.setUTCDate(nowWib.getUTCDate() - (lookbackDays - 1));
@@ -2528,7 +2543,7 @@ export class SchedulerService {
     twitterUntil.setUTCDate(twitterUntil.getUTCDate() + 1);
     return {
       ...configuration,
-      dateRangeMode: "rolling",
+      dateRangeMode,
       lookbackDays,
       dateFrom,
       dateTo,
@@ -2563,6 +2578,12 @@ export class SchedulerService {
       configuration.dateTo === jakartaCalendarDate(created) &&
       inclusiveDays === configuration.lookbackDays;
     return looksLikePreset ? "rolling" : "custom";
+  }
+
+  private inclusiveDateRangeDays(dateFrom: string, dateTo: string): number {
+    const from = this.parseDateOnly(dateFrom, "Tanggal mulai");
+    const to = this.parseDateOnly(dateTo, "Tanggal selesai");
+    return Math.max(1, Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1);
   }
 
   private isUniqueConstraintError(error: unknown): error is { code: "P2002" } {
@@ -2813,7 +2834,11 @@ export class SchedulerService {
         ...(Object.keys(platformQueries).length > 0 ? { platformQueries } : {}),
         ...(recommendationSourceUrl ? { recommendationSourceUrl } : {}),
         lookbackDays:
-          value.lookbackDays === 7 || value.lookbackDays === 14 ? value.lookbackDays : 30,
+          value.dateRangeMode === "custom" && dateRange
+            ? this.inclusiveDateRangeDays(dateRange.from, dateRange.to)
+            : value.lookbackDays === 7 || value.lookbackDays === 14
+              ? value.lookbackDays
+              : 30,
         ...(value.dateRangeMode === "rolling" || value.dateRangeMode === "custom"
           ? { dateRangeMode: value.dateRangeMode }
           : {}),

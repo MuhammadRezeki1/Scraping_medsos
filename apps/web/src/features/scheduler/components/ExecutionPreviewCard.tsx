@@ -223,7 +223,8 @@ export function ExecutionPreviewCard({
             </dd>
             <dt className="text-muted-foreground">Rentang data</dt>
             <dd className="font-semibold text-foreground">
-              {dateFrom} – {dateTo} ({dateRangeMode === "rolling" ? "bergulir" : "tetap"})
+              {dateFrom} – {dateTo} (
+              {dateRangeMode === "rolling" ? "preset dinamis" : "durasi custom dinamis"})
             </dd>
             <dt className="text-muted-foreground">Filter tampilan</dt>
             <dd className="font-semibold text-foreground">
