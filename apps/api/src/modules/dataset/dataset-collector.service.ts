@@ -60,6 +60,11 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
             `Session recovery membuka kembali ${recoveredSessions} dataset keyword untuk backfill`,
           );
         }
+        // Queue membership and query modes are configuration state, so keep
+        // them synchronized even while an active Schedule Report temporarily
+        // owns the engines. Only dispatching is deferred by that priority rule.
+        await this.datasets.seedWorkspace(workspace.id);
+        await this.datasets.syncOperationalPriorityKeywords(workspace.id);
         if ((await this.datasets.collectorState(workspace.id)).paused) continue;
         const activeScheduledMissions = await this.prisma.schedulerExecution.findMany({
           where: {
@@ -81,7 +86,6 @@ export class DatasetCollectorService implements OnApplicationBootstrap, OnModule
         ) {
           continue;
         }
-        await this.datasets.seedWorkspace(workspace.id);
         const collectorScope = await this.datasets.collectorScope(workspace.id);
         if (collectorScope === "all") {
           const backfill = await this.datasets.backfillMasterTopics(workspace.id);

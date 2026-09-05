@@ -89,7 +89,7 @@ describe("DatasetService keyword dispatch", () => {
     expect(crawl).not.toHaveBeenCalled();
   });
 
-  it("uses compact hashtag discovery for strict TikTok without an official-media lock", async () => {
+  it("uses scheduler AND semantics for a Dataset Queue TikTok keyword", async () => {
     const crawl = jest.fn().mockResolvedValue({ jobId: "job-tiktok-1", status: "queued" });
     const keyword = {
       id: "keyword-1",
@@ -98,6 +98,7 @@ describe("DatasetService keyword dispatch", () => {
       masterTopic: { name: "Energi" },
       keyword: "Pertamina",
       normalizedKeyword: "pertamina",
+      queryMode: "all_terms",
       relevanceMode: "strict",
       priority: 5,
       platformCursor: 0,
@@ -142,14 +143,15 @@ describe("DatasetService keyword dispatch", () => {
       "user-1",
       "tiktok",
       expect.objectContaining({
-        actor: "hashtag_search",
+        actor: "keyword_search",
         params: expect.objectContaining({
           max_posts: 50,
           session_concurrency: 5,
           use_all_sessions: true,
           discovery_candidate_limit: 50,
-          relevance_mode: "strict",
-          hashtag: "pertamina",
+          relevance_mode: "broad",
+          query_mode: "all_terms",
+          keyword: "Pertamina",
           media_only: false,
           dataset_require_all_terms: true,
         }),
@@ -160,7 +162,7 @@ describe("DatasetService keyword dispatch", () => {
   });
 
   it.each(["instagram", "tiktok"] as const)(
-    "searches strict Karhutla Riau on %s as #karhutlariau and requires both concepts",
+    "searches AND Karhutla Riau on %s and requires both concepts",
     async (platform) => {
       const crawl = jest.fn().mockResolvedValue({ jobId: `job-${platform}`, status: "queued" });
       const keyword = {
@@ -170,6 +172,7 @@ describe("DatasetService keyword dispatch", () => {
         masterTopic: { name: "Lingkungan" },
         keyword: "Karhutla Riau",
         normalizedKeyword: "karhutla riau",
+        queryMode: "all_terms",
         relevanceMode: "strict",
         priority: 5,
         platformCursor: 0,
@@ -220,29 +223,13 @@ describe("DatasetService keyword dispatch", () => {
         "user-1",
         platform,
         expect.objectContaining({
-          actor: "hashtag_search",
+          actor: "keyword_search",
           params: expect.objectContaining({
             keyword: "Karhutla Riau",
-            hashtag: "karhutlariau",
+            query_mode: "all_terms",
+            relevance_mode: "broad",
             collection_window: "all_available",
-            required_term_groups: [
-              ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
-              [
-                "riau",
-                "pekanbaru",
-                "kampar",
-                "pelalawan",
-                "dumai",
-                "siak",
-                "bengkalis",
-                "rokan hilir",
-                "rokan hulu",
-                "indragiri hilir",
-                "indragiri hulu",
-                "kuantan singingi",
-                "kepulauan meranti",
-              ],
-            ],
+            required_term_groups: [["karhutla"], ["riau"]],
             excluded_terms: ["kepulauan riau", "kepri", "batam"],
             dataset_context_terms: expect.arrayContaining([
               "riau",
@@ -272,7 +259,7 @@ describe("DatasetService keyword dispatch", () => {
     ["instagram", "keyword_search", "max_posts"],
     ["twitter", "twitter_search_tweets", "limit"],
   ] as const)(
-    "routes broad automatic %s collection through an unfiltered harvest batch",
+    "routes Single automatic %s collection through an unfiltered harvest batch",
     async (platform, actor, providerLimitKey) => {
       const crawl = jest.fn().mockResolvedValue({ jobId: `job-${platform}`, status: "queued" });
       const keyword = {
@@ -282,6 +269,7 @@ describe("DatasetService keyword dispatch", () => {
         masterTopic: { name: "Lingkungan" },
         keyword: "Karhutla Riau",
         normalizedKeyword: "karhutla riau",
+        queryMode: "single",
         relevanceMode: "broad",
         priority: 5,
         platformCursor: 0,
@@ -334,14 +322,12 @@ describe("DatasetService keyword dispatch", () => {
             asre_candidate_pool_limit: 50,
             asre_candidate_pool_round: 1,
             relevance_mode: "broad",
+            query_mode: "single",
             collection_window: "all_available",
             media_only: false,
             preserve_unfiltered: true,
             dataset_require_all_terms: false,
-            required_term_groups: [
-              ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan"],
-              expect.arrayContaining(["riau", "pekanbaru", "kampar", "pelalawan"]),
-            ],
+            required_term_groups: [["karhutla riau"]],
             excluded_terms: ["kepulauan riau", "kepri", "batam"],
             dataset_context_terms: expect.arrayContaining(["riau", "pekanbaru", "kampar"]),
             dataset_conflicting_context_terms: expect.arrayContaining([

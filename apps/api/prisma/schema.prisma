@@ -1509,6 +1509,7 @@ model DatasetKeyword {
   masterTopicId     String
   keyword           String
   normalizedKeyword String
+  queryMode         String               @default("single")
   relevanceMode     String?
   priority          Int                  @default(3)
   status            DatasetKeywordStatus @default(WAITING)

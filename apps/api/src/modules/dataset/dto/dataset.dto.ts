@@ -131,10 +131,10 @@ export class UpdateDatasetKeywordDto {
   @Max(5)
   priority?: number;
 
-  @ApiPropertyOptional({ enum: ["strict", "broad"] })
+  @ApiPropertyOptional({ enum: ["single", "all_terms", "separate"] })
   @IsOptional()
-  @IsIn(["strict", "broad"])
-  relevanceMode?: "strict" | "broad";
+  @IsIn(["single", "all_terms", "separate"])
+  queryMode?: "single" | "all_terms" | "separate";
 }
 
 export class CreateDatasetKeywordDto {
@@ -143,9 +143,10 @@ export class CreateDatasetKeywordDto {
   @MaxLength(180)
   keyword!: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional({ description: "Opsional; jika kosong, topik dilabel otomatis" })
+  @IsOptional()
   @IsString()
-  masterTopicId!: string;
+  masterTopicId?: string;
 
   @ApiPropertyOptional({ minimum: 1, maximum: 5, default: 5 })
   @IsOptional()
@@ -156,11 +157,12 @@ export class CreateDatasetKeywordDto {
   priority?: number;
 
   @ApiProperty({
-    enum: ["strict", "broad"],
-    description: "strict = media resmi, broad = posting publik umum",
+    enum: ["single", "all_terms", "separate"],
+    description:
+      "single = satu frasa, all_terms = seluruh kata wajib, separate = setiap keyword diproses terpisah",
   })
-  @IsIn(["strict", "broad"])
-  relevanceMode!: "strict" | "broad";
+  @IsIn(["single", "all_terms", "separate"])
+  queryMode!: "single" | "all_terms" | "separate";
 }
 
 export class CreateDatasetAnalysisDto {

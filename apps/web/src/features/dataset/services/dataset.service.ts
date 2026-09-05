@@ -128,8 +128,8 @@ export const datasetService = {
     api.post(`/dataset/keywords/${encodeURIComponent(id)}/resume`),
   createKeyword: (data: {
     keyword: string;
-    masterTopicId: string;
-    relevanceMode: "strict" | "broad";
+    masterTopicId?: string;
+    queryMode: "single" | "all_terms" | "separate";
     priority?: number;
   }) => api.post("/dataset/keywords", data),
   runAllKeywords: (): Promise<{
@@ -157,7 +157,7 @@ export const datasetService = {
     data: {
       keyword?: string;
       masterTopicId?: string;
-      relevanceMode?: "strict" | "broad";
+      queryMode?: "single" | "all_terms" | "separate";
       active?: boolean;
       priority?: number;
     },

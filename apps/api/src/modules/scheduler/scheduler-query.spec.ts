@@ -6,6 +6,30 @@ import {
 } from "./scheduler-query";
 
 describe("scheduler query semantics", () => {
+  it("matches the requested Dataset Queue examples for Single, AND, and Separate", () => {
+    expect(matchesSchedulerQuery("Presiden Prabowo menghadiri rapat", "Prabowo", "single")).toBe(
+      true,
+    );
+    expect(
+      matchesSchedulerQuery("Prabowo bertemu Gibran di Jakarta", "Prabowo Gibran", "all_terms"),
+    ).toBe(true);
+    expect(matchesSchedulerQuery("Pidato Prabowo terbaru", "Prabowo Gibran", "all_terms")).toBe(
+      false,
+    );
+
+    const separated = ["Jokowi", "Prabowo"];
+    expect(
+      separated.filter((query) =>
+        matchesSchedulerQuery("Jokowi berdiskusi dengan relawan", query, "separate"),
+      ),
+    ).toEqual(["Jokowi"]);
+    expect(
+      separated.filter((query) =>
+        matchesSchedulerQuery("Prabowo memberikan arahan", query, "separate"),
+      ),
+    ).toEqual(["Prabowo"]);
+  });
+
   it("treats natural multiword input as required concepts without a literal AND", () => {
     expect(schedulerRequiredTermGroups("demonstrasi jakarta", "all_terms")).toEqual([
       ["demonstrasi", "demo"],

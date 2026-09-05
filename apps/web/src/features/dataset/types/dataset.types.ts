@@ -97,7 +97,7 @@ export interface DatasetKeyword {
   id: string;
   masterTopicId: string;
   keyword: string;
-  relevanceMode: "strict" | "broad";
+  queryMode: "single" | "all_terms" | "separate";
   priority: number;
   status: string;
   active: boolean;

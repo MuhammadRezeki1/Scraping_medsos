@@ -69,6 +69,11 @@ import {
   nextDatasetCycleAt,
 } from "./dataset-keyword-progress";
 import { latestUniqueDatasetPosts } from "./dataset-post-deduplication";
+import {
+  schedulerQueryDiscoveryTerms,
+  schedulerRequiredTermGroups,
+  type SchedulerQueryMode,
+} from "../scheduler/scheduler-query";
 
 const PLATFORMS = DATASET_KEYWORD_PLATFORMS;
 const COLLECTOR_SETTING_KEY = "dataset-collector";
@@ -128,6 +133,7 @@ const ACTIVE_ENGINE_JOB_STATUSES: JobStatus[] = [
   JobStatus.RETRYING,
 ];
 type DatasetPlatform = DatasetKeywordPlatform;
+export type DatasetQueryMode = SchedulerQueryMode;
 type AnalysisStep = "summary" | "entity" | "sentiment" | "trend" | "network" | "final";
 type EngagementMetric = "likes" | "comments" | "views" | "shares";
 
@@ -444,13 +450,9 @@ export class DatasetService {
       [JobStatus.COMPLETED, ...ACTIVE_ENGINE_JOB_STATUSES],
       items.map((item) => item.id),
     );
-    const latestCycleByKeyword = new Map<string, { cycle: string; relevanceMode: string | null }>();
+    const latestCycleByKeyword = new Map<string, { cycle: string; queryMode: DatasetQueryMode }>();
     const configuredModeByKeyword = new Map(
-      items.flatMap((item) =>
-        item.relevanceMode === "strict" || item.relevanceMode === "broad"
-          ? [[item.id, item.relevanceMode] as const]
-          : [],
-      ),
+      items.map((item) => [item.id, normalizeDatasetQueryMode(item.queryMode)] as const),
     );
     for (const job of jobs) {
       const keywordId = datasetKeywordId(job.input);
@@ -458,10 +460,7 @@ export class DatasetService {
       const params = this.record(this.record(job.input).params);
       latestCycleByKeyword.set(keywordId, {
         cycle: typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy",
-        relevanceMode:
-          params.relevance_mode === "strict" || params.relevance_mode === "broad"
-            ? params.relevance_mode
-            : null,
+        queryMode: normalizeDatasetQueryMode(params.query_mode),
       });
     }
     const latestCycleJobs = jobs.filter((job) => {
@@ -471,13 +470,10 @@ export class DatasetService {
       const cycle =
         typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : "legacy";
       const latest = latestCycleByKeyword.get(keywordId);
-      const relevanceMode =
-        params.relevance_mode === "strict" || params.relevance_mode === "broad"
-          ? params.relevance_mode
-          : null;
+      const queryMode = normalizeDatasetQueryMode(params.query_mode);
       const configuredMode = configuredModeByKeyword.get(keywordId);
-      if (configuredMode && relevanceMode !== configuredMode) return false;
-      return latest?.cycle === cycle && latest.relevanceMode === relevanceMode;
+      if (configuredMode && queryMode !== configuredMode) return false;
+      return latest?.cycle === cycle && latest.queryMode === queryMode;
     });
     const cycleProgressByKeyword = this.progressByKeyword(latestCycleJobs);
     const storedProgressByKeyword = new Map<string, DatasetKeywordPlatformProgress>();
@@ -575,12 +571,9 @@ export class DatasetService {
                     : item.status;
         return {
           ...item,
-          relevanceMode:
-            item.relevanceMode === "strict" || item.relevanceMode === "broad"
-              ? item.relevanceMode
-              : latestCycleByKeyword.get(item.id)?.relevanceMode === "strict"
-                ? "strict"
-                : "broad",
+          queryMode: normalizeDatasetQueryMode(
+            item.queryMode ?? latestCycleByKeyword.get(item.id)?.queryMode,
+          ),
           status,
           activeJob,
           resultCount: keywordProgressTotal(platformProgress),
@@ -896,13 +889,16 @@ export class DatasetService {
   }
 
   async createKeyword(workspaceId: string, userId: string, input: CreateDatasetKeywordDto) {
+    await this.seedWorkspace(workspaceId);
     await this.reconcileKeywordAliases(workspaceId);
     const keyword = displayDatasetKeyword(input.keyword);
     if (keyword.length < 2) throw new BadRequestException("Keyword minimal 2 karakter");
-    const topic = await this.prisma.masterTopic.findFirst({
-      where: { id: input.masterTopicId, workspaceId, active: true },
-      select: { id: true },
-    });
+    const topic = input.masterTopicId
+      ? await this.prisma.masterTopic.findFirst({
+          where: { id: input.masterTopicId, workspaceId, active: true },
+          select: { id: true },
+        })
+      : await this.selectMasterTopic(workspaceId, keyword, []);
     if (!topic) throw new NotFoundException("Master topic aktif tidak ditemukan");
     const setting = await this.priorityKeywordIds(workspaceId);
     const normalizedKeyword = canonicalDatasetKeywordIdentity(keyword);
@@ -919,7 +915,8 @@ export class DatasetService {
         masterTopicId: topic.id,
         keyword,
         normalizedKeyword,
-        relevanceMode: input.relevanceMode,
+        queryMode: normalizeDatasetQueryMode(input.queryMode),
+        relevanceMode: "broad",
         priority: input.priority ?? 5,
         active: true,
         status: DatasetKeywordStatus.WAITING,
@@ -927,7 +924,8 @@ export class DatasetService {
       },
       update: {
         keyword,
-        relevanceMode: input.relevanceMode,
+        queryMode: normalizeDatasetQueryMode(input.queryMode),
+        relevanceMode: "broad",
         priority: input.priority ?? 5,
         active: true,
         status: DatasetKeywordStatus.WAITING,
@@ -951,7 +949,7 @@ export class DatasetService {
       metadata: {
         keyword: created.keyword,
         priority: created.priority,
-        relevanceMode: created.relevanceMode,
+        queryMode: created.queryMode,
       },
     });
     return { ...created, queued: true };
@@ -995,7 +993,7 @@ export class DatasetService {
     if (duplicate) {
       throw new ConflictException("Keyword sudah ada pada master topic tersebut");
     }
-    if (keyword || input.masterTopicId || input.relevanceMode !== undefined) {
+    if (keyword || input.masterTopicId || input.queryMode !== undefined) {
       const activeJob = await this.prisma.engineJob.findFirst({
         where: {
           workspaceId,
@@ -1006,7 +1004,7 @@ export class DatasetService {
       });
       if (activeJob) {
         throw new ConflictException(
-          "Jeda keyword sebelum mengubah nama, master topic, atau filter sumber",
+          "Jeda keyword sebelum mengubah nama, master topic, atau mode pencarian",
         );
       }
     }
@@ -1014,7 +1012,9 @@ export class DatasetService {
       ...(keyword ? { keyword, normalizedKeyword: canonicalDatasetKeywordIdentity(keyword) } : {}),
       ...(input.masterTopicId ? { masterTopicId: input.masterTopicId } : {}),
       ...(input.priority !== undefined ? { priority: input.priority } : {}),
-      ...(input.relevanceMode !== undefined ? { relevanceMode: input.relevanceMode } : {}),
+      ...(input.queryMode !== undefined
+        ? { queryMode: normalizeDatasetQueryMode(input.queryMode), relevanceMode: "broad" }
+        : {}),
     };
     let updated = current;
     if (Object.keys(data).length > 0) {
@@ -1037,13 +1037,13 @@ export class DatasetService {
             keyword: current.keyword,
             priority: current.priority,
             active: current.active,
-            relevanceMode: current.relevanceMode,
+            queryMode: current.queryMode,
           },
           after: {
             keyword: updated.keyword,
             priority: updated.priority,
             active: updated.active,
-            relevanceMode: updated.relevanceMode,
+            queryMode: updated.queryMode,
           },
         },
       });
@@ -1407,11 +1407,7 @@ export class DatasetService {
       include: { masterTopic: true },
     });
     if (!keyword) throw new NotFoundException("Keyword aktif tidak ditemukan");
-    const collectionSpec = await this.operationalKeywordCollectionSpec(
-      workspaceId,
-      keyword.normalizedKeyword,
-      keyword.relevanceMode,
-    );
+    const queryMode = normalizeDatasetQueryMode(keyword.queryMode, keyword.relevanceMode);
     const activeJob = await this.prisma.engineJob.findFirst({
       where: {
         workspaceId,
@@ -1466,22 +1462,14 @@ export class DatasetService {
       throw new ConflictException("Keyword sudah diklaim worker lain, dijeda, atau dihapus");
     }
     try {
-      const compactHashtag = this.collectorCompactHashtag(keyword.keyword);
-      const useCompactHashtag =
-        collectionSpec.relevanceMode === "strict" &&
-        Boolean(compactHashtag) &&
-        (platform === "instagram" || platform === "tiktok");
-      const actor =
-        platform === "twitter"
-          ? "twitter_search_tweets"
-          : useCompactHashtag
-            ? "hashtag_search"
-            : "keyword_search";
-      const searchTerms = this.collectorSearchTerms(keyword.keyword);
+      const actor = platform === "twitter" ? "twitter_search_tweets" : "keyword_search";
+      const searchTerms = schedulerQueryDiscoveryTerms(keyword.keyword, queryMode);
+      const requiredTermGroups = schedulerRequiredTermGroups(keyword.keyword, queryMode);
       const params: Record<string, unknown> = {
         keyword: keyword.keyword,
-        search_scope: collectionSpec.relevanceMode,
-        relevance_mode: collectionSpec.relevanceMode,
+        search_scope: "broad",
+        relevance_mode: "broad",
+        query_mode: queryMode,
         // Dataset Center is a reusable corpus. Calendar windows are only
         // internal cycle identities and downstream display/report filters;
         // they must never constrain provider discovery.
@@ -1494,11 +1482,11 @@ export class DatasetService {
         crawl_mode: plannedTask.mode,
         harvest_round: plannedTask.round,
         harvest_budget: plannedTask.requested,
-        required_term_groups: this.collectorRequiredTermGroups(keyword.keyword),
+        required_term_groups: requiredTermGroups,
         excluded_terms: this.collectorExcludedTerms(keyword.keyword),
         dataset_context_terms: this.collectorContextTerms(keyword.keyword),
         dataset_conflicting_context_terms: this.collectorConflictingContextTerms(keyword.keyword),
-        dataset_require_all_terms: collectionSpec.relevanceMode === "strict",
+        dataset_require_all_terms: queryMode === "all_terms",
         expanded_terms: searchTerms,
         ...(platform === "news"
           ? {}
@@ -1517,32 +1505,20 @@ export class DatasetService {
         asre_initial_pool_size: plannedTask.requested,
         asre_candidate_pool_limit: plannedTask.requested,
         asre_candidate_pool_round: plannedTask.round,
-        ...(collectionSpec.relevanceMode === "strict" && platform === "news"
-          ? {
-              official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
-            }
-          : {}),
       };
       if (platform === "twitter") {
-        params.required_term_groups = this.twitterCollectorRequiredTermGroups(keyword.keyword);
         params.keyword = keyword.keyword;
         params.limit = plannedTask.requested;
         params.lang = "id";
         params.product = "Latest";
       } else if (platform === "news") {
-        params.keyword = `"${keyword.keyword.replace(/"/g, " ").trim()}"`;
+        params.keyword = keyword.keyword.replace(/"/g, " ").trim();
         params.max_articles = plannedTask.requested;
         params.fetch_full_text = false;
         params.use_playwright = false;
       } else {
         params.max_posts = plannedTask.requested;
-        if (useCompactHashtag) {
-          params.hashtag = compactHashtag;
-          params.include_top = true;
-          params.include_recent = true;
-          params.recent_pages = Math.min(8, Math.max(2, Math.ceil(plannedTask.requested / 25)));
-        }
-        // Keep strict TikTok discovery bounded. Required-concept validation
+        // Keep TikTok discovery bounded. Required-concept validation
         // still happens in the shared result normalizer.
         if (platform === "tiktok") {
           params.discovery_candidate_limit = plannedTask.requested;
@@ -1812,7 +1788,7 @@ export class DatasetService {
           },
         ],
       },
-      select: { id: true, normalizedKeyword: true, relevanceMode: true },
+      select: { id: true, normalizedKeyword: true, queryMode: true, relevanceMode: true },
     });
     if (staleKeywords.length === 0) return 0;
 
@@ -1834,22 +1810,9 @@ export class DatasetService {
     let recovered = 0;
     for (const keyword of staleKeywords) {
       if (activeKeywordIds.has(keyword.id)) continue;
-      const collectionSpec = await this.operationalKeywordCollectionSpec(
-        workspaceId,
-        keyword.normalizedKeyword,
-        keyword.relevanceMode,
-      );
-      const cycleDay = await this.keywordCycleKey(
-        workspaceId,
-        keyword.id,
-        collectionSpec.relevanceMode,
-      );
-      const cycleState = await this.keywordCycleState(
-        workspaceId,
-        keyword.id,
-        cycleDay,
-        collectionSpec.relevanceMode,
-      );
+      const queryMode = normalizeDatasetQueryMode(keyword.queryMode, keyword.relevanceMode);
+      const cycleDay = await this.keywordCycleKey(workspaceId, keyword.id, queryMode);
+      const cycleState = await this.keywordCycleState(workspaceId, keyword.id, cycleDay, queryMode);
       const { progress, complete } = cycleState;
       const updated = await this.prisma.datasetKeyword.updateMany({
         where: {
@@ -1911,7 +1874,7 @@ export class DatasetService {
 
   async runNextKeyword(workspaceId: string, userId: string) {
     if ((await this.collectorState(workspaceId)).paused) return null;
-    const operationalPriority = await this.ensureOperationalPriorityKeywords(workspaceId);
+    const operationalPriority = await this.syncOperationalPriorityKeywords(workspaceId);
     const priorityKeywordIds = operationalPriority.map((item) => item.id);
     const candidates = await this.prisma.datasetKeyword.findMany({
       where: {
@@ -1969,6 +1932,10 @@ export class DatasetService {
       return { keyword: keyword.keyword, ...dispatched };
     }
     return null;
+  }
+
+  async syncOperationalPriorityKeywords(workspaceId: string) {
+    return this.ensureOperationalPriorityKeywords(workspaceId);
   }
 
   private async interKeywordCooldownRemaining(
@@ -2041,6 +2008,7 @@ export class DatasetService {
         masterTopicId: true,
         keyword: true,
         normalizedKeyword: true,
+        queryMode: true,
         relevanceMode: true,
         priority: true,
         platformCursor: true,
@@ -2113,9 +2081,8 @@ export class DatasetService {
           data: {
             keyword: preferredLabel,
             normalizedKeyword: identity,
-            relevanceMode: items.some((item) => item.relevanceMode === "broad")
-              ? "broad"
-              : "strict",
+            queryMode: preferredDatasetQueryMode(items.map((item) => item.queryMode)),
+            relevanceMode: "broad",
             priority: Math.max(...items.map((item) => item.priority)),
             platformCursor: Math.max(...items.map((item) => item.platformCursor)),
             crawlCount: Math.max(...items.map((item) => item.crawlCount)),
@@ -2170,7 +2137,7 @@ export class DatasetService {
       const item = pinnedById.get(id);
       return item ? [item] : [];
     });
-    const requestedModeByKeyword = new Map<string, "strict" | "broad">();
+    const requestedModeByKeyword = new Map<string, DatasetQueryMode>();
     for (const scheduler of schedulers) {
       const configuration = this.record(scheduler.configuration);
       const queries = Array.isArray(configuration.queries)
@@ -2182,10 +2149,10 @@ export class DatasetService {
           : [typeof configuration.query === "string" ? configuration.query : scheduler.name];
       for (const value of values.flatMap((query) => query.split(","))) {
         const normalizedKeyword = canonicalDatasetKeywordIdentity(value);
-        if (normalizedKeyword) {
+        if (normalizedKeyword && !requestedModeByKeyword.has(normalizedKeyword)) {
           requestedModeByKeyword.set(
             normalizedKeyword,
-            configuration.relevanceMode === "strict" ? "strict" : "broad",
+            normalizeDatasetQueryMode(configuration.queryMode),
           );
         }
       }
@@ -2237,14 +2204,19 @@ export class DatasetService {
     for (const keyword of requested) {
       const normalizedKeyword = canonicalDatasetKeywordIdentity(keyword);
       const current = byNormalized.get(normalizedKeyword);
-      const requestedMode = requestedModeByKeyword.get(normalizedKeyword) ?? "broad";
+      const requestedMode = requestedModeByKeyword.get(normalizedKeyword) ?? "single";
+      const currentMode = current
+        ? normalizeDatasetQueryMode(current.queryMode, current.relevanceMode)
+        : null;
       if (current) {
-        if (!current.deletedAt && (current.priority < 5 || current.relevanceMode === null)) {
+        if (!current.deletedAt && (current.priority < 5 || currentMode !== requestedMode)) {
           const updated = await this.prisma.datasetKeyword.update({
             where: { id: current.id },
             data: {
               ...(current.priority < 5 ? { priority: 5 } : {}),
-              ...(current.relevanceMode === null ? { relevanceMode: requestedMode } : {}),
+              ...(currentMode !== requestedMode
+                ? { queryMode: requestedMode, relevanceMode: "broad" }
+                : {}),
             },
             include: { masterTopic: { select: { name: true } } },
           });
@@ -2266,7 +2238,8 @@ export class DatasetService {
           masterTopicId: topic.id,
           keyword,
           normalizedKeyword,
-          relevanceMode: requestedMode,
+          queryMode: requestedMode,
+          relevanceMode: "broad",
           priority: 5,
           status: DatasetKeywordStatus.WAITING,
           active: true,
@@ -2274,7 +2247,8 @@ export class DatasetService {
         },
         update: {
           keyword,
-          relevanceMode: requestedMode,
+          queryMode: requestedMode,
+          relevanceMode: "broad",
           priority: 5,
           status: DatasetKeywordStatus.WAITING,
           active: true,
@@ -3095,52 +3069,6 @@ export class DatasetService {
 
   private delay(milliseconds: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
-  }
-
-  private async operationalKeywordCollectionSpec(
-    workspaceId: string,
-    normalizedKeyword: string,
-    keywordRelevanceMode: string | null,
-  ): Promise<{
-    relevanceMode: "broad" | "strict";
-  }> {
-    const schedulers = await this.prisma.scheduler.findMany({
-      where: { workspaceId, deletedAt: null },
-      select: { name: true, configuration: true },
-      orderBy: { updatedAt: "desc" },
-    });
-    const matched = schedulers.find((scheduler) => {
-      const configuration = this.record(scheduler.configuration);
-      const queries = Array.isArray(configuration.queries)
-        ? configuration.queries.filter((value): value is string => typeof value === "string")
-        : [];
-      const values =
-        queries.length > 0
-          ? queries
-          : [typeof configuration.query === "string" ? configuration.query : scheduler.name];
-      return values
-        .flatMap((value) => value.split(","))
-        .some(
-          (value) =>
-            canonicalDatasetKeywordIdentity(value) ===
-            canonicalDatasetKeywordIdentity(normalizedKeyword),
-        );
-    });
-    if (!matched) {
-      if (keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad") {
-        return { relevanceMode: keywordRelevanceMode };
-      }
-      return { relevanceMode: "broad" };
-    }
-    const configuration = this.record(matched.configuration);
-    return {
-      relevanceMode:
-        keywordRelevanceMode === "strict" || keywordRelevanceMode === "broad"
-          ? keywordRelevanceMode
-          : configuration.relevanceMode === "strict"
-            ? "strict"
-            : "broad",
-    };
   }
 
   private async setCollectorPaused(workspaceId: string, paused: boolean): Promise<void> {
@@ -4187,7 +4115,7 @@ export class DatasetService {
     workspaceId: string,
     keywordId: string,
     cycleDay = datasetCycleDay(),
-    relevanceMode?: "strict" | "broad",
+    queryMode?: DatasetQueryMode,
   ): Promise<{
     progress: DatasetKeywordPlatformProgress;
     complete: boolean;
@@ -4199,9 +4127,7 @@ export class DatasetService {
         AND: [
           { input: { path: ["params", "dataset_keyword_id"], equals: keywordId } },
           { input: { path: ["params", "dataset_cycle_day"], equals: cycleDay } },
-          ...(relevanceMode
-            ? [{ input: { path: ["params", "relevance_mode"], equals: relevanceMode } }]
-            : []),
+          ...(queryMode ? [{ input: { path: ["params", "query_mode"], equals: queryMode } }] : []),
         ],
       },
       select: {
@@ -4224,7 +4150,7 @@ export class DatasetService {
   private async keywordCycleKey(
     workspaceId: string,
     keywordId: string,
-    relevanceMode: "strict" | "broad",
+    queryMode: DatasetQueryMode,
   ): Promise<string> {
     const currentCycle = datasetCycleDay();
     const latest = await this.prisma.engineJob.findFirst({
@@ -4232,7 +4158,7 @@ export class DatasetService {
         workspaceId,
         AND: [
           { input: { path: ["params", "dataset_keyword_id"], equals: keywordId } },
-          { input: { path: ["params", "relevance_mode"], equals: relevanceMode } },
+          { input: { path: ["params", "query_mode"], equals: queryMode } },
         ],
       },
       select: { input: true },
@@ -4242,7 +4168,7 @@ export class DatasetService {
     const latestCycle =
       typeof params.dataset_cycle_day === "string" ? params.dataset_cycle_day : null;
     if (!latestCycle || latestCycle === currentCycle) return currentCycle;
-    const state = await this.keywordCycleState(workspaceId, keywordId, latestCycle, relevanceMode);
+    const state = await this.keywordCycleState(workspaceId, keywordId, latestCycle, queryMode);
     // Never abandon an hourly cycle halfway through its platform rotation. Once
     // all four sources are terminal, the next due dispatch starts the new hour.
     return state.jobCount > 0 && !state.complete ? latestCycle : currentCycle;
@@ -4664,6 +4590,22 @@ export function canonicalDatasetKeywordIdentity(value: string): string {
     .normalize("NFKD")
     .toLocaleLowerCase("id-ID")
     .replace(/[^a-z0-9]+/g, "");
+}
+
+export function normalizeDatasetQueryMode(
+  value: unknown,
+  legacyRelevanceMode?: unknown,
+): DatasetQueryMode {
+  if (value === "all_terms" || value === "separate") return value;
+  if (value === "single") return value;
+  return legacyRelevanceMode === "strict" ? "all_terms" : "single";
+}
+
+function preferredDatasetQueryMode(values: unknown[]): DatasetQueryMode {
+  const modes = values.map((value) => normalizeDatasetQueryMode(value));
+  if (modes.includes("all_terms")) return "all_terms";
+  if (modes.includes("separate")) return "separate";
+  return "single";
 }
 
 function datasetKeywordLabelScore(value: string): number {

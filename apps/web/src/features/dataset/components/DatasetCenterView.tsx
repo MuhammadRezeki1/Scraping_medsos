@@ -76,10 +76,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const [keywordPage, setKeywordPage] = useState(1);
   const [keywordPageSize, setKeywordPageSize] = useState(20);
   const [newKeyword, setNewKeyword] = useState("");
-  const [newKeywordTopicId, setNewKeywordTopicId] = useState("");
-  const [newKeywordRelevanceMode, setNewKeywordRelevanceMode] = useState<"strict" | "broad">(
-    "broad",
-  );
+  const [newKeywordQueryMode, setNewKeywordQueryMode] = useState<
+    "single" | "all_terms" | "separate"
+  >("single");
   const [pendingDeleteKeyword, setPendingDeleteKeyword] = useState<{
     id: string;
     keyword: string;
@@ -87,8 +86,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const [editingKeyword, setEditingKeyword] = useState<{
     id: string;
     keyword: string;
-    masterTopicId: string;
-    relevanceMode: "strict" | "broad";
+    queryMode: "single" | "all_terms" | "separate";
     priority: number;
   } | null>(null);
   const [sortBy, setSortBy] = useState<Array<"likes" | "comments" | "views" | "shares">>(["likes"]);
@@ -193,17 +191,29 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] }),
   });
   const createKeyword = useMutation({
-    mutationFn: () =>
-      datasetService.createKeyword({
-        keyword: newKeyword.trim(),
-        masterTopicId: newKeywordTopicId,
-        relevanceMode: newKeywordRelevanceMode,
-        priority: 5,
-      }),
+    mutationFn: () => {
+      const keywordValues =
+        newKeywordQueryMode === "separate"
+          ? newKeyword
+              .split(",")
+              .map((value) => value.trim())
+              .filter(
+                (value, index, values) => value.length >= 2 && values.indexOf(value) === index,
+              )
+          : [newKeyword.trim()];
+      return Promise.all(
+        keywordValues.map((keyword) =>
+          datasetService.createKeyword({
+            keyword,
+            queryMode: newKeywordQueryMode,
+            priority: 5,
+          }),
+        ),
+      );
+    },
     onSuccess: () => {
       setNewKeyword("");
-      setNewKeywordTopicId("");
-      setNewKeywordRelevanceMode("broad");
+      setNewKeywordQueryMode("single");
       void queryClient.invalidateQueries({ queryKey: ["dataset", workspaceId] });
     },
   });
@@ -211,8 +221,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     mutationFn: (value: NonNullable<typeof editingKeyword>) =>
       datasetService.updateKeyword(value.id, {
         keyword: value.keyword.trim(),
-        masterTopicId: value.masterTopicId,
-        relevanceMode: value.relevanceMode,
+        queryMode: value.queryMode,
         priority: value.priority,
       }),
     onSuccess: () => {
@@ -749,40 +758,44 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                 <Plus className="h-4 w-4 text-primary" />
                 <p className="text-xs font-semibold uppercase">Tambah keyword prioritas</p>
               </div>
-              <div className="grid gap-2 md:grid-cols-[1fr_260px_180px_auto]">
+              <div className="grid gap-2 md:grid-cols-[1fr_240px_auto]">
                 <Input
                   value={newKeyword}
                   onChange={(event) => setNewKeyword(event.target.value)}
                   maxLength={180}
-                  placeholder="Masukkan keyword baru"
+                  placeholder={
+                    newKeywordQueryMode === "separate"
+                      ? "Contoh: Jokowi, Prabowo"
+                      : newKeywordQueryMode === "all_terms"
+                        ? "Contoh: Prabowo Gibran"
+                        : "Contoh: Prabowo"
+                  }
                 />
                 <select
-                  value={newKeywordTopicId}
-                  onChange={(event) => setNewKeywordTopicId(event.target.value)}
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                >
-                  <option value="">Pilih master topic</option>
-                  {(topics.data?.items ?? []).map((topic) => (
-                    <option key={topic.id} value={topic.id}>
-                      {topic.category} / {topic.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={newKeywordRelevanceMode}
+                  value={newKeywordQueryMode}
                   onChange={(event) =>
-                    setNewKeywordRelevanceMode(event.target.value === "strict" ? "strict" : "broad")
+                    setNewKeywordQueryMode(
+                      event.target.value === "all_terms"
+                        ? "all_terms"
+                        : event.target.value === "separate"
+                          ? "separate"
+                          : "single",
+                    )
                   }
-                  aria-label="Mode relevansi keyword"
+                  aria-label="Mode kecocokan keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Luas - konsep utama wajib</option>
-                  <option value="strict">Ketat - semua konsep wajib</option>
+                  <option value="single">Single — satu keyword/frasa</option>
+                  <option value="all_terms">AND — semua kata wajib</option>
+                  <option value="separate">Terpisah — pisahkan dengan koma</option>
                 </select>
                 <Button
                   onClick={() => createKeyword.mutate()}
                   disabled={
-                    createKeyword.isPending || newKeyword.trim().length < 2 || !newKeywordTopicId
+                    createKeyword.isPending ||
+                    newKeyword.trim().length < 2 ||
+                    (newKeywordQueryMode === "separate" &&
+                      newKeyword.split(",").filter((value) => value.trim().length >= 2).length < 2)
                   }
                 >
                   {createKeyword.isPending ? (
@@ -793,6 +806,9 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   Tambah ke antrean
                 </Button>
               </div>
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                Master Topic dilabel otomatis dan tidak pernah ditambahkan ke query engine.
+              </p>
               {(createKeyword.error || updateKeyword.error || deleteKeyword.error) && (
                 <p className="mt-2 text-xs text-red-400">
                   {(createKeyword.error ?? updateKeyword.error ?? deleteKeyword.error)?.message}
@@ -808,7 +824,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
           {editingKeyword && (
             <div className="rounded-md border border-primary/40 bg-primary/5 p-3">
               <p className="mb-2 text-xs font-semibold uppercase text-primary">Edit keyword</p>
-              <div className="grid gap-2 md:grid-cols-[1fr_220px_160px_90px_auto]">
+              <div className="grid gap-2 md:grid-cols-[1fr_220px_90px_auto]">
                 <Input
                   value={editingKeyword.keyword}
                   onChange={(event) =>
@@ -817,31 +833,24 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                   maxLength={180}
                 />
                 <select
-                  value={editingKeyword.masterTopicId}
-                  onChange={(event) =>
-                    setEditingKeyword({ ...editingKeyword, masterTopicId: event.target.value })
-                  }
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                >
-                  {(topics.data?.items ?? []).map((topic) => (
-                    <option key={topic.id} value={topic.id}>
-                      {topic.category} / {topic.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={editingKeyword.relevanceMode}
+                  value={editingKeyword.queryMode}
                   onChange={(event) =>
                     setEditingKeyword({
                       ...editingKeyword,
-                      relevanceMode: event.target.value === "strict" ? "strict" : "broad",
+                      queryMode:
+                        event.target.value === "all_terms"
+                          ? "all_terms"
+                          : event.target.value === "separate"
+                            ? "separate"
+                            : "single",
                     })
                   }
-                  aria-label="Edit mode relevansi keyword"
+                  aria-label="Edit mode kecocokan keyword"
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
                 >
-                  <option value="broad">Luas - konsep utama wajib</option>
-                  <option value="strict">Ketat - semua konsep wajib</option>
+                  <option value="single">Single</option>
+                  <option value="all_terms">AND</option>
+                  <option value="separate">Terpisah</option>
                 </select>
                 <select
                   value={editingKeyword.priority}
@@ -913,10 +922,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                     </p>
                   </div>
                   <span
-                    className={`w-fit rounded-full border px-2 py-1 text-[10px] font-semibold uppercase ${keywordSourceFilterMeta(keyword.relevanceMode).className}`}
-                    title={keywordSourceFilterMeta(keyword.relevanceMode).description}
+                    className={`w-fit rounded-full border px-2 py-1 text-[10px] font-semibold uppercase ${keywordQueryModeMeta(keyword.queryMode).className}`}
+                    title={keywordQueryModeMeta(keyword.queryMode).description}
                   >
-                    {keywordSourceFilterMeta(keyword.relevanceMode).label}
+                    {keywordQueryModeMeta(keyword.queryMode).label}
                   </span>
                   <span
                     className={`font-mono text-[11px] ${keywordStatusMeta(keyword.status, keyword.activeJob?.platform, keywordPlatformIssues(keyword)).className}`}
@@ -1049,9 +1058,11 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
                             setEditingKeyword({
                               id: keyword.id,
                               keyword: keyword.keyword,
-                              masterTopicId: keyword.masterTopicId,
-                              relevanceMode:
-                                keyword.relevanceMode === "strict" ? "strict" : "broad",
+                              queryMode:
+                                keyword.queryMode === "all_terms" ||
+                                keyword.queryMode === "separate"
+                                  ? keyword.queryMode
+                                  : "single",
                               priority: keyword.priority,
                             })
                           }
@@ -1159,23 +1170,28 @@ function keywordPlatformIssues(
   return keyword.platformIssues ?? [];
 }
 
-function keywordSourceFilterMeta(mode: "strict" | "broad"): {
+function keywordQueryModeMeta(mode: "single" | "all_terms" | "separate"): {
   label: string;
   description: string;
   className: string;
 } {
-  if (mode === "strict") {
+  if (mode === "all_terms") {
     return {
-      label: "Ketat",
-      description:
-        "Mengambil akun publik resmi maupun acak; setiap konsep keyword wajib muncul secara relevan.",
+      label: "AND",
+      description: "Semua kata atau konsep dalam keyword wajib ditemukan pada postingan.",
       className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
     };
   }
+  if (mode === "separate") {
+    return {
+      label: "Terpisah",
+      description: "Setiap keyword diproses sebagai antrean dan kelompok hasil yang terpisah.",
+      className: "border-violet-500/30 bg-violet-500/10 text-violet-300",
+    };
+  }
   return {
-    label: "Luas",
-    description:
-      "Mengambil posting publik yang memuat konsep utama keyword; konsep tambahan memperluas pencarian.",
+    label: "Single",
+    description: "Satu keyword atau frasa diproses sebagai satu kecocokan utuh.",
     className: "border-sky-500/30 bg-sky-500/10 text-sky-300",
   };
 }
