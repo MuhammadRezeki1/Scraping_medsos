@@ -3,6 +3,8 @@ export interface ExecutivePdfSource {
   query?: string;
   author?: string | null;
   caption?: string | null;
+  summary?: string | null | undefined;
+  stance?: string | null | undefined;
   url: string;
   postedAt?: string;
   likes?: number;
@@ -37,6 +39,7 @@ export interface ExecutivePdfInput {
   priorityActions?: string[] | undefined;
   confidence?: string | undefined;
   classification?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | undefined;
+  formatLabel?: string | undefined;
   proContra?:
     | {
         proCount: number;
@@ -183,6 +186,8 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   );
   const actions = actionTexts.map((action) => buildPriorityAction(action, rationaleEvidence));
   const conclusion = buildExecutiveConclusion(report, platformCounts);
+  const sourcePeriod = reportSourcePeriod(report.sources, reportDate);
+  const importantNote = reportImportantSituation(report);
 
   const document = new PdfDocument(sanitizeExecutiveText(report.title) || issue);
   document.executivePage({
@@ -191,6 +196,18 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     reportDate,
     coverage,
     classification: classificationLabel(report.classification),
+  });
+
+  document.pageBreak();
+  document.reportProfilePage({
+    issue,
+    formatLabel: sanitizeExecutiveText(report.formatLabel ?? "LAPORAN ANALISIS"),
+    classification: classificationLabel(report.classification),
+    period: sourcePeriod,
+    reportDate,
+    coverage: profileCoverage(coverageCount, platformCounts),
+    confidence: profileConfidence(report.confidence),
+    importantNote,
   });
 
   document.pageBreak();
@@ -243,7 +260,72 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     visible.forEach((section) => document.section(section));
   }
 
+  document.sourceAppendix(report.sources);
+
   return document.toBlob();
+}
+
+function reportSourcePeriod(sources: ExecutivePdfSource[], reportDate: string): string {
+  const timestamps = sources
+    .map((source) => new Date(source.postedAt ?? "").getTime())
+    .filter(Number.isFinite)
+    .sort((left, right) => left - right);
+  if (timestamps.length === 0) return `Hingga ${reportDate}; laporan dibuat ${reportDate}`;
+  const first = formatDate(new Date(timestamps[0]!).toISOString());
+  const last = formatDate(new Date(timestamps[timestamps.length - 1]!).toISOString());
+  const period = first === last ? first : `${first} - ${last}`;
+  return `${period}; laporan dibuat ${reportDate}`;
+}
+
+function profileCoverage(
+  coverageCount: number,
+  platformCounts: Array<{ platform: string; count: number }>,
+): string {
+  const channels = platformCounts
+    .map(({ platform, count }) => `${count} ${platformLabel(platform)}`)
+    .join(", ");
+  return channels
+    ? `${coverageCount} materi relevan pada ${platformCounts.length} kanal: ${channels}.`
+    : `${coverageCount} materi relevan dalam korpus laporan.`;
+}
+
+function profileConfidence(value: string | undefined): string {
+  const confidence = sanitizeExecutiveText(value ?? "") || "Belum ditetapkan";
+  return `${confidence.toLocaleUpperCase("id-ID")}, sesuai kekuatan bukti yang tersedia pada korpus laporan.`;
+}
+
+function reportImportantSituation(report: ExecutivePdfInput): string {
+  const candidates = editorialCandidates(
+    [
+      ...(report.keyJudgments ?? []),
+      report.impactAssessment ?? "",
+      report.threatAssessment ?? "",
+      report.situationOverview ?? "",
+      report.executiveSummary ?? "",
+      report.summary,
+    ],
+    24,
+  ).filter((value) => !isTechnicalSituationNote(value));
+  const situational = candidates.find((value) =>
+    /\b(?:dampak|risiko|ancaman|gangguan|korban|kerusakan|evakuasi|sebaran|wilayah|aktivitas|perkembangan|peningkatan|penurunan|potensi|respons|kebijakan|operasi|keselamatan|kesehatan|ekonomi|sosial|keamanan|transportasi)\b/i.test(
+      value,
+    ),
+  );
+  return limitWords(
+    situational ??
+      candidates[0] ??
+      "Belum ada situasi penting yang dapat ditetapkan secara memadai dari korpus laporan ini.",
+    72,
+  );
+}
+
+function isTechnicalSituationNote(value: string): boolean {
+  return (
+    isTechnicalMetadataText(value) ||
+    /\b(?:engine|pipeline|scrap(?:er|ing)|crawler|api|endpoint|database|job\s*ids?|batch|timeout|validator|validasi\s+(?:teknis|data)|model\s+ai|provider|status\s+sistem|degraded|partial|parsial|missing\s+metrics?|metrik\s+tidak\s+tersedia)\b/i.test(
+      value,
+    )
+  );
 }
 
 function topEngagementInsights(sources: ExecutivePdfSource[]): ExecutiveInsight[] {
@@ -587,6 +669,53 @@ function platformLabel(value: string) {
   return value.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+function sourceStanceLabel(value: string | null | undefined) {
+  const normalized = (value ?? "")
+    .trim()
+    .toLocaleLowerCase("id-ID")
+    .replace(/[\s_-]+/g, " ");
+  if (["pro", "positive", "positif", "support", "mendukung"].includes(normalized)) return "PRO";
+  if (["kontra", "contra", "negative", "negatif", "oppose", "menolak"].includes(normalized)) {
+    return "KONTRA";
+  }
+  if (["netral", "neutral"].includes(normalized)) return "NETRAL";
+  return "BELUM DINILAI";
+}
+
+function safeSourceUrl(value: string) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return encodeURI(parsed.toString());
+  } catch {
+    return null;
+  }
+}
+
+function appendixText(value: string | null | undefined) {
+  return sanitizeExecutiveText(
+    (value ?? "")
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&quot;|&#34;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">"),
+  );
+}
+
+function appendixLabel(value: string | null | undefined) {
+  return (value ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[\u200B-\u200D\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function classificationLabel(value: ExecutivePdfInput["classification"]) {
   if (value === "PUBLIC") return "PUBLIK";
   if (value === "INTERNAL") return "INTERNAL";
@@ -776,6 +905,9 @@ class PdfDocument {
   private readonly contentWidth = this.pageWidth - this.margin * 2;
   private readonly minimumY = 54;
   private pages: string[][] = [[]];
+  private links: Array<
+    Array<{ x: number; y: number; width: number; height: number; url: string }>
+  > = [[]];
   private y = 780;
   private readonly title: string;
   private classification = "RAHASIA";
@@ -814,21 +946,68 @@ class PdfDocument {
     );
   }
 
-  sourceAppendix(platform: string, sources: ExecutivePdfSource[]) {
+  reportProfilePage(input: {
+    issue: string;
+    formatLabel: string;
+    classification: string;
+    period: string;
+    reportDate: string;
+    coverage: string;
+    confidence: string;
+    importantNote: string;
+  }) {
+    this.centeredLabelAt(
+      "O.M.E.G.A. | OPEN-SOURCE MEDIA EXTRACTION & GRAPH ANALYTICS",
+      760,
+      10.2,
+      false,
+      "0.05 0.20 0.35",
+    );
+    this.centeredTextAt("LAPORAN OSINT & INTELIJEN EKSEKUTIF", 712, 19, true, "0.04 0.10 0.18");
+    const subtitle = `${input.formatLabel} - ${input.issue}`.toLocaleUpperCase("id-ID");
+    this.wrap(subtitle, 10.4, this.contentWidth - 36)
+      .slice(0, 2)
+      .forEach((line, index) =>
+        this.centeredTextAt(line, 678 - index * 13, 10.4, false, "0.05 0.20 0.35"),
+      );
+
+    this.y = 635;
+    this.profileTableHeader("Parameter", "Keterangan");
+    this.profileTableRows([
+      ["Klasifikasi", `${input.classification} - Produk analisis OSINT`],
+      ["Kerangka", "O.M.E.G.A. - Open-source Media Extraction & Graph Analytics"],
+      ["Objek pantauan", input.issue.toLocaleUpperCase("id-ID")],
+      ["Periode data", input.period],
+      ["Basis pemantauan", "Korpus OSINT multi-platform dari media sosial dan media daring."],
+    ]);
+
+    this.y -= 12;
+    this.profileTableRows(
+      [
+        ["CAKUPAN", input.coverage],
+        [
+          "METODE",
+          "Analisis OSINT atas korpus multi-platform; sintesis situasi, narasi, dampak, risiko, dan klasifikasi opini PRO/KONTRA/NETRAL bila tersedia.",
+        ],
+        ["KEYAKINAN", input.confidence],
+        ["CATATAN PENTING", input.importantNote],
+      ],
+      true,
+    );
+  }
+
+  sourceAppendix(sources: ExecutivePdfSource[]) {
     if (sources.length === 0) return;
     this.pageBreak();
-    this.section({
-      title: `Lampiran Sumber - ${platform} (${sources.length} post)`,
-      paragraphs: [
-        "Daftar berikut memuat seluruh postingan yang digunakan dalam laporan Schedule ini.",
-      ],
-    });
+    this.sourceAppendixHeading(sources.length, false);
+    this.sourceTableHeader();
     sources.forEach((source, index) => this.sourceRow(source, index + 1));
   }
 
   pageBreak() {
     if (this.currentPage().length === 0) return;
     this.pages.push([]);
+    this.links.push([]);
     this.y = 780;
   }
 
@@ -866,6 +1045,12 @@ class PdfDocument {
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
 
+    const annotationObjectStart = 5 + this.pages.length * 2;
+    let nextAnnotationObjectId = annotationObjectStart;
+    const annotationRefs = this.links.map((pageLinks) =>
+      pageLinks.map(() => `${nextAnnotationObjectId++} 0 R`),
+    );
+
     this.pages.forEach((operations, index) => {
       const pageObjectId = pageObjectStart + index * 2;
       const contentObjectId = pageObjectId + 1;
@@ -880,10 +1065,19 @@ class PdfDocument {
         `0.38 0.41 0.45 rg BT /F1 7.5 Tf 56.7 27 Td (${pdfString(`${this.classification} | Halaman ${pageNumber} dari ${this.pages.length}`)}) Tj ET`,
       ];
       const stream = [...operations, ...chrome].join("\n");
+      const annots = annotationRefs[index]?.length
+        ? ` /Annots [ ${annotationRefs[index]!.join(" ")} ]`
+        : "";
       objects.push(
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${this.pageWidth} ${this.pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjectId} 0 R >>`,
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${this.pageWidth} ${this.pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjectId} 0 R${annots} >>`,
       );
       objects.push(`<< /Length ${byteLength(stream)} >>\nstream\n${stream}\nendstream`);
+    });
+
+    this.links.flat().forEach((link) => {
+      objects.push(
+        `<< /Type /Annot /Subtype /Link /Rect [${link.x.toFixed(2)} ${link.y.toFixed(2)} ${(link.x + link.width).toFixed(2)} ${(link.y + link.height).toFixed(2)}] /Border [0 0 0] /A << /S /URI /URI (${pdfString(link.url)}) >> >>`,
+      );
     });
 
     const chunks = ["%PDF-1.4\n"];
@@ -921,6 +1115,61 @@ class PdfDocument {
       );
     });
     this.y -= height * 2 + gap + 17;
+  }
+
+  private profileTableHeader(left: string, right: string) {
+    const top = this.y;
+    const height = 24;
+    const labelWidth = 124;
+    this.rect(this.margin, top - height, this.contentWidth, height, "0.03 0.25 0.39");
+    this.rect(this.margin, top - height, this.contentWidth, 1.2, "0.10 0.67 0.91");
+    this.line(
+      this.margin + labelWidth,
+      top - height,
+      this.margin + labelWidth,
+      top,
+      "0.15 0.51 0.68",
+      0.45,
+    );
+    this.labelAt(left, this.margin + 7, top - 16, 8.2, true, "1 0.84 0.40");
+    this.labelAt(right, this.margin + labelWidth + 7, top - 16, 8.2, true, "1 0.84 0.40");
+    this.y -= height;
+  }
+
+  private profileTableRows(rows: Array<[string, string]>, accentFirstRow = false) {
+    const labelWidth = 124;
+    rows.forEach(([label, value], index) => {
+      const labelLines = this.wrapLabel(label, 8.2, labelWidth - 14).slice(0, 3);
+      const valueLines = this.wrapLabel(value, 8.2, this.contentWidth - labelWidth - 16).slice(
+        0,
+        7,
+      );
+      const lineCount = Math.max(labelLines.length, valueLines.length, 1);
+      const height = Math.max(30, 12 + lineCount * 11);
+      const top = this.y;
+      const bottom = top - height;
+      const accent = accentFirstRow && index === 0;
+      const fill = accent ? "0.03 0.25 0.39" : index % 2 === 0 ? "1 1 1" : "0.91 0.96 0.98";
+      const stroke = accent ? "0.10 0.67 0.91" : "0.76 0.88 0.93";
+      const labelColor = accent ? "1 0.84 0.40" : "0.05 0.12 0.22";
+      const valueColor = accent ? "1 0.84 0.40" : "0.11 0.16 0.25";
+      this.rect(this.margin, bottom, this.contentWidth, height, fill, stroke);
+      this.line(this.margin + labelWidth, bottom, this.margin + labelWidth, top, stroke, 0.4);
+      labelLines.forEach((line, lineIndex) =>
+        this.labelAt(line, this.margin + 7, top - 17 - lineIndex * 11, 8.2, true, labelColor),
+      );
+      valueLines.forEach((line, lineIndex) =>
+        this.labelAt(
+          line,
+          this.margin + labelWidth + 7,
+          top - 17 - lineIndex * 11,
+          8.2,
+          false,
+          valueColor,
+        ),
+      );
+      this.y -= height;
+    });
   }
 
   private coverMetadata(label: string, value: string, x: number, y: number, width: number) {
@@ -968,6 +1217,20 @@ class PdfDocument {
     this.textAt(value, x, y, size, bold, color);
   }
 
+  private centeredLabelAt(
+    value: string,
+    y: number,
+    size: number,
+    bold: boolean,
+    color: string,
+    containerX = 0,
+    containerWidth = this.pageWidth,
+  ) {
+    const textWidth = this.estimatedLabelWidth(value, size, bold);
+    const x = containerX + Math.max(0, (containerWidth - textWidth) / 2);
+    this.labelAt(value, x, y, size, bold, color);
+  }
+
   private estimatedTextWidth(value: string, size: number, bold: boolean) {
     const normalized = normalizePdfText(value);
     const units = [...normalized].reduce((total, character) => {
@@ -980,32 +1243,141 @@ class PdfDocument {
     return units * size * (bold ? 1.03 : 1);
   }
 
-  private sourceRow(source: ExecutivePdfSource, index: number) {
-    const author = sanitizeExecutiveText(source.author ?? "Akun tidak tersedia");
-    const date = source.postedAt ? formatDate(source.postedAt) : "Tanggal tidak tersedia";
-    const metrics = `V ${formatMetric(source.views)} | L ${formatMetric(source.likes)} | K ${formatMetric(source.comments)} | S ${formatMetric(source.shares)}`;
-    const caption = limitWords(sanitizeExecutiveText(source.caption ?? source.query ?? ""), 34);
-    const captionLines = this.wrap(caption || "Keterangan tidak tersedia", 7.4, 255).slice(0, 2);
-    const height = Math.max(31, 15 + captionLines.length * 9);
-    this.ensureSpace(height + 5);
-    if (index % 2 === 0) {
-      this.rect(this.margin, this.y - height + 7, this.contentWidth, height, "0.96 0.97 0.98");
-    }
-    this.textAt(String(index), this.margin + 4, this.y - 4, 7.1, true, "0.34 0.38 0.43");
-    this.textAt(author || "-", this.margin + 26, this.y - 4, 7.5, true, "0.08 0.12 0.18");
-    this.textAt(date, this.margin + 155, this.y - 4, 7, false, "0.40 0.44 0.49");
-    this.textAt(metrics, this.margin + 270, this.y - 4, 6.8, false, "0.18 0.22 0.27");
-    captionLines.forEach((line, lineIndex) =>
-      this.textAt(
-        line,
-        this.margin + 26,
-        this.y - 16 - lineIndex * 9,
-        7.4,
+  private estimatedLabelWidth(value: string, size: number, bold: boolean) {
+    const normalized = normalizePdfLabel(value);
+    const units = [...normalized].reduce((total, character) => {
+      if (character === " ") return total + 0.28;
+      if (/[ilI1|.,:;]/.test(character)) return total + 0.27;
+      if (/[mwMW@%]/.test(character)) return total + 0.82;
+      if (/[A-Z0-9]/.test(character)) return total + 0.61;
+      return total + 0.5;
+    }, 0);
+    return units * size * (bold ? 1.03 : 1);
+  }
+
+  private sourceAppendixHeading(sourceCount: number, continued: boolean) {
+    this.labelAt(
+      continued ? "A. LAMPIRAN SUMBER LENGKAP (LANJUTAN)" : "A. LAMPIRAN SUMBER LENGKAP",
+      this.margin,
+      this.y,
+      continued ? 13 : 16,
+      true,
+      "0.04 0.10 0.18",
+    );
+    this.y -= continued ? 25 : 29;
+    if (!continued) {
+      this.labelAt(
+        `${sourceCount} materi yang menjadi dasar laporan, dilengkapi tautan ke sumber asli.`,
+        this.margin,
+        this.y,
+        8.3,
         false,
-        "0.28 0.32 0.37",
+        "0.34 0.39 0.45",
+      );
+      this.y -= 20;
+    }
+  }
+
+  private sourceTableHeader() {
+    const top = this.y;
+    const height = 25;
+    const columns = this.sourceTableColumns();
+    this.rect(this.margin, top - height, this.contentWidth, height, "0.03 0.25 0.39");
+    this.rect(this.margin, top - height, this.contentWidth, 1.3, "0.10 0.67 0.91");
+    const labels = ["No", "Kanal", "Akun/Media", "Sikap", "Ringkasan", "Sumber"];
+    labels.forEach((label, index) =>
+      this.labelAt(label, columns[index]!.x + 6, top - 16, 7.3, true, "1 1 1"),
+    );
+    for (const column of columns.slice(1)) {
+      this.line(column.x, top - height, column.x, top, "0.15 0.51 0.68", 0.45);
+    }
+    this.y -= height;
+  }
+
+  private sourceRow(source: ExecutivePdfSource, index: number) {
+    const columns = this.sourceTableColumns();
+    const author = appendixLabel(source.author) || "Akun tidak tersedia";
+    const rawSummary =
+      source.summary?.trim() || source.caption?.trim() || source.query?.trim() || "";
+    const summary = limitWords(appendixText(rawSummary), 42);
+    const authorLines = this.wrapLabel(author, 7.1, columns[2]!.width - 12).slice(0, 3);
+    const stanceLines = this.wrapLabel(
+      sourceStanceLabel(source.stance),
+      6.6,
+      columns[3]!.width - 12,
+    ).slice(0, 2);
+    const summaryLines = this.wrapAppendix(
+      summary || "Ringkasan tidak tersedia",
+      7.15,
+      columns[4]!.width - 12,
+    ).slice(0, 5);
+    const lineCount = Math.max(authorLines.length, stanceLines.length, summaryLines.length, 2);
+    const height = Math.max(34, 13 + lineCount * 9.2);
+
+    if (this.y - height < this.minimumY + 5) {
+      this.pageBreak();
+      this.sourceAppendixHeading(0, true);
+      this.sourceTableHeader();
+    }
+
+    const top = this.y;
+    const bottom = top - height;
+    const fill = index % 2 === 0 ? "0.91 0.96 0.98" : "1 1 1";
+    this.rect(this.margin, bottom, this.contentWidth, height, fill, "0.78 0.88 0.92");
+    for (const column of columns.slice(1)) {
+      this.line(column.x, bottom, column.x, top, "0.78 0.88 0.92", 0.4);
+    }
+    this.textAt(String(index), columns[0]!.x + 6, top - 14, 7.1, false, "0.12 0.18 0.27");
+    this.labelAt(
+      platformLabel(source.platform.toLocaleLowerCase("id-ID")),
+      columns[1]!.x + 6,
+      top - 14,
+      7.05,
+      false,
+      "0.12 0.18 0.27",
+    );
+    authorLines.forEach((line, lineIndex) =>
+      this.labelAt(
+        line,
+        columns[2]!.x + 6,
+        top - 14 - lineIndex * 9.2,
+        7.1,
+        false,
+        "0.12 0.18 0.27",
       ),
     );
+    stanceLines.forEach((line, lineIndex) =>
+      this.textAt(line, columns[3]!.x + 6, top - 14 - lineIndex * 9.2, 6.6, true, "0.12 0.18 0.27"),
+    );
+    summaryLines.forEach((line, lineIndex) =>
+      this.labelAt(
+        line,
+        columns[4]!.x + 6,
+        top - 14 - lineIndex * 9.2,
+        7.15,
+        false,
+        "0.12 0.18 0.27",
+      ),
+    );
+
+    const sourceUrl = safeSourceUrl(source.url);
+    const sourceLabel = sourceUrl ? "Buka sumber" : "Tidak tersedia";
+    const sourceColor = sourceUrl ? "0.72 0.42 0.04" : "0.45 0.48 0.52";
+    this.labelAt(sourceLabel, columns[5]!.x + 6, top - 14, 6.75, Boolean(sourceUrl), sourceColor);
+    if (sourceUrl) {
+      this.linkAt(columns[5]!.x + 4, top - 18, columns[5]!.width - 8, 13, sourceUrl);
+    }
     this.y -= height;
+  }
+
+  private sourceTableColumns() {
+    const widths = [26, 64, 92, 70, 175, this.contentWidth - 427];
+    let x = this.margin;
+    return widths.map((width) => {
+      const column = { x, width };
+      x += width;
+      return column;
+    });
   }
 
   private action(index: number, value: PriorityAction) {
@@ -1150,8 +1522,20 @@ class PdfDocument {
   }
 
   private wrap(value: string, size: number, width: number) {
-    const words = normalizePdfText(value).split(/\s+/).filter(Boolean);
-    const maximum = Math.max(12, Math.floor(width / (size * 0.51)));
+    return this.wrapNormalized(normalizePdfText(value), size, width);
+  }
+
+  private wrapLabel(value: string, size: number, width: number) {
+    return this.wrapNormalized(normalizePdfLabel(value), size, width);
+  }
+
+  private wrapAppendix(value: string, size: number, width: number) {
+    return this.wrapNormalized(normalizePdfText(value), size, width, 0.64);
+  }
+
+  private wrapNormalized(value: string, size: number, width: number, widthFactor = 0.51) {
+    const words = value.split(/\s+/).filter(Boolean);
+    const maximum = Math.max(12, Math.floor(width / (size * widthFactor)));
     const lines: string[] = [];
     let line = "";
     for (const word of words) {
@@ -1183,6 +1567,16 @@ class PdfDocument {
     return this.pages[this.pages.length - 1]!;
   }
 
+  private linkAt(x: number, y: number, width: number, height: number, url: string) {
+    this.links[this.links.length - 1]!.push({ x, y, width, height, url });
+  }
+
+  private line(x1: number, y1: number, x2: number, y2: number, color: string, width: number) {
+    this.currentPage().push(
+      `${color} RG ${width.toFixed(2)} w ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`,
+    );
+  }
+
   private rect(x: number, y: number, width: number, height: number, fill: string, stroke?: string) {
     this.currentPage().push(
       `${fill} rg ${stroke ? `${stroke} RG 0.5 w ` : ""}${x.toFixed(2)} ${y.toFixed(2)} ${width.toFixed(2)} ${height.toFixed(2)} re ${stroke ? "B" : "f"}`,
@@ -1194,10 +1588,25 @@ class PdfDocument {
       `${color} rg BT /${bold ? "F2" : "F1"} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfString(normalizePdfText(value))}) Tj ET`,
     );
   }
+
+  private labelAt(value: string, x: number, y: number, size: number, bold: boolean, color: string) {
+    this.currentPage().push(
+      `${color} rg BT /${bold ? "F2" : "F1"} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfString(normalizePdfLabel(value))}) Tj ET`,
+    );
+  }
 }
 
 function normalizePdfText(value: string) {
   return sanitizeExecutiveText(value)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizePdfLabel(value: string) {
+  return value
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^\x20-\x7E]/g, " ")

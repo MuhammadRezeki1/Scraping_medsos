@@ -229,6 +229,10 @@ class InstagramScrapingEngine:
                     cookie_session_service.mark_session_blocked(session_id, message)
             else:
                 successful.append(outcome)
+                cookie_session_service.mark_session_verified(
+                    session_id,
+                    "Lane pencarian Instagram berhasil.",
+                )
         if not successful:
             raise RuntimeError(errors[0] if errors else "Semua session Instagram gagal")
         return self._merge_parallel_search_results(
@@ -251,6 +255,8 @@ class InstagramScrapingEngine:
                 "login required",
                 "redirect ke login",
                 "session expired",
+                "session ditolak",
+                "sesi ditolak",
                 "session_challenged",
             )
         )

@@ -1,10 +1,21 @@
 import type { SourcePlatform } from "./platform";
 
+export const ENGINE_SESSION_SLOT_LIMIT = 5;
+
 export type EngineSessionKind =
   "cookies" | "session-json" | "account-db" | "not-required" | "unsupported";
 
 export type EngineSessionState =
-  "ready" | "configured" | "missing" | "invalid" | "unavailable" | "not-required" | "unsupported";
+  | "ready"
+  | "degraded"
+  | "configured"
+  | "missing"
+  | "invalid"
+  | "unavailable"
+  | "not-required"
+  | "unsupported";
+
+export type EngineSessionVerificationState = "verified" | "failed" | "unchecked";
 
 export interface EngineSessionEntry {
   id: string;
@@ -18,6 +29,9 @@ export interface EngineSessionEntry {
   lastUsedAt?: string | null;
   cooldownUntil?: string | null;
   failureCount?: number;
+  verificationStatus?: EngineSessionVerificationState;
+  verifiedAt?: string | null;
+  verificationMessage?: string | null;
 }
 
 export interface EngineSessionStatus {
@@ -31,6 +45,9 @@ export interface EngineSessionStatus {
   updatedAt?: string | null;
   activeSessionId?: string | null;
   sessions?: EngineSessionEntry[];
+  healthySessionCount?: number;
+  totalSessionCount?: number;
+  slotLimit?: number;
   details?: Record<string, unknown>;
 }
 

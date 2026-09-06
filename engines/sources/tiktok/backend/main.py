@@ -27,6 +27,7 @@ import signal
 import tempfile
 import threading
 import subprocess
+import requests
 from datetime import datetime
 from typing import List, Optional, Any, Dict
 
@@ -1393,6 +1394,8 @@ SESSION_POOL_FILE = os.path.join(SESSION_DIR, "tt_session.pool.json")
 # scrapers. A session must never be reported as ready when the injector will
 # reject it moments later.
 REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}
+SESSION_VERIFY_URL = "https://www.tiktok.com/passport/web/account/info/"
+MAX_SESSION_SLOTS = 5
 
 
 def _tiktok_session_id(cookies: list[dict]) -> str:
@@ -1431,6 +1434,9 @@ def _read_tiktok_pool() -> dict:
                         "status": "ready",
                         "failure_count": 0,
                         "last_used_at": None,
+                        "verification_status": "unchecked",
+                        "verified_at": None,
+                        "verification_message": "Session lama belum diverifikasi langsung.",
                     }],
                 }
         except (OSError, json.JSONDecodeError):
@@ -1446,7 +1452,7 @@ def _write_tiktok_pool(pool: dict) -> None:
 
 def _tiktok_entry_ready(entry: dict) -> bool:
     cookies = entry.get("cookies")
-    if not isinstance(cookies, list) or entry.get("status") == "invalid":
+    if not isinstance(cookies, list) or entry.get("status") in {"invalid", "cooldown"}:
         return False
     names = {cookie.get("name") for cookie in cookies if isinstance(cookie, dict)}
     if not REQUIRED_COOKIES.issubset(names):
@@ -1463,6 +1469,131 @@ def _tiktok_entry_ready(entry: dict) -> bool:
         return expiry is None or float(expiry) <= 0 or float(expiry) > time.time()
     except (TypeError, ValueError):
         return True
+
+
+def _set_tiktok_verification(
+    entry: dict,
+    verification_status: str,
+    message: str,
+    *,
+    status: str | None = None,
+    cooldown_until: str | None = None,
+) -> None:
+    entry["verification_status"] = verification_status
+    entry["verified_at"] = datetime.now().astimezone().isoformat()
+    entry["verification_message"] = message
+    if status:
+        entry["status"] = status
+    if cooldown_until:
+        entry["cooldown_until"] = cooldown_until
+    elif status != "cooldown":
+        entry.pop("cooldown_until", None)
+
+
+def _verify_tiktok_entry(entry: dict) -> None:
+    if not _tiktok_entry_ready(entry):
+        _set_tiktok_verification(
+            entry,
+            "failed",
+            "Cookie wajib hilang, kedaluwarsa, atau session sudah invalid.",
+            status="invalid",
+        )
+        return
+    cookies = {
+        str(cookie.get("name")): str(cookie.get("value"))
+        for cookie in entry.get("cookies", [])
+        if isinstance(cookie, dict) and cookie.get("name") and cookie.get("value") is not None
+    }
+    try:
+        response = requests.get(
+            SESSION_VERIFY_URL,
+            cookies=cookies,
+            headers={
+                "Accept": "application/json, text/plain, */*",
+                "Referer": "https://www.tiktok.com/",
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/128.0.0.0 Safari/537.36"
+                ),
+            },
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        _set_tiktok_verification(
+            entry,
+            "unchecked",
+            f"Verifikasi TikTok tidak tersedia ({type(exc).__name__}); session belum dinyatakan aman.",
+            status="ready",
+        )
+        return
+    body = response.text[:4000].lower()
+    if response.status_code == 429 or "rate limit" in body:
+        cooldown_until = datetime.fromtimestamp(time.time() + 900).astimezone().isoformat()
+        _set_tiktok_verification(
+            entry,
+            "failed",
+            "TikTok membatasi permintaan verifikasi; session masuk cooldown 15 menit.",
+            status="cooldown",
+            cooldown_until=cooldown_until,
+        )
+        return
+    if response.status_code in {401, 403} or any(
+        marker in body for marker in ("captcha", "verify-center", "login_required", "not login")
+    ):
+        _set_tiktok_verification(
+            entry,
+            "failed",
+            f"TikTok menolak session pada verifikasi autentikasi (HTTP {response.status_code}).",
+            status="invalid",
+        )
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    data = payload.get("data") if isinstance(payload, dict) else None
+    account = data if isinstance(data, dict) else {}
+    identity = account.get("user_id") or account.get("username") or account.get("unique_id")
+    logged_in = account.get("is_login") is True or account.get("logged_in") is True
+    if response.ok and (identity or logged_in):
+        username = account.get("username") or account.get("unique_id")
+        if username:
+            entry["username"] = str(username)
+        _set_tiktok_verification(
+            entry,
+            "verified",
+            "Session lolos permintaan autentikasi ringan TikTok.",
+            status="ready",
+        )
+        return
+    _set_tiktok_verification(
+        entry,
+        "failed" if response.ok else "unchecked",
+        (
+            "TikTok tidak mengembalikan identitas akun; session ditandai invalid."
+            if response.ok
+            else f"TikTok tidak dapat memverifikasi session (HTTP {response.status_code})."
+        ),
+        status="invalid" if response.ok else "ready",
+    )
+
+
+def _verify_all_tiktok_sessions(pool: dict) -> dict:
+    sessions = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+    for index, entry in enumerate(sessions):
+        _verify_tiktok_entry(entry)
+        if index + 1 < len(sessions):
+            time.sleep(1)
+    verified = [entry for entry in sessions if entry.get("verification_status") == "verified"]
+    if verified:
+        _activate_tiktok_session(pool, str(verified[0].get("id") or ""))
+    else:
+        pool["active_session_id"] = None
+        if os.path.isfile(SESSION_FILE):
+            os.remove(SESSION_FILE)
+    _write_tiktok_pool(pool)
+    return pool
 
 
 def _activate_tiktok_session(pool: dict, session_id: str) -> bool:
@@ -1513,13 +1644,22 @@ def _public_tiktok_sessions(pool: dict) -> list[dict]:
             "id": str(entry.get("id") or ""),
             "username": str(entry.get("username") or entry.get("label") or "Session"),
             "label": str(entry.get("label") or entry.get("username") or "Session"),
-            "status": "ready" if _tiktok_entry_ready(entry) else "invalid",
+            "status": (
+                "cooldown"
+                if entry.get("status") == "cooldown"
+                else "ready"
+                if _tiktok_entry_ready(entry)
+                else "invalid"
+            ),
             "active": _tiktok_entry_ready(entry),
             "default": entry.get("id") == active_id,
             "updated_at": entry.get("saved_at"),
             "last_used_at": entry.get("last_used_at"),
             "cooldown_until": entry.get("cooldown_until"),
             "failure_count": int(entry.get("failure_count") or 0),
+            "verification_status": str(entry.get("verification_status") or "unchecked"),
+            "verified_at": entry.get("verified_at"),
+            "verification_message": entry.get("verification_message"),
         }
         for entry in pool.get("sessions", [])
         if isinstance(entry, dict)
@@ -1560,6 +1700,16 @@ def save_cookies(req: CookieSaveRequest):
 
     pool = _read_tiktok_pool()
     session_id = _tiktok_session_id(tiktok_cookies)
+    existing_session = any(
+        isinstance(item, dict) and item.get("id") == session_id
+        for item in pool.get("sessions", [])
+    )
+    if not existing_session and len(pool.get("sessions", [])) >= MAX_SESSION_SLOTS:
+        raise HTTPException(
+            409,
+            f"Maksimal {MAX_SESSION_SLOTS} session TikTok. "
+            "Hapus satu slot sebelum menambahkan session baru.",
+        )
     entry = {
         "id": session_id,
         "label": f"TikTok {len(pool['sessions']) + 1}",
@@ -1569,21 +1719,32 @@ def save_cookies(req: CookieSaveRequest):
         "status": "ready",
         "failure_count": 0,
         "last_used_at": None,
+        "verification_status": "unchecked",
+        "verified_at": None,
+        "verification_message": "Session baru belum diverifikasi langsung.",
     }
     pool["sessions"] = [
         item for item in pool.get("sessions", [])
         if isinstance(item, dict) and item.get("id") != session_id
     ] + [entry]
     _activate_tiktok_session(pool, session_id)
-    _write_tiktok_pool(pool)
+    pool = _verify_all_tiktok_sessions(pool)
+
+    public_sessions = _public_tiktok_sessions(pool)
+    healthy_count = sum(
+        1 for item in public_sessions if item.get("verification_status") == "verified"
+    )
 
     ok(f"🍪 {len(tiktok_cookies)} cookies tersimpan")
     return success({
         "saved":          True,
         "total_cookies":  len(tiktok_cookies),
         "has_sessionid":  "sessionid" in names,
-        "active_session_id": session_id,
-        "sessions": _public_tiktok_sessions(pool),
+        "active_session_id": pool.get("active_session_id"),
+        "sessions": public_sessions,
+        "healthy_session_count": healthy_count,
+        "total_session_count": len(public_sessions),
+        "slot_limit": MAX_SESSION_SLOTS,
     }, f"{len(tiktok_cookies)} cookies tersimpan")
 
 
@@ -1604,11 +1765,19 @@ def cookies_status():
             )
             _write_tiktok_pool(pool)
         else:
+            public_sessions = _public_tiktok_sessions(pool)
             return success({
                 "valid": False,
                 "exists": bool(pool.get("sessions")),
                 "active_session_id": None,
-                "sessions": _public_tiktok_sessions(pool),
+                "sessions": public_sessions,
+                "healthy_session_count": sum(
+                    1
+                    for item in public_sessions
+                    if item.get("verification_status") == "verified"
+                ),
+                "total_session_count": len(public_sessions),
+                "slot_limit": MAX_SESSION_SLOTS,
             }, "Belum ada cookie valid")
     try:
         data = active or {}
@@ -1621,6 +1790,10 @@ def cookies_status():
                 sessionid_expiry = c.get("expirationDate") or c.get("expires")
                 break
 
+        public_sessions = _public_tiktok_sessions(pool)
+        healthy_count = sum(
+            1 for item in public_sessions if item.get("verification_status") == "verified"
+        )
         return success({
             "valid":              REQUIRED_COOKIES.issubset(names),
             "exists":             True,
@@ -1629,7 +1802,10 @@ def cookies_status():
             "saved_at":           data.get("saved_at", ""),
             "sessionid_expiry":   sessionid_expiry,
             "active_session_id": active_id,
-            "sessions": _public_tiktok_sessions(pool),
+            "sessions": public_sessions,
+            "healthy_session_count": healthy_count,
+            "total_session_count": len(public_sessions),
+            "slot_limit": MAX_SESSION_SLOTS,
         }, "Cookie ditemukan")
     except Exception as e:
         return success({"valid": False, "exists": True, "error": str(e)}, "Cookie rusak")
@@ -1667,6 +1843,9 @@ def rotate_cookies():
             entry["status"] = "invalid"
             entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
             entry["invalidated_at"] = datetime.now().isoformat()
+            entry["verification_status"] = "failed"
+            entry["verified_at"] = datetime.now().astimezone().isoformat()
+            entry["verification_message"] = "Session gagal saat actor berjalan dan dirotasi."
             break
     rotated = _rotate_tiktok_session(pool, str(failed_id) if failed_id else None)
     _write_tiktok_pool(pool)

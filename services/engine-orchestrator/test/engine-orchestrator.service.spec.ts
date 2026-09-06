@@ -578,6 +578,53 @@ describe("EngineOrchestratorService", () => {
     }
   });
 
+  it("normalizes partially verified session pools as degraded", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          status: "degraded",
+          sessionConfigured: true,
+          sessions: [
+            {
+              id: "ig-healthy",
+              username: "healthy",
+              status: "ready",
+              active: true,
+              verification_status: "verified",
+              verified_at: "2026-09-06T00:00:00Z",
+            },
+            {
+              id: "ig-rejected",
+              username: "rejected",
+              status: "invalid",
+              active: false,
+              verification_status: "failed",
+              verification_message: "Session Instagram ditolak.",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    try {
+      const status = await new HttpEngineClient().getSessionStatus({
+        ...definition,
+        platform: "instagram",
+        displayName: "Instagram Engine",
+        sessionPath: "/session",
+      });
+      assert.equal(status.status, "degraded");
+      assert.equal(status.healthySessionCount, 1);
+      assert.equal(status.totalSessionCount, 2);
+      assert.equal(status.slotLimit, 5);
+      assert.equal(status.sessions?.[0]?.verificationStatus, "verified");
+      assert.equal(status.sessions?.[1]?.verificationStatus, "failed");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("rejects incomplete social cookie payloads before calling an engine", async () => {
     const originalFetch = globalThis.fetch;
     let fetchCalled = false;

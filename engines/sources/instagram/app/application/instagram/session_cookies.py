@@ -1,13 +1,21 @@
 import json
 import hashlib
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from app.core.config import get_settings
 
 REQUIRED_COOKIES = {"sessionid", "ds_user_id", "csrftoken"}
+VERIFY_URL = "https://www.instagram.com/accounts/edit/"
+MAX_SESSION_SLOTS = 5
+
+
+class SessionCapacityError(ValueError):
+    pass
 
 
 class CookieSessionService:
@@ -101,6 +109,9 @@ class CookieSessionService:
             "failure_count": 0,
             "last_used_at": None,
             "cooldown_until": None,
+            "verification_status": "unchecked",
+            "verified_at": None,
+            "verification_message": "Session lama belum diverifikasi langsung.",
         }
 
     def _load_pool(self) -> dict[str, Any]:
@@ -129,7 +140,7 @@ class CookieSessionService:
         if not isinstance(cookies, list):
             return False
         missing, _, expired = self.validate(cookies)
-        return not missing and not expired and entry.get("status") != "invalid"
+        return not missing and not expired and entry.get("status") not in {"invalid", "cooldown"}
 
     def _activate(self, pool: dict[str, Any], session_id: str) -> bool:
         entry = next(
@@ -179,6 +190,15 @@ class CookieSessionService:
 
         pool = self._load_pool()
         session_id = self._session_id(cookies)
+        existing_session = any(
+            isinstance(item, dict) and item.get("id") == session_id
+            for item in pool.get("sessions", [])
+        )
+        if not existing_session and len(pool.get("sessions", [])) >= MAX_SESSION_SLOTS:
+            raise SessionCapacityError(
+                f"Maksimal {MAX_SESSION_SLOTS} session Instagram. "
+                "Hapus satu slot sebelum menambahkan session baru."
+            )
         supplied_username = (
             str(payload.get("username") or "").strip().lstrip("@")
             if isinstance(payload, dict)
@@ -200,6 +220,9 @@ class CookieSessionService:
             "failure_count": 0,
             "last_used_at": None,
             "cooldown_until": None,
+            "verification_status": "unchecked",
+            "verified_at": None,
+            "verification_message": "Menunggu verifikasi langsung.",
         }
         sessions = [
             item
@@ -227,6 +250,8 @@ class CookieSessionService:
                 entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
                 entry["last_error"] = message
                 entry["invalidated_at"] = datetime.now().isoformat()
+                entry["verification_status"] = "failed"
+                entry["verification_message"] = message
                 break
         rotated = True
         if session_id == active_id:
@@ -250,6 +275,152 @@ class CookieSessionService:
             encoding="utf-8",
         )
         return False
+
+    def mark_session_verified(self, session_id: str | None, message: str = "Autentikasi berhasil.") -> bool:
+        if not session_id:
+            return False
+        pool = self._load_pool()
+        verified_at = datetime.now(timezone.utc).isoformat()
+        found = False
+        for entry in pool.get("sessions", []):
+            if isinstance(entry, dict) and entry.get("id") == session_id:
+                entry["status"] = "ready"
+                entry["verification_status"] = "verified"
+                entry["verified_at"] = verified_at
+                entry["verification_message"] = message
+                entry["cooldown_until"] = None
+                entry.pop("last_error", None)
+                found = True
+                break
+        if found:
+            self._save_pool(pool)
+        return found
+
+    def mark_active_verified(self, message: str = "Autentikasi berhasil.") -> bool:
+        pool = self._load_pool()
+        active_id = pool.get("active_session_id")
+        return self.mark_session_verified(str(active_id) if active_id else None, message)
+
+    def verify_all_sessions(self) -> dict[str, Any]:
+        pool = self._load_pool()
+        sessions = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+        for index, entry in enumerate(sessions):
+            self._verify_entry(entry)
+            if index + 1 < len(sessions):
+                time.sleep(1)
+
+        verified = [
+            entry for entry in sessions if entry.get("verification_status") == "verified"
+        ]
+        active_id = pool.get("active_session_id")
+        active = next((entry for entry in verified if entry.get("id") == active_id), None)
+        if not active:
+            if verified:
+                self._activate(pool, str(verified[0].get("id")))
+            else:
+                pool["active_session_id"] = None
+                path = self.session_path()
+                if path.exists():
+                    path.unlink()
+        self._save_pool(pool)
+        result = self.status(include_cookie_names=True)
+        result["healthy_session_count"] = len(verified)
+        result["total_session_count"] = len(sessions)
+        result["status"] = (
+            "ready"
+            if sessions and len(verified) == len(sessions)
+            else "degraded"
+            if verified
+            else "invalid"
+            if any(entry.get("verification_status") == "failed" for entry in sessions)
+            else "configured"
+        )
+        result["session_active"] = bool(verified)
+        return result
+
+    def _verify_entry(self, entry: dict[str, Any]) -> None:
+        cookies = entry.get("cookies")
+        now = datetime.now(timezone.utc)
+        if not isinstance(cookies, list):
+            self._set_verification(entry, "failed", "Cookie session tidak tersedia.", "invalid")
+            return
+        missing, _, expired = self.validate(cookies)
+        if missing or expired:
+            message = (
+                f"Cookie wajib tidak lengkap: {', '.join(missing)}"
+                if missing
+                else "Cookie session sudah kedaluwarsa."
+            )
+            self._set_verification(entry, "failed", message, "invalid")
+            return
+        cookie_values = {
+            str(cookie.get("name")): str(cookie.get("value") or "")
+            for cookie in cookies
+            if isinstance(cookie, dict) and cookie.get("name")
+        }
+        try:
+            # The private ``accounts/current_user`` JSON endpoint rejects otherwise
+            # valid web sessions when its expected mobile User-Agent changes.  A
+            # HEAD request to the login-protected account page is both lighter and
+            # mirrors the browser session contract: authenticated cookies return
+            # 200, while anonymous/expired cookies redirect to /accounts/login/.
+            response = requests.head(
+                VERIFY_URL,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                cookies=cookie_values,
+                timeout=15,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            self._set_verification(
+                entry,
+                "unchecked",
+                f"Verifikasi langsung tidak tersedia ({type(exc).__name__}).",
+                "ready",
+            )
+            return
+
+        body = response.text[:4000].lower()
+        location = str(response.headers.get("location") or "").lower()
+        if response.status_code == 429:
+            entry["cooldown_until"] = (now + timedelta(minutes=15)).isoformat()
+            self._set_verification(entry, "failed", "Instagram rate limit (HTTP 429).", "cooldown")
+            return
+        if response.status_code in {401, 403} or any(
+            marker in f"{location} {body}"
+            for marker in ("/accounts/login", "challenge_required", "checkpoint_required", "login_required")
+        ):
+            self._set_verification(entry, "failed", "Session Instagram ditolak.", "invalid")
+            return
+        if response.ok and not location:
+            self._set_verification(entry, "verified", "Autentikasi Instagram berhasil.", "ready")
+            entry["verified_at"] = now.isoformat()
+            entry["cooldown_until"] = None
+            entry.pop("last_error", None)
+            return
+        self._set_verification(
+            entry,
+            "unchecked",
+            f"Respons verifikasi Instagram tidak dapat dipastikan (HTTP {response.status_code}).",
+            "ready",
+        )
+
+    @staticmethod
+    def _set_verification(
+        entry: dict[str, Any], verification: str, message: str, status: str
+    ) -> None:
+        entry["verification_status"] = verification
+        entry["verification_message"] = message
+        entry["status"] = status
+        if verification != "verified":
+            entry["verified_at"] = None
 
     def prepare_parallel_sessions(self, limit: int | None = None) -> list[dict[str, str]]:
         pool = self._load_pool()
@@ -303,7 +474,7 @@ class CookieSessionService:
         sessions = [item for item in pool.get("sessions", []) if isinstance(item, dict)]
         changed = False
         for entry in sessions:
-            if entry.get("status") != "invalid" and not self._entry_ready(entry):
+            if entry.get("status") not in {"invalid", "cooldown"} and not self._entry_ready(entry):
                 entry["status"] = "invalid"
                 changed = True
         active_id = pool.get("active_session_id")
@@ -327,6 +498,7 @@ class CookieSessionService:
                 "expired": None,
                 "active_session_id": None,
                 "sessions": self._public_sessions(sessions, None),
+                "slot_limit": MAX_SESSION_SLOTS,
             }
         cookies = active.get("cookies") or []
         missing, user_id, expired = self.validate(cookies)
@@ -340,6 +512,7 @@ class CookieSessionService:
             "expired": expired,
             "active_session_id": active_id,
             "sessions": self._public_sessions(sessions, str(active_id)),
+            "slot_limit": MAX_SESSION_SLOTS,
         }
         health_path = self.health_path()
         if health_path.exists():
@@ -376,13 +549,23 @@ class CookieSessionService:
                     or entry.get("user_id")
                     or "Session"
                 ),
-                "status": "ready" if self._entry_ready(entry) else "invalid",
+                "status": (
+                    "cooldown"
+                    if entry.get("status") == "cooldown"
+                    else "ready"
+                    if self._entry_ready(entry)
+                    else "invalid"
+                ),
                 "active": self._entry_ready(entry),
                 "default": entry.get("id") == active_id,
                 "updated_at": entry.get("saved_at"),
                 "last_used_at": entry.get("last_used_at"),
                 "cooldown_until": entry.get("cooldown_until"),
                 "failure_count": int(entry.get("failure_count") or 0),
+                "verification_status": entry.get("verification_status") or "unchecked",
+                "verified_at": entry.get("verified_at"),
+                "verification_message": entry.get("verification_message")
+                or "Session belum diverifikasi langsung.",
             }
             for entry in sessions
         ]

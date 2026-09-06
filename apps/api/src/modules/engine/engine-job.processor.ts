@@ -46,6 +46,8 @@ export class EngineJobProcessor {
             ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
             : {}),
         });
+        const actionRequired = this.actionRequiredDiagnostic(current.output);
+        if (actionRequired) await this.notifyActionRequired(message, actionRequired);
       }
       return;
     }
@@ -77,6 +79,8 @@ export class EngineJobProcessor {
             ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
             : {}),
         });
+        const actionRequired = this.actionRequiredDiagnostic(current.output);
+        if (actionRequired) await this.notifyActionRequired(message, actionRequired);
       }
       return;
     }
@@ -135,6 +139,8 @@ export class EngineJobProcessor {
         output = normalizeEngineResult(payload, current.input) as Prisma.InputJsonValue;
       }
 
+      const terminalActionRequired = this.actionRequiredDiagnostic(result, output);
+
       await this.repository.updateJob(current.id, {
         externalJobId: result.jobId,
         status,
@@ -159,6 +165,9 @@ export class EngineJobProcessor {
               }
             : {}),
         });
+        if (terminalActionRequired) {
+          await this.notifyActionRequired(message, terminalActionRequired);
+        }
       }
       if (status === JobStatus.FAILED) {
         await this.dataset?.markFailed(message.workspaceId, current.input, result.errorMessage);
@@ -530,6 +539,46 @@ export class EngineJobProcessor {
         rateLimited: classification.code === "rate_limited",
       })
       .catch(() => undefined);
+  }
+
+  private actionRequiredDiagnostic(...values: unknown[]): string | null {
+    const actionable = /\b(?:SESSION_REQUIRED|RATE_LIMITED|PROVIDER_COOLDOWN)\b/i;
+    const visit = (value: unknown, depth = 0): string | null => {
+      if (depth > 8 || value === null || value === undefined) return null;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const match = visit(item, depth + 1);
+          if (match) return match;
+        }
+        return null;
+      }
+      if (typeof value !== "object") return null;
+      const record = value as Record<string, unknown>;
+      for (const key of [
+        "errorCode",
+        "error_code",
+        "errorMessage",
+        "error_message",
+        "stopReason",
+        "stop_reason",
+      ]) {
+        const candidate = record[key];
+        if (typeof candidate === "string" && actionable.test(candidate)) return candidate;
+      }
+      if (typeof record.diagnostics === "string" && actionable.test(record.diagnostics)) {
+        return record.diagnostics;
+      }
+      for (const key of ["diagnostics", "result", "item", "data"]) {
+        const match = visit(record[key], depth + 1);
+        if (match) return match;
+      }
+      return null;
+    };
+    for (const value of values) {
+      const match = visit(value);
+      if (match) return match;
+    }
+    return null;
   }
 
   private pollInterval(platform: string): number {

@@ -274,6 +274,44 @@ describe("SchedulerRepository", () => {
     expect(preview.items.map((item) => item.datasetPostId)).toEqual(["high-engagement"]);
   });
 
+  it("orders relevant Instagram preview results by direct engagement and uses views as tie-breaker", async () => {
+    const post = (
+      id: string,
+      metrics: { likes?: bigint; comments?: bigint; shares?: bigint; views?: bigint },
+    ) => ({
+      id,
+      platform: "instagram",
+      official: false,
+      sourceUrl: `https://instagram.com/p/${id}`,
+      thumbnailUrl: null,
+      authorDisplayName: id,
+      authorUsername: id,
+      text: "Prabowo membahas agenda pemerintahan",
+      postedAt: new Date("2026-09-02T05:00:00.000Z"),
+      likeCount: metrics.likes ?? 0n,
+      commentCount: metrics.comments ?? 0n,
+      viewCount: metrics.views ?? 0n,
+      shareCount: metrics.shares ?? 0n,
+      keyword: { keyword: "Prabowo" },
+      masterTopic: { name: "Politik" },
+    });
+    const findMany = jest.fn(async () => [
+      post("views-only", { views: 1_000_000n }),
+      post("comments", { comments: 500n, views: 100n }),
+      post("mixed", { likes: 400n, shares: 100n, views: 1_000n }),
+    ]);
+    const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
+
+    const preview = await repository.datasetPreviewForSchedule("workspace-1", {
+      queries: ["Prabowo"],
+      platforms: ["instagram"],
+      limitPerPlatform: 2,
+      relevanceMode: "broad",
+    });
+
+    expect(preview.items.map((item) => item.datasetPostId)).toEqual(["mixed", "comments"]);
+  });
+
   it("backfills duplicate multi-query preview winners with zero-engagement matches", async () => {
     const record = (id: string, text: string, engagement: bigint) => ({
       id,

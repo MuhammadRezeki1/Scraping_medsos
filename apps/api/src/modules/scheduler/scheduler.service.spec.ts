@@ -320,6 +320,59 @@ describe("SchedulerService", () => {
     expect(report.whatsappSummary).toBe("Temuan utama tetap tersedia.");
   });
 
+  it("adds an evidence-based stance contract to every report source", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const serialize = (
+      service as unknown as {
+        serializeDailyReport(report: {
+          id: string;
+          title: string;
+          status: ReportStatus;
+          content: Record<string, unknown>;
+          updatedAt: Date;
+        }): {
+          sources: Array<{ stance: string; stanceBasis: string }>;
+        };
+      }
+    ).serializeDailyReport.bind(service);
+
+    const report = serialize({
+      id: "report-source-stance",
+      title: "Laporan dengan lampiran",
+      status: ReportStatus.PUBLISHED,
+      updatedAt: new Date("2026-09-06T12:00:00.000Z"),
+      content: {
+        commentStanceAnalysis: {
+          pro: [{ commentId: "comment-pro", author: "warga", text: "Saya mendukung" }],
+          kontra: [],
+          netral: [],
+        },
+        sources: [
+          {
+            platform: "instagram",
+            url: "https://instagram.com/p/pro",
+            topComments: [{ id: "comment-pro", author: "warga", text: "Saya mendukung" }],
+          },
+          {
+            platform: "twitter",
+            url: "https://x.com/media/status/1",
+            metadata: { sentiment: "negative" },
+          },
+          {
+            platform: "news",
+            url: "https://example.com/berita",
+          },
+        ],
+      },
+    });
+
+    expect(report.sources).toEqual([
+      expect.objectContaining({ stance: "PRO", stanceBasis: "classified_comments" }),
+      expect.objectContaining({ stance: "KONTRA", stanceBasis: "source_metadata" }),
+      expect.objectContaining({ stance: "BELUM DINILAI", stanceBasis: "unavailable" }),
+    ]);
+  });
+
   it("validates the end-date boundary using the WIB calendar day", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-20T18:30:00.000Z"));
     try {

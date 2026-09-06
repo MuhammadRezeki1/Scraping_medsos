@@ -4242,6 +4242,14 @@ export class SchedulerJobProcessor {
             (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
           );
         }
+        // The engine ranking above remains the relevance gate. For the final
+        // Instagram presentation only, order that relevant pool by direct
+        // interactions (likes + comments + shares), with views as a tie-break.
+        // This deliberately does not change acquisition, recovery, or engine
+        // dispatch behavior.
+        if (platform === "instagram") {
+          candidates = this.sortInstagramDisplayCandidates(candidates);
+        }
         let addedForQuery = 0;
         for (const source of candidates) {
           const key = `${platform}|${this.normalizedSourceUrl(String(source.url ?? ""))}`;
@@ -4315,6 +4323,41 @@ export class SchedulerJobProcessor {
       Number(source.sharesCount ?? source.shares ?? 0);
     if (!Number.isFinite(raw) || raw <= 0) return 0;
     return Math.min(100, Math.log10(raw + 1) * 20);
+  }
+
+  private sourceMetricValue(source: Record<string, unknown>, keys: string[]): number {
+    for (const key of keys) {
+      const value = Number(source[key]);
+      if (Number.isFinite(value) && value >= 0) return value;
+    }
+    return 0;
+  }
+
+  private instagramDisplayEngagement(source: Record<string, unknown>): number {
+    return (
+      this.sourceMetricValue(source, ["likesCount", "likeCount", "likes"]) +
+      this.sourceMetricValue(source, ["commentsCount", "commentCount", "comments"]) +
+      this.sourceMetricValue(source, ["sharesCount", "shareCount", "shares"])
+    );
+  }
+
+  private sortInstagramDisplayCandidates<T extends Record<string, unknown>>(candidates: T[]): T[] {
+    return [...candidates].sort((left, right) => {
+      const engagementDifference =
+        this.instagramDisplayEngagement(right) - this.instagramDisplayEngagement(left);
+      if (engagementDifference !== 0) return engagementDifference;
+      const viewsDifference =
+        this.sourceMetricValue(right, ["viewsCount", "viewCount", "views"]) -
+        this.sourceMetricValue(left, ["viewsCount", "viewCount", "views"]);
+      if (viewsDifference !== 0) return viewsDifference;
+      const dateDifference =
+        new Date(String(right.postedAt ?? "")).getTime() -
+        new Date(String(left.postedAt ?? "")).getTime();
+      if (Number.isFinite(dateDifference) && dateDifference !== 0) return dateDifference;
+      return String(left.url ?? left.sourceUrl ?? "").localeCompare(
+        String(right.url ?? right.sourceUrl ?? ""),
+      );
+    });
   }
 
   private extractSources(
@@ -4807,7 +4850,9 @@ export class SchedulerJobProcessor {
                   expansion_rounds: ranking.diagnostics.expansionRounds,
                 }),
               );
-              return ranking.items;
+              return platform === "instagram"
+                ? this.sortInstagramDisplayCandidates(ranking.items)
+                : ranking.items;
             })
           : rankingCandidates;
       const perPlatform = new Map<string, number>();

@@ -41,6 +41,9 @@ export function useEngineSessions(workspaceId: string | null, selectedPlatform: 
     queryClient.invalidateQueries({
       queryKey: ["workspace", workspaceId, "engines"],
     });
+    queryClient.invalidateQueries({
+      queryKey: ["workspace", workspaceId, "alerts"],
+    });
   };
 
   const updateSession = useMutation({

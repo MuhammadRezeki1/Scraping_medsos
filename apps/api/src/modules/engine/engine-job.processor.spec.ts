@@ -39,6 +39,71 @@ describe("EngineJobProcessor", () => {
     });
   });
 
+  it.each(["SESSION_REQUIRED", "RATE_LIMITED", "PROVIDER_COOLDOWN"])(
+    "raises an action alert from completed diagnostics: %s",
+    async (errorCode) => {
+      const completed = {
+        id: `diagnostic-${errorCode}`,
+        status: "COMPLETED",
+        input: { actor: "keyword_search", params: { keyword: "Krakatau" } },
+        output: {
+          status: "completed",
+          result: { diagnostics: { error_code: errorCode, error_message: "provider blocked" } },
+        },
+      };
+      const alerts = { notifyEngineAction: jest.fn(async () => undefined) };
+      const processor = new EngineJobProcessor(
+        { getJob: jest.fn(async () => completed) } as never,
+        {} as never,
+        {} as never,
+        alerts as never,
+      );
+
+      await processor.process({
+        registryJobId: completed.id,
+        workspaceId: "workspace-1",
+        userId: "user-1",
+        platform: "twitter",
+        request: { actor: "keyword_search", mode: "async", params: { keyword: "Krakatau" } },
+      });
+
+      expect(alerts.notifyEngineAction).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not treat an ordinary completed timeout diagnostic as a broken session", async () => {
+    const completed = {
+      id: "ordinary-timeout",
+      status: "COMPLETED",
+      input: { actor: "video_comments", params: { post_url: "https://example.com/video" } },
+      output: {
+        status: "completed",
+        result: { diagnostics: { error_code: "TIMEOUT", error_message: "Page.goto timeout" } },
+      },
+    };
+    const alerts = { notifyEngineAction: jest.fn(async () => undefined) };
+    const processor = new EngineJobProcessor(
+      { getJob: jest.fn(async () => completed) } as never,
+      {} as never,
+      {} as never,
+      alerts as never,
+    );
+
+    await processor.process({
+      registryJobId: completed.id,
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "tiktok",
+      request: {
+        actor: "video_comments",
+        mode: "async",
+        params: { post_url: "https://example.com/video" },
+      },
+    });
+
+    expect(alerts.notifyEngineAction).not.toHaveBeenCalled();
+  });
+
   it("does not impose a global processor lock; queue limiters own concurrency", async () => {
     let active = 0;
     let maximumActive = 0;

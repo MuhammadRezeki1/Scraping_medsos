@@ -11,7 +11,7 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   if (!message?.trim()) return null;
 
   const explicitSessionFailure =
-    /not logged in|not login|belum login|login required|redirect (?:ke )?login|session (?:is )?(?:inactive|expired|invalid)|unauthori[sz]ed|invalid cookie|cookie.*expired|no active accounts?|account.*inactive|checkpoint|challenge|verifikasi keamanan|security verification|captcha|captcha\/verification|memblokir session/i.test(
+    /not logged in|not login|belum login|login required|redirect (?:ke )?login|(?:session|sesi)(?:\s+(?:instagram|tiktok|twitter|x))?\s+(?:is\s+)?(?:inactive|expired|invalid|ditolak)|session[_\s-]?required|unauthori[sz]ed|invalid cookie|cookie.*expired|no active accounts?|account.*inactive|checkpoint|challenge|verifikasi keamanan|security verification|captcha|captcha\/verification|memblokir session/i.test(
       message,
     );
   const tiktokSessionRejected =

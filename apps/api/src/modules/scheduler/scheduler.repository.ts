@@ -363,11 +363,24 @@ export class SchedulerRepository {
       }
       return result;
     }, {});
+    const orderedMatches = [...matches].sort((left, right) => {
+      if (left.post.platform !== "instagram" || right.post.platform !== "instagram") return 0;
+      const leftEngagement =
+        Number(left.post.likeCount) + Number(left.post.commentCount) + Number(left.post.shareCount);
+      const rightEngagement =
+        Number(right.post.likeCount) +
+        Number(right.post.commentCount) +
+        Number(right.post.shareCount);
+      if (rightEngagement !== leftEngagement) return rightEngagement - leftEngagement;
+      const viewsDifference = Number(right.post.viewCount) - Number(left.post.viewCount);
+      if (viewsDifference !== 0) return viewsDifference;
+      return (right.post.postedAt?.getTime() ?? 0) - (left.post.postedAt?.getTime() ?? 0);
+    });
     const selectedById = new Map<string, (typeof matches)[number]>();
     for (const query of queries) {
       for (const platform of platforms) {
         let addedForQuery = 0;
-        for (const match of matches) {
+        for (const match of orderedMatches) {
           if (
             match.post.platform !== platform ||
             !match.matchedQueries.some(

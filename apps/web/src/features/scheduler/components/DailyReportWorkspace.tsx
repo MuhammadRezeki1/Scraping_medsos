@@ -39,7 +39,7 @@ type DailySource = NonNullable<SchedulerExecutionDetail["dailyReport"]>["sources
 type PlatformFilter = "all" | "instagram" | "tiktok" | "twitter" | "news";
 type SubjectFilter = "all" | string;
 type PeriodFilter = "7d" | "14d" | "30d" | "all";
-type SortField = "likesCount" | "commentsCount" | "viewsCount" | "sharesCount";
+type SortField = "engagementCount" | "likesCount" | "commentsCount" | "viewsCount" | "sharesCount";
 
 const PLATFORM_ORDER: PlatformFilter[] = ["all", "instagram", "tiktok", "twitter", "news"];
 const PLATFORM_META = {
@@ -108,7 +108,7 @@ export function DailyReportWorkspace({
   const [query, setQuery] = useState("");
   const [fromTime, setFromTime] = useState("00:00");
   const [toTime, setToTime] = useState("23:59");
-  const [sortFields, setSortFields] = useState<SortField[]>(["likesCount"]);
+  const [sortFields, setSortFields] = useState<SortField[]>(["engagementCount"]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(12);
   const [copied, setCopied] = useState(false);
@@ -280,7 +280,7 @@ export function DailyReportWorkspace({
       .filter((source) => inRange(source.postedAt, range.from, range.to, fromTime, toTime))
       .sort((left, right) => {
         for (const field of sortFields) {
-          const difference = right[field] - left[field];
+          const difference = sortMetric(right, field) - sortMetric(left, field);
           if (difference !== 0) return difference;
         }
         return Date.parse(right.postedAt || "") - Date.parse(left.postedAt || "");
@@ -501,6 +501,7 @@ export function DailyReportWorkspace({
           </span>
           {(
             [
+              ["engagementCount", "Engagement"],
               ["likesCount", "Likes"],
               ["commentsCount", "Komentar"],
               ["viewsCount", "Views"],
@@ -1227,6 +1228,13 @@ function numericMetric(value: unknown) {
   }
   const parsed = Number(digits) * multiplier;
   return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+}
+
+function sortMetric(source: DailySource, field: SortField): number {
+  if (field === "engagementCount") {
+    return source.likesCount + source.commentsCount + source.sharesCount;
+  }
+  return source[field];
 }
 
 function normalizePlatform(value: string): Exclude<PlatformFilter, "all"> {

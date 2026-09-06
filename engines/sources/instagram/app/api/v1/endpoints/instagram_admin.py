@@ -1,10 +1,11 @@
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.instagram.admin_api import admin_service
-from app.application.instagram.session_cookies import cookie_session_service
+from app.application.instagram.session_cookies import SessionCapacityError, cookie_session_service
 from app.core.responses import ok
 from app.core.security import require_admin_key
 from app.infrastructure.database import get_db
@@ -110,7 +111,10 @@ async def retry_webhook_delivery(delivery_uid: str, db: AsyncSession = Depends(g
 @router.post("/session/cookies")
 async def inject_session_cookies(payload: Any = Body(...)) -> dict:
     try:
-        status_data = cookie_session_service.save_raw_cookies(payload)
+        cookie_session_service.save_raw_cookies(payload)
+        status_data = await asyncio.to_thread(cookie_session_service.verify_all_sessions)
+    except SessionCapacityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ok("Instagram cookie session saved", status_data)

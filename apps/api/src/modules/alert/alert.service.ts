@@ -39,6 +39,15 @@ export class AlertService {
     return this.repository.resolveEngineSessionAlerts(workspaceId, platform, actorId);
   }
 
+  notifyEngineRecovery(input: {
+    workspaceId: string;
+    platform: string;
+    message: string;
+    actorId?: string;
+  }) {
+    return this.repository.createEngineRecoveryAlert(input);
+  }
+
   async detail(workspaceId: string, id: string) {
     const alert = await this.repository.findById(workspaceId, id);
     if (!alert) throw new NotFoundException("Alert not found");

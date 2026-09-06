@@ -58,6 +58,13 @@ const priorityValue: Record<QueuePriority, number> = {
 const SCHEDULER_REPORT_ETA_MS = 10 * 60_000;
 const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
 
+type ReportSourceStance = "PRO" | "KONTRA" | "NETRAL" | "BELUM DINILAI";
+
+interface ReportSourceStanceIndex {
+  byId: Map<string, ReportSourceStance>;
+  byFingerprint: Map<string, ReportSourceStance>;
+}
+
 interface EngineActorSchedule {
   type: "engine_actor";
   platform: SourcePlatform;
@@ -1167,6 +1174,21 @@ export class SchedulerService {
     const keyJudgments = this.publicAnalysisArray(intelligence?.keyJudgments);
     const intelligenceGaps = this.publicAnalysisArray(intelligence?.intelligenceGaps);
     const priorityActions = this.publicAnalysisArray(intelligence?.priorityActions);
+    const sourceStanceIndex = this.reportSourceStanceIndex(commentStance);
+    const sources = Array.isArray(content?.sources)
+      ? content.sources.flatMap((value) => {
+          const source = this.jsonRecord(value);
+          if (!source) return [];
+          const stance = this.reportSourceStance(source, sourceStanceIndex);
+          return [
+            {
+              ...source,
+              stance: stance.value,
+              stanceBasis: stance.basis,
+            },
+          ];
+        })
+      : [];
     return {
       id: report.id,
       title: report.title,
@@ -1251,8 +1273,105 @@ export class SchedulerService {
             ? processingMetrics.totalDurationMs
             : null,
       },
-      sources: Array.isArray(content?.sources) ? content.sources : [],
+      sources,
     };
+  }
+
+  private reportSourceStanceIndex(commentStance: Record<string, unknown> | null) {
+    const index: ReportSourceStanceIndex = {
+      byId: new Map<string, ReportSourceStance>(),
+      byFingerprint: new Map<string, ReportSourceStance>(),
+    };
+    if (!commentStance) return index;
+
+    for (const [key, value] of [
+      ["pro", "PRO"],
+      ["kontra", "KONTRA"],
+      ["netral", "NETRAL"],
+    ] as const) {
+      const entries = commentStance[key];
+      if (!Array.isArray(entries)) continue;
+      for (const entryValue of entries) {
+        const entry = this.jsonRecord(entryValue);
+        if (!entry) continue;
+        const id = String(entry.commentId ?? entry.id ?? "").trim();
+        if (id) index.byId.set(id, value);
+        const fingerprint = this.reportCommentFingerprint(entry.author, entry.text);
+        if (fingerprint) index.byFingerprint.set(fingerprint, value);
+      }
+    }
+    return index;
+  }
+
+  private reportSourceStance(
+    source: Record<string, unknown>,
+    index: ReportSourceStanceIndex,
+  ): {
+    value: ReportSourceStance;
+    basis: "source_metadata" | "classified_comments" | "unavailable";
+  } {
+    const metadata = this.jsonRecord(source.metadata);
+    const explicit = this.normalizedReportStance(
+      source.stance ??
+        source.sentiment ??
+        source.sikap ??
+        metadata?.stance ??
+        metadata?.sentiment ??
+        metadata?.sikap,
+    );
+    if (explicit) return { value: explicit, basis: "source_metadata" };
+
+    const counts: Record<Exclude<ReportSourceStance, "BELUM DINILAI">, number> = {
+      PRO: 0,
+      KONTRA: 0,
+      NETRAL: 0,
+    };
+    const comments = Array.isArray(source.topComments) ? source.topComments : [];
+    for (const value of comments) {
+      const comment = this.jsonRecord(value);
+      if (!comment) continue;
+      const id = String(comment.commentId ?? comment.id ?? "").trim();
+      const fingerprint = this.reportCommentFingerprint(comment.author, comment.text);
+      const stance = (id ? index.byId.get(id) : undefined) ?? index.byFingerprint.get(fingerprint);
+      if (stance && stance !== "BELUM DINILAI") counts[stance] += 1;
+    }
+
+    const ranked = (Object.entries(counts) as Array<[keyof typeof counts, number]>).sort(
+      (left, right) => right[1] - left[1],
+    );
+    if (!ranked[0] || ranked[0][1] === 0) {
+      return { value: "BELUM DINILAI", basis: "unavailable" };
+    }
+    if (ranked[1] && ranked[0][1] === ranked[1][1]) {
+      return { value: "NETRAL", basis: "classified_comments" };
+    }
+    return { value: ranked[0][0], basis: "classified_comments" };
+  }
+
+  private normalizedReportStance(
+    value: unknown,
+  ): Exclude<ReportSourceStance, "BELUM DINILAI"> | null {
+    if (typeof value !== "string") return null;
+    const normalized = value
+      .trim()
+      .toLocaleLowerCase("id-ID")
+      .replace(/[\s_-]+/g, " ");
+    if (["pro", "positive", "positif", "support", "mendukung"].includes(normalized)) {
+      return "PRO";
+    }
+    if (["kontra", "contra", "negative", "negatif", "oppose", "menolak"].includes(normalized)) {
+      return "KONTRA";
+    }
+    if (["netral", "neutral"].includes(normalized)) return "NETRAL";
+    return null;
+  }
+
+  private reportCommentFingerprint(author: unknown, text: unknown): string {
+    if (typeof text !== "string" || !text.trim()) return "";
+    const normalizedAuthor =
+      typeof author === "string" ? author.trim().toLocaleLowerCase("id-ID") : "";
+    const normalizedText = text.trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+    return `${normalizedAuthor}|${normalizedText}`;
   }
 
   private async hydrateDailyReportSources<T extends { sources: unknown[] }>(

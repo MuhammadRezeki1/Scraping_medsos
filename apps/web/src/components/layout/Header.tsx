@@ -12,6 +12,7 @@ import {
   LogOut,
   Command,
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   X,
 } from "lucide-react";
@@ -19,7 +20,7 @@ import { Button } from "../ui/button";
 import { useSidebarStore } from "../../stores/sidebar.store";
 import { useWorkspaceStore } from "../../stores/workspace.store";
 import { useAuth } from "../../features/auth/hooks/useAuth";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CommandPalette } from "../enterprise/CommandPalette";
 import { HealthIndicator } from "../enterprise/HealthIndicator";
@@ -37,32 +38,48 @@ export function Header() {
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [sessionNotice, setSessionNotice] = useState<AlertItem | null>(null);
-  const lastAlertId = useRef<string | null | undefined>(undefined);
   const alertsQuery = useAlertNotifications(activeWorkspace?.id ?? null);
-  const engineAlerts = useMemo(
-    () =>
-      (alertsQuery.data ?? [])
-        .filter(
-          (alert) =>
-            alert.source.startsWith("engine:") &&
-            ["ACTIVE", "ACKNOWLEDGED", "ESCALATED"].includes(alert.status),
-        )
-        .slice(0, 5),
+  const allEngineNotifications = useMemo(
+    () => (alertsQuery.data ?? []).filter((alert) => alert.source.startsWith("engine:")),
     [alertsQuery.data],
   );
+  const engineNotifications = useMemo(
+    () => allEngineNotifications.slice(0, 5),
+    [allEngineNotifications],
+  );
+  const activeEngineAlertCount = allEngineNotifications.filter((alert) =>
+    ["ACTIVE", "ACKNOWLEDGED", "ESCALATED"].includes(alert.status),
+  ).length;
+  const newestActiveEngineAlert =
+    allEngineNotifications.find((alert) =>
+      ["ACTIVE", "ACKNOWLEDGED", "ESCALATED"].includes(alert.status),
+    ) ?? null;
 
   useEffect(() => {
-    const newest = engineAlerts[0] ?? null;
-    if (lastAlertId.current === undefined) {
-      lastAlertId.current = newest?.id ?? null;
-      return;
+    const newest = newestActiveEngineAlert;
+    if (!newest || !activeWorkspace?.id) return;
+    const storageKey = `sios:shown-engine-session-alerts:${activeWorkspace.id}`;
+    let shownIds: string[] = [];
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "[]");
+      shownIds = Array.isArray(stored) ? stored.map(String) : [];
+    } catch {
+      shownIds = [];
     }
-    if (!newest || newest.id === lastAlertId.current) return;
-    lastAlertId.current = newest.id;
-    setSessionNotice(newest);
-    const timer = window.setTimeout(() => setSessionNotice(null), 8_000);
-    return () => window.clearTimeout(timer);
-  }, [engineAlerts]);
+    if (shownIds.includes(newest.id)) return;
+    window.sessionStorage.setItem(storageKey, JSON.stringify([...shownIds, newest.id].slice(-50)));
+    const showTimer = window.setTimeout(() => setSessionNotice(newest), 0);
+    const hideTimer = window.setTimeout(
+      () => setSessionNotice((current) => (current?.id === newest.id ? null : current)),
+      8_000,
+    );
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [activeWorkspace?.id, newestActiveEngineAlert]);
+
+  const recoveryNotice = sessionNotice?.source.endsWith(":recovery") ?? false;
 
   const handleLogout = async () => {
     await logout();
@@ -117,14 +134,14 @@ export function Header() {
               variant="ghost"
               size="icon"
               className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
-              aria-label={`${engineAlerts.length} active engine notifications`}
+              aria-label={`${activeEngineAlertCount} active engine notifications`}
               aria-expanded={isNotificationsOpen}
               onClick={() => setIsNotificationsOpen((open) => !open)}
             >
               <Bell className="h-4 w-4" />
-              {engineAlerts.length > 0 ? (
+              {activeEngineAlertCount > 0 ? (
                 <span className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
-                  {engineAlerts.length}
+                  {activeEngineAlertCount}
                 </span>
               ) : null}
             </Button>
@@ -133,32 +150,39 @@ export function Header() {
                 <div className="flex items-center justify-between border-b border-border px-3 py-2">
                   <p className="text-xs font-semibold">Engine Notifications</p>
                   <span className="text-[10px] text-muted-foreground">
-                    {engineAlerts.length} active
+                    {activeEngineAlertCount} active
                   </span>
                 </div>
                 <div className="max-h-80 overflow-y-auto">
-                  {engineAlerts.length > 0 ? (
-                    engineAlerts.map((alert) => (
-                      <button
-                        key={alert.id}
-                        type="button"
-                        onClick={() => {
-                          setIsNotificationsOpen(false);
-                          router.push("/alerts");
-                        }}
-                        className="block w-full border-b border-border px-3 py-3 text-left last:border-0 hover:bg-accent"
-                      >
-                        <span className="flex items-start gap-2">
-                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                          <span>
-                            <span className="block text-xs font-semibold">{alert.title}</span>
-                            <span className="mt-1 line-clamp-2 block text-[11px] leading-4 text-muted-foreground">
-                              {alert.message}
+                  {engineNotifications.length > 0 ? (
+                    engineNotifications.map((alert) => {
+                      const recovered = alert.source.endsWith(":recovery");
+                      return (
+                        <button
+                          key={alert.id}
+                          type="button"
+                          onClick={() => {
+                            setIsNotificationsOpen(false);
+                            router.push("/alerts");
+                          }}
+                          className="block w-full border-b border-border px-3 py-3 text-left last:border-0 hover:bg-accent"
+                        >
+                          <span className="flex items-start gap-2">
+                            {recovered ? (
+                              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                            ) : (
+                              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                            )}
+                            <span>
+                              <span className="block text-xs font-semibold">{alert.title}</span>
+                              <span className="mt-1 line-clamp-2 block text-[11px] leading-4 text-muted-foreground">
+                                {alert.message}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                      </button>
-                    ))
+                        </button>
+                      );
+                    })
                   ) : (
                     <p className="px-3 py-6 text-center text-xs text-muted-foreground">
                       No Data Available
@@ -238,10 +262,16 @@ export function Header() {
         <div
           role="alert"
           aria-live="assertive"
-          className="fixed right-4 top-16 z-[70] w-[min(24rem,calc(100vw-2rem))] rounded-md border border-amber-500/40 bg-popover p-3 shadow-xl"
+          className={`fixed right-4 top-16 z-[70] w-[min(24rem,calc(100vw-2rem))] rounded-md border bg-popover p-3 shadow-xl ${
+            recoveryNotice ? "border-emerald-500/40" : "border-amber-500/40"
+          }`}
         >
           <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+            {recoveryNotice ? (
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+            )}
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold">{sessionNotice.title}</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">

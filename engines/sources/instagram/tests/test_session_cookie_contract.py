@@ -5,6 +5,7 @@ import sys
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -13,7 +14,10 @@ from starlette.requests import Request
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
 
-from app.application.instagram.session_cookies import CookieSessionService  # noqa: E402
+from app.application.instagram.session_cookies import (  # noqa: E402
+    CookieSessionService,
+    SessionCapacityError,
+)
 from app.core.config import Settings  # noqa: E402
 from app.core.security import require_admin_key  # noqa: E402
 from engine_instagram.engine.cookie_injector import to_playwright_cookies  # noqa: E402
@@ -158,7 +162,7 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="omega-instagram-lanes-") as directory:
             session_file = Path(directory) / "ig_session.json"
             service.session_path = lambda: session_file
-            for index in range(6):
+            for index in range(5):
                 user_id = str(700000 + index)
                 cookies = [dict(cookie) for cookie in exported_cookies()]
                 for cookie in cookies:
@@ -170,13 +174,77 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
 
             lanes = service.prepare_parallel_sessions()
 
-            self.assertEqual(len(lanes), 6)
-            self.assertEqual(len({lane["path"] for lane in lanes}), 6)
+            self.assertEqual(len(lanes), 5)
+            self.assertEqual(len({lane["path"] for lane in lanes}), 5)
             self.assertTrue(all(Path(lane["path"]).is_file() for lane in lanes))
             self.assertTrue(all(item["active"] for item in service.status()["sessions"]))
             self.assertEqual(
                 sum(1 for item in service.status()["sessions"] if item["default"]),
                 1,
+            )
+
+    def test_cookie_pool_rejects_a_sixth_distinct_session(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-capacity-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            saved_payload = None
+            for index in range(5):
+                user_id = str(800000 + index)
+                cookies = [dict(cookie) for cookie in exported_cookies()]
+                for cookie in cookies:
+                    if cookie["name"] == "sessionid":
+                        cookie["value"] = f"{user_id}%3Asession-{index}"
+                    if cookie["name"] == "ds_user_id":
+                        cookie["value"] = user_id
+                saved_payload = {"cookies": cookies, "label": f"IG {index + 1}"}
+                service.save_raw_cookies(saved_payload)
+
+            # Updating one of the five existing identities remains allowed.
+            service.save_raw_cookies(saved_payload)
+
+            sixth = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in sixth:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "900000%3Asixth-session"
+                if cookie["name"] == "ds_user_id":
+                    cookie["value"] = "900000"
+            with self.assertRaises(SessionCapacityError):
+                service.save_raw_cookies({"cookies": sixth, "label": "IG enam"})
+
+    def test_live_verification_reports_degraded_when_one_session_is_rejected(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-verification-") as directory:
+            session_file = Path(directory) / "ig_session.json"
+            service.session_path = lambda: session_file
+            first = exported_cookies()
+            second = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in second:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "654321%3Arejected-session"
+                if cookie["name"] == "ds_user_id":
+                    cookie["value"] = "654321"
+            service.save_raw_cookies({"cookies": first, "label": "IG aman"})
+            service.save_raw_cookies({"cookies": second, "label": "IG ditolak"})
+
+            accepted = MagicMock(status_code=200, ok=True, text="", headers={})
+            rejected = MagicMock(
+                status_code=403,
+                ok=False,
+                text='{"message":"login_required"}',
+                headers={},
+            )
+            with patch(
+                "app.application.instagram.session_cookies.requests.head",
+                side_effect=[accepted, rejected],
+            ), patch("app.application.instagram.session_cookies.time.sleep"):
+                status = service.verify_all_sessions()
+
+            self.assertEqual(status["status"], "degraded")
+            self.assertEqual(status["healthy_session_count"], 1)
+            self.assertEqual(status["total_session_count"], 2)
+            self.assertEqual(
+                [item["verification_status"] for item in status["sessions"]],
+                ["verified", "failed"],
             )
 
 

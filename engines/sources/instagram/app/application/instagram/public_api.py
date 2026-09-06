@@ -136,6 +136,9 @@ class PublicApiService:
                     job_uid=job.job_uid,
                 )
                 self._raise_for_scraper_error(raw)
+            cookie_session_service.mark_active_verified(
+                "Job Instagram terautentikasi berhasil.",
+            )
             mapped = self._map_result(job.actor, raw)
             await self.results.create(
                 db,

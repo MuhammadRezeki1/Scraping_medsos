@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
 
 SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
@@ -70,7 +71,16 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"]["sessions"][0]["status"], "cooldown")
         self.assertEqual(result["data"]["sessions"][0]["cooldown_until"], "14:18:08")
 
-    async def test_cookie_editor_payload_persists_to_twscrape_account_pool(self) -> None:
+    @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
+    async def test_cookie_editor_payload_persists_to_twscrape_account_pool(
+        self, verify: AsyncMock
+    ) -> None:
+        verify.return_value = {
+            "verification_status": "verified",
+            "verified_at": "2026-09-06T00:00:00+00:00",
+            "verification_message": "Session verified in test.",
+            "status": "ready",
+        }
         original_database = settings.TWITTER_DB_PATH
         original_session_file = os.environ.get("TWITTER_SESSION_FILE")
         with tempfile.TemporaryDirectory(prefix="omega-twitter-session-") as directory:
@@ -99,7 +109,16 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     os.environ["TWITTER_SESSION_FILE"] = original_session_file
 
-    async def test_multiple_cookie_slots_are_kept_in_the_native_account_pool(self) -> None:
+    @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
+    async def test_multiple_cookie_slots_are_kept_in_the_native_account_pool(
+        self, verify: AsyncMock
+    ) -> None:
+        verify.return_value = {
+            "verification_status": "verified",
+            "verified_at": "2026-09-06T00:00:00+00:00",
+            "verification_message": "Session verified in test.",
+            "status": "ready",
+        }
         original_database = settings.TWITTER_DB_PATH
         original_session_file = os.environ.get("TWITTER_SESSION_FILE")
         with tempfile.TemporaryDirectory(prefix="omega-twitter-pool-") as directory:
@@ -139,6 +158,45 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(cleared["data"]["sessions"]), 1)
             finally:
                 settings.TWITTER_DB_PATH = original_database
+                if original_session_file is None:
+                    os.environ.pop("TWITTER_SESSION_FILE", None)
+                else:
+                    os.environ["TWITTER_SESSION_FILE"] = original_session_file
+
+    async def test_sixth_distinct_cookie_session_is_rejected(self) -> None:
+        original_session_file = os.environ.get("TWITTER_SESSION_FILE")
+        with tempfile.TemporaryDirectory(prefix="omega-twitter-capacity-") as directory:
+            session_file = Path(directory) / "twitter_session.json"
+            os.environ["TWITTER_SESSION_FILE"] = str(session_file)
+            session_file.with_suffix(".pool.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": [
+                            {"id": f"tw-existing-{index}", "cookies": []}
+                            for index in range(5)
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            try:
+                with self.assertRaises(HTTPException) as raised:
+                    await save_session(
+                        {
+                            "cookies": [
+                                {
+                                    "name": "auth_token",
+                                    "value": "sixth-token",
+                                    "domain": ".x.com",
+                                },
+                                {"name": "ct0", "value": "sixth-csrf", "domain": ".x.com"},
+                            ]
+                        },
+                        x_api_key=settings.PUBLIC_API_KEY,
+                    )
+                self.assertEqual(raised.exception.status_code, 409)
+            finally:
                 if original_session_file is None:
                     os.environ.pop("TWITTER_SESSION_FILE", None)
                 else:

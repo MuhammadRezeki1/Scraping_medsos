@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { ENGINE_SESSION_SLOT_LIMIT } from "@sios/engine-contracts";
 import type {
   CrawlRequest,
   EngineHealth,
@@ -231,18 +232,36 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
   const data = unwrap(payload);
   const nested = isRecord(data.data) ? data.data : data;
   const sessions: EngineSessionEntry[] | undefined = Array.isArray(nested.sessions)
-    ? nested.sessions.filter(isRecord).map((session): EngineSessionEntry => ({
-        id: text(session.id) ?? "unknown",
-        username: text(session.username) ?? text(session.label) ?? "Session",
-        status:
-          session.status === "invalid" || session.status === "cooldown" ? session.status : "ready",
-        active: session.active === true,
-        ...(typeof session.default === "boolean" ? { default: session.default } : {}),
-        updatedAt: text(session.updated_at ?? session.updatedAt) ?? null,
-        lastUsedAt: text(session.last_used_at ?? session.lastUsedAt) ?? null,
-        cooldownUntil: text(session.cooldown_until ?? session.cooldownUntil) ?? null,
-        failureCount: number(session.failure_count ?? session.failureCount),
-      }))
+    ? nested.sessions.filter(isRecord).map((session): EngineSessionEntry => {
+        const entryStatus =
+          session.status === "invalid" || session.status === "cooldown" ? session.status : "ready";
+        const rawVerification = text(
+          session.verification_status ?? session.verificationStatus,
+        )?.toLowerCase();
+        const verificationStatus =
+          rawVerification === "verified" ||
+          rawVerification === "failed" ||
+          rawVerification === "unchecked"
+            ? rawVerification
+            : entryStatus === "invalid" || entryStatus === "cooldown"
+              ? "failed"
+              : undefined;
+        return {
+          id: text(session.id) ?? "unknown",
+          username: text(session.username) ?? text(session.label) ?? "Session",
+          status: entryStatus,
+          active: session.active === true,
+          ...(typeof session.default === "boolean" ? { default: session.default } : {}),
+          updatedAt: text(session.updated_at ?? session.updatedAt) ?? null,
+          lastUsedAt: text(session.last_used_at ?? session.lastUsedAt) ?? null,
+          cooldownUntil: text(session.cooldown_until ?? session.cooldownUntil) ?? null,
+          failureCount: number(session.failure_count ?? session.failureCount),
+          ...(verificationStatus ? { verificationStatus } : {}),
+          verifiedAt: text(session.verified_at ?? session.verifiedAt) ?? null,
+          verificationMessage:
+            text(session.verification_message ?? session.verificationMessage) ?? null,
+        };
+      })
     : undefined;
   const ready =
     nested.session_active === true ||
@@ -257,6 +276,26 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
     nested.exists === true ||
     (sessions?.length ?? 0) > 0;
   const explicitStatus = text(nested.status)?.toLowerCase();
+  const hasVerification = sessions?.some((session) => session.verificationStatus !== undefined);
+  const totalSessionCount = Math.max(
+    number(nested.total_session_count ?? nested.totalSessionCount),
+    sessions?.length ?? 0,
+  );
+  const healthySessionCount = hasVerification
+    ? (sessions?.filter((session) => session.verificationStatus === "verified").length ?? 0)
+    : Math.max(
+        number(nested.healthy_session_count ?? nested.healthySessionCount),
+        sessions?.filter((session) => session.status === "ready").length ?? 0,
+      );
+  const verifiedState = hasVerification
+    ? healthySessionCount === totalSessionCount && totalSessionCount > 0
+      ? "ready"
+      : healthySessionCount > 0
+        ? "degraded"
+        : sessions?.some((session) => session.verificationStatus === "failed")
+          ? "invalid"
+          : "configured"
+    : null;
   const allSessionsInvalid =
     (sessions?.length ?? 0) > 0 && sessions?.every((session) => session.status === "invalid");
   const message =
@@ -273,13 +312,16 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
     status:
       explicitStatus === "not-required"
         ? "not-required"
-        : explicitStatus === "ready" || ready
-          ? "ready"
-          : explicitStatus === "invalid" || allSessionsInvalid || text(nested.error)
-            ? "invalid"
-            : configured
-              ? "configured"
-              : "missing",
+        : explicitStatus === "degraded"
+          ? "degraded"
+          : (verifiedState ??
+            (explicitStatus === "ready" || ready
+              ? "ready"
+              : explicitStatus === "invalid" || allSessionsInvalid || text(nested.error)
+                ? "invalid"
+                : configured
+                  ? "configured"
+                  : "missing")),
     message,
     updatedAt: text(nested.updated_at ?? nested.saved_at ?? nested.updatedAt) ?? null,
     activeSessionId:
@@ -287,6 +329,9 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
       sessions?.find((session) => session.active)?.id ??
       null,
     ...(sessions ? { sessions } : {}),
+    healthySessionCount,
+    totalSessionCount,
+    slotLimit: number(nested.slot_limit ?? nested.slotLimit) || ENGINE_SESSION_SLOT_LIMIT,
     details: isRecord(payload) ? payload : { data: payload },
   };
 }

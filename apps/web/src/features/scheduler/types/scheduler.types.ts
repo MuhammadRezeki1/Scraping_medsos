@@ -293,6 +293,8 @@ export interface SchedulerDailyReport {
     caption: string;
     title?: string;
     summary?: string;
+    stance?: "PRO" | "KONTRA" | "NETRAL" | "BELUM DINILAI";
+    stanceBasis?: "source_metadata" | "classified_comments" | "unavailable";
     normalizedCaption?: string;
     metadata?: Record<string, unknown>;
     url: string;

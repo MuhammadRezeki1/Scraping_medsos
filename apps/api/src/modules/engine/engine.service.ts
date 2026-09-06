@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 import { HealthStatus, InvestigationStatus, JobStatus, type Prisma } from "@prisma/client";
 import {
+  ENGINE_SESSION_SLOT_LIMIT,
   getEngineActor,
   getEngineActors,
   isSourcePlatform,
@@ -40,6 +41,7 @@ import { EngineRuntimeService } from "./engine-runtime.service";
 import { EngineDatasetIngestionService } from "./engine-dataset-ingestion.service";
 
 const ACTIVE_ENGINE_PLATFORMS = new Set(["twitter", "instagram", "tiktok", "news"]);
+const LIMITED_SESSION_PLATFORMS = new Set(["twitter", "instagram", "tiktok"]);
 
 export function jakartaCalendarDate(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -247,14 +249,20 @@ export class EngineService {
         // provisioned directly in the engine volume (or by a previous deploy)
         // while the API cache is stale. Validate those states against the real
         // engine instead of showing a false "missing" status in the UI.
-        if (sleeping.status === "missing" || sleeping.status === "invalid") {
+        if (
+          sleeping.status === "missing" ||
+          sleeping.status === "invalid" ||
+          sleeping.status === "degraded"
+        ) {
           try {
             const validated = await this.runtime.withEngine(platform, "session-status", () =>
               this.orchestrator.sessionStatus(platform),
             );
             await this.rememberSessionStatus(validated);
-            if (validated.configured && validated.status === "ready") {
+            if (this.allSessionsVerified(validated)) {
               await this.alerts.resolveEngineSessionAlerts(workspaceId, platform);
+            } else if (validated.configured && (validated.sessions?.length ?? 0) > 0) {
+              await this.notifySessionProblem(workspaceId, platform, validated);
             }
             return validated;
           } catch (error) {
@@ -264,7 +272,11 @@ export class EngineService {
             );
           }
         }
-        if (sleeping.status === "missing" || sleeping.status === "invalid") {
+        if (
+          sleeping.status === "missing" ||
+          sleeping.status === "invalid" ||
+          sleeping.status === "degraded"
+        ) {
           await this.alerts.notifyEngineAction({
             workspaceId,
             platform,
@@ -308,8 +320,10 @@ export class EngineService {
       };
     }
     await this.rememberSessionStatus(status);
-    if (status.configured && status.status === "ready") {
+    if (this.allSessionsVerified(status)) {
       await this.alerts.resolveEngineSessionAlerts(workspaceId, platform);
+    } else if (status.configured && (status.sessions?.length ?? 0) > 0) {
+      await this.notifySessionProblem(workspaceId, platform, status);
     }
     return status;
   }
@@ -324,6 +338,7 @@ export class EngineService {
     const lastKnownStatus =
       typeof metadata?.lastKnownStatus === "string" ? metadata.lastKnownStatus : null;
     const invalid = lastKnownStatus === "invalid";
+    const degraded = lastKnownStatus === "degraded";
     const updatedAt =
       typeof metadata?.updatedAt === "string"
         ? metadata.updatedAt
@@ -331,6 +346,14 @@ export class EngineService {
     const sessions = Array.isArray(metadata?.sessions)
       ? (metadata.sessions as EngineSessionStatus["sessions"])
       : undefined;
+    const healthySessionCount =
+      typeof metadata?.healthySessionCount === "number"
+        ? metadata.healthySessionCount
+        : (sessions?.filter((session) => session.verificationStatus === "verified").length ?? 0);
+    const totalSessionCount =
+      typeof metadata?.totalSessionCount === "number"
+        ? metadata.totalSessionCount
+        : (sessions?.length ?? 0);
     const activeSessionId =
       typeof metadata?.activeSessionId === "string" ? metadata.activeSessionId : null;
     return {
@@ -339,15 +362,20 @@ export class EngineService {
       required: true,
       kind: "cookies",
       configured,
-      status: invalid ? "invalid" : configured ? "configured" : "missing",
+      status: invalid ? "invalid" : degraded ? "degraded" : configured ? "configured" : "missing",
       message: invalid
         ? "Session terakhir terdeteksi tidak valid. Perbarui session sebelum engine digunakan kembali."
-        : configured
-          ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
-          : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
+        : degraded
+          ? "Sebagian session terakhir gagal diverifikasi. Perbarui slot yang invalid atau cooldown."
+          : configured
+            ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
+            : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
       updatedAt,
       activeSessionId,
       ...(sessions ? { sessions } : {}),
+      healthySessionCount,
+      totalSessionCount,
+      slotLimit: ENGINE_SESSION_SLOT_LIMIT,
       details: {
         runtimeStatus: "stopped",
         deferredValidation: true,
@@ -364,16 +392,71 @@ export class EngineService {
     input: UpsertEngineSessionDto,
   ) {
     await this.detail(workspaceId, platform);
+    await this.assertSessionSlotAvailable(platform);
     const status = await this.orchestrator.updateSession(platform, {
       ...(input.kind ? { kind: input.kind } : {}),
       payload: input.payload,
     });
     await this.rememberSessionStatus(status);
     await this.record(workspaceId, userId, "engine.session.update", platform);
-    if (status.configured && status.status === "ready") {
+    if (this.allSessionsVerified(status)) {
       await this.alerts.resolveEngineSessionAlerts(workspaceId, platform, userId);
+      await this.notifySessionRecovery(workspaceId, platform, status, userId);
+    } else if (status.configured && (status.sessions?.length ?? 0) > 0) {
+      await this.notifySessionProblem(workspaceId, platform, status);
     }
     return status;
+  }
+
+  private allSessionsVerified(status: EngineSessionStatus): boolean {
+    if (!status.configured || status.status !== "ready") return false;
+    const sessions = status.sessions ?? [];
+    if (sessions.length === 0) return !status.required;
+    const reportsVerification = sessions.some(
+      (session) => session.verificationStatus !== undefined,
+    );
+    if (!reportsVerification) return sessions.every((session) => session.status === "ready");
+    return sessions.every((session) => session.verificationStatus === "verified");
+  }
+
+  private async assertSessionSlotAvailable(platform: string): Promise<void> {
+    if (!LIMITED_SESSION_PLATFORMS.has(platform)) return;
+    const metadata = await this.repository.sessionMetadata(platform);
+    const value = jsonRecord(metadata?.value);
+    const sessions = Array.isArray(value?.sessions) ? value.sessions : [];
+    const total =
+      typeof value?.totalSessionCount === "number" ? value.totalSessionCount : sessions.length;
+    if (total >= ENGINE_SESSION_SLOT_LIMIT) {
+      throw new ConflictException(
+        `Maksimal ${ENGINE_SESSION_SLOT_LIMIT} session ${platform}. Hapus satu slot sebelum menambahkan session baru.`,
+      );
+    }
+  }
+
+  private notifySessionProblem(workspaceId: string, platform: string, status: EngineSessionStatus) {
+    const total = status.totalSessionCount ?? status.sessions?.length ?? 0;
+    const healthy = status.healthySessionCount ?? 0;
+    return this.alerts.notifyEngineAction({
+      workspaceId,
+      platform,
+      message: `${platform} belum aman: ${healthy}/${total} sesi lolos verifikasi. Perbarui sesi yang invalid atau masih belum terverifikasi.`,
+      rateLimited: status.sessions?.some((session) => session.status === "cooldown") ?? false,
+    });
+  }
+
+  private notifySessionRecovery(
+    workspaceId: string,
+    platform: string,
+    status: EngineSessionStatus,
+    actorId?: string,
+  ) {
+    const total = status.totalSessionCount ?? status.sessions?.length ?? 1;
+    return this.alerts.notifyEngineRecovery({
+      workspaceId,
+      platform,
+      ...(actorId ? { actorId } : {}),
+      message: `Semua ${total} sesi ${platform} aman dan terverifikasi.`,
+    });
   }
 
   async clearSession(workspaceId: string, userId: string, platform: string, sessionId?: string) {
@@ -395,6 +478,11 @@ export class EngineService {
         updatedAt: status.updatedAt ?? new Date().toISOString(),
         activeSessionId: status.activeSessionId ?? null,
         sessions: status.sessions ?? [],
+        healthySessionCount: status.healthySessionCount ?? 0,
+        totalSessionCount: status.totalSessionCount ?? status.sessions?.length ?? 0,
+        ...(LIMITED_SESSION_PLATFORMS.has(status.platform)
+          ? { slotLimit: status.slotLimit ?? ENGINE_SESSION_SLOT_LIMIT }
+          : {}),
       } as unknown as Prisma.InputJsonValue);
     } catch (error) {
       this.logger.warn(

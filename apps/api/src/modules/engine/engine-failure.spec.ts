@@ -17,6 +17,9 @@ describe("classifyEngineFailure", () => {
     "Twitter has no active accounts",
     "Instagram meminta verifikasi keamanan pada akun/session",
     "Instagram challenge_required",
+    "SOURCE_ERROR: Session Instagram ditolak",
+    "Sesi ditolak oleh provider",
+    "SESSION_REQUIRED: cookie invalid",
   ])("recognizes social session failure: %s", (message) => {
     expect(classifyEngineFailure(message)?.code).toBe("session_required");
   });

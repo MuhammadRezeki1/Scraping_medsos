@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { JobNotFoundError } from "../application/job-service.js";
 
+const SESSION_SLOT_LIMIT = 5;
+
 function authorized(request) {
   const expected = process.env.ENGINE_API_KEY ?? "";
   const bearer = request.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -34,16 +36,32 @@ function response(job, result = null) {
 
 function sessionResponse(payload) {
   const data = payload?.data ?? payload ?? {};
-  const ready = data.valid === true;
+  const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  const healthySessionCount = sessions.filter(
+    (session) => session?.verification_status === "verified",
+  ).length;
+  const hasVerification = sessions.some((session) => session?.verification_status);
+  const allVerified = sessions.length > 0 && healthySessionCount === sessions.length;
+  const ready = hasVerification ? allVerified : data.valid === true;
   const configured = data.exists === true;
+  const status = ready
+    ? "ready"
+    : healthySessionCount > 0
+      ? "degraded"
+      : configured
+        ? "invalid"
+        : "missing";
   return {
     platform: "tiktok",
-    status: ready ? "ready" : configured ? "invalid" : "missing",
+    status,
     ready,
     sessionConfigured: configured,
     message: payload?.message ?? (ready ? "TikTok session ready" : "TikTok session missing"),
     activeSessionId: data.active_session_id ?? null,
-    sessions: Array.isArray(data.sessions) ? data.sessions : [],
+    sessions,
+    healthySessionCount,
+    totalSessionCount: sessions.length,
+    slotLimit: Number(data.slot_limit) || SESSION_SLOT_LIMIT,
     details: payload,
   };
 }
@@ -77,6 +95,12 @@ export function registerRoutes(app, service, runner) {
   app.post("/session", async (request, reply) => {
     const authError = authorized(request);
     if (authError) return reply.code(authError.status).send({ error: authError.message });
+    const current = sessionResponse(await runner.sessionStatus());
+    if (current.totalSessionCount >= current.slotLimit) {
+      return reply.code(409).send({
+        error: `Maksimal ${current.slotLimit} session TikTok. Hapus satu slot sebelum menambahkan session baru.`,
+      });
+    }
     await runner.saveSession(request.body);
     return reply.send(sessionResponse(await runner.sessionStatus()));
   });

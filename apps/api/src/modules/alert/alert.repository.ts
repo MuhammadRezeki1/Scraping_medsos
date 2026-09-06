@@ -157,7 +157,6 @@ export class AlertRepository {
         where: {
           workspaceId,
           source,
-          title: { startsWith: "Perbarui session", mode: "insensitive" },
           status: {
             in: [AlertStatus.ACTIVE, AlertStatus.ACKNOWLEDGED, AlertStatus.ESCALATED],
           },
@@ -186,6 +185,44 @@ export class AlertRepository {
         });
       }
       return alerts.length;
+    });
+  }
+
+  createEngineRecoveryAlert(input: {
+    workspaceId: string;
+    platform: string;
+    message: string;
+    actorId?: string;
+  }) {
+    const resolvedAt = new Date();
+    return this.prisma.alert.create({
+      data: {
+        workspaceId: input.workspaceId,
+        source: `engine:${input.platform}:recovery`,
+        title: `Session ${input.platform} aman`,
+        message: input.message,
+        severity: AlertSeverity.INFO,
+        status: AlertStatus.RESOLVED,
+        resolvedAt,
+        ...(input.actorId ? { resolvedById: input.actorId } : {}),
+        history: {
+          create: {
+            workspaceId: input.workspaceId,
+            status: AlertStatus.RESOLVED,
+            event: "All engine sessions passed live verification",
+            ...(input.actorId ? { actorId: input.actorId } : {}),
+          },
+        },
+        notifications: {
+          create: {
+            workspaceId: input.workspaceId,
+            destination: "dashboard",
+            status: NotificationStatus.SENT,
+            attempts: 1,
+            sentAt: resolvedAt,
+          },
+        },
+      },
     });
   }
 

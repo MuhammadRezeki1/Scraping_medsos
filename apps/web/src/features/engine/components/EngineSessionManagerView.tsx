@@ -7,6 +7,7 @@ import type {
   EngineSessionStatus,
   SourcePlatform,
 } from "@sios/engine-contracts";
+import { ENGINE_SESSION_SLOT_LIMIT } from "@sios/engine-contracts";
 import { Check, Copy, Cookie, Database, FileJson, RefreshCw, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "../../../components/common/EmptyState";
@@ -81,7 +82,7 @@ export function EngineSessionManagerView() {
   const [twitterDbBase64, setTwitterDbBase64] = useState("");
   const [localError, setLocalError] = useState("");
   const [dialog, setDialog] = useState<SessionDialog | null>(null);
-  const warnedSession = useRef("");
+  const warnedSessions = useRef(new Set<string>());
   const sessionLabelsStorageKey = activeWorkspaceId
     ? `${SESSION_LABELS_STORAGE_PREFIX}:${activeWorkspaceId}:${selectedPlatform}`
     : "";
@@ -123,11 +124,38 @@ export function EngineSessionManagerView() {
   const session = sessionQuery.data;
   const sessionDetails = useMemo(() => displaySessionDetails(session ?? {}), [session]);
   const sessionSlots = session?.sessions ?? [];
+  const sessionSlotLimit = session?.slotLimit ?? ENGINE_SESSION_SLOT_LIMIT;
+  const emptySessionSlots = Array.from({
+    length: Math.max(0, sessionSlotLimit - sessionSlots.length),
+  });
+  const sessionCapacityReached = sessionSlots.length >= sessionSlotLimit;
   useEffect(() => {
-    if (!session || (session.status !== "invalid" && session.status !== "missing")) return;
-    const warningKey = `${selectedPlatform}:${session.status}:${session.updatedAt ?? "unknown"}`;
-    if (warnedSession.current === warningKey) return;
-    warnedSession.current = warningKey;
+    if (!session) return;
+    if (
+      session.status !== "invalid" &&
+      session.status !== "missing" &&
+      session.status !== "degraded"
+    ) {
+      // A later invalid cycle should be allowed to notify again after the
+      // platform has genuinely recovered.
+      for (const key of warnedSessions.current) {
+        if (key.startsWith(`${selectedPlatform}:`)) warnedSessions.current.delete(key);
+      }
+      return;
+    }
+    const unhealthySessionIds = (session.sessions ?? [])
+      .filter(
+        (entry) =>
+          entry.status === "invalid" ||
+          entry.status === "cooldown" ||
+          entry.verificationStatus === "failed",
+      )
+      .map((entry) => entry.id)
+      .sort()
+      .join(",");
+    const warningKey = `${selectedPlatform}:${session.status}:${unhealthySessionIds}`;
+    if (warnedSessions.current.has(warningKey)) return;
+    warnedSessions.current.add(warningKey);
     setDialog({
       kind: "session-warning",
       title: `Session ${selectedEngine?.displayName ?? selectedPlatform} perlu diperbarui`,
@@ -169,6 +197,7 @@ export function EngineSessionManagerView() {
   const canSubmit =
     sessionManageable &&
     session?.required !== false &&
+    !sessionCapacityReached &&
     (kind === "account-db" ? Boolean(twitterDbBase64) : Boolean(sessionText.trim()));
 
   const resetInput = () => {
@@ -190,6 +219,11 @@ export function EngineSessionManagerView() {
   const requestSave = () => {
     setLocalError("");
     try {
+      if (sessionCapacityReached) {
+        throw new Error(
+          `Semua ${sessionSlotLimit} slot sudah terisi. Hapus satu slot sebelum menambahkan session baru.`,
+        );
+      }
       if (sessionText.length > MAX_SESSION_JSON_CHARACTERS) {
         throw new Error("Session JSON terlalu besar. Batas maksimum adalah 1 MB teks.");
       }
@@ -233,11 +267,24 @@ export function EngineSessionManagerView() {
             setSessionLabels((current) => ({ ...current, [savedSessionId]: savedLabel }));
           }
           resetInput();
-          setDialog({
-            kind: "success",
-            title: "Session berhasil disimpan",
-            description: `${selectedEngine?.displayName ?? selectedPlatform} berstatus ${status.status} dan session berlaku untuk seluruh actor ID platform ini.`,
-          });
+          const healthyCount = status.healthySessionCount ?? 0;
+          const totalCount = status.totalSessionCount ?? status.sessions?.length ?? 0;
+          const allVerified = status.status === "ready" && healthyCount === totalCount;
+          setDialog(
+            allVerified
+              ? {
+                  kind: "success",
+                  title: `Session ${selectedEngine?.displayName ?? selectedPlatform} aman`,
+                  description: `Session berhasil disimpan. ${healthyCount}/${totalCount} sesi lolos verifikasi.`,
+                }
+              : {
+                  kind: "session-warning",
+                  title: `Session ${selectedEngine?.displayName ?? selectedPlatform} perlu diperbarui`,
+                  description:
+                    status.message ||
+                    `Session berhasil disimpan, tetapi baru ${healthyCount}/${totalCount} sesi yang lolos verifikasi.`,
+                },
+          );
         },
         onError: () => setDialog(null),
       });
@@ -367,66 +414,97 @@ export function EngineSessionManagerView() {
               </div>
             ) : null}
 
-            {session?.required !== false && session?.supported !== false ? (
+            {session && session.required !== false && session.supported !== false ? (
               <div className="rounded-md border border-border p-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold text-foreground">Slot session</p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Semua slot ready ikut scraping keyword. Maksimal lima slot berjalan bersamaan;
-                      slot berikutnya tetap diproses dalam job yang sama.
+                      Hanya slot yang lolos verifikasi langsung yang dinyatakan aman. Slot invalid
+                      atau cooldown perlu diperbarui sebelum dipakai kembali.
                     </p>
                   </div>
-                  <Badge variant="info">{sessionSlots.length} slot</Badge>
-                </div>
-                {sessionSlots.length ? (
-                  <div className="mt-3 space-y-2">
-                    {sessionSlots.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-accent/30 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="truncate text-xs font-semibold text-foreground">
-                              {sessionLabels[entry.id] ?? entry.label ?? entry.username}
-                            </span>
-                            <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
-                            {entry.status === "ready" ? (
-                              <Badge variant="info">aktif scrape</Badge>
-                            ) : null}
-                            {entry.default ? <Badge variant="outline">default</Badge> : null}
-                          </div>
-                          <p className="mt-1 text-[11px] text-muted-foreground">
-                            {entry.failureCount ?? 0} kegagalan
-                            {entry.lastUsedAt
-                              ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
-                              : ""}
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="h-8 w-8 shrink-0 text-destructive"
-                          title={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
-                          aria-label={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
-                          onClick={() =>
-                            setDialog({
-                              kind: "confirm-clear",
-                              sessionId: entry.id,
-                              label: sessionLabels[entry.id] ?? entry.label ?? entry.username,
-                            })
-                          }
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    ))}
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Badge variant="info">
+                      {session.healthySessionCount ?? 0}/
+                      {session.totalSessionCount ?? sessionSlots.length} terverifikasi
+                    </Badge>
+                    <Badge variant={sessionCapacityReached ? "warning" : "outline"}>
+                      {sessionSlots.length}/{sessionSlotLimit} slot terisi
+                    </Badge>
                   </div>
-                ) : (
-                  <p className="mt-3 text-xs text-muted-foreground">Belum ada slot session.</p>
-                )}
+                </div>
+                <div className="mt-3 space-y-2">
+                  {sessionSlots.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-accent/30 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {sessionLabels[entry.id] ?? entry.label ?? entry.username}
+                          </span>
+                          <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
+                          {entry.verificationStatus === "verified" ? (
+                            <Badge variant="info">aktif scrape</Badge>
+                          ) : (
+                            <Badge variant="warning">
+                              {entry.verificationStatus === "failed"
+                                ? "verifikasi gagal"
+                                : "belum diverifikasi"}
+                            </Badge>
+                          )}
+                          {entry.default ? <Badge variant="outline">default</Badge> : null}
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {entry.failureCount ?? 0} kegagalan
+                          {entry.lastUsedAt
+                            ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
+                            : ""}
+                        </p>
+                        {entry.verificationMessage ? (
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {entry.verificationMessage}
+                          </p>
+                        ) : null}
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-8 w-8 shrink-0 text-destructive"
+                        title={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
+                        aria-label={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
+                        onClick={() =>
+                          setDialog({
+                            kind: "confirm-clear",
+                            sessionId: entry.id,
+                            label: sessionLabels[entry.id] ?? entry.label ?? entry.username,
+                          })
+                        }
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                  {emptySessionSlots.map((_, index) => (
+                    <div
+                      key={`empty-session-slot-${sessionSlots.length + index + 1}`}
+                      className="flex min-h-14 items-center justify-between gap-3 rounded-md border border-dashed border-border bg-background/40 px-3 py-2"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-muted-foreground">
+                          Slot {sessionSlots.length + index + 1}
+                        </p>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          Siap diisi session baru.
+                        </p>
+                      </div>
+                      <Badge variant="outline">kosong</Badge>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
 
@@ -560,7 +638,11 @@ export function EngineSessionManagerView() {
                   disabled={!canSubmit || updateSession.isPending}
                 >
                   <Upload className="h-4 w-4" />
-                  {updateSession.isPending ? "Menyimpan..." : "Tambah Session"}
+                  {updateSession.isPending
+                    ? "Menyimpan..."
+                    : sessionCapacityReached
+                      ? `Slot Penuh (${sessionSlotLimit}/${sessionSlotLimit})`
+                      : "Tambah Session"}
                 </Button>
               ) : null}
             </div>

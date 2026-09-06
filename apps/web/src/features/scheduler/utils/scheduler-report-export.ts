@@ -5,9 +5,12 @@ export function saveSchedulerExecutivePdf(report: SchedulerDailyReport): void {
   saveExecutiveReportPdf({
     ...report,
     classification: "CONFIDENTIAL",
+    formatLabel: "PANTAU ISU HARIAN",
     proContra: report.proContra,
     sources: report.sources.map((source) => ({
       ...source,
+      stance: source.stance,
+      summary: source.summary,
       likes: source.likesCount,
       views: source.viewsCount,
       comments: source.commentsCount,

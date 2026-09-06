@@ -1715,7 +1715,7 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
-  it("keeps the highest total engagement across views, comments, likes, and shares", () => {
+  it("selects Instagram display results by likes, comments, and shares with views as tie-breaker", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       limitSourcesForSchedule(
@@ -1747,27 +1747,30 @@ describe("SchedulerJobProcessor", () => {
       [
         {
           platform: "instagram",
-          caption: "Prabowo dengan views tertinggi",
+          caption: "Prabowo dengan views saja",
           url: "https://instagram.com/p/views",
-          viewsCount: 10_000,
+          viewsCount: 1_000_000,
         },
         {
           platform: "instagram",
           caption: "Prabowo dengan komentar tertinggi",
           url: "https://instagram.com/p/comments",
-          commentsCount: 5_000,
+          commentsCount: 500,
+          viewsCount: 100,
         },
         {
           platform: "instagram",
-          caption: "Prabowo dengan likes rendah",
-          url: "https://instagram.com/p/likes",
-          likesCount: 100,
+          caption: "Prabowo dengan interaksi campuran",
+          url: "https://instagram.com/p/mixed",
+          likesCount: 400,
+          sharesCount: 100,
+          viewsCount: 1_000,
         },
       ],
     );
 
     expect(limited.map((source) => source.url)).toEqual([
-      "https://instagram.com/p/views",
+      "https://instagram.com/p/mixed",
       "https://instagram.com/p/comments",
     ]);
   });
