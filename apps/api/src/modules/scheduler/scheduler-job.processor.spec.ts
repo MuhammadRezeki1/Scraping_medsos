@@ -1247,6 +1247,56 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
+  it("applies engagement thresholds only to the Dataset Center scan and inspects 500 candidates", async () => {
+    const findMany = jest.fn(async (_input: unknown) => []);
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      { datasetPost: { findMany } } as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+
+    await internals.datasetSourcesForSchedule(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Erupsi Anak Krakatau",
+          queries: ["Erupsi Anak Krakatau"],
+          relevanceMode: "broad",
+          targetPerPlatform: 50,
+          displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+          tasks: [],
+        },
+      },
+      ["Erupsi Anak Krakatau"],
+    );
+
+    const twitterCalls = findMany.mock.calls
+      .map(([input]) => input as { where: Record<string, unknown>; take: number })
+      .filter((input) => input.where.platform === "twitter");
+    expect(twitterCalls).toHaveLength(2);
+    for (const input of twitterCalls) {
+      expect(input.where).toMatchObject({
+        likeCount: { gte: 100 },
+        commentCount: { gte: 50 },
+      });
+    }
+    expect(twitterCalls.some((input) => input.take === 500)).toBe(true);
+
+    const instagramCalls = findMany.mock.calls
+      .map(([input]) => input as { where: Record<string, unknown> })
+      .filter((input) => input.where.platform === "instagram");
+    expect(instagramCalls.every((input) => !("likeCount" in input.where))).toBe(true);
+    expect(instagramCalls.every((input) => !("commentCount" in input.where))).toBe(true);
+  });
+
   it("keeps exact phrase News candidates ahead of noisy token expansion", async () => {
     const exactNews = {
       id: "news-kopdes-exact",

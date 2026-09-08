@@ -271,6 +271,14 @@ describe("SchedulerRepository", () => {
       relevanceMode: "broad",
       displayFilters: { instagram: { minLikes: 20, minComments: 5 } },
     });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          likeCount: { gte: 20 },
+          commentCount: { gte: 5 },
+        }),
+      }),
+    );
     expect(preview.items.map((item) => item.datasetPostId)).toEqual(["high-engagement"]);
   });
 

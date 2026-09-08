@@ -13,6 +13,7 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
+import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
 import { matchesSchedulerQuery, schedulerQueryDiscoveryTerms } from "./scheduler-query";
 import type { SchedulerTimingCandidate } from "./scheduler-time-spacing";
 
@@ -301,6 +302,9 @@ export class SchedulerRepository {
               ...(from || to
                 ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
                 : {}),
+              // Preview filtering happens against the persisted corpus. It
+              // must never narrow the upstream engine request.
+              ...schedulerDisplayFilterWhere(options.displayFilters?.[platform]),
               OR: discoveryTerms.flatMap((term) => [
                 { text: { contains: term, mode: "insensitive" as const } },
                 { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },

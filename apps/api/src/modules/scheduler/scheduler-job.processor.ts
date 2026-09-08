@@ -34,6 +34,7 @@ import {
   schedulerQueryTerms,
   type SchedulerQueryMode,
 } from "./scheduler-query";
+import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
 
 const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
@@ -4765,6 +4766,7 @@ export class SchedulerJobProcessor {
         .filter((value, index, values) => values.indexOf(value) === index)
         .slice(0, 8);
       for (const platform of platforms) {
+        const displayFilter = message.configuration.displayFilters?.[platform];
         const commonWhere = {
           workspaceId: message.workspaceId,
           ...(message.configuration.relevanceMode === "strict" ? { official: true } : {}),
@@ -4772,6 +4774,10 @@ export class SchedulerJobProcessor {
           sourceUrl: { not: null },
           platform,
           postedAt: { gte: from, lte: to },
+          // This is a Dataset Center selection constraint, not an acquisition
+          // parameter. Engine dispatch is independently guarded by
+          // assertNoDisplayThresholds().
+          ...schedulerDisplayFilterWhere(displayFilter),
         };
         const exactCandidates =
           exactTerms.length > 0
@@ -4840,7 +4846,10 @@ export class SchedulerJobProcessor {
             { viewCount: "desc" },
             { postedAt: "desc" },
           ],
-          take: Math.min(320, maximumPerKeywordPerPlatform * 16),
+          // Inspect at least the complete 350-record Twitter acquisition pool.
+          // The old 320 cap could discard valid multi-metric combinations
+          // before the display filter was evaluated.
+          take: Math.min(GENERAL_CANDIDATE_SAFE_LIMIT, maximumPerKeywordPerPlatform * 16),
         });
         for (const candidate of expandedCandidates) {
           if (candidate.platform === platform && !candidatesById.has(candidate.id)) {
@@ -4908,6 +4917,14 @@ export class SchedulerJobProcessor {
                   sourceAccepted: platformCandidates.length,
                   final_selected: ranking.diagnostics.finalSelectedCount,
                   expansion_rounds: ranking.diagnostics.expansionRounds,
+                  display_filter_stage: message.configuration.displayFilters?.[
+                    platform as SourcePlatform
+                  ]
+                    ? "dataset_selection"
+                    : "inactive",
+                  display_filter_forwarded_to_engine: false,
+                  display_filter:
+                    message.configuration.displayFilters?.[platform as SourcePlatform] ?? null,
                 }),
               );
               return platform === "instagram"
