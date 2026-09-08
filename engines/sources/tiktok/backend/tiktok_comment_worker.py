@@ -26,10 +26,11 @@ sys.path.insert(0, ENGINE_DIR)
 _scraper: Optional[Any] = None
 _session_ready = False
 _last_job_finished = 0.0
+LANE_ID = os.getenv("TIKTOK_COMMENT_LANE_ID", "1")
 
 
 def _log(message: str) -> None:
-    print(f"[persistent-comment-worker] {message}", file=sys.stderr, flush=True)
+    print(f"[persistent-comment-worker lane={LANE_ID}] {message}", file=sys.stderr, flush=True)
 
 
 def _close_scraper(*, shutdown: bool = False) -> None:
@@ -147,6 +148,8 @@ def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
         cooldown_max=int(payload.get("cooldown_max", 20)),
         adaptive=bool(payload.get("adaptive", False)),
         confidence_threshold=float(payload.get("confidence_threshold", 0.92)),
+        soft_timeout_seconds=float(payload.get("soft_timeout_seconds", 55)),
+        hard_timeout_seconds=float(payload.get("hard_timeout_seconds", 75)),
     )
     _log(
         "job complete; "

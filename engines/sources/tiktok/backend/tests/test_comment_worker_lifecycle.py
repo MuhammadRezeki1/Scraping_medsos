@@ -10,6 +10,7 @@ BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, BACKEND_DIR)
 
 import tiktok_comment_worker as worker  # noqa: E402
+import main as bridge  # noqa: E402
 
 
 class FakeScraper:
@@ -20,6 +21,7 @@ class FakeScraper:
         self.warm_up_calls = 0
         self.scrape_calls = 0
         self.page = None
+        self.last_kwargs = {}
 
     def session_health(self) -> dict:
         return {"healthy": self.healthy, "reason": "test"}
@@ -33,6 +35,7 @@ class FakeScraper:
 
     def scrape_all_checkpointed(self, _url: str, **_kwargs) -> dict:
         self.scrape_calls += 1
+        self.last_kwargs = _kwargs
         return {"comments_count": 1, "batches": 1}
 
     def close(self) -> None:
@@ -75,13 +78,22 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
             "max_total": 100,
         }
 
-        with patch.object(worker, "_log") as log:
+        with patch.dict(
+            os.environ,
+            {
+                "TIKTOK_MIN_GAP_SECONDS": "0",
+                "TIKTOK_COMMENT_INTER_POST_MIN": "0",
+                "TIKTOK_COMMENT_INTER_POST_MAX": "0",
+            },
+        ), patch.object(worker, "_log") as log:
             for _ in range(10):
                 worker._handle(payload)
 
         self.assertEqual(fake.initialize_calls, 1)
         self.assertEqual(fake.warm_up_calls, 1)
         self.assertEqual(fake.scrape_calls, 10)
+        self.assertEqual(fake.last_kwargs["soft_timeout_seconds"], 55.0)
+        self.assertEqual(fake.last_kwargs["hard_timeout_seconds"], 75.0)
         self.assertEqual(
             sum(call.args == ("job start; session_reused=true",) for call in log.call_args_list),
             10,
@@ -120,6 +132,41 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
         )
 
         self.assertEqual(fake.page.calls[0][0], "about:blank")
+
+
+class CommentBridgeConfigurationTests(unittest.TestCase):
+    def test_checkpoint_uses_safe_fixed_batch_confidence_and_deadlines(self) -> None:
+        captured = {}
+
+        def run(payload: dict, timeout: int) -> dict:
+            captured.update(payload)
+            captured["bridge_timeout"] = timeout
+            return {"comments_count": 1}
+
+        with patch.dict(
+            os.environ,
+            {
+                "TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS": "55",
+                "TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS": "75",
+            },
+        ), patch.object(bridge, "_run_persistent_comment_worker", side_effect=run):
+            bridge._scrape_video_checkpoint_engine(
+                "https://www.tiktok.com/@example/video/1",
+                300,
+                200,
+                0,
+                10,
+                20,
+                False,
+                True,
+                0.5,
+            )
+
+        self.assertEqual(captured["batch_size"], 20)
+        self.assertEqual(captured["confidence_threshold"], 0.92)
+        self.assertEqual(captured["soft_timeout_seconds"], 55)
+        self.assertEqual(captured["hard_timeout_seconds"], 75)
+        self.assertEqual(captured["bridge_timeout"], 75)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,6 @@ import time
 import uuid
 import atexit
 import logging
-import queue
 import signal
 import tempfile
 import threading
@@ -37,7 +36,12 @@ from pydantic import BaseModel, Field
 
 # ── Integrasi Deep Search TikTok ───────────────────────────────────────────
 # File tiktok_search_endpoints.py berada di folder yang sama dengan main.py
-from tiktok_browser_runtime import BROWSER_EXECUTION_LOCK, register_before_search
+from tiktok_browser_runtime import (
+    exclusive_browser_execution,
+    register_after_search,
+    register_before_search,
+)
+from tiktok_comment_lanes import CommentLaneManager
 from tiktok_search_endpoints import tiktok_search_router
 
 # `tiktok_search_checkpoint` di-import secara lazy oleh endpoint terkait,
@@ -260,9 +264,6 @@ _jobs: Dict[str, Dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
 _cancelled_jobs: set[str] = set()
 
-_engine_lock = BROWSER_EXECUTION_LOCK
-
-
 def _new_job(kind: str, label: str) -> str:
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
@@ -310,19 +311,17 @@ def _cleanup_old_jobs():
             _cancelled_jobs.discard(jid)
 
 
-def _run_job(job_id: str, fn, *args):
+def _run_job(job_id: str, kind: str, fn, *args):
     _cleanup_old_jobs()
     with _jobs_lock:
         if job_id in _cancelled_jobs:
             return
-    dbg(f"[job {job_id}] menunggu engine lock...")
-    with _engine_lock:
+    dbg(f"[job {job_id}] menunggu {'comment lane' if kind == 'checkpoint' else 'engine lock'}...")
+
+    def execute() -> None:
         with _jobs_lock:
             if job_id in _cancelled_jobs:
                 return
-        # A thread waiting for the single browser is still QUEUED. Marking it
-        # RUNNING before this lock made every pending TikTok request appear
-        # active and made cancellation target the wrong browser process.
         _update_job(job_id, status="running", started_at=datetime.now().isoformat())
         dbg(f"[job {job_id}] mulai eksekusi")
         try:
@@ -355,10 +354,16 @@ def _run_job(job_id: str, fn, *args):
             )
             err(f"[job {job_id}] gagal: {e}\n{tb}")
 
+    if kind == "checkpoint":
+        execute()
+    else:
+        with exclusive_browser_execution():
+            execute()
+
 
 def _launch_job(kind: str, label: str, fn, *args) -> str:
     job_id = _new_job(kind, label)
-    t = threading.Thread(target=_run_job, args=(job_id, fn, *args), daemon=True)
+    t = threading.Thread(target=_run_job, args=(job_id, kind, fn, *args), daemon=True)
     t.start()
     return job_id
 
@@ -485,127 +490,29 @@ def _run_python(script: str, timeout: int, tag: str) -> dict:
             pass
 
 
-# The Playwright sync API is thread-bound.  A dedicated child process owns one
-# browser for all checkpoint comment jobs, while this bridge retains timeout
-# and process-tree recovery control.
-_comment_worker_lock = threading.Lock()
-_comment_worker_process: Optional[subprocess.Popen] = None
-_comment_worker_responses: Optional[queue.Queue] = None
-
-
-def _stop_comment_worker() -> None:
-    global _comment_worker_process, _comment_worker_responses
-    process = _comment_worker_process
-    _comment_worker_process = None
-    _comment_worker_responses = None
-    if process is None or process.poll() is not None:
-        return
-    try:
-        if process.stdin:
-            process.stdin.close()
-        process.wait(timeout=5)
-    except Exception:
-        _terminate_process_tree(process)
-
-
-def _read_comment_worker(process: subprocess.Popen, responses: queue.Queue) -> None:
-    if not process.stdout:
-        responses.put({"__worker_error__": "persistent comment worker has no stdout"})
-        return
-    for line in process.stdout:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            warn(f"[video-checkpoint] ignored non-JSON worker output: {line[:160]}")
-            continue
-        responses.put(value)
-    responses.put({"__worker_error__": f"persistent comment worker exited rc={process.poll()}"})
-
-
-def _ensure_comment_worker() -> tuple[subprocess.Popen, queue.Queue]:
-    global _comment_worker_process, _comment_worker_responses
-    if _comment_worker_process is not None and _comment_worker_process.poll() is None:
-        assert _comment_worker_responses is not None
-        return _comment_worker_process, _comment_worker_responses
-
-    _stop_comment_worker()
-    worker_path = os.path.join(_HERE, "tiktok_comment_worker.py")
-    env = os.environ.copy()
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
-    env["TIKTOK_ENGINE_DIR"] = ENGINE_DIR
-    env["TIKTOK_BROWSER_PROFILE_DIR"] = os.environ.get(
-        "TIKTOK_COMMENT_BROWSER_PROFILE_DIR",
-        os.path.join(ENGINE_DIR, "tiktok_comment_profile_persistent"),
-    )
-    responses: queue.Queue = queue.Queue()
-    process = subprocess.Popen(
-        [sys.executable, worker_path],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=None,
-        text=True,
-        cwd=ENGINE_DIR,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        start_new_session=True,
-        bufsize=1,
-    )
-    threading.Thread(
-        target=_read_comment_worker,
-        args=(process, responses),
-        daemon=True,
-        name="tiktok-comment-worker-output",
-    ).start()
-    _comment_worker_process = process
-    _comment_worker_responses = responses
-    dbg(f"[video-checkpoint] persistent worker started pid={process.pid}")
-    return process, responses
+_comment_lanes = CommentLaneManager(
+    ENGINE_DIR,
+    os.path.join(_HERE, "tiktok_comment_worker.py"),
+    logger=log.info,
+)
 
 
 def _run_persistent_comment_worker(payload: dict, timeout: int) -> dict:
-    with _comment_worker_lock:
-        process, responses = _ensure_comment_worker()
-        try:
-            if not process.stdin:
-                raise RuntimeError("persistent comment worker has no stdin")
-            process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            process.stdin.flush()
-
-            deadline = time.monotonic() + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError(
-                        f"video-checkpoint timeout setelah {timeout}s; persistent worker dihentikan."
-                    )
-                try:
-                    response = responses.get(timeout=min(1.0, remaining))
-                except queue.Empty:
-                    if process.poll() is not None:
-                        raise RuntimeError(f"persistent comment worker exited rc={process.returncode}")
-                    continue
-                worker_error = response.get("__worker_error__") if isinstance(response, dict) else None
-                if worker_error:
-                    raise RuntimeError(str(worker_error))
-                return response
-        except Exception:
-            _stop_comment_worker()
-            raise
+    return _comment_lanes.run(payload, timeout)
 
 
-atexit.register(_stop_comment_worker)
-register_before_search(_stop_comment_worker)
+def _stop_comment_worker() -> None:
+    _comment_lanes.stop_all()
+
+
+atexit.register(_comment_lanes.stop_all)
+register_before_search(_comment_lanes.pause_and_drain)
+register_after_search(_comment_lanes.resume)
 
 
 @app.on_event("shutdown")
 def _shutdown_comment_worker() -> None:
-    with _comment_worker_lock:
-        _stop_comment_worker()
+    _comment_lanes.stop_all()
 
 
 def _save_json(data: dict, filename: str, output_dir: str) -> str:
@@ -776,20 +683,23 @@ def _scrape_video_checkpoint_engine(
     if os.environ.get("TIKTOK_COMMENT_FAST_MODE", "False").lower() == "true":
         cooldown_min = 0
         cooldown_max = 0
-    timeout = _estimate_checkpoint_timeout(max_total, batch_size)
+    soft_timeout = max(1, int(os.environ.get("TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS", "55")))
+    hard_timeout = max(soft_timeout, int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "75")))
     return _run_persistent_comment_worker(
         {
             "url": url,
-            "batch_size": int(batch_size),
+            "batch_size": 20,
             "max_total": int(max_total),
             "sort_type": int(sort_type),
             "cooldown_min": int(cooldown_min),
             "cooldown_max": int(cooldown_max),
             "analyze_sentiment": bool(analyze_sentiment),
             "adaptive": bool(adaptive),
-            "confidence_threshold": float(confidence_threshold),
+            "confidence_threshold": 0.92,
+            "soft_timeout_seconds": soft_timeout,
+            "hard_timeout_seconds": hard_timeout,
         },
-        timeout,
+        hard_timeout,
     )
 
 
@@ -933,7 +843,11 @@ def _job_scrape_video_checkpoint(
         bool(adaptive), confidence_threshold,
     )
     retrieval = result.get("retrieval") or {}
-    if not bool(adaptive) and not retrieval.get("complete", False):
+    has_valid_partial = (
+        retrieval.get("stop_reason") == "SOFT_DEADLINE_REACHED"
+        and int(result.get("comments_count") or 0) > 0
+    )
+    if not bool(adaptive) and not retrieval.get("complete", False) and not has_valid_partial:
         reason = retrieval.get("interrupted_reason") or retrieval.get("stop_reason") or "unknown"
         raise RuntimeError(
             f"Pengambilan komentar TikTok tidak lengkap ({reason}); hasil parsial tidak diterima"
@@ -1850,8 +1764,7 @@ def rotate_cookies():
     rotated = _rotate_tiktok_session(pool, str(failed_id) if failed_id else None)
     _write_tiktok_pool(pool)
     if rotated:
-        with _comment_worker_lock:
-            _stop_comment_worker()
+        _comment_lanes.stop_all()
     return success({
         "rotated": rotated,
         "active_session_id": pool.get("active_session_id"),

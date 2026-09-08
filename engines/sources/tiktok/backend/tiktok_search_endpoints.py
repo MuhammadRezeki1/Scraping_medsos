@@ -23,7 +23,7 @@ from typing import List, Optional, Any
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from tiktok_browser_runtime import BROWSER_EXECUTION_LOCK, prepare_search
+from tiktok_browser_runtime import exclusive_browser_execution
 
 # ============================================================================
 # PATH CONFIGURATION
@@ -800,8 +800,7 @@ def search_discover(req: DiscoverRequest):
     if not q:
         return _failure("Query kosong")
     try:
-        with BROWSER_EXECUTION_LOCK:
-            prepare_search()
+        with exclusive_browser_execution():
             result = _run_discover(q)
         if not result.get("success"):
             return _failure(result.get("error") or "Discover gagal", result)
@@ -814,8 +813,7 @@ def search_discover(req: DiscoverRequest):
 def search_hashtag_endpoint(req: SearchHashtagRequest):
     max_posts = max(1, min(req.max_posts, 500))
     try:
-        with BROWSER_EXECUTION_LOCK:
-            prepare_search()
+        with exclusive_browser_execution():
             result = _run_parallel_search(
                 keyword=(req.keyword or req.hashtag).strip(),
                 hashtag=req.hashtag,
@@ -841,8 +839,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 def search_keyword_endpoint(req: SearchKeywordRequest):
     max_posts = max(1, min(req.max_posts, 500))
     try:
-        with BROWSER_EXECUTION_LOCK:
-            prepare_search()
+        with exclusive_browser_execution():
             result = _run_parallel_search(
                 keyword=req.keyword,
                 hashtag="",

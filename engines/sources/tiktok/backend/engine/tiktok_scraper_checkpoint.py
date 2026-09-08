@@ -305,7 +305,20 @@ class TikTokCheckpointMixin:
         adaptive: bool = False,
         confidence_threshold: float = 0.92,
         snapshot_dir: Optional[str] = None,
+        soft_timeout_seconds: float = 55,
+        hard_timeout_seconds: float = 75,
     ) -> Dict:
+        started_monotonic = time.monotonic()
+        soft_timeout_seconds = max(1.0, float(soft_timeout_seconds))
+        hard_timeout_seconds = max(soft_timeout_seconds, float(hard_timeout_seconds))
+
+        def elapsed_seconds() -> float:
+            return time.monotonic() - started_monotonic
+
+        def enforce_hard_deadline() -> None:
+            if elapsed_seconds() >= hard_timeout_seconds:
+                raise TimeoutError("TIKTOK_COMMENT_HARD_DEADLINE_REACHED")
+
         st = DEFAULT_SORT_TYPE if sort_type is None else int(sort_type)
         all_comments: List[Dict] = []
         seen = set()
@@ -384,6 +397,7 @@ class TikTokCheckpointMixin:
 
             # ── LOOP BATCH: TANPA navigasi ulang ──
             while len(all_comments) < max_total:
+                enforce_hard_deadline()
                 batch_idx += 1
                 remaining = max_total - len(all_comments)
                 this_batch = min(batch_size, remaining)
@@ -394,6 +408,7 @@ class TikTokCheckpointMixin:
                 raw, new_cursor, has_more = self._fetch_batch_cdp_tiktok(
                     video_id, this_batch, cursor, st
                 )
+                enforce_hard_deadline()
 
                 if not raw:
                     print(Fore.YELLOW + "   ℹ️  Batch kosong / ke-challenge — hentikan loop.")
@@ -456,6 +471,15 @@ class TikTokCheckpointMixin:
                         stop_reason = "MAX_BUDGET_REACHED"
                         break
 
+                if fetched_this_run > 0 and elapsed_seconds() >= soft_timeout_seconds:
+                    stop_reason = "SOFT_DEADLINE_REACHED"
+                    print(
+                        Fore.YELLOW
+                        + f"   Soft deadline {soft_timeout_seconds:.0f}s tercapai; "
+                        + f"simpan {len(all_comments)} komentar valid."
+                    )
+                    break
+
                 if getattr(self, "_checkpoint_interrupted_reason", None):
                     stop_reason = "SOURCE_INTERRUPTED"
                     break
@@ -471,6 +495,7 @@ class TikTokCheckpointMixin:
                 cursor = new_cursor
 
                 if fetched_this_run < max_total and cooldown_max > 0:
+                    enforce_hard_deadline()
                     cd = random.uniform(cooldown_min, cooldown_max)
                     print(Fore.YELLOW + f"\n😴 Cooldown antar batch {cd:.0f}s (tanpa reload)...")
                     time.sleep(cd)
@@ -540,6 +565,7 @@ class TikTokCheckpointMixin:
                 "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
                 "complete": stop_reason
                 in {"SOURCE_EXHAUSTED", "MAX_BUDGET_REACHED", "CONFIDENCE_REACHED"},
+                "partial": stop_reason == "SOFT_DEADLINE_REACHED" and bool(all_comments),
             },
         }
 
