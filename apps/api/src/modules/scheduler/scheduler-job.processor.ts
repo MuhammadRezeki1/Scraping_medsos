@@ -822,11 +822,6 @@ export class SchedulerJobProcessor {
     };
     let stored = [...preloadedSources];
     const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
-    const pendingCommentStoredSources = preloadedSources.filter((source) =>
-      ["instagram", "tiktok", "twitter"].includes(
-        String(source.platform ?? "").toLocaleLowerCase(),
-      ),
-    );
     const refreshedQueries = new Set<string>();
     const platformOrder: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
     const queryOrder = [
@@ -1219,11 +1214,7 @@ export class SchedulerJobProcessor {
     // Collection is completed for every configured platform first. Both
     // manual and recurring executions then continue to comments and AI.
     commentReferences.push(
-      ...(await this.enrichScheduledComments(
-        message,
-        pendingCommentSearchReferences,
-        pendingCommentStoredSources,
-      )),
+      ...(await this.enrichScheduledComments(message, pendingCommentSearchReferences, stored)),
     );
 
     return { jobs, commentReferences, hydration: recoveryHydration };
@@ -2736,23 +2727,28 @@ export class SchedulerJobProcessor {
           freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
         }
       }
-      // A platform can already have part of its requested sample in Dataset
-      // Center while the search job supplies only the missing records. Always
-      // reconcile that persisted portion before creating comment jobs. Without
-      // this step a 5 cached + 5 fresh Instagram sample queued comments for
-      // only the five fresh posts while mission progress still expected ten.
-      const persistedSources = this.prisma
-        ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(
-            (error: unknown) => {
-              this.logger.warn(
-                `Dataset komentar execution ${message.executionId} tidak dapat dimuat ulang: ${
-                  error instanceof Error ? error.message : "unknown error"
-                }; memakai sumber yang sudah tersedia`,
-              );
-              return [];
-            },
-          )
-        : [];
+      // A platform can already have part of its requested sample in the
+      // execution snapshot while the search job supplies only the missing
+      // records. Reconcile both portions before creating comment jobs.
+      // `storedSources` is the execution's frozen collection snapshot. Re-querying
+      // Dataset Center here can admit rows ingested after the result cards were
+      // selected, producing progress such as 1/48 while the execution exposes
+      // only 46 final TikTok posts. Keep both the comment queue and its denominator
+      // on that same snapshot. The reload remains only for compatibility callers
+      // that do not provide an execution snapshot.
+      const persistedSources =
+        storedSources.length === 0 && this.prisma
+          ? await this.datasetSourcesForSchedule(message, this.queries(message, [])).catch(
+              (error: unknown) => {
+                this.logger.warn(
+                  `Dataset komentar execution ${message.executionId} tidak dapat dimuat ulang: ${
+                    error instanceof Error ? error.message : "unknown error"
+                  }; memakai sumber yang sudah tersedia`,
+                );
+                return [];
+              },
+            )
+          : [];
       const selectedSources = this.limitSourcesForSchedule(
         message,
         this.queries(message, []),
@@ -2772,6 +2768,10 @@ export class SchedulerJobProcessor {
             combinedSources,
           ),
           skippedWithoutComments: Math.max(0, selectedSources.length - combinedSources.length),
+          sourceSnapshot: storedSources.length > 0 ? "execution" : "dataset_fallback",
+          executionSnapshotSources: storedSources.length,
+          freshSearchSources: freshSources.length,
+          fallbackDatasetSources: persistedSources.length,
         }),
       );
       // Publish the same engagement/date-qualified selection used by the

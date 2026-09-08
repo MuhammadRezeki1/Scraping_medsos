@@ -4342,6 +4342,108 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
+  it("keeps comment targets on the execution snapshot instead of admitting late Dataset Center rows", async () => {
+    const repository = {
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+      updateMissionProgress: jest.fn(async () => undefined),
+    };
+    const executionSource = {
+      datasetPostId: "tiktok-visible",
+      platform: "tiktok",
+      caption: "Erupsi Anak Krakatau terbaru",
+      url: "https://www.tiktok.com/@omega/video/1",
+      postedAt: new Date().toISOString(),
+      likesCount: 1_000,
+      commentsCount: 80,
+      query: "Erupsi Anak Krakatau",
+      matchedQueries: ["Erupsi Anak Krakatau"],
+    };
+    const reports = {
+      enrichDatasetComments: jest.fn(async (_workspaceId, _userId, input) => ({
+        requestedPosts: input.sources.length,
+        queuedJobs: input.sources.length,
+        requestedByPlatform: { tiktok: input.sources.length },
+        queuedByPlatform: { tiktok: input.sources.length },
+        jobs: input.sources.map((source: Record<string, unknown>) => ({
+          platform: "tiktok",
+          registryJobId: "comment-visible",
+          query: "Erupsi Anak Krakatau",
+          parentPostUrl: source.url,
+        })),
+        errors: [],
+      })),
+      scrapingResults: jest.fn(async () => ({
+        pending: 0,
+        items: [{ platform: "tiktok", registryJobId: "comment-visible", status: "completed" }],
+      })),
+    };
+    const processor = new SchedulerJobProcessor(
+      repository as never,
+      {} as never,
+      reports as never,
+      {} as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule: jest.Mock;
+      enrichScheduledComments(
+        value: SchedulerQueueMessage,
+        references: [],
+        storedSources: Array<Record<string, unknown>>,
+      ): Promise<Array<{ registryJobId: string }>>;
+    };
+    internals.datasetSourcesForSchedule = jest.fn(async () => [
+      executionSource,
+      {
+        ...executionSource,
+        datasetPostId: "tiktok-late",
+        url: "https://www.tiktok.com/@omega/video/2",
+      },
+    ]);
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Erupsi Anak Krakatau",
+        queries: ["Erupsi Anak Krakatau"],
+        queryMode: "all_terms",
+        targetPerPlatform: 50,
+        includeTopComments: true,
+        commentLimits: { tiktok: 50 },
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "tiktok",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "Erupsi Anak Krakatau", max_posts: 50 },
+          },
+        ],
+      },
+    };
+
+    await expect(internals.enrichScheduledComments(value, [], [executionSource])).resolves.toEqual([
+      expect.objectContaining({ registryJobId: "comment-visible" }),
+    ]);
+
+    expect(internals.datasetSourcesForSchedule).not.toHaveBeenCalled();
+    expect(reports.enrichDatasetComments).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      expect.objectContaining({
+        sources: [expect.objectContaining({ datasetPostId: "tiktok-visible" })],
+      }),
+      expect.any(Object),
+    );
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
+        datasets: expect.objectContaining({ tiktok: 1 }),
+      }),
+      undefined,
+    );
+  });
+
   it("resumes a queued engine job and completes AI during a manual execution", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({
