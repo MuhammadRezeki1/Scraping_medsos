@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -11,6 +12,8 @@ sys.path.insert(0, BACKEND_DIR)
 
 import tiktok_comment_worker as worker  # noqa: E402
 import main as bridge  # noqa: E402
+from adaptive_comments import evaluate, should_stop_adaptive  # noqa: E402
+from tiktok_scraper_checkpoint import TikTokCheckpointMixin  # noqa: E402
 
 
 class FakeScraper:
@@ -40,6 +43,52 @@ class FakeScraper:
 
     def close(self) -> None:
         self.close_calls += 1
+
+
+class FakePage:
+    def goto(self, *_args, **_kwargs) -> None:
+        return None
+
+    def evaluate(self, *_args, **_kwargs) -> None:
+        return None
+
+
+class EmptyDeadlineScraper(TikTokCheckpointMixin):
+    def __init__(self) -> None:
+        self.page = FakePage()
+        self.sentiment = SimpleNamespace(mode="rule_only")
+
+    def initialize_browser(self) -> None:
+        return None
+
+    def _parse_url(self, _url: str) -> dict:
+        return {"is_shortlink": False, "video_id": "123", "username": "example"}
+
+    def _warm_up_session(self) -> None:
+        return None
+
+    def _detect_captcha(self) -> bool:
+        return False
+
+    def _close_popups(self) -> None:
+        return None
+
+    def _resolve_metadata(self, parsed: dict) -> dict:
+        return dict(parsed)
+
+    def _extract_caption_multi_strategy(self) -> str:
+        return "Posting TikTok valid"
+
+    def _fetch_batch_cdp_tiktok(
+        self,
+        _video_id: str,
+        _batch_size: int,
+        _start_cursor: int | None,
+        _sort_type: int,
+        _request_deadline: float | None = None,
+    ) -> tuple[list[dict], int | None, bool]:
+        self._checkpoint_interrupted_reason = "request_deadline"
+        return [], None, True
 
 
 class PersistentSessionLifecycleTests(unittest.TestCase):
@@ -148,6 +197,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             {
                 "TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS": "55",
                 "TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS": "75",
+                "TIKTOK_COMMENT_BRIDGE_GRACE_SECONDS": "20",
             },
         ), patch.object(bridge, "_run_persistent_comment_worker", side_effect=run):
             bridge._scrape_video_checkpoint_engine(
@@ -163,10 +213,79 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             )
 
         self.assertEqual(captured["batch_size"], 20)
+        self.assertEqual(captured["max_total"], 100)
         self.assertEqual(captured["confidence_threshold"], 0.92)
         self.assertEqual(captured["soft_timeout_seconds"], 55)
         self.assertEqual(captured["hard_timeout_seconds"], 75)
-        self.assertEqual(captured["bridge_timeout"], 75)
+        self.assertEqual(captured["bridge_timeout"], 95)
+
+    def test_fifty_candidates_can_finish_at_high_confidence_and_publish_top_ten(self) -> None:
+        first_batch = [
+            {
+                "comment_id": str(index),
+                "username": f"user-{index}",
+                "text": f"Komentar substantif nomor {index}",
+                "like_count": 1_000 - index,
+                "reply_count": index % 4,
+            }
+            for index in range(25)
+        ]
+        first = evaluate(
+            first_batch,
+            previous_top_keys=None,
+            declared_total=100,
+            max_total=100,
+            batch_count=1,
+        )
+        low_engagement = [
+            {
+                "comment_id": f"low-{index}",
+                "username": f"low-user-{index}",
+                "text": f"Komentar tambahan berkualitas nomor {index}",
+                "like_count": 0,
+                "reply_count": 0,
+            }
+            for index in range(25)
+        ]
+        second = evaluate(
+            first_batch + low_engagement,
+            previous_top_keys=first["top_keys"],
+            declared_total=100,
+            max_total=100,
+            batch_count=2,
+        )
+
+        self.assertEqual(second["quality_count"], 50)
+        self.assertEqual(
+            [item["comment_id"] for item in second["top_comments"]],
+            [str(index) for index in range(10)],
+        )
+        self.assertGreaterEqual(second["confidence_score"], 0.92)
+        self.assertTrue(
+            should_stop_adaptive(second, confidence_threshold=0.92, batch_count=2)
+        )
+
+    def test_valid_post_without_comments_finishes_empty_not_partial(self) -> None:
+        scraper = EmptyDeadlineScraper()
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=100,
+                analyze_sentiment=False,
+                adaptive=True,
+                confidence_threshold=0.92,
+                soft_timeout_seconds=55,
+                hard_timeout_seconds=75,
+            )
+
+        self.assertEqual(result["comments_count"], 0)
+        self.assertEqual(result["retrieval"]["stop_reason"], "EMPTY_DEADLINE_REACHED")
+        self.assertTrue(result["retrieval"]["complete"])
+        self.assertFalse(result["retrieval"]["partial"])
+        self.assertNotIn("error", result)
 
 
 if __name__ == "__main__":

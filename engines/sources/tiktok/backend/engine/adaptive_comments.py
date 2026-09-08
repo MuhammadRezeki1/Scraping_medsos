@@ -208,7 +208,10 @@ def evaluate(
         distribution = 1.0 if likes and likes[0] > 0 else 0.0
     confidence = min(
         1.0,
-        stability * 0.55 + coverage * 0.20 + variance_score * 0.15 + distribution * 0.10,
+        # Top-10 stability is the strongest signal for this use case. Coverage
+        # remains useful, but must not force all 100 candidates to be fetched
+        # when the same highly-liked comments are already stable by batch two.
+        stability * 0.65 + coverage * 0.10 + variance_score * 0.15 + distribution * 0.10,
     )
     if batch_count <= 1 and not previous_top_keys:
         confidence = min(confidence, 0.74)

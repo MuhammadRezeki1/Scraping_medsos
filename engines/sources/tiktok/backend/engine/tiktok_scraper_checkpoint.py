@@ -50,6 +50,7 @@ class TikTokCheckpointMixin:
         batch_size: int,
         start_cursor: Optional[int],
         sort_type: int,
+        request_deadline: Optional[float] = None,
     ) -> Tuple[List[Dict], Optional[int], bool]:
         all_comments: List[Dict] = []
         cursor = start_cursor or 0
@@ -68,23 +69,55 @@ class TikTokCheckpointMixin:
             while len(all_comments) < batch_size and page_num < max_pages:
                 page_num += 1
                 try:
-                    result = self.page.evaluate(f"""async () => {{
-                        const awemeId  = '{video_id}';
-                        const cursor   = {cursor};
-                        const sortType = {sort_type};
-                        const url = `/api/comment/list/?aweme_id=${{awemeId}}&cursor=${{cursor}}&count=20&sort_type=${{sortType}}&aid=1988`;
-                        const resp = await fetch(url, {{credentials: 'include'}});
-                        const text = await resp.text();
-                        try {{
-                            return JSON.parse(text);
-                        }} catch(e) {{
-                            return {{error: 'not_json', raw: text.slice(0,300)}};
-                        }}
-                    }}""")
+                    if request_deadline is not None:
+                        remaining = request_deadline - time.monotonic()
+                        if remaining <= 0.5:
+                            self._checkpoint_interrupted_reason = "request_deadline"
+                            break
+                        request_timeout_ms = max(
+                            500,
+                            min(12_000, int((remaining - 0.25) * 1000)),
+                        )
+                    else:
+                        request_timeout_ms = 12_000
+                    result = self.page.evaluate("""async ({awemeId, cursor, sortType, timeoutMs}) => {
+                        const url = `/api/comment/list/?aweme_id=${awemeId}&cursor=${cursor}&count=20&sort_type=${sortType}&aid=1988`;
+                        try {
+                            const controller = new AbortController();
+                            const timer = setTimeout(() => controller.abort(), timeoutMs);
+                            try {
+                                const resp = await fetch(url, {
+                                    credentials: 'include',
+                                    signal: controller.signal,
+                                });
+                                const text = await resp.text();
+                                try {
+                                    return JSON.parse(text);
+                                } catch(e) {
+                                    return {error: 'not_json', raw: text.slice(0,300)};
+                                }
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                        } catch(e) {
+                            return {
+                                error: e && e.name === 'AbortError' ? 'request_timeout' : 'fetch_failed',
+                                raw: String(e || '').slice(0,300),
+                            };
+                        }
+                    }""", {
+                        "awemeId": video_id,
+                        "cursor": cursor,
+                        "sortType": sort_type,
+                        "timeoutMs": request_timeout_ms,
+                    })
 
                     if not result or result.get("error"):
                         raw = (result or {}).get("raw", "")
                         print(Fore.YELLOW + f"   ⚠️  CDP response error: {raw[:80]}")
+                        if (result or {}).get("error") == "request_timeout":
+                            self._checkpoint_interrupted_reason = "request_deadline"
+                            break
                         if self._detect_captcha():
                             captcha_fail += 1
                             if captcha_fail > 1 or not self._wait_for_captcha_solve():
@@ -97,7 +130,19 @@ class TikTokCheckpointMixin:
                     if result.get("status_code") == 5:
                         rate_limit_events += 1
                         print(Fore.YELLOW + "   ⏳ Rate limit (status 5), tunggu 30s...")
-                        time.sleep(30)
+                        wait_seconds = 30.0
+                        if request_deadline is not None:
+                            wait_seconds = max(
+                                0.0,
+                                min(wait_seconds, request_deadline - time.monotonic()),
+                            )
+                        if wait_seconds <= 0:
+                            self._checkpoint_interrupted_reason = "request_deadline"
+                            break
+                        time.sleep(wait_seconds)
+                        if request_deadline is not None and time.monotonic() >= request_deadline:
+                            self._checkpoint_interrupted_reason = "request_deadline"
+                            break
                         if rate_limit_events >= max_rate_limit_events:
                             self._checkpoint_interrupted_reason = "rate_limit_guard"
                             print(Fore.YELLOW + "   Rate-limit berulang; sampling tambahan dihentikan.")
@@ -398,6 +443,11 @@ class TikTokCheckpointMixin:
             # ── LOOP BATCH: TANPA navigasi ulang ──
             while len(all_comments) < max_total:
                 enforce_hard_deadline()
+                if elapsed_seconds() >= soft_timeout_seconds:
+                    stop_reason = (
+                        "SOFT_DEADLINE_REACHED" if all_comments else "EMPTY_DEADLINE_REACHED"
+                    )
+                    break
                 batch_idx += 1
                 remaining = max_total - len(all_comments)
                 this_batch = min(batch_size, remaining)
@@ -406,13 +456,21 @@ class TikTokCheckpointMixin:
                                      f"(terkumpul: {len(all_comments)}/{max_total}, cursor={cursor})\n{'='*70}")
 
                 raw, new_cursor, has_more = self._fetch_batch_cdp_tiktok(
-                    video_id, this_batch, cursor, st
+                    video_id,
+                    this_batch,
+                    cursor,
+                    st,
+                    started_monotonic + soft_timeout_seconds,
                 )
                 enforce_hard_deadline()
 
                 if not raw:
                     print(Fore.YELLOW + "   ℹ️  Batch kosong / ke-challenge — hentikan loop.")
-                    if getattr(self, "_checkpoint_interrupted_reason", None):
+                    if getattr(self, "_checkpoint_interrupted_reason", None) == "request_deadline":
+                        stop_reason = (
+                            "SOFT_DEADLINE_REACHED" if all_comments else "EMPTY_DEADLINE_REACHED"
+                        )
+                    elif getattr(self, "_checkpoint_interrupted_reason", None):
                         stop_reason = "SOURCE_INTERRUPTED"
                     break
 
@@ -509,6 +567,16 @@ class TikTokCheckpointMixin:
             run_error = str(e)
             stop_reason = "SOURCE_INTERRUPTED"
 
+        if (
+            not all_comments
+            and video_id
+            and run_error == "TIKTOK_COMMENT_HARD_DEADLINE_REACHED"
+        ):
+            # A valid public post that produced no comment rows is a completed
+            # empty result. It must not turn the whole schedule partial/failed.
+            stop_reason = "EMPTY_DEADLINE_REACHED"
+            run_error = None
+
         if adaptive and not adaptive_state:
             adaptive_state = evaluate(
                 all_comments,
@@ -564,7 +632,12 @@ class TikTokCheckpointMixin:
                 "stop_reason": stop_reason,
                 "interrupted_reason": getattr(self, "_checkpoint_interrupted_reason", None),
                 "complete": stop_reason
-                in {"SOURCE_EXHAUSTED", "MAX_BUDGET_REACHED", "CONFIDENCE_REACHED"},
+                in {
+                    "SOURCE_EXHAUSTED",
+                    "MAX_BUDGET_REACHED",
+                    "CONFIDENCE_REACHED",
+                    "EMPTY_DEADLINE_REACHED",
+                },
                 "partial": stop_reason == "SOFT_DEADLINE_REACHED" and bool(all_comments),
             },
         }

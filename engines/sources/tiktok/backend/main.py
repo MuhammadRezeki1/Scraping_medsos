@@ -685,11 +685,19 @@ def _scrape_video_checkpoint_engine(
         cooldown_max = 0
     soft_timeout = max(1, int(os.environ.get("TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS", "55")))
     hard_timeout = max(soft_timeout, int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "75")))
+    # Worker startup and IPC begin before the scraper starts its own deadline.
+    # Leave a grace window so the scraper can serialize a confidence, soft-
+    # deadline, or empty result instead of being killed while returning it.
+    bridge_grace = max(
+        5,
+        int(os.environ.get("TIKTOK_COMMENT_BRIDGE_GRACE_SECONDS", "20")),
+    )
     return _run_persistent_comment_worker(
         {
             "url": url,
             "batch_size": 20,
-            "max_total": int(max_total),
+            # Collect at most 100 candidates, then publish only the stable Top 10.
+            "max_total": min(100, max(1, int(max_total))),
             "sort_type": int(sort_type),
             "cooldown_min": int(cooldown_min),
             "cooldown_max": int(cooldown_max),
@@ -699,7 +707,7 @@ def _scrape_video_checkpoint_engine(
             "soft_timeout_seconds": soft_timeout,
             "hard_timeout_seconds": hard_timeout,
         },
-        hard_timeout,
+        hard_timeout + bridge_grace,
     )
 
 
