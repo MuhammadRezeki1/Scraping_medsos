@@ -44,7 +44,7 @@ describe("EngineExecutionGateService", () => {
     expect(events).toEqual(["instagram:start", "instagram:end", "tiktok:start"]);
   });
 
-  it("orders waiting work by job priority, then platform priority", async () => {
+  it("orders waiting work by job priority, then FIFO across platforms", async () => {
     const gate = new EngineExecutionGateService();
     const blocker = deferred();
     const events: string[] = [];
@@ -59,7 +59,33 @@ describe("EngineExecutionGateService", () => {
 
     blocker.resolve();
     await Promise.all([active, news, twitter, tiktok, instagram]);
-    expect(events).toEqual(["instagram", "tiktok", "twitter", "news"]);
+    expect(events).toEqual(["twitter", "tiktok", "instagram", "news"]);
+  });
+
+  it("does not starve Twitter behind later Instagram and TikTok work", async () => {
+    const gate = new EngineExecutionGateService();
+    const blocker = deferred();
+    const events: string[] = [];
+
+    const active = gate.run("instagram", 5, async () => {
+      await blocker.promise;
+    });
+    const instagramFirst = gate.run("instagram", 4, async () => events.push("instagram-1"));
+    const tiktokFirst = gate.run("tiktok", 4, async () => events.push("tiktok-1"));
+    const twitter = gate.run("twitter", 4, async () => events.push("twitter"));
+    const instagramSecond = gate.run("instagram", 4, async () => events.push("instagram-2"));
+    const tiktokSecond = gate.run("tiktok", 4, async () => events.push("tiktok-2"));
+
+    blocker.resolve();
+    await Promise.all([
+      active,
+      instagramFirst,
+      tiktokFirst,
+      twitter,
+      instagramSecond,
+      tiktokSecond,
+    ]);
+    expect(events).toEqual(["instagram-1", "tiktok-1", "twitter", "instagram-2", "tiktok-2"]);
   });
 
   it("serializes platform work across separate API gate instances", async () => {

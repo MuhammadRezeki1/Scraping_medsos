@@ -2145,10 +2145,10 @@ export class SchedulerService {
       const finalSelected = Number(actualTargets?.[item.platform]);
       const plannedCommentPosts =
         commentPlanEnabled && item.platform !== "news"
-          ? executionTerminal && Number.isFinite(finalSelected)
-            ? Math.max(0, Math.trunc(finalSelected))
-            : Number.isFinite(persistedExpected)
-              ? Math.max(0, Math.trunc(persistedExpected))
+          ? Number.isFinite(persistedExpected)
+            ? Math.max(0, Math.trunc(persistedExpected))
+            : executionTerminal && Number.isFinite(finalSelected)
+              ? Math.max(0, Math.trunc(finalSelected))
               : Math.max(platformCommentJobs.length, item.records > 0 ? item.records : item.target)
           : 0;
       const completedDurations = terminalComments.flatMap((job) =>

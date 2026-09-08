@@ -9,25 +9,23 @@ interface PendingExecution {
   platform: GatePlatform;
   priority: number;
   sequence: number;
+  queuedAt: number;
   operation: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
 }
-
-const PLATFORM_ORDER: readonly GatePlatform[] = [
-  "instagram",
-  "tiktok",
-  "twitter",
-  "news",
-  "legacy",
-];
 
 /**
  * One global execution slot for platform engines.
  *
  * RabbitMQ queues remain separated per platform so durable delivery and each
  * platform's own rate limiter keep working.  This gate is the final arbiter:
- * highest job priority runs first, then the stable platform order, then FIFO.
+ * highest job priority runs first, then FIFO across every platform.
+ *
+ * A fixed Instagram -> TikTok -> Twitter order starved Twitter whenever the
+ * first two queues remained busy. That was especially visible during comment
+ * enrichment: the mission deadline could expire before a single Twitter job
+ * received the global slot.
  * It prevents two scraper engines from doing work at the same time even when
  * their messages originate from different scheduled or interactive runs.
  */
@@ -67,6 +65,7 @@ export class EngineExecutionGateService implements OnModuleDestroy {
         platform: normalizedRateLimitPlatform(platform),
         priority: this.normalizePriority(priority),
         sequence: this.sequence++,
+        queuedAt: Date.now(),
         operation,
         resolve: (value) => resolve(value as T),
         reject,
@@ -83,7 +82,13 @@ export class EngineExecutionGateService implements OnModuleDestroy {
 
     this.running = true;
     this.logger.log(
-      `Engine turn started (${next.platform}, priority ${next.priority}, waiting ${this.pending.length})`,
+      JSON.stringify({
+        event: "engine_global_turn_started",
+        platform: next.platform,
+        priority: next.priority,
+        waitedMs: Math.max(0, Date.now() - next.queuedAt),
+        pendingJobs: this.pending.length,
+      }),
     );
     try {
       next.resolve(await this.withDistributedLease(next.operation));
@@ -97,9 +102,7 @@ export class EngineExecutionGateService implements OnModuleDestroy {
 
   private compare(left: PendingExecution, right: PendingExecution): number {
     if (left.priority !== right.priority) return right.priority - left.priority;
-    const platformDifference =
-      PLATFORM_ORDER.indexOf(left.platform) - PLATFORM_ORDER.indexOf(right.platform);
-    return platformDifference || left.sequence - right.sequence;
+    return left.sequence - right.sequence;
   }
 
   private normalizePriority(value: number): number {

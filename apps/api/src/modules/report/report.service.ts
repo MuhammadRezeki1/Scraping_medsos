@@ -436,7 +436,7 @@ export class ReportService {
           .filter((target) => target.platform === platform)
           .sort(
             (left, right) =>
-              right.engagement - left.engagement || right.commentCount - left.commentCount,
+              right.commentCount - left.commentCount || right.engagement - left.engagement,
           )
           .filter(
             (target, index, values) =>
@@ -506,6 +506,7 @@ export class ReportService {
         const configuredBudget = Number(
           input.commentBudgetsPerPost?.[socialPlatform] ?? defaultBudget,
         );
+        const expectedComments = this.datasetSourceCommentCount(source);
         return [
           {
             platform: socialPlatform,
@@ -514,19 +515,20 @@ export class ReportService {
             ...(datasetPostId ? { datasetPostId } : {}),
             engagement:
               Number(source.likesCount ?? 0) +
-              Number(source.commentsCount ?? 0) +
+              expectedComments +
               Number(source.viewsCount ?? 0) +
               Number(source.sharesCount ?? 0),
             maxComments: Number.isFinite(configuredBudget)
               ? Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(configuredBudget)))
               : defaultBudget,
-            expectedComments: Number.isFinite(Number(source.commentsCount))
-              ? Math.max(0, Math.trunc(Number(source.commentsCount)))
-              : 0,
+            expectedComments,
           },
         ];
       })
-      .sort((left, right) => right.engagement - left.engagement)
+      .sort(
+        (left, right) =>
+          right.expectedComments - left.expectedComments || right.engagement - left.engagement,
+      )
       .filter(
         (target, index, values) =>
           values.filter((candidate) => candidate.platform === target.platform).indexOf(target) <
@@ -534,6 +536,31 @@ export class ReportService {
       );
 
     return this.queueCommentTargets(workspaceId, userId, input.investigationId, targets, context);
+  }
+
+  private datasetSourceCommentCount(source: Record<string, unknown>): number {
+    const aliases = [
+      "commentsCount",
+      "commentCount",
+      "comments_count",
+      "comment_count",
+      "replyCount",
+      "reply_count",
+      "repliesCount",
+      "replies_count",
+      "comments",
+    ];
+    const containers = [source, this.jsonRecord(source.stats), this.jsonRecord(source.metadata)];
+    for (const container of containers) {
+      if (!container) continue;
+      for (const key of aliases) {
+        const value = container[key];
+        if (typeof value !== "number" && typeof value !== "string") continue;
+        const numeric = Number(value);
+        if (Number.isFinite(numeric) && numeric >= 0) return Math.trunc(numeric);
+      }
+    }
+    return 0;
   }
 
   private async queueCommentTargets(

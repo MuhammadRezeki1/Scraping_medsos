@@ -1025,24 +1025,14 @@ export class SchedulerJobProcessor {
               additions.twitter = 0;
             }
           }
-          const hasTwitterTask = tasks.some(
-            (task) =>
-              task.platform === "twitter" &&
-              normalizeEntityText(this.queryFromParams(task.params)) ===
-                normalizeEntityText(logicalQuery),
-          );
-          // Four Twitter acquisition lanes are a collection contract: primary
-          // + three recovery lanes. Schedule date/engagement coverage only
-          // controls final selection and may not stop engine harvesting early.
-          if (hasTwitterTask) additions.twitter = Math.max(1, additions.twitter ?? 0);
           let dispatched = false;
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             if (
-              platform !== "twitter" &&
-              this.scheduledQualifiedCoverage(message, preloadedSources, platform, logicalQuery) >=
-                configuredTarget
+              this.scheduledQualifiedCoverage(message, querySources, platform, logicalQuery) >=
+                configuredTarget &&
+              !(platform === "twitter" && (additions.twitter ?? 0) > 0)
             ) {
               continue;
             }
@@ -2768,6 +2758,21 @@ export class SchedulerJobProcessor {
         this.mergeReportSources(freshSources, [...storedSources, ...persistedSources]),
       );
       combinedSources = this.eligibleScheduledCommentSources(message, selectedSources);
+      this.logger.log(
+        JSON.stringify({
+          event: "scheduler_comment_targets_selected",
+          executionId: message.executionId,
+          selectedPostsByPlatform: this.selectedPlatformCoverage(
+            this.configuredPlatforms(message),
+            selectedSources,
+          ),
+          commentTargetsByPlatform: this.selectedPlatformCoverage(
+            this.configuredPlatforms(message),
+            combinedSources,
+          ),
+          skippedWithoutComments: Math.max(0, selectedSources.length - combinedSources.length),
+        }),
+      );
       // Publish the same engagement/date-qualified selection used by the
       // detail cards before comment workers start. Raw engine totals remain in
       // scrapedDatasets for diagnostics, but must never become the public
@@ -2985,6 +2990,27 @@ export class SchedulerJobProcessor {
             .filter((item) => ["completed", "partial_success"].includes(String(item.status)))
             .map((item) => String(item.registryJobId)),
         );
+        const platformDiagnostics = Object.fromEntries(
+          (["instagram", "tiktok", "twitter"] as const).map((platform) => {
+            const platformItems = batch.items.filter(
+              (item) => String(item.platform).toLocaleLowerCase() === platform,
+            );
+            return [
+              platform,
+              {
+                requested: platformItems.length,
+                completed: platformItems.filter((item) =>
+                  ["completed", "partial_success"].includes(String(item.status)),
+                ).length,
+                failed: platformItems.filter((item) =>
+                  ["failed", "cancelled"].includes(String(item.status)),
+                ).length,
+                pending: platformItems.filter((item) => !terminalStatuses.has(String(item.status)))
+                  .length,
+              },
+            ];
+          }),
+        );
         this.logger.warn(
           JSON.stringify({
             event: "scheduler_comment_deadline_reached",
@@ -2992,6 +3018,7 @@ export class SchedulerJobProcessor {
             timeoutMs,
             completedJobs: successfulIds.size,
             cancelledJobs: timedOutReferences.length,
+            platforms: platformDiagnostics,
           }),
         );
         await this.updateMissionProgress(message.workspaceId, message.executionId, {
@@ -3216,16 +3243,49 @@ export class SchedulerJobProcessor {
       const sourceText = ` ${normalizeEntityText(this.sourceSearchText(source))} `;
       if (excludedTerms.some((term) => sourceText.includes(` ${term} `))) return false;
       const postedAt = new Date(String(source.postedAt ?? ""));
-      return (
+      const withinSchedule =
         Number.isFinite(postedAt.getTime()) &&
         postedAt.getTime() >= from.getTime() &&
-        postedAt.getTime() <= to.getTime()
+        postedAt.getTime() <= to.getTime();
+      if (!withinSchedule) return false;
+
+      // A comment job is useful only for a post whose search/detail metadata
+      // declares comments or already contains comment records. Previously all
+      // final posts were queued, so high-view posts with zero comments consumed
+      // the shared deadline while genuinely commented posts waited behind them.
+      return (
+        this.scheduledSourceCommentCount(source) > 0 ||
+        (Array.isArray(source.topComments) && source.topComments.length > 0)
       );
     });
     // limitSourcesForSchedule already applies the final per-platform request
-    // cap. Every selected social post must enter comment enrichment; applying
-    // another TikTok-only cap here silently skipped valid final samples.
+    // cap. Comment coverage is intentionally a subset of those final cards.
     return eligible;
+  }
+
+  private scheduledSourceCommentCount(source: Record<string, unknown>): number {
+    const aliases = [
+      "commentsCount",
+      "commentCount",
+      "comments_count",
+      "comment_count",
+      "replyCount",
+      "reply_count",
+      "repliesCount",
+      "replies_count",
+      "comments",
+    ];
+    const containers = [source, this.jsonRecord(source.stats), this.jsonRecord(source.metadata)];
+    for (const container of containers) {
+      if (!container) continue;
+      for (const key of aliases) {
+        const value = container[key];
+        if (typeof value !== "number" && typeof value !== "string") continue;
+        const numeric = Number(value);
+        if (Number.isFinite(numeric) && numeric >= 0) return Math.trunc(numeric);
+      }
+    }
+    return 0;
   }
 
   private async hydrateScheduledMetrics(
@@ -3857,10 +3917,10 @@ export class SchedulerJobProcessor {
       );
       const observedTargets = platformAttempts.length;
       const finalSelected = Number(actualCounts[platform]);
-      const platformExpected = Number.isFinite(finalSelected)
-        ? Math.max(0, Math.trunc(finalSelected))
-        : Number.isFinite(persisted)
-          ? Math.max(0, Math.trunc(persisted))
+      const platformExpected = Number.isFinite(persisted)
+        ? Math.max(0, Math.trunc(persisted))
+        : Number.isFinite(finalSelected)
+          ? Math.max(0, Math.trunc(finalSelected))
           : observedTargets;
       const platformCompleted = platformAttempts.filter(
         (job) => job.status === JobStatus.COMPLETED || job.status === JobStatus.PARTIAL_SUCCESS,

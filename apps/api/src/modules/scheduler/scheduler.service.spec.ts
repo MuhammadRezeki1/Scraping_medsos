@@ -2638,7 +2638,7 @@ describe("SchedulerService", () => {
     );
   });
 
-  it("uses final selected counts instead of the initial 50-post comment plan", () => {
+  it("uses the persisted comment-eligible count instead of every final post", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const createdAt = new Date("2026-08-25T01:00:00.000Z");
     const commentJobs = Array.from({ length: 20 }, (_, index) => ({
@@ -2674,12 +2674,12 @@ describe("SchedulerService", () => {
       progressState: {
         datasets: { instagram: 21 },
         commentPlan: { enabled: true, limits: { instagram: 100 } },
-        commentCoverage: { expectedByPlatform: { instagram: 50 } },
+        commentCoverage: { expectedByPlatform: { instagram: 20 } },
       },
       engineJobs: commentJobs,
     });
 
-    expect(mission.platforms[0]?.comments).toEqual({ completed: 20, total: 21, limitPerPost: 100 });
+    expect(mission.platforms[0]?.comments).toEqual({ completed: 20, total: 20, limitPerPost: 100 });
   });
 
   it("uses validated targets after completion and retains platforms fulfilled from cache", () => {

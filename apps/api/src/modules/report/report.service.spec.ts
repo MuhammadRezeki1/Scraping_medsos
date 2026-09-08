@@ -627,6 +627,42 @@ describe("ReportService scraping", () => {
     );
   });
 
+  it("prioritizes posts with declared comments over higher-view empty posts", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      maxPostsPerPlatform: 1,
+      sources: [
+        {
+          platform: "twitter",
+          url: "https://x.com/omega/status/100",
+          query: "Demo Mahasiswa",
+          viewsCount: 1_000_000,
+          reply_count: 0,
+        },
+        {
+          platform: "twitter",
+          url: "https://x.com/omega/status/200",
+          query: "Demo Mahasiswa",
+          viewsCount: 100,
+          stats: { reply_count: 25 },
+        },
+      ],
+    });
+
+    expect(engines.crawl).toHaveBeenCalledTimes(1);
+    expect(engines.crawl).toHaveBeenCalledWith(
+      "workspace-1",
+      "user-1",
+      "twitter",
+      expect.objectContaining({
+        params: expect.objectContaining({
+          tweet_id: "200",
+        }),
+      }),
+      expect.any(Object),
+    );
+  });
+
   it("enables exhaustive partial-safe Instagram fallback only on the final recovery", async () => {
     await service.enrichDatasetComments(
       "workspace-1",

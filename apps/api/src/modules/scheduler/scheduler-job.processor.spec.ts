@@ -761,10 +761,12 @@ describe("SchedulerJobProcessor", () => {
     const sources = (count: number) => [
       ...Array.from({ length: count }, (_, index) => ({
         platform: "twitter",
+        query: "Prabowo",
+        matchedQueries: ["Prabowo"],
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/source/status/${index}`,
         authorUsername: `source-${index}`,
-        postedAt: "2026-09-01T03:00:00.000Z",
+        postedAt: "2026-09-08T03:00:00.000Z",
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -774,7 +776,7 @@ describe("SchedulerJobProcessor", () => {
         platform: "news",
         text: `Prabowo membahas kebijakan publik dalam berita ${index}`,
         url: `https://example.com/news/${index}`,
-        postedAt: "2026-09-01T03:00:00.000Z",
+        postedAt: "2026-09-08T03:00:00.000Z",
       })),
     ];
     internals.datasetSourcesForSchedule = jest
@@ -810,7 +812,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(4);
+    expect(twitterCalls).toHaveLength(2);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
       limit: 150,
       asre_requested_output: 10,
@@ -824,7 +826,7 @@ describe("SchedulerJobProcessor", () => {
     expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: message.maxRetries });
   });
 
-  it("runs all four Twitter lanes even when Dataset Center already has a healthy buffer", async () => {
+  it("does not repeat Twitter search when the primary lane has a healthy buffer", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -859,10 +861,12 @@ describe("SchedulerJobProcessor", () => {
     internals.datasetSourcesForSchedule = jest.fn(async () =>
       Array.from({ length: 16 }, (_, index) => ({
         platform: "twitter",
+        query: "Prabowo",
+        matchedQueries: ["Prabowo"],
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/quality/status/${index}`,
         authorUsername: `quality-${index}`,
-        postedAt: "2026-09-01T03:00:00.000Z",
+        postedAt: "2026-09-08T03:00:00.000Z",
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -897,7 +901,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(4);
+    expect(twitterCalls).toHaveLength(1);
     expect(twitterCalls[0]?.[1].params.limit).toBe(150);
   });
 
@@ -938,7 +942,7 @@ describe("SchedulerJobProcessor", () => {
         platform: "twitter",
         text: `Jokowi dan Gibran dalam agenda nasional ${index}`,
         url: `https://x.com/coverage/status/${index}`,
-        postedAt: "2026-09-01T03:00:00.000Z",
+        postedAt: "2026-09-08T03:00:00.000Z",
         matchedQueries: ["Jokowi Gibran"],
         metricAvailability: ["likes", "comments"],
         likesCount: 99,
@@ -1051,7 +1055,7 @@ describe("SchedulerJobProcessor", () => {
       text: `Prabowo membahas kebijakan publik substantif nomor ${index}`,
       url: `https://x.com/qualified/status/${index}`,
       authorUsername: `qualified-${index}`,
-      postedAt: "2026-09-01T03:00:00.000Z",
+      postedAt: "2026-09-08T03:00:00.000Z",
       likesCount: 100 - index,
       commentsCount: 10 - index,
       viewsCount: 1_000 - index,
@@ -1064,7 +1068,7 @@ describe("SchedulerJobProcessor", () => {
         text: "Prabowo",
         url: `https://x.com/low-value/status/${size}-${index}`,
         authorUsername: `low-value-${size}-${index}`,
-        postedAt: "2026-09-01T03:00:00.000Z",
+        postedAt: "2026-09-08T03:00:00.000Z",
         likesCount: 0,
         commentsCount: 0,
         viewsCount: 1,
@@ -1127,7 +1131,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350, 350, 350]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
@@ -2448,6 +2452,7 @@ describe("SchedulerJobProcessor", () => {
           query: "Demo Mahasiswa",
           caption: "Demo Mahasiswa berlangsung tertib",
           postedAt: "2026-08-09T03:00:00.000Z",
+          commentsCount: 12,
           url: "https://www.instagram.com/p/valid/",
         },
         {
@@ -2456,7 +2461,17 @@ describe("SchedulerJobProcessor", () => {
           caption: "Demo Mahasiswa terbaru",
           postedAt: "2026-08-08T03:00:00.000Z",
           likesCount: 150,
+          commentsCount: 8,
           url: "https://www.tiktok.com/@media/video/valid",
+        },
+        {
+          platform: "tiktok",
+          query: "Demo Mahasiswa",
+          caption: "Demo Mahasiswa ramai ditonton tanpa komentar",
+          postedAt: "2026-08-08T03:00:00.000Z",
+          likesCount: 500,
+          commentsCount: 0,
+          url: "https://www.tiktok.com/@media/video/no-comments",
         },
         {
           platform: "tiktok",
@@ -5411,7 +5426,7 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("uses final selected posts for comment coverage and counts only latest failed attempts", () => {
+  it("uses comment-eligible posts for coverage and counts only latest failed attempts", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const commentJob = (platform: string, index: number, status: JobStatus) => ({
       status,
@@ -5445,13 +5460,13 @@ describe("SchedulerJobProcessor", () => {
         jobs,
         {
           commentCoverage: {
-            expectedByPlatform: { instagram: 50, tiktok: 50, twitter: 50 },
+            expectedByPlatform: { instagram: 20, tiktok: 49, twitter: 2 },
           },
         },
         { instagram: 21, tiktok: 49, twitter: 2 },
         true,
       ),
-    ).toEqual({ expected: 72, completed: 71, incomplete: 1 });
+    ).toEqual({ expected: 71, completed: 71, incomplete: 0 });
     expect(internals.scheduledCommentFailureCount(jobs)).toBe(1);
   });
 });
