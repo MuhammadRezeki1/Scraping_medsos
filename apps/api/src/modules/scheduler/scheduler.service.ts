@@ -2813,7 +2813,9 @@ export class SchedulerService {
         ) {
           params.session_concurrency =
             normalized.platform === "tiktok" ? 1 : SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
-          params.use_all_sessions = normalized.platform !== "tiktok";
+          // TikTok still runs one browser at a time. All sessions are supplied
+          // only as ordered failover candidates when the active cookie fails.
+          params.use_all_sessions = true;
         }
         params.relevance_mode = relevanceMode;
         params.media_only = officialNews || relevanceMode === "strict";

@@ -587,7 +587,7 @@ function taskForPlatform(
       ? { expanded_terms: expandedTerms }
       : {}),
     ...(platform === "tiktok"
-      ? { session_concurrency: 1, use_all_sessions: false }
+      ? { session_concurrency: 1, use_all_sessions: true }
       : platform === "news"
         ? {}
         : {

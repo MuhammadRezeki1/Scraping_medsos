@@ -1233,6 +1233,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             search_started_at = time.monotonic()
             result["search_diagnostics"] = {
                 "require_all_terms": require_all_terms,
+                "collection_scope": "all_available",
+                "date_filter_applied": False,
                 "planned_queries": direct_queries,
                 "executed_queries": 0,
                 "budget_seconds": KEYWORD_SEARCH_BUDGET_SECONDS,

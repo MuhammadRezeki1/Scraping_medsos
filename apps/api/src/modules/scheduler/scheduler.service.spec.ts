@@ -747,7 +747,7 @@ describe("SchedulerService", () => {
     });
     expect(tiktokMode.tasks[0]?.params).toMatchObject({
       session_concurrency: 1,
-      use_all_sessions: false,
+      use_all_sessions: true,
     });
 
     const separateMode = engineConfiguration({

@@ -59,24 +59,54 @@ class TikTokSessionRollingTests(unittest.TestCase):
             updated = json.loads(pool_path.read_text(encoding="utf-8"))
             self.assertEqual(updated["active_session_id"], "tt-1")
             self.assertEqual(updated["sessions"][0]["status"], "invalid")
+            self.assertTrue(
+                all(entry.get("last_used_at") is None for entry in updated["sessions"])
+            )
             active = json.loads((session_dir / "tt_session.json").read_text(encoding="utf-8"))
             self.assertEqual(active["session_id"], "tt-1")
 
-    def test_all_sessions_run_sequentially_for_rolling_fallback(self) -> None:
+    def test_marks_only_the_lane_that_really_started(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="omega-tiktok-used-lane-") as directory:
+            engine_dir = Path(directory)
+            session_dir = engine_dir / "session"
+            session_dir.mkdir(parents=True)
+            pool_path = session_dir / "tt_session.pool.json"
+            pool_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "active_session_id": "tt-0",
+                        "sessions": [session(f"tt-{index}") for index in range(3)],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.object(search, "ENGINE_DIR", str(engine_dir)):
+                search._mark_lane_used("tt-2")
+
+            updated = json.loads(pool_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["active_session_id"], "tt-2")
+            used = [entry for entry in updated["sessions"] if entry.get("last_used_at")]
+            self.assertEqual([entry["id"] for entry in used], ["tt-2"])
+            active = json.loads((session_dir / "tt_session.json").read_text(encoding="utf-8"))
+            self.assertEqual(active["session_id"], "tt-2")
+
+    def test_only_first_successful_session_runs_with_the_full_target(self) -> None:
         lanes = [
             {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}
             for index in range(6)
         ]
         active = 0
         maximum_active = 0
-        calls = 0
+        requested_limits = []
         lock = threading.Lock()
 
         def run_keyword(*_args, **_kwargs):
-            nonlocal active, maximum_active, calls
+            nonlocal active, maximum_active
             with lock:
                 active += 1
-                calls += 1
+                requested_limits.append(_args[1])
                 maximum_active = max(maximum_active, active)
             time.sleep(0.02)
             with lock:
@@ -86,6 +116,7 @@ class TikTokSessionRollingTests(unittest.TestCase):
         with (
             patch.object(search, "_parallel_session_lanes", return_value=lanes),
             patch.object(search, "_run_search_keyword", side_effect=run_keyword),
+            patch.object(search, "_mark_lane_used") as mark_used,
         ):
             result = search._run_parallel_search(
                 keyword="Gempa NTT",
@@ -98,10 +129,79 @@ class TikTokSessionRollingTests(unittest.TestCase):
                 use_all_sessions=True,
             )
 
-        self.assertEqual(calls, 6)
+        self.assertEqual(requested_limits, [60])
         self.assertEqual(maximum_active, 1)
+        mark_used.assert_called_once_with("tt-0")
         self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
+        self.assertEqual(result["session_parallel"]["attempted_lanes"], 1)
+        self.assertEqual(result["session_parallel"]["skipped_lanes"], 5)
+        self.assertFalse(result["session_parallel"]["fallback_used"])
         self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 1)
+
+    def test_invalid_session_fails_over_once_then_stops_after_success(self) -> None:
+        lanes = [
+            {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}
+            for index in range(3)
+        ]
+        results = [
+            {"success": False, "error": "Redirect ke login - session expired"},
+            {"success": True, "posts": [{"video_id": "second-session"}]},
+        ]
+
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(search, "_run_search_keyword", side_effect=results) as run_keyword,
+            patch.object(search, "_mark_lane_used") as mark_used,
+            patch.object(search, "_mark_lane_invalid") as mark_invalid,
+        ):
+            result = search._run_parallel_search(
+                keyword="Erupsi Anak Krakatau",
+                hashtag="",
+                max_posts=50,
+                media_only=False,
+                official_media_accounts=[],
+                expanded_terms=[],
+                session_concurrency=1,
+                use_all_sessions=True,
+            )
+
+        self.assertEqual(run_keyword.call_count, 2)
+        self.assertEqual([call.args[1] for call in run_keyword.call_args_list], [50, 50])
+        self.assertEqual([call.args[0] for call in mark_used.call_args_list], ["tt-0", "tt-1"])
+        mark_invalid.assert_called_once_with("tt-0", "Redirect ke login - session expired")
+        self.assertEqual(result["session_parallel"]["attempted_lanes"], 2)
+        self.assertEqual(result["session_parallel"]["failed_lanes"], 1)
+        self.assertTrue(result["session_parallel"]["fallback_used"])
+
+    def test_non_session_failure_does_not_burn_the_remaining_sessions(self) -> None:
+        lanes = [
+            {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}
+            for index in range(3)
+        ]
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(
+                search,
+                "_run_search_keyword",
+                side_effect=RuntimeError("tt-keyword timeout setelah 180s"),
+            ) as run_keyword,
+            patch.object(search, "_mark_lane_used"),
+            patch.object(search, "_mark_lane_invalid") as mark_invalid,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "timeout"):
+                search._run_parallel_search(
+                    keyword="Erupsi Anak Krakatau",
+                    hashtag="",
+                    max_posts=50,
+                    media_only=False,
+                    official_media_accounts=[],
+                    expanded_terms=[],
+                    session_concurrency=1,
+                    use_all_sessions=True,
+                )
+
+        self.assertEqual(run_keyword.call_count, 1)
+        mark_invalid.assert_not_called()
 
     def test_lane_environment_is_written_before_scraper_import(self) -> None:
         script = """

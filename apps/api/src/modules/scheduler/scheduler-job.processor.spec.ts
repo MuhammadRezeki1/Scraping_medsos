@@ -3443,6 +3443,18 @@ describe("SchedulerJobProcessor", () => {
         },
         {
           type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: {
+            keyword: "TNI",
+            date_from: "2026-08-01",
+            date_to: "2026-08-07",
+            lookback_days: 7,
+          },
+        },
+        {
+          type: "engine_actor",
           platform: "twitter",
           actor: "twitter_search_tweets",
           mode: "async",
@@ -3455,6 +3467,10 @@ describe("SchedulerJobProcessor", () => {
         collection_window: "all_available",
       });
       expect(tasks[1]?.params).toEqual({
+        keyword: "TNI",
+        collection_window: "all_available",
+      });
+      expect(tasks[2]?.params).toEqual({
         keyword: "TNI",
         collection_window: "all_available",
       });

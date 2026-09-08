@@ -48,11 +48,27 @@ export class JobService {
   }
 
   async #execute(job) {
+    const startedAt = Date.now();
+    const query =
+      typeof job.params?.keyword === "string"
+        ? job.params.keyword
+        : typeof job.params?.hashtag === "string"
+          ? job.params.hashtag
+          : undefined;
     try {
       await this.store.update(job.jobId, {
         status: "running",
         startedAt: new Date().toISOString(),
       });
+      console.warn(
+        "[tiktok-adapter-job]",
+        JSON.stringify({
+          event: "job_started",
+          job_id: job.jobId,
+          actor: job.actor,
+          ...(query ? { query } : {}),
+        }),
+      );
       const result = await this.runner.run(job.jobId, job.actor, job.params);
       const current = await this.store.get(job.jobId);
       if (current?.status === "cancelled") return;
@@ -63,14 +79,40 @@ export class JobService {
         resultPath,
         finishedAt: new Date().toISOString(),
       });
+      console.warn(
+        "[tiktok-adapter-job]",
+        JSON.stringify({
+          event: "job_completed",
+          job_id: job.jobId,
+          actor: job.actor,
+          ...(query ? { query } : {}),
+          records: records(result),
+          duration_ms: Date.now() - startedAt,
+          session_failover: result?.session_parallel ?? null,
+          search_diagnostics: result?.search_diagnostics ?? null,
+        }),
+      );
     } catch (error) {
       const current = await this.store.get(job.jobId);
       if (current?.status !== "cancelled") {
+        const message = error instanceof Error ? error.message : String(error);
         await this.store.update(job.jobId, {
           status: "failed",
-          errorMessage: error instanceof Error ? error.message : String(error),
+          errorMessage: message,
           finishedAt: new Date().toISOString(),
         });
+        console.error(
+          "[tiktok-adapter-job]",
+          JSON.stringify({
+            event: "job_failed",
+            job_id: job.jobId,
+            actor: job.actor,
+            ...(query ? { query } : {}),
+            duration_ms: Date.now() - startedAt,
+            error_type: error instanceof Error ? error.name : "UnknownError",
+            error: message.slice(0, 500),
+          }),
+        );
       }
     }
   }

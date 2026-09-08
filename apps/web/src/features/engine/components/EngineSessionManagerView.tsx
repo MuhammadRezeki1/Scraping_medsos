@@ -480,7 +480,9 @@ export function EngineSessionManagerView() {
                           </span>
                           <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
                           {entry.verificationStatus === "verified" ? (
-                            <Badge variant="info">aktif scrape</Badge>
+                            <Badge variant="info">
+                              {entry.default ? "aktif dipakai" : "siap cadangan"}
+                            </Badge>
                           ) : (
                             <Badge variant="warning">
                               {entry.verificationStatus === "failed"

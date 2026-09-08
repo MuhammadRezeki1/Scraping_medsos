@@ -389,7 +389,6 @@ def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
             )
         )
         lanes: list[dict[str, str]] = []
-        used_at = datetime.now().isoformat()
         selected = sessions if limit is None else sessions[: max(1, int(limit))]
         for entry in selected:
             session_id = str(entry.get("id") or "")
@@ -398,7 +397,6 @@ def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
             session_file = os.path.join(lane_dir, "tt_session.json")
             with open(session_file, "w", encoding="utf-8") as output:
                 json.dump(_tiktok_session_payload(entry), output, ensure_ascii=False, indent=2)
-            entry["last_used_at"] = used_at
             lanes.append(
                 {
                     "id": session_id,
@@ -410,11 +408,6 @@ def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
                     ),
                 }
             )
-        try:
-            with open(pool_path, "w", encoding="utf-8") as pool_file:
-                json.dump(pool, pool_file, ensure_ascii=False, indent=2)
-        except OSError:
-            pass
         return lanes
 
 
@@ -452,6 +445,36 @@ def _lane_env(lane: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _mark_lane_used(session_id: str) -> None:
+    """Activate and timestamp only the session that actually starts a browser."""
+    pool_path = os.path.join(ENGINE_DIR, "session", "tt_session.pool.json")
+    active_file = os.path.join(ENGINE_DIR, "session", "tt_session.json")
+    with _SESSION_POOL_LOCK:
+        try:
+            with open(pool_path, "r", encoding="utf-8") as pool_file:
+                pool = json.load(pool_file)
+            entry = next(
+                (
+                    candidate
+                    for candidate in pool.get("sessions", [])
+                    if isinstance(candidate, dict)
+                    and candidate.get("id") == session_id
+                    and _tiktok_lane_ready(candidate)
+                ),
+                None,
+            )
+            if not entry:
+                return
+            entry["last_used_at"] = datetime.now().isoformat()
+            pool["active_session_id"] = session_id
+            with open(active_file, "w", encoding="utf-8") as output:
+                json.dump(_tiktok_session_payload(entry), output, ensure_ascii=False, indent=2)
+            with open(pool_path, "w", encoding="utf-8") as pool_file:
+                json.dump(pool, pool_file, ensure_ascii=False, indent=2)
+        except (OSError, json.JSONDecodeError):
+            return
+
+
 def _session_failure(message: str) -> bool:
     normalized = message.lower()
     return any(
@@ -463,6 +486,14 @@ def _session_failure(message: str) -> bool:
             "session ditolak",
             "verify to continue",
         )
+    )
+
+
+def _log_session_failover(event: str, **details: Any) -> None:
+    print(
+        "[tiktok-session-failover] "
+        + json.dumps({"event": event, **details}, ensure_ascii=False, default=str),
+        flush=True,
     )
 
 
@@ -512,6 +543,7 @@ def _merge_parallel_results(
     lanes: int,
     errors: list[str],
     max_concurrent_lanes: int,
+    attempted_lanes: int,
 ) -> dict:
     merged = dict(results[0])
     posts: list[dict] = []
@@ -555,6 +587,8 @@ def _merge_parallel_results(
             "require_all_terms": any(
                 diagnostic.get("require_all_terms") is True for diagnostic in diagnostics
             ),
+            "collection_scope": "all_available",
+            "date_filter_applied": False,
             "planned_queries": planned_queries,
             "executed_queries": sum(
                 int(diagnostic.get("executed_queries") or 0)
@@ -594,10 +628,14 @@ def _merge_parallel_results(
             ],
         }
     merged["session_parallel"] = {
-        "mode": "rolling",
+        "mode": "failover",
         "requested_lanes": lanes,
+        "available_lanes": lanes,
+        "attempted_lanes": attempted_lanes,
+        "skipped_lanes": max(0, lanes - attempted_lanes),
         "successful_lanes": len(results),
         "failed_lanes": len(errors),
+        "fallback_used": attempted_lanes > 1,
         "max_concurrent_lanes": max_concurrent_lanes,
     }
     return merged
@@ -620,7 +658,7 @@ def _run_parallel_search(
         min(MAX_PARALLEL_SESSION_WORKERS, int(session_concurrency or 1)),
     )
     lanes = _parallel_session_lanes(None if use_all_sessions else worker_limit)
-    if len(lanes) < 2:
+    if not lanes:
         if hashtag:
             return _run_search_hashtag(hashtag, max_posts)
         return _run_search_keyword(
@@ -631,48 +669,71 @@ def _run_parallel_search(
             require_all_terms=require_all_terms,
         )
 
-    per_lane = max(1, (max_posts + len(lanes) - 1) // len(lanes))
-    terms = [keyword] + [
-        str(term).strip()
-        for term in expanded_terms
-        if str(term).strip() and str(term).strip().lower() != keyword.lower()
-    ]
-
-    def run_lane(index: int, lane: dict[str, str]) -> dict:
+    # Session lanes are failover candidates, not shards of the result target.
+    # Every attempted lane must receive the complete request; otherwise five
+    # ready sessions divide a 50-post target into only 10 posts per browser.
+    def run_lane(lane: dict[str, str]) -> dict:
         env = _lane_env(lane)
-        if hashtag and index == 0:
-            return _run_search_hashtag(hashtag, per_lane, env)
-        # Expanded terms retain the existing candidate-recall behavior.  They
-        # are executed sequentially, so a rotated session never runs beside
-        # another TikTok session.
-        lane_keyword = terms[min(index, len(terms) - 1)] or hashtag
+        if hashtag:
+            return _run_search_hashtag(hashtag, max_posts, env)
         return _run_search_keyword(
-            lane_keyword,
-            per_lane,
+            keyword,
+            max_posts,
             media_only,
             official_media_accounts,
             env,
             require_all_terms,
         )
 
-    # TikTok uses one browser/session at a time. Running multiple Chromium
-    # lanes concurrently makes the platform see an aggressive burst and can
-    # invalidate otherwise healthy cookies. Lanes are therefore tried in
-    # order; when a lane fails with a session error it is invalidated and the
-    # next ready lane takes over (rolling fallback).
+    # TikTok uses one browser/session at a time. A successful lane completes
+    # the request immediately. The next ready lane is attempted only after a
+    # proven authentication/CAPTCHA failure, never to expand ordinary recall.
     successful: list[dict] = []
     errors: list[str] = []
-    for index, lane in enumerate(lanes):
+    attempted_lanes = 0
+    for lane_index, lane in enumerate(lanes, start=1):
+        attempted_lanes += 1
+        lane_started_at = time.monotonic()
+        _log_session_failover(
+            "lane_started",
+            lane_index=lane_index,
+            available_lanes=len(lanes),
+            requested_posts=max_posts,
+        )
+        _mark_lane_used(lane["id"])
         try:
-            result = run_lane(index, lane)
+            result = run_lane(lane)
             if result.get("success") is False:
                 raise RuntimeError(str(result.get("error") or "TikTok lane gagal"))
             successful.append(result)
+            _log_session_failover(
+                "lane_completed",
+                lane_index=lane_index,
+                available_lanes=len(lanes),
+                returned_posts=int(result.get("total_fetched") or 0),
+                duration_ms=round((time.monotonic() - lane_started_at) * 1000),
+                remaining_lanes_skipped=max(0, len(lanes) - lane_index),
+            )
+            break
         except Exception as error:
             message = str(error)
             errors.append(message)
-            if _session_failure(message):
+            authentication_failure = _session_failure(message)
+            _log_session_failover(
+                "lane_failed",
+                lane_index=lane_index,
+                available_lanes=len(lanes),
+                duration_ms=round((time.monotonic() - lane_started_at) * 1000),
+                failure_kind=(
+                    "session_invalid" if authentication_failure else "non_session_error"
+                ),
+                will_try_next=authentication_failure and lane_index < len(lanes),
+                error=message[:500],
+            )
+            if authentication_failure:
                 _mark_lane_invalid(lane["id"], message)
+                continue
+            raise
     if not successful:
         raise RuntimeError(errors[0] if errors else "Semua session TikTok gagal")
     return _merge_parallel_results(
@@ -681,6 +742,7 @@ def _run_parallel_search(
         len(lanes),
         errors,
         1,
+        attempted_lanes,
     )
 
 # ============================================================================
@@ -800,6 +862,12 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                     "event": "tiktok_keyword_search_completed",
                     "query": req.keyword,
                     "require_all_terms": req.require_all_terms,
+                    "collection_scope": diagnostics.get(
+                        "collection_scope", "all_available"
+                    ),
+                    "date_filter_applied": diagnostics.get(
+                        "date_filter_applied", False
+                    ),
                     "requested_candidates": max_posts,
                     "returned_candidates": result.get("total_fetched", 0),
                     "planned_queries": diagnostics.get("planned_queries", []),
@@ -822,6 +890,15 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                     ),
                     "failed_lanes": (result.get("session_parallel") or {}).get(
                         "failed_lanes", 0
+                    ),
+                    "attempted_lanes": (result.get("session_parallel") or {}).get(
+                        "attempted_lanes", 1
+                    ),
+                    "skipped_lanes": (result.get("session_parallel") or {}).get(
+                        "skipped_lanes", 0
+                    ),
+                    "fallback_used": (result.get("session_parallel") or {}).get(
+                        "fallback_used", False
                     ),
                 },
                 ensure_ascii=False,
