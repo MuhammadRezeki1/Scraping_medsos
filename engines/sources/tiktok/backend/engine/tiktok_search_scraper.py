@@ -885,10 +885,36 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         media_only: bool,
         accounts: List[str],
         max_posts: int,
+        require_all_terms: bool = False,
     ) -> List[str]:
         normalized = " ".join(re.findall(r"[A-Za-z0-9]+", keyword)).lower()
         broad_terms = [token for token in normalized.split() if len(token) >= 3]
         if not media_only:
+            if require_all_terms and len(broad_terms) >= 2:
+                compact = "".join(broad_terms)
+                adjacent_pairs = [
+                    f"{broad_terms[index]} {broad_terms[index + 1]}"
+                    for index in range(len(broad_terms) - 1)
+                ]
+                anchor_pair = f"{broad_terms[0]} {broad_terms[-1]}"
+                distinctive_terms = sorted(
+                    broad_terms,
+                    key=lambda token: (-len(token), broad_terms.index(token)),
+                )
+                # TikTok tidak menyediakan Boolean AND. Prioritaskan query yang
+                # mempertahankan konteks sebelum kata tunggal; Core API tetap
+                # menjadi penjaga akhir yang mewajibkan seluruh konsep.
+                return list(
+                    dict.fromkeys(
+                        [
+                            keyword,
+                            anchor_pair,
+                            *reversed(adjacent_pairs),
+                            f"#{compact}",
+                            *distinctive_terms,
+                        ]
+                    )
+                )[:8]
             return list(dict.fromkeys([keyword, *broad_terms]))
 
         # Official-media mode keeps the complete issue phrase. Searching each
@@ -1145,6 +1171,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         max_posts: int = 60,
         media_only: bool = True,
         official_media_accounts: Optional[List[str]] = None,
+        require_all_terms: bool = False,
     ) -> Dict:
         """
         Temukan kandidat melalui keyword, hashtag, dan related hashtag yang
@@ -1200,13 +1227,22 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 media_only,
                 configured_accounts,
                 max_posts,
+                require_all_terms,
             )
             search_deadline = time.monotonic() + KEYWORD_SEARCH_BUDGET_SECONDS
+            search_started_at = time.monotonic()
+            result["search_diagnostics"] = {
+                "require_all_terms": require_all_terms,
+                "planned_queries": direct_queries,
+                "executed_queries": 0,
+                "budget_seconds": KEYWORD_SEARCH_BUDGET_SECONDS,
+            }
             if "amran" in normalized_query and "gula" in normalized_query:
                 direct_queries.append("mentan amran pabrik gula")
             if "gula" in normalized_query and "tebu" in normalized_query:
                 direct_queries.append("pabrik gula kebun tebu")
-            for direct_query in dict.fromkeys(direct_queries):
+            unique_direct_queries = list(dict.fromkeys(direct_queries))
+            for query_index, direct_query in enumerate(unique_direct_queries):
                 if time.monotonic() >= search_deadline:
                     print(
                         Fore.YELLOW
@@ -1221,17 +1257,31 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     break
                 print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
                 remaining = max(5, max_posts - trusted_count)
+                query_limit = remaining
+                query_deadline = search_deadline
+                if require_all_terms:
+                    query_limit = min(remaining, max(30, min(90, (max_posts + 3) // 4)))
+                    queries_left = max(1, len(unique_direct_queries) - query_index)
+                    remaining_seconds = max(5.0, search_deadline - time.monotonic())
+                    query_deadline = min(
+                        search_deadline,
+                        time.monotonic() + max(12.0, remaining_seconds / queries_left),
+                    )
+                query_started_at = time.monotonic()
                 direct_posts = self._fetch_via_search_api(
                     direct_query,
-                    remaining,
-                    deadline=search_deadline,
+                    query_limit,
+                    deadline=query_deadline,
                 )
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
                 result["searched_sources"].append({
                     "query": direct_query[:80],
                     "method": "search_api",
                     "fetched": added_direct,
+                    "requested_limit": query_limit,
+                    "duration_ms": round((time.monotonic() - query_started_at) * 1000),
                 })
+                result["search_diagnostics"]["executed_queries"] += 1
                 print(
                     Fore.CYAN
                     + f"   +{added_direct} posts dari direct search (total: {len(agg)})"
@@ -1307,6 +1357,20 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
             result["success"]       = True
+            result["search_diagnostics"].update({
+                "raw_unique_candidates": len(seen),
+                "returned_candidates": len(agg),
+                "elapsed_ms": round((time.monotonic() - search_started_at) * 1000),
+                "deadline_reached": time.monotonic() >= search_deadline,
+                "stop_reason": (
+                    "target_reached"
+                    if len(agg) >= max_posts
+                    else "deadline_reached"
+                    if time.monotonic() >= search_deadline
+                    else "queries_exhausted"
+                ),
+                "searched_sources": result["searched_sources"],
+            })
             result["retrieval_architecture"] = (
                 "media_first_caption_search" if media_only else "general_ranked_caption_search"
             )

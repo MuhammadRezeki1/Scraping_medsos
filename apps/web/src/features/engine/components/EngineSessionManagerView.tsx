@@ -23,6 +23,7 @@ import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { useEngineSessions } from "../hooks/useEngineSessions";
 import {
+  friendlySessionError,
   requiredPlatformCookies,
   validatePlatformCookies,
 } from "../utils/session-cookie-validation";
@@ -37,6 +38,7 @@ type SessionDialog =
   | { kind: "confirm-save"; request: EngineSessionUpdateRequest; label?: string }
   | { kind: "confirm-clear"; sessionId?: string; label?: string }
   | { kind: "session-warning"; title: string; description: string }
+  | { kind: "error"; title: string; description: string }
   | { kind: "success"; title: string; description: string };
 
 function statusVariant(
@@ -166,11 +168,21 @@ export function EngineSessionManagerView() {
   }, [selectedEngine?.displayName, selectedPlatform, session]);
   const latestError =
     localError ||
-    enginesQuery.error?.message ||
-    actorsQuery.error?.message ||
-    sessionQuery.error?.message ||
-    updateSession.error?.message ||
-    clearSession.error?.message;
+    (enginesQuery.error
+      ? friendlySessionError(enginesQuery.error, "engine", "load")
+      : actorsQuery.error
+        ? friendlySessionError(
+            actorsQuery.error,
+            selectedEngine?.displayName ?? selectedPlatform,
+            "load",
+          )
+        : sessionQuery.error
+          ? friendlySessionError(
+              sessionQuery.error,
+              selectedEngine?.displayName ?? selectedPlatform,
+              "load",
+            )
+          : "");
 
   if (!activeWorkspaceId || enginesQuery.isLoading) return <LoadingState />;
   if (!canManageSessions) {
@@ -242,13 +254,17 @@ export function EngineSessionManagerView() {
         ...(label ? { label } : {}),
       });
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : "Session tidak valid.");
+      setDialog({
+        kind: "error",
+        title: `Cookie ${selectedEngine?.displayName ?? selectedPlatform} belum tersimpan`,
+        description: friendlySessionError(error, selectedEngine?.displayName ?? selectedPlatform),
+      });
     }
   };
 
   const confirmDialog = () => {
     if (!dialog) return;
-    if (dialog.kind === "success" || dialog.kind === "session-warning") {
+    if (dialog.kind === "success" || dialog.kind === "session-warning" || dialog.kind === "error") {
       setDialog(null);
       return;
     }
@@ -286,7 +302,15 @@ export function EngineSessionManagerView() {
                 },
           );
         },
-        onError: () => setDialog(null),
+        onError: (error) =>
+          setDialog({
+            kind: "error",
+            title: `Cookie ${selectedEngine?.displayName ?? selectedPlatform} belum tersimpan`,
+            description: friendlySessionError(
+              error,
+              selectedEngine?.displayName ?? selectedPlatform,
+            ),
+          }),
       });
       return;
     }
@@ -310,7 +334,16 @@ export function EngineSessionManagerView() {
             : `Semua cookie session ${selectedEngine?.displayName ?? selectedPlatform} sudah dihapus.`,
         });
       },
-      onError: () => setDialog(null),
+      onError: (error) =>
+        setDialog({
+          kind: "error",
+          title: `Session ${selectedEngine?.displayName ?? selectedPlatform} belum terhapus`,
+          description: friendlySessionError(
+            error,
+            selectedEngine?.displayName ?? selectedPlatform,
+            "clear",
+          ),
+        }),
     });
   };
 
@@ -670,9 +703,11 @@ export function EngineSessionManagerView() {
               ? "Hapus cookie session?"
               : dialog?.kind === "session-warning"
                 ? dialog.title
-                : dialog?.kind === "success"
+                : dialog?.kind === "error"
                   ? dialog.title
-                  : ""
+                  : dialog?.kind === "success"
+                    ? dialog.title
+                    : ""
         }
         description={
           dialog?.kind === "confirm-save"
@@ -683,9 +718,11 @@ export function EngineSessionManagerView() {
                 : `Semua cookie ${selectedEngine?.displayName ?? selectedPlatform} akan dihapus dari engine.`
               : dialog?.kind === "session-warning"
                 ? dialog.description
-                : dialog?.kind === "success"
+                : dialog?.kind === "error"
                   ? dialog.description
-                  : ""
+                  : dialog?.kind === "success"
+                    ? dialog.description
+                    : ""
         }
         confirmLabel={
           dialog?.kind === "confirm-save"
@@ -694,17 +731,25 @@ export function EngineSessionManagerView() {
               ? "Hapus"
               : dialog?.kind === "session-warning"
                 ? "Mengerti"
-                : "Tutup"
+                : dialog?.kind === "error"
+                  ? "Coba Lagi"
+                  : "Tutup"
         }
         tone={
           dialog?.kind === "confirm-clear"
             ? "destructive"
-            : dialog?.kind === "success"
-              ? "success"
-              : "default"
+            : dialog?.kind === "error"
+              ? "destructive"
+              : dialog?.kind === "success"
+                ? "success"
+                : "default"
         }
         loading={updateSession.isPending || clearSession.isPending}
-        hideCancel={dialog?.kind === "success" || dialog?.kind === "session-warning"}
+        hideCancel={
+          dialog?.kind === "success" ||
+          dialog?.kind === "session-warning" ||
+          dialog?.kind === "error"
+        }
         onConfirm={confirmDialog}
         onOpenChange={(open) => {
           if (!open && !updateSession.isPending && !clearSession.isPending) {

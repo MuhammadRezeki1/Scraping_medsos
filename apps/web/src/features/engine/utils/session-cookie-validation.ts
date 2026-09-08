@@ -88,3 +88,59 @@ export function validatePlatformCookies(platform: SourcePlatform, payload: unkno
 export function requiredPlatformCookies(platform: SourcePlatform): string[] {
   return COOKIE_REQUIREMENTS[platform]?.names ?? [];
 }
+
+export function friendlySessionError(
+  error: unknown,
+  platformLabel: string,
+  action: "save" | "clear" | "load" = "save",
+): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const normalized = raw.trim().toLocaleLowerCase();
+
+  if (
+    normalized.includes("unexpected non-whitespace character after json") ||
+    normalized.includes("unexpected token") ||
+    normalized.includes("expected property name") ||
+    normalized.includes("unterminated string") ||
+    normalized.includes("json.parse")
+  ) {
+    return "Format cookie belum dapat dibaca. Pastikan hanya satu data JSON dari Cookie-Editor yang ditempel, tanpa teks tambahan atau salinan cookie kedua.";
+  }
+  if (normalized.includes("belum lengkap") || normalized.includes("missing required cookies")) {
+    return `Cookie ${platformLabel} belum lengkap. Login kembali ke ${platformLabel}, lalu salin ulang seluruh cookie dari Cookie-Editor.`;
+  }
+  if (normalized.includes("kedaluwarsa") || normalized.includes("expired")) {
+    return `Cookie ${platformLabel} sudah tidak berlaku. Login kembali ke ${platformLabel}, lalu masukkan cookie yang baru.`;
+  }
+  if (
+    normalized.includes("unauthorized") ||
+    normalized.includes("forbidden") ||
+    normalized.includes("status code 401") ||
+    normalized.includes("status code 403")
+  ) {
+    return `Cookie ${platformLabel} tidak diterima. Pastikan akun masih login, lalu salin ulang cookie dari browser yang sama.`;
+  }
+  if (
+    normalized.includes("timeout") ||
+    normalized.includes("timed out") ||
+    normalized.includes("network") ||
+    normalized.includes("fetch failed") ||
+    normalized.includes("econnrefused")
+  ) {
+    return `Layanan ${platformLabel} belum merespons. Cookie Anda belum diubah; tunggu sebentar lalu coba lagi.`;
+  }
+  if (
+    normalized.includes("slot") ||
+    normalized.includes("terlalu besar") ||
+    normalized.includes("maksimal")
+  ) {
+    return raw.trim();
+  }
+  if (action === "clear") {
+    return `Session ${platformLabel} belum dapat dihapus. Tunggu sebentar lalu coba lagi.`;
+  }
+  if (action === "load") {
+    return `Status session ${platformLabel} belum dapat diperiksa. Muat ulang halaman atau coba lagi beberapa saat.`;
+  }
+  return `Cookie ${platformLabel} belum dapat disimpan. Pastikan cookie disalin lengkap dari akun yang masih login, lalu coba lagi.`;
+}

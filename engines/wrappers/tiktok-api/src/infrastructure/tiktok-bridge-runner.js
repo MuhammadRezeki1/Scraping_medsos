@@ -15,6 +15,8 @@ const ACTORS = {
       ...(Array.isArray(params.expanded_terms)
         ? { expanded_terms: optionalList(params.expanded_terms) }
         : {}),
+      require_all_terms:
+        params.query_mode === "all_terms" || params.dataset_require_all_terms === true,
       ...(params.session_concurrency === undefined
         ? {}
         : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
@@ -30,6 +32,8 @@ const ACTORS = {
       ...(Array.isArray(params.expanded_terms)
         ? { expanded_terms: optionalList(params.expanded_terms) }
         : {}),
+      require_all_terms:
+        params.query_mode === "all_terms" || params.dataset_require_all_terms === true,
       ...(params.session_concurrency === undefined
         ? {}
         : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),

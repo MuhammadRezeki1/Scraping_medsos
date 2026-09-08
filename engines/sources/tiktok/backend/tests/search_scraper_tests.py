@@ -47,6 +47,21 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertNotIn("perampasan", queries)
         self.assertLessEqual(len(queries), 5)
 
+    def test_all_terms_search_prioritizes_context_before_single_words(self) -> None:
+        queries = self.scraper._keyword_direct_queries(
+            "erupsi anak krakatau",
+            False,
+            [],
+            350,
+            require_all_terms=True,
+        )
+
+        self.assertEqual(queries[0], "erupsi anak krakatau")
+        self.assertIn("erupsi krakatau", queries[:4])
+        self.assertIn("anak krakatau", queries[:4])
+        self.assertIn("#erupsianakkrakatau", queries)
+        self.assertLess(queries.index("krakatau"), queries.index("anak"))
+
     def test_cdp_fetch_has_a_browser_side_abort_timeout(self) -> None:
         calls = []
 

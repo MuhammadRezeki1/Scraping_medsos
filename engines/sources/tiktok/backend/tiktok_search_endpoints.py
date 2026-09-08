@@ -91,6 +91,7 @@ class SearchHashtagRequest(BaseModel):
     expanded_terms: list[str] = []
     session_concurrency: int = 1
     use_all_sessions: bool = False
+    require_all_terms: bool = False
 
 class SearchKeywordRequest(BaseModel):
     keyword: str
@@ -100,6 +101,7 @@ class SearchKeywordRequest(BaseModel):
     expanded_terms: list[str] = []
     session_concurrency: int = 1
     use_all_sessions: bool = False
+    require_all_terms: bool = False
 
 class DeepHashtagRequest(BaseModel):
     hashtag: str
@@ -328,6 +330,7 @@ def _run_search_keyword(
     media_only: bool = True,
     official_media_accounts: Optional[list[str]] = None,
     env_overrides: Optional[dict[str, str]] = None,
+    require_all_terms: bool = False,
 ) -> dict:
     script = f"""
 import json
@@ -338,6 +341,7 @@ with TikTokSearchScraper() as scraper:
         max_posts={int(max_posts)},
         media_only={bool(media_only)},
         official_media_accounts={json.dumps(official_media_accounts or [])},
+        require_all_terms={bool(require_all_terms)},
     )
     payload = json.dumps(result, ensure_ascii=False, default=str)
     with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
@@ -533,6 +537,62 @@ def _merge_parallel_results(
             break
     merged["posts"] = posts
     merged["total_fetched"] = len(posts)
+    diagnostics = [
+        result.get("search_diagnostics")
+        for result in results
+        if isinstance(result.get("search_diagnostics"), dict)
+    ]
+    if diagnostics:
+        planned_queries = list(
+            dict.fromkeys(
+                str(query)
+                for diagnostic in diagnostics
+                for query in diagnostic.get("planned_queries", [])
+                if str(query).strip()
+            )
+        )
+        merged["search_diagnostics"] = {
+            "require_all_terms": any(
+                diagnostic.get("require_all_terms") is True for diagnostic in diagnostics
+            ),
+            "planned_queries": planned_queries,
+            "executed_queries": sum(
+                int(diagnostic.get("executed_queries") or 0)
+                for diagnostic in diagnostics
+            ),
+            "budget_seconds": sum(
+                int(diagnostic.get("budget_seconds") or 0)
+                for diagnostic in diagnostics
+            ),
+            "raw_unique_candidates": sum(
+                int(diagnostic.get("raw_unique_candidates") or 0)
+                for diagnostic in diagnostics
+            ),
+            "returned_candidates": len(posts),
+            "elapsed_ms": sum(
+                int(diagnostic.get("elapsed_ms") or 0)
+                for diagnostic in diagnostics
+            ),
+            "deadline_reached": any(
+                diagnostic.get("deadline_reached") is True for diagnostic in diagnostics
+            ),
+            "stop_reason": (
+                "target_reached"
+                if len(posts) >= limit
+                else "deadline_reached"
+                if any(
+                    diagnostic.get("deadline_reached") is True
+                    for diagnostic in diagnostics
+                )
+                else "queries_exhausted"
+            ),
+            "searched_sources": [
+                source
+                for diagnostic in diagnostics
+                for source in diagnostic.get("searched_sources", [])
+                if isinstance(source, dict)
+            ],
+        }
     merged["session_parallel"] = {
         "mode": "rolling",
         "requested_lanes": lanes,
@@ -553,6 +613,7 @@ def _run_parallel_search(
     expanded_terms: list[str],
     session_concurrency: int,
     use_all_sessions: bool = False,
+    require_all_terms: bool = False,
 ) -> dict:
     worker_limit = max(
         1,
@@ -562,7 +623,13 @@ def _run_parallel_search(
     if len(lanes) < 2:
         if hashtag:
             return _run_search_hashtag(hashtag, max_posts)
-        return _run_search_keyword(keyword, max_posts, media_only, official_media_accounts)
+        return _run_search_keyword(
+            keyword,
+            max_posts,
+            media_only,
+            official_media_accounts,
+            require_all_terms=require_all_terms,
+        )
 
     per_lane = max(1, (max_posts + len(lanes) - 1) // len(lanes))
     terms = [keyword] + [
@@ -585,6 +652,7 @@ def _run_parallel_search(
             media_only,
             official_media_accounts,
             env,
+            require_all_terms,
         )
 
     # TikTok uses one browser/session at a time. Running multiple Chromium
@@ -695,6 +763,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
                 expanded_terms=req.expanded_terms,
                 session_concurrency=req.session_concurrency,
                 use_all_sessions=req.use_all_sessions,
+                require_all_terms=req.require_all_terms,
             )
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -721,7 +790,44 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 expanded_terms=req.expanded_terms,
                 session_concurrency=req.session_concurrency,
                 use_all_sessions=req.use_all_sessions,
+                require_all_terms=req.require_all_terms,
             )
+        diagnostics = result.get("search_diagnostics", {})
+        print(
+            "[tiktok-search-diagnostics] "
+            + json.dumps(
+                {
+                    "event": "tiktok_keyword_search_completed",
+                    "query": req.keyword,
+                    "require_all_terms": req.require_all_terms,
+                    "requested_candidates": max_posts,
+                    "returned_candidates": result.get("total_fetched", 0),
+                    "planned_queries": diagnostics.get("planned_queries", []),
+                    "executed_queries": diagnostics.get("executed_queries", 0),
+                    "raw_unique_candidates": diagnostics.get("raw_unique_candidates", 0),
+                    "elapsed_ms": diagnostics.get("elapsed_ms", 0),
+                    "deadline_reached": diagnostics.get("deadline_reached", False),
+                    "stop_reason": diagnostics.get("stop_reason", "unknown"),
+                    "query_results": [
+                        {
+                            "query": source.get("query"),
+                            "fetched": source.get("fetched", 0),
+                            "duration_ms": source.get("duration_ms", 0),
+                        }
+                        for source in diagnostics.get("searched_sources", [])
+                        if isinstance(source, dict)
+                    ],
+                    "successful_lanes": (result.get("session_parallel") or {}).get(
+                        "successful_lanes", 1
+                    ),
+                    "failed_lanes": (result.get("session_parallel") or {}).get(
+                        "failed_lanes", 0
+                    ),
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
         if result.get("success"):
             fn = f"tt_search_kw_{_sanitize(req.keyword)[:40]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             _local_save_json(result, fn)
@@ -730,6 +836,21 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
         return _failure(result.get("error") or "Pencarian keyword gagal", result)
     except Exception as e:
         traceback.print_exc()
+        print(
+            "[tiktok-search-diagnostics] "
+            + json.dumps(
+                {
+                    "event": "tiktok_keyword_search_failed",
+                    "query": req.keyword,
+                    "require_all_terms": req.require_all_terms,
+                    "requested_candidates": max_posts,
+                    "error_type": type(e).__name__,
+                    "error": str(e)[:500],
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
         return _failure(f"Keyword search error: {str(e)}")
 
 @tiktok_search_router.post("/api/download/search-csv")

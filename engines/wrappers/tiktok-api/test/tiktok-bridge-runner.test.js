@@ -123,6 +123,7 @@ test("keyword search forwards the existing general-search and official-source co
       max_posts: 20,
       media_only: false,
       official_media_accounts: ["kompascom", "tempo.co"],
+      require_all_terms: false,
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -199,6 +200,7 @@ test("all-concept searches honor the explicit Dataset Center collection pool", a
       dataset_require_all_terms: true,
     });
     assert.equal(submittedBody.max_posts, 120);
+    assert.equal(submittedBody.require_all_terms, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
