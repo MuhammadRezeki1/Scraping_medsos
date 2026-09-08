@@ -65,12 +65,12 @@ export function instagramGeneralCandidatePoolLimit(target: number): number {
  * keyword and platform.  It is a total budget for the platform, not a budget
  * multiplied by the number of browser sessions used by the engine.
  */
-export function schedulerCandidatePoolLimit(target: number, _platform?: SourcePlatform): number {
-  void _platform;
+export function schedulerCandidatePoolLimit(target: number, platform?: SourcePlatform): number {
   const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
   if (requested <= 10) return 150;
   if (requested <= 20) return 250;
   if (requested <= 30) return 300;
+  if (platform === "tiktok") return 400;
   return 350;
 }
 

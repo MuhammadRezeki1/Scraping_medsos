@@ -266,7 +266,47 @@ describe("SchedulerJobProcessor", () => {
     ).toEqual([150, 150, 250, 250, 300, 300, 350, 350]);
     expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
     expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(300);
+    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(400);
+    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(400);
     expect(schedulerCandidatePoolLimit(30, "twitter")).toBe(300);
+    expect(schedulerCandidatePoolLimit(50, "instagram")).toBe(350);
+    expect(schedulerCandidatePoolLimit(50, "twitter")).toBe(350);
+  });
+
+  it("dispatches a 400-candidate TikTok pool for a 50-post target", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withGeneralCandidatePool(
+        value: SchedulerQueueMessage,
+        tasks: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
+      ): Array<{ params: Record<string, unknown> }>;
+    };
+    const tasks = internals.withGeneralCandidatePool(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          targetPerPlatform: 50,
+          tasks: [],
+        },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "erupsi anak krakatau", max_posts: 50 },
+        },
+      ],
+    );
+
+    expect(tasks[0]?.params).toMatchObject({
+      max_posts: 400,
+      discovery_candidate_limit: 400,
+      dataset_collection_limit: 400,
+      schedule_output_limit: 50,
+    });
   });
 
   it("keeps the full collection pool for all-concept queries", () => {
