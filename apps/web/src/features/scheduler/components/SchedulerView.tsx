@@ -2156,9 +2156,11 @@ export function SchedulerView() {
                                 <Input
                                   key={key}
                                   type="number"
+                                  inputMode="numeric"
                                   min={0}
                                   placeholder={label}
                                   value={displayFilters[platform]?.[key] ?? ""}
+                                  onWheel={(event) => event.currentTarget.blur()}
                                   onChange={(event) => {
                                     const value =
                                       event.target.value === ""

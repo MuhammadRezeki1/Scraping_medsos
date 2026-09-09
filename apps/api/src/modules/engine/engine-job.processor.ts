@@ -46,7 +46,7 @@ export class EngineJobProcessor {
             ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
             : {}),
         });
-        const actionRequired = this.actionRequiredDiagnostic(current.output);
+        const actionRequired = this.actionRequiredDiagnostic(current.output, current.errorMessage);
         if (actionRequired) await this.notifyActionRequired(message, actionRequired);
       }
       return;
@@ -79,7 +79,7 @@ export class EngineJobProcessor {
             ? { discoveryStopReason: this.twitterDiscoveryStopReason(current.errorMessage) }
             : {}),
         });
-        const actionRequired = this.actionRequiredDiagnostic(current.output);
+        const actionRequired = this.actionRequiredDiagnostic(current.output, current.errorMessage);
         if (actionRequired) await this.notifyActionRequired(message, actionRequired);
       }
       return;
@@ -545,6 +545,7 @@ export class EngineJobProcessor {
     const actionable = /\b(?:SESSION_REQUIRED|RATE_LIMITED|PROVIDER_COOLDOWN)\b/i;
     const visit = (value: unknown, depth = 0): string | null => {
       if (depth > 8 || value === null || value === undefined) return null;
+      if (typeof value === "string") return actionable.test(value) ? value : null;
       if (Array.isArray(value)) {
         for (const item of value) {
           const match = visit(item, depth + 1);

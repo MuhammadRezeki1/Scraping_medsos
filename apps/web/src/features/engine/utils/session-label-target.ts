@@ -2,6 +2,24 @@ import type { EngineSessionEntry, EngineSessionStatus } from "@sios/engine-contr
 
 type SessionFingerprint = Pick<EngineSessionEntry, "id" | "updatedAt" | "verifiedAt">;
 
+type SessionUsageEntry = Pick<EngineSessionEntry, "id" | "active" | "default">;
+
+export type SessionUsageLabel = "aktif utama" | "aktif di pool" | "siap cadangan";
+
+/**
+ * Describes how a verified slot participates in the engine pool. Some engines
+ * expose the primary slot through `activeSessionId` without setting `default`,
+ * while pooled engines mark several slots as active at once.
+ */
+export function sessionUsageLabel(
+  entry: SessionUsageEntry,
+  activeSessionId?: string | null,
+): SessionUsageLabel {
+  if (entry.default || entry.id === activeSessionId) return "aktif utama";
+  if (entry.active) return "aktif di pool";
+  return "siap cadangan";
+}
+
 function sessionWasUpdated(previous: SessionFingerprint, current: SessionFingerprint): boolean {
   return previous.updatedAt !== current.updatedAt || previous.verifiedAt !== current.verifiedAt;
 }

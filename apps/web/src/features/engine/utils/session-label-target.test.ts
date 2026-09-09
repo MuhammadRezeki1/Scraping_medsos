@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EngineSessionEntry, EngineSessionStatus } from "@sios/engine-contracts";
-import { resolveSavedSessionId } from "./session-label-target.js";
+import { resolveSavedSessionId, sessionUsageLabel } from "./session-label-target.js";
 
 function entry(id: string, updatedAt: string, active = true): EngineSessionEntry {
   return {
@@ -49,5 +49,19 @@ describe("resolveSavedSessionId", () => {
     const result = status("session-1", [previous[0] as EngineSessionEntry, entry("session-2", "")]);
 
     assert.equal(resolveSavedSessionId(previous, result), "session-2");
+  });
+});
+
+describe("sessionUsageLabel", () => {
+  it("uses activeSessionId when a pooled engine omits the default flag", () => {
+    assert.equal(sessionUsageLabel(entry("twitter-1", ""), "twitter-1"), "aktif utama");
+  });
+
+  it("labels additional active Twitter accounts as active pool members", () => {
+    assert.equal(sessionUsageLabel(entry("twitter-2", ""), "twitter-1"), "aktif di pool");
+  });
+
+  it("labels an inactive verified slot as a reserve", () => {
+    assert.equal(sessionUsageLabel(entry("twitter-3", "", false), "twitter-1"), "siap cadangan");
   });
 });

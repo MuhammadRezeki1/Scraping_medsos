@@ -71,6 +71,44 @@ describe("EngineJobProcessor", () => {
     },
   );
 
+  it("raises an action alert when terminal polling preserved cooldown only in errorMessage", async () => {
+    const completed = {
+      id: "cooldown-preserved-in-error-message",
+      status: "COMPLETED",
+      input: { actor: "keyword_search", params: { keyword: "Bencana Alam" } },
+      output: { status: "completed", records: 25, result: [] },
+      errorMessage:
+        "Twitter discovery PROVIDER_COOLDOWN; partial results preserved; cooldown until 2026-09-09T13:08:52Z",
+    };
+    const alerts = { notifyEngineAction: jest.fn(async () => undefined) };
+    const processor = new EngineJobProcessor(
+      { getJob: jest.fn(async () => completed) } as never,
+      {} as never,
+      {} as never,
+      alerts as never,
+    );
+
+    await processor.process({
+      registryJobId: completed.id,
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      platform: "twitter",
+      request: {
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Bencana Alam" },
+      },
+    });
+
+    expect(alerts.notifyEngineAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "workspace-1",
+        platform: "twitter",
+        rateLimited: true,
+      }),
+    );
+  });
+
   it("does not treat an ordinary completed timeout diagnostic as a broken session", async () => {
     const completed = {
       id: "ordinary-timeout",

@@ -27,7 +27,7 @@ import {
   requiredPlatformCookies,
   validatePlatformCookies,
 } from "../utils/session-cookie-validation";
-import { resolveSavedSessionId } from "../utils/session-label-target";
+import { resolveSavedSessionId, sessionUsageLabel } from "../utils/session-label-target";
 import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
@@ -469,61 +469,64 @@ export function EngineSessionManagerView() {
                   </div>
                 </div>
                 <div className="mt-3 space-y-2">
-                  {sessionSlots.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-accent/30 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-xs font-semibold text-foreground">
-                            {sessionLabels[entry.id] ?? entry.label ?? entry.username}
-                          </span>
-                          <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
-                          {entry.verificationStatus === "verified" ? (
-                            <Badge variant="info">
-                              {entry.default ? "aktif dipakai" : "siap cadangan"}
-                            </Badge>
-                          ) : (
-                            <Badge variant="warning">
-                              {entry.verificationStatus === "failed"
-                                ? "verifikasi gagal"
-                                : "belum diverifikasi"}
-                            </Badge>
-                          )}
-                          {entry.default ? <Badge variant="outline">default</Badge> : null}
-                        </div>
-                        <p className="mt-1 text-[11px] text-muted-foreground">
-                          {entry.failureCount ?? 0} kegagalan
-                          {entry.lastUsedAt
-                            ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
-                            : ""}
-                        </p>
-                        {entry.verificationMessage ? (
-                          <p className="mt-1 text-[11px] text-muted-foreground">
-                            {entry.verificationMessage}
-                          </p>
-                        ) : null}
-                      </div>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8 shrink-0 text-destructive"
-                        title={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
-                        aria-label={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
-                        onClick={() =>
-                          setDialog({
-                            kind: "confirm-clear",
-                            sessionId: entry.id,
-                            label: sessionLabels[entry.id] ?? entry.label ?? entry.username,
-                          })
-                        }
+                  {sessionSlots.map((entry) => {
+                    const usageLabel = sessionUsageLabel(entry, session.activeSessionId);
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-accent/30 px-3 py-2"
                       >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {sessionLabels[entry.id] ?? entry.label ?? entry.username}
+                            </span>
+                            <Badge variant={statusVariant(entry.status)}>{entry.status}</Badge>
+                            {entry.verificationStatus === "verified" ? (
+                              <Badge variant="info">{usageLabel}</Badge>
+                            ) : (
+                              <Badge variant="warning">
+                                {entry.verificationStatus === "failed"
+                                  ? "verifikasi gagal"
+                                  : "belum diverifikasi"}
+                              </Badge>
+                            )}
+                            {usageLabel === "aktif utama" ? (
+                              <Badge variant="outline">default</Badge>
+                            ) : null}
+                          </div>
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {entry.failureCount ?? 0} kegagalan
+                            {entry.lastUsedAt
+                              ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
+                              : ""}
+                          </p>
+                          {entry.verificationMessage ? (
+                            <p className="mt-1 text-[11px] text-muted-foreground">
+                              {entry.verificationMessage}
+                            </p>
+                          ) : null}
+                        </div>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 shrink-0 text-destructive"
+                          title={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
+                          aria-label={`Hapus slot ${sessionLabels[entry.id] ?? entry.label ?? entry.username}`}
+                          onClick={() =>
+                            setDialog({
+                              kind: "confirm-clear",
+                              sessionId: entry.id,
+                              label: sessionLabels[entry.id] ?? entry.label ?? entry.username,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    );
+                  })}
                   {emptySessionSlots.map((_, index) => (
                     <div
                       key={`empty-session-slot-${sessionSlots.length + index + 1}`}
