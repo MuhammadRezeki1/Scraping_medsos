@@ -25,7 +25,7 @@ export class DashboardRepository {
       hourlyJobs,
       recentPosts,
       activity,
-    ] = await this.prisma.$transaction([
+    ] = await Promise.all([
       this.prisma.datasetPost.count({ where: { workspaceId, archivedAt: null } }),
       this.prisma.datasetPost.count({ where: { workspaceId, archivedAt: null, official: true } }),
       this.prisma.datasetSnapshot.count({

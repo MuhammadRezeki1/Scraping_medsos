@@ -97,6 +97,7 @@ const EXECUTION_HISTORY_PAGE_SIZE_OPTIONS = [4, 8, 12];
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
+const TOP_COMMENTS_MAX = 50;
 const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
 const SCHEDULER_DRAFT_VERSION = 4;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
@@ -1036,7 +1037,7 @@ export function SchedulerView() {
         setDateTo(fallbackWindow.to);
         setIncludeTopComments(draft.includeTopComments !== false);
         setTopCommentsLimit(
-          Math.min(10, Math.max(1, Math.trunc(Number(draft.topCommentsLimit) || 10))),
+          Math.min(TOP_COMMENTS_MAX, Math.max(1, Math.trunc(Number(draft.topCommentsLimit) || 10))),
         );
         setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
         setCommentSelectionStrategy(schedulerCommentStrategy(draft.commentSelectionStrategy));
@@ -1309,7 +1310,12 @@ export function SchedulerView() {
     setDateFrom(configuration.dateFrom);
     setDateTo(configuration.dateTo);
     setIncludeTopComments(configuration.includeTopComments === true);
-    setTopCommentsLimit(Math.min(10, Math.max(1, Number(configuration.topCommentsLimit) || 10)));
+    setTopCommentsLimit(
+      Math.min(
+        TOP_COMMENTS_MAX,
+        Math.max(1, Math.trunc(Number(configuration.topCommentsLimit) || 10)),
+      ),
+    );
     setCommentLimits({
       instagram: Math.min(
         COMMENT_BUDGET_CAPS.instagram,
@@ -2250,12 +2256,12 @@ export function SchedulerView() {
                         <Input
                           type="number"
                           min={1}
-                          max={10}
+                          max={TOP_COMMENTS_MAX}
                           value={topCommentsLimit}
                           onChange={(event) =>
                             setTopCommentsLimit(
                               Math.min(
-                                10,
+                                TOP_COMMENTS_MAX,
                                 Math.max(1, Math.trunc(Number(event.target.value) || 1)),
                               ),
                             )
@@ -2272,9 +2278,9 @@ export function SchedulerView() {
                             [
                               {
                                 value: "top_engagement",
-                                label: "Prioritas engagement postingan",
+                                label: "Komentar dengan like terbanyak",
                                 description:
-                                  "Default. Dahulukan postingan ber-engagement tinggi, lalu pilih komentar berdasarkan like dan balasan.",
+                                  "Default. Urutkan komentar berdasarkan jumlah like tertinggi; balasan dan waktu menjadi pemecah nilai yang sama.",
                               },
                               {
                                 value: "latest_activity",
@@ -2320,8 +2326,8 @@ export function SchedulerView() {
                         </p>
                         <p className="text-[10px] leading-relaxed text-muted-foreground">
                           Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
-                          duplikasi, lalu memilih maksimal 10 komentar sesuai strategi di atas untuk
-                          analisis.
+                          duplikasi, lalu menampilkan sebanyak angka yang dipilih (maksimal 50)
+                          sesuai strategi di atas untuk analisis.
                         </p>
                         <div className="grid gap-3 sm:grid-cols-3">
                           {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
@@ -2476,6 +2482,7 @@ export function SchedulerView() {
               lookbackDays={lookbackDays}
               maxItems={maxItems}
               includeTopComments={includeTopComments}
+              topCommentsLimit={topCommentsLimit}
               commentLimits={commentLimits}
               commentSelectionStrategy={commentSelectionStrategy}
               triggerType={triggerType}
@@ -2816,22 +2823,6 @@ export function SchedulerView() {
                               Worker: {item.activeMission.worker ?? "Menunggu worker"}
                             </span>
                           </div>
-                          <div className="flex flex-wrap gap-1">
-                            {item.activeMission.platforms.map((platform) => (
-                              <Badge key={platform.platform} variant="outline">
-                                {platformLabel(platform.platform)}{" "}
-                                {platform.status === "completed" || platform.status === "partial"
-                                  ? "✓"
-                                  : platform.status === "running"
-                                    ? "↻"
-                                    : "○"}{" "}
-                                {platform.records}/{platform.target}
-                                {platform.etaSeconds > 0
-                                  ? ` · ${missionEta(platform.etaSeconds)}`
-                                  : ""}
-                              </Badge>
-                            ))}
-                          </div>
                         </div>
                       ) : null}
                       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -3079,6 +3070,13 @@ export function SchedulerDetail({
             ),
         )
       : 50;
+  const displayedTopCommentsLimit =
+    configuration.type === "engine_actor_group"
+      ? Math.min(
+          TOP_COMMENTS_MAX,
+          Math.max(1, Math.trunc(Number(configuration.topCommentsLimit) || 10)),
+        )
+      : TOP_COMMENTS_MAX;
   const missionFinalCount = (platform: string): number | undefined => {
     if (!item.activeMission) return undefined;
     const funnelFinal = Number(item.activeMission.selectionFunnel?.[platform]?.final);
@@ -3194,6 +3192,7 @@ export function SchedulerDetail({
           ? { queryMode: configuration.queryMode }
           : {})}
         maxPostsPerPlatform={maxPostsPerPlatform}
+        topCommentsLimit={displayedTopCommentsLimit}
         {...(configuration.type === "engine_actor_group"
           ? {
               scheduleDateFrom: configuration.dateFrom,
@@ -3358,6 +3357,7 @@ function SchedulerExecutionResults({
   queryMode,
   preloadedSources,
   maxPostsPerPlatform,
+  topCommentsLimit,
   displayFilters,
   scheduleDateFrom,
   scheduleDateTo,
@@ -3371,6 +3371,7 @@ function SchedulerExecutionResults({
   queryMode?: QueryMode;
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
+  topCommentsLimit?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
@@ -3582,6 +3583,7 @@ function SchedulerExecutionResults({
                 {...(configuredQuery ? { configuredQuery } : {})}
                 {...(queryMode ? { queryMode } : {})}
                 maxPostsPerPlatform={maxPostsPerPlatform}
+                topCommentsLimit={topCommentsLimit}
                 {...(displayFilters ? { displayFilters } : {})}
                 {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
                 {...(scheduleDateTo ? { scheduleDateTo } : {})}

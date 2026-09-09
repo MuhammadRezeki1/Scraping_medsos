@@ -182,57 +182,60 @@ export class MonitoringRepository {
   }
 
   async recordHealth(service: string, status: HealthStatus, latencyMs: number, message?: string) {
-    return this.prisma.$transaction(async (transaction) => {
-      await transaction.healthCheck.create({
-        data: {
-          service,
-          status,
-          latencyMs,
-          ...(message ? { message } : {}),
-        },
-      });
-      const existing = await transaction.serviceStatus.findFirst({
-        where: { workspaceId: null, service },
-      });
-      if (existing) {
-        await transaction.serviceStatus.update({
-          where: { id: existing.id },
-          data: {
-            status,
-            lastHeartbeat: new Date(),
-            metadata: { latencyMs, message },
-          },
-        });
-      } else {
-        await transaction.serviceStatus.create({
+    return this.prisma.$transaction(
+      async (transaction) => {
+        await transaction.healthCheck.create({
           data: {
             service,
             status,
-            lastHeartbeat: new Date(),
-            metadata: { latencyMs, message },
+            latencyMs,
+            ...(message ? { message } : {}),
           },
         });
-      }
-      if (status === HealthStatus.UNHEALTHY || status === HealthStatus.OFFLINE) {
-        const open = await transaction.incident.findFirst({
-          where: {
-            workspaceId: null,
-            source: service,
-            status: { in: [IncidentStatus.OPEN, IncidentStatus.INVESTIGATING] },
-          },
+        const existing = await transaction.serviceStatus.findFirst({
+          where: { workspaceId: null, service },
         });
-        if (!open) {
-          await transaction.incident.create({
+        if (existing) {
+          await transaction.serviceStatus.update({
+            where: { id: existing.id },
             data: {
-              source: service,
-              title: `${service} is ${status.toLowerCase()}`,
-              ...(message ? { description: message } : {}),
-              severity: AlertSeverity.CRITICAL,
+              status,
+              lastHeartbeat: new Date(),
+              metadata: { latencyMs, message },
+            },
+          });
+        } else {
+          await transaction.serviceStatus.create({
+            data: {
+              service,
+              status,
+              lastHeartbeat: new Date(),
+              metadata: { latencyMs, message },
             },
           });
         }
-      }
-    });
+        if (status === HealthStatus.UNHEALTHY || status === HealthStatus.OFFLINE) {
+          const open = await transaction.incident.findFirst({
+            where: {
+              workspaceId: null,
+              source: service,
+              status: { in: [IncidentStatus.OPEN, IncidentStatus.INVESTIGATING] },
+            },
+          });
+          if (!open) {
+            await transaction.incident.create({
+              data: {
+                source: service,
+                title: `${service} is ${status.toLowerCase()}`,
+                ...(message ? { description: message } : {}),
+                severity: AlertSeverity.CRITICAL,
+              },
+            });
+          }
+        }
+      },
+      { maxWait: 15_000, timeout: 60_000 },
+    );
   }
 
   databaseStatus() {

@@ -516,19 +516,19 @@ export const visualizationAdapter = {
         category: "Critical / Negative",
         value: neg,
         percentage: Math.round((neg / total) * 100),
-        color: "#F43F5E",
+        color: "#F04464",
       },
       {
         category: "Positive",
         value: pos,
         percentage: Math.round((pos / total) * 100),
-        color: "#10B981",
+        color: "#16C79A",
       },
       {
         category: "Neutral / Ambiguous",
         value: neu,
         percentage: Math.round((neu / total) * 100),
-        color: "#F59E0B",
+        color: "#F5B942",
       },
     ];
   },

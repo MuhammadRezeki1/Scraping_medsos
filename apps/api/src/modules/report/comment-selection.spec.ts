@@ -77,6 +77,26 @@ describe("comment selection strategy", () => {
     expect(result.selected).toHaveLength(10);
   });
 
+  it("returns up to 50 comments in strict like-descending order", () => {
+    const records = Array.from({ length: 75 }, (_, index) => ({
+      id: `comment-${index}`,
+      text: `Komentar valid nomor ${index}`,
+      likes: index + 1,
+      replies: index === 0 ? 10_000 : 0,
+    }));
+
+    const result = selectComments(records, {
+      strategy: "top_engagement",
+      maxCandidates: 200,
+      selectedLimit: 50,
+    });
+
+    expect(result.selected).toHaveLength(50);
+    expect(result.selected.map((comment) => comment.likes)).toEqual(
+      Array.from({ length: 50 }, (_, index) => 75 - index),
+    );
+  });
+
   it("keeps zero-like and unavailable-like comments valid but excludes them from Top Comment", () => {
     const result = selectComments(
       [

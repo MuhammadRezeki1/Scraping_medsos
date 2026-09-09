@@ -2966,7 +2966,7 @@ export class SchedulerService {
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
         includeTopComments: value.includeTopComments === true,
         topCommentsLimit: Math.min(
-          10,
+          50,
           Math.max(1, Math.trunc(Number(value.topCommentsLimit) || 10)),
         ),
         commentLimits: this.commentLimits(value.commentLimits),

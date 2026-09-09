@@ -874,6 +874,31 @@ describe("SchedulerService", () => {
     ).toBe("latest_activity");
   });
 
+  it("accepts up to 50 displayed comments per post and caps larger values", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => { topCommentsLimit?: number };
+      }
+    ).engineConfiguration.bind(service);
+    const base = {
+      type: "engine_actor_group",
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 5 },
+        },
+      ],
+    };
+
+    expect(engineConfiguration({ ...base, topCommentsLimit: 37 }).topCommentsLimit).toBe(37);
+    expect(engineConfiguration({ ...base, topCommentsLimit: 50 }).topCommentsLimit).toBe(50);
+    expect(engineConfiguration({ ...base, topCommentsLimit: 999 }).topCommentsLimit).toBe(50);
+  });
+
   it("keeps broad social discovery while News remains official-media only", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (

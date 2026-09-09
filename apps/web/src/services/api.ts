@@ -16,6 +16,8 @@ const baseURL = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 const defaultApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_API_TIMEOUT_MS", 30_000);
 const longApiTimeoutMs = readTimeoutMs("NEXT_PUBLIC_LONG_API_TIMEOUT_MS", 240_000);
 const longRunningApiPaths = [
+  "/dashboard/overview",
+  "/monitoring/dashboard",
   "/ai-routing",
   "/reports",
   "/analysis",

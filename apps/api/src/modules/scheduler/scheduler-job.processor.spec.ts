@@ -37,6 +37,28 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("caps the configured displayed comments per post at 50", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const scheduledTopCommentsLimit = (
+      processor as unknown as {
+        scheduledTopCommentsLimit(value: SchedulerQueueMessage): number;
+      }
+    ).scheduledTopCommentsLimit.bind(processor);
+
+    expect(
+      scheduledTopCommentsLimit({
+        ...message,
+        configuration: { ...message.configuration, topCommentsLimit: 50 },
+      }),
+    ).toBe(50);
+    expect(
+      scheduledTopCommentsLimit({
+        ...message,
+        configuration: { ...message.configuration, topCommentsLimit: 500 },
+      }),
+    ).toBe(50);
+  });
+
   it("keeps short retries automatic without blocking the scheduler for a day", () => {
     expect(schedulerInlineRetryDelayMs(60_000, 96_000)).toBe(96_000);
     expect(schedulerInlineRetryDelayMs(120_000, 0)).toBe(120_000);
@@ -4121,7 +4143,7 @@ describe("SchedulerJobProcessor", () => {
             matchedQueries: ["BEM UI"],
             caption: "BEM UI menyampaikan aspirasi mahasiswa",
             url: "https://www.instagram.com/p/bem-ui/",
-            postedAt: "2026-08-09T03:00:00.000Z",
+            postedAt: new Date().toISOString(),
             likesCount: 1_000,
             commentsCount: 100,
           },

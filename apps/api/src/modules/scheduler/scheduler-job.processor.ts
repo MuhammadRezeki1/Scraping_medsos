@@ -19,6 +19,7 @@ import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import {
   FINAL_TOP_COMMENT_LIMIT,
+  MAX_TOP_COMMENT_LIMIT,
   selectComments,
   type CommentSelectionStrategy,
 } from "../report/comment-selection";
@@ -5201,7 +5202,7 @@ export class SchedulerJobProcessor {
       {
         strategy,
         maxCandidates: COMMENT_CANDIDATE_LIMIT,
-        selectedLimit: Math.min(FINAL_TOP_COMMENT_LIMIT, Math.max(1, Math.trunc(selectedLimit))),
+        selectedLimit: Math.min(MAX_TOP_COMMENT_LIMIT, Math.max(1, Math.trunc(selectedLimit))),
       },
     );
     return selection.selected.map((comment) => ({
@@ -5219,8 +5220,11 @@ export class SchedulerJobProcessor {
 
   private scheduledTopCommentsLimit(message: SchedulerQueueMessage): number {
     return Math.min(
-      FINAL_TOP_COMMENT_LIMIT,
-      Math.max(1, Math.trunc(Number(message.configuration.topCommentsLimit) || 10)),
+      MAX_TOP_COMMENT_LIMIT,
+      Math.max(
+        1,
+        Math.trunc(Number(message.configuration.topCommentsLimit) || FINAL_TOP_COMMENT_LIMIT),
+      ),
     );
   }
 

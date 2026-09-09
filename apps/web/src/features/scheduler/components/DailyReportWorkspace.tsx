@@ -58,6 +58,7 @@ export function DailyReportWorkspace({
   queryMode,
   preloadedSources,
   maxPostsPerPlatform = 50,
+  topCommentsLimit = 50,
   displayFilters,
   scheduleDateFrom,
   scheduleDateTo,
@@ -71,12 +72,17 @@ export function DailyReportWorkspace({
   queryMode?: "single" | "all_terms" | "separate";
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
+  topCommentsLimit?: number | undefined;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
   scheduleLookbackDays?: number;
   scheduleDateRangeMode?: "rolling" | "custom";
 }) {
+  const displayedTopCommentsLimit = Math.min(
+    50,
+    Math.max(1, Math.trunc(Number(topCommentsLimit) || 10)),
+  );
   const report = detail.dailyReport;
   const executionStatus = String(detail.status ?? "").toLocaleLowerCase();
   const executionActive = ["created", "queued", "waiting", "running", "retry", "retrying"].includes(
@@ -124,15 +130,22 @@ export function DailyReportWorkspace({
     const finalReportSources = report?.sources ?? [];
     const availableSources =
       !executionActive && finalReportSources.length > 0
-        ? mergeDailySources(finalReportSources)
-        : mergeDailySources([
-            ...(preloadedSources ?? []),
-            ...searchSources,
-            ...(detail.liveSources ?? []),
-            ...finalReportSources,
-          ]);
-    const normalizedSources = mergeLiveComments(availableSources, detail.jobs)
-      .map(normalizeSource)
+        ? mergeDailySources(finalReportSources, displayedTopCommentsLimit)
+        : mergeDailySources(
+            [
+              ...(preloadedSources ?? []),
+              ...searchSources,
+              ...(detail.liveSources ?? []),
+              ...finalReportSources,
+            ],
+            displayedTopCommentsLimit,
+          );
+    const normalizedSources = mergeLiveComments(
+      availableSources,
+      detail.jobs,
+      displayedTopCommentsLimit,
+    )
+      .map((source) => normalizeSource(source, displayedTopCommentsLimit))
       .filter((source) =>
         inConfiguredDateRange(source.postedAt, scheduleBounds.from, scheduleBounds.to),
       )
@@ -169,6 +182,7 @@ export function DailyReportWorkspace({
     configuredQuery,
     detail.jobs,
     detail.liveSources,
+    displayedTopCommentsLimit,
     displayFilters,
     executionActive,
     maxPostsPerPlatform,
@@ -286,6 +300,11 @@ export function DailyReportWorkspace({
         return Date.parse(right.postedAt || "") - Date.parse(left.postedAt || "");
       });
   }, [displaySubjectSources, fromTime, platform, query, range.from, range.to, sortFields, toTime]);
+  const graphPosts = useMemo(() => filtered.map(sourceIntelligenceData), [filtered]);
+  const graphTitle =
+    platform === "all"
+      ? "Intelligence Graph Semua Postingan"
+      : `Intelligence Graph ${PLATFORM_META[platform].label}`;
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -535,10 +554,7 @@ export function DailyReportWorkspace({
         </div>
       </section>
 
-      <PostCollectionIntelligence
-        title="Intelligence Graph Schedule"
-        posts={sources.map(sourceIntelligenceData)}
-      />
+      <PostCollectionIntelligence title={graphTitle} posts={graphPosts} />
 
       {pageItems.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
@@ -615,9 +631,11 @@ function DailySourceCard({ source }: { source: ReturnType<typeof normalizeSource
         </div>
         {source.topComments.length > 0 ? (
           <div>
-            <p className="mb-2 text-xs font-semibold">10 komentar dengan like terbanyak</p>
+            <p className="mb-2 text-xs font-semibold">
+              {source.topComments.length} komentar dengan like terbanyak
+            </p>
             <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
-              {source.topComments.slice(0, 10).map((comment, index) => (
+              {source.topComments.map((comment, index) => (
                 <div
                   key={`${comment.author}-${index}`}
                   className="rounded-md border border-border p-2"
@@ -832,7 +850,7 @@ function canonicalSourceUrl(value: string): string {
     .toLocaleLowerCase();
 }
 
-function mergeDailySources(sources: DailySource[]): DailySource[] {
+function mergeDailySources(sources: DailySource[], topCommentsLimit: number): DailySource[] {
   const merged = new Map<string, DailySource>();
   for (const [index, source] of sources.entries()) {
     const identity = canonicalSourceUrl(source.url) || String(source.datasetPostId ?? "").trim();
@@ -872,7 +890,8 @@ function mergeDailySources(sources: DailySource[]): DailySource[] {
           seenComments.add(identity);
           return true;
         })
-        .slice(0, 10),
+        .sort((left, right) => right.likes - left.likes)
+        .slice(0, topCommentsLimit),
     });
   }
   return [...merged.values()];
@@ -881,6 +900,7 @@ function mergeDailySources(sources: DailySource[]): DailySource[] {
 function mergeLiveComments(
   sources: DailySource[],
   jobs: SchedulerExecutionDetail["jobs"],
+  topCommentsLimit: number,
 ): DailySource[] {
   const merged = sources.map((source) => ({
     ...source,
@@ -938,7 +958,9 @@ function mergeLiveComments(
     source.topComments = [
       ...source.topComments,
       ...comments.filter((comment) => !existing.has(`${comment.author}|${comment.text}`)),
-    ].slice(0, 10);
+    ]
+      .sort((left, right) => right.likes - left.likes)
+      .slice(0, topCommentsLimit);
     source.commentsCount = Math.max(source.commentsCount, records.length);
   }
   return merged;
@@ -1090,7 +1112,7 @@ function jobSources(
   });
 }
 
-function normalizeSource(source: DailySource) {
+function normalizeSource(source: DailySource, topCommentsLimit: number) {
   const platform = normalizePlatform(source.platform);
   const embedded = embeddedEngagement(source.caption || "");
   const likesCount = numericMetric(source.likesCount);
@@ -1117,7 +1139,11 @@ function normalizeSource(source: DailySource) {
     // Keep zero-like comments visible while the comment worker is collecting;
     // a newly fetched comment is still useful evidence even before likes are
     // available from the provider.
-    topComments: Array.isArray(source.topComments) ? source.topComments.slice(0, 10) : [],
+    topComments: Array.isArray(source.topComments)
+      ? [...source.topComments]
+          .sort((left, right) => right.likes - left.likes)
+          .slice(0, topCommentsLimit)
+      : [],
   };
 }
 

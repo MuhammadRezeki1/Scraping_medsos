@@ -4,13 +4,18 @@ import { DashboardRepository } from "./dashboard.repository";
 type DashboardPlatform = "instagram" | "tiktok" | "twitter" | "news";
 const PLATFORM_ORDER: DashboardPlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const HOUR_BUCKETS = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"] as const;
+const DASHBOARD_SUMMARY_CACHE_MS = 15_000;
+type DashboardSummary = Awaited<ReturnType<DashboardRepository["summary"]>>;
 
 @Injectable()
 export class DashboardService {
+  private readonly summaryCache = new Map<string, { expiresAt: number; data: DashboardSummary }>();
+  private readonly summaryInFlight = new Map<string, Promise<DashboardSummary>>();
+
   constructor(private readonly repository: DashboardRepository) {}
 
   async overview(workspaceId: string) {
-    const data = await this.repository.summary(workspaceId);
+    const data = await this.loadSummary(workspaceId);
     const totalCollectorJobs = data.completedCollectorJobs + data.failedCollectorJobs;
     const collectorSuccessRate =
       totalCollectorJobs === 0
@@ -103,6 +108,29 @@ export class DashboardService {
     };
   }
 
+  private loadSummary(workspaceId: string): Promise<DashboardSummary> {
+    const cached = this.summaryCache.get(workspaceId);
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.data);
+
+    const activeRequest = this.summaryInFlight.get(workspaceId);
+    if (activeRequest) return activeRequest;
+
+    const request = this.repository
+      .summary(workspaceId)
+      .then((data) => {
+        this.summaryCache.set(workspaceId, {
+          expiresAt: Date.now() + DASHBOARD_SUMMARY_CACHE_MS,
+          data,
+        });
+        return data;
+      })
+      .finally(() => {
+        this.summaryInFlight.delete(workspaceId);
+      });
+    this.summaryInFlight.set(workspaceId, request);
+    return request;
+  }
+
   private activityType(resource: string) {
     const allowed = ["investigation", "runtime", "engine", "browser", "report"] as const;
     return allowed.find((type) => resource.toLowerCase().includes(type)) ?? "investigation";
@@ -135,18 +163,16 @@ export class DashboardService {
     for (const post of posts) {
       const source = post.authorUsername ?? post.authorDisplayName ?? post.platform;
       const key = `${post.platform}:${source.toLowerCase()}`;
-      const current =
-        map.get(key) ??
-        {
-          source,
-          displayName: post.authorDisplayName ?? source,
-          platform: post.platform,
-          posts: 0,
-          likes: 0,
-          comments: 0,
-          views: 0,
-          shares: 0,
-        };
+      const current = map.get(key) ?? {
+        source,
+        displayName: post.authorDisplayName ?? source,
+        platform: post.platform,
+        posts: 0,
+        likes: 0,
+        comments: 0,
+        views: 0,
+        shares: 0,
+      };
       current.posts += 1;
       current.likes += Number(post.likeCount);
       current.comments += Number(post.commentCount);
@@ -157,10 +183,7 @@ export class DashboardService {
     return [...map.values()]
       .sort(
         (a, b) =>
-          b.posts - a.posts ||
-          b.comments - a.comments ||
-          b.likes - a.likes ||
-          b.views - a.views,
+          b.posts - a.posts || b.comments - a.comments || b.likes - a.likes || b.views - a.views,
       )
       .slice(0, 16);
   }
@@ -176,9 +199,7 @@ export class DashboardService {
     for (const platform of PLATFORM_ORDER) {
       hourly.set(
         platform,
-        new Map(
-          HOUR_BUCKETS.map((label) => [label, { label, records: 0, jobs: 0, failures: 0 }]),
-        ),
+        new Map(HOUR_BUCKETS.map((label) => [label, { label, records: 0, jobs: 0, failures: 0 }])),
       );
     }
 

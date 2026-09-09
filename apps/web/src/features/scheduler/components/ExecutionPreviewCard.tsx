@@ -15,6 +15,7 @@ interface ExecutionPreviewCardProps {
   lookbackDays: number;
   maxItems: number;
   includeTopComments: boolean;
+  topCommentsLimit: number;
   commentLimits: Record<string, number>;
   commentSelectionStrategy:
     "top_engagement" | "latest_activity" | "representative" | "deep_investigation";
@@ -41,6 +42,7 @@ export function ExecutionPreviewCard({
   lookbackDays,
   maxItems,
   includeTopComments,
+  topCommentsLimit,
   commentLimits,
   commentSelectionStrategy,
   triggerType,
@@ -257,7 +259,7 @@ export function ExecutionPreviewCard({
             Analisis Komentar:{" "}
             <strong className="text-foreground">
               {includeTopComments
-                ? `AKTIF (${commentSelectionStrategy === "latest_activity" ? "komentar terbaru" : "prioritas engagement"}; hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} kandidat; AI memilih 10/post)`
+                ? `AKTIF (${commentSelectionStrategy === "latest_activity" ? "komentar terbaru" : "like terbanyak"}; hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} kandidat; menampilkan ${topCommentsLimit}/post)`
                 : "NONAKTIF"}
             </strong>
           </span>

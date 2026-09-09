@@ -8,6 +8,7 @@ export const COMMENT_SELECTION_STRATEGIES = [
 export type CommentSelectionStrategy = (typeof COMMENT_SELECTION_STRATEGIES)[number];
 
 export const FINAL_TOP_COMMENT_LIMIT = 10;
+export const MAX_TOP_COMMENT_LIMIT = 50;
 
 export interface RankedComment {
   externalId: string;
@@ -82,7 +83,10 @@ export function selectComments(
 ): CommentSelectionResult {
   const strategy = normalizeStrategy(options.strategy);
   const maximum = Math.max(1, Math.min(200, Math.trunc(options.maxCandidates ?? 100)));
-  const selectedLimit = Math.max(1, Math.min(50, Math.trunc(options.selectedLimit ?? 10)));
+  const selectedLimit = Math.max(
+    1,
+    Math.min(MAX_TOP_COMMENT_LIMIT, Math.trunc(options.selectedLimit ?? FINAL_TOP_COMMENT_LIMIT)),
+  );
   const keywordTokens = tokens(options.keyword ?? "");
   const deduplicated = new Map<
     string,
@@ -225,14 +229,18 @@ export function selectComments(
   // are ineligible for display just like an explicit zero.
   const displayCandidates = candidates.filter((item) => item.likes > 0);
   const ranked = (selectedStrategy: CommentSelectionStrategy) =>
-    [...displayCandidates].sort(
-      (left, right) =>
+    [...displayCandidates].sort((left, right) => {
+      if (selectedStrategy === "top_engagement") {
+        return compareTopEngagement(left, right);
+      }
+      return (
         scoreFor(right, selectedStrategy) - scoreFor(left, selectedStrategy) ||
         right.likes - left.likes ||
         right.replies - left.replies ||
         postedAtTimestamp(right.postedAt) - postedAtTimestamp(left.postedAt) ||
-        left.externalId.localeCompare(right.externalId),
-    );
+        left.externalId.localeCompare(right.externalId)
+      );
+    });
   const top = ranked("top_engagement").slice(0, Math.min(5, selectedLimit));
   const representative = ranked("representative").slice(0, Math.min(5, selectedLimit));
   const narrative = ranked("deep_investigation")
@@ -256,10 +264,10 @@ export function selectComments(
       categoryMap.set(item.externalId, categories);
     }
   }
-  // The configured strategy controls the final deterministic Top 10. Scheduler
-  // defaults to top_engagement, while latest_activity can explicitly prioritize
-  // recent public conversation without bypassing validation and deduplication.
-  const primary = ranked(strategy).slice(0, Math.min(FINAL_TOP_COMMENT_LIMIT, selectedLimit));
+  // The configured strategy controls the final deterministic selection. The
+  // scheduler defaults to a strict like-descending order and may expose up to
+  // 50 comments per post without returning the complete candidate pool.
+  const primary = ranked(strategy).slice(0, selectedLimit);
   const selectedCandidates = primary;
   const selected = selectedCandidates.map((item) => ({
     externalId: item.externalId,
