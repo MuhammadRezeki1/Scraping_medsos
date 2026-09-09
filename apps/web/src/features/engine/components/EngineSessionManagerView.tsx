@@ -27,6 +27,7 @@ import {
   requiredPlatformCookies,
   validatePlatformCookies,
 } from "../utils/session-cookie-validation";
+import { resolveSavedSessionId } from "../utils/session-label-target";
 import { visibleEngineIntegrations } from "../utils/visible-engine-platforms";
 
 const DEFAULT_PLATFORM: SourcePlatform = "instagram";
@@ -271,16 +272,16 @@ export function EngineSessionManagerView() {
 
     if (dialog.kind === "confirm-save") {
       const savedLabel = dialog.label;
+      const sessionsBeforeSave = sessionSlots;
       updateSession.mutate(dialog.request, {
         onSuccess: (status) => {
-          const savedSessionId =
-            status.activeSessionId ?? status.sessions?.find((entry) => entry.active)?.id;
+          const savedSessionId = resolveSavedSessionId(sessionsBeforeSave, status);
           if (savedLabel && savedSessionId && sessionLabelsStorageKey) {
-            persistSessionLabels(sessionLabelsStorageKey, {
-              ...sessionLabels,
-              [savedSessionId]: savedLabel,
+            setSessionLabels((current) => {
+              const next = { ...current, [savedSessionId]: savedLabel };
+              persistSessionLabels(sessionLabelsStorageKey, next);
+              return next;
             });
-            setSessionLabels((current) => ({ ...current, [savedSessionId]: savedLabel }));
           }
           resetInput();
           const healthyCount = status.healthySessionCount ?? 0;
