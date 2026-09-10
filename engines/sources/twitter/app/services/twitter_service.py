@@ -545,6 +545,10 @@ class TwitterService:
         session_concurrency: int = 1,
         use_all_sessions: bool = False,
         query_variants: list[str] | tuple[str, ...] | None = None,
+        unique_candidate_target: int = 300,
+        new_candidate_target: int = 300,
+        exclude_post_ids: list[str] | tuple[str, ...] | None = None,
+        continuation: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         result = await self.search_tweets_with_diagnostics(
             keyword=keyword,
@@ -557,6 +561,10 @@ class TwitterService:
             session_concurrency=session_concurrency,
             use_all_sessions=use_all_sessions,
             query_variants=query_variants,
+            unique_candidate_target=unique_candidate_target,
+            new_candidate_target=new_candidate_target,
+            exclude_post_ids=exclude_post_ids,
+            continuation=continuation,
         )
         return result.items
 
@@ -572,6 +580,10 @@ class TwitterService:
         session_concurrency: int = 1,
         use_all_sessions: bool = False,
         query_variants: list[str] | tuple[str, ...] | None = None,
+        unique_candidate_target: int = 300,
+        new_candidate_target: int = 300,
+        exclude_post_ids: list[str] | tuple[str, ...] | None = None,
+        continuation: dict[str, Any] | None = None,
     ) -> TwitterSearchResult:
         started_at = time.monotonic()
         intent = resolve_twitter_query_intent(keyword)
@@ -583,6 +595,11 @@ class TwitterService:
             search_scope,
             query_variants,
         )
+        continuation_state = continuation if isinstance(continuation, dict) else {}
+        continuation_round = max(0, int(continuation_state.get("round") or 0))
+        if query_plan and continuation_round:
+            offset = continuation_round % len(query_plan)
+            query_plan = [*query_plan[offset:], *query_plan[:offset]]
         cooldown_until = await self._search_queue_cooldown()
         if cooldown_until:
             diagnostics = {
@@ -614,7 +631,14 @@ class TwitterService:
             return TwitterSearchResult([], diagnostics)
 
         qualified: list[dict[str, Any]] = []
+        excluded = {
+            str(value).strip()
+            for value in (exclude_post_ids or [])[:1000]
+            if str(value).strip()
+        }
         seen: set[str] = set()
+        for value in excluded:
+            seen.update({value, f"id:{value}", f"id_str:{value}", f"url:{value}"})
         query_funnel: list[dict[str, Any]] = []
         total_raw = 0
         total_normalized = 0
@@ -629,10 +653,18 @@ class TwitterService:
             session_concurrency,
             use_all_sessions,
         )
-        aggregate_limit = requested_per_session_limit * parallelism
+        requested_unique_target = max(1, min(500, int(unique_candidate_target or 300)))
+        requested_new_target = max(0, min(500, int(new_candidate_target or 0)))
+        aggregate_limit = min(
+            requested_per_session_limit * parallelism,
+            max(requested_new_target, requested_unique_target - len(excluded), 1),
+        )
         safety_cap = max(
-            aggregate_limit,
-            min(10_000, aggregate_limit * max(4, len(query_plan))),
+            requested_per_session_limit * parallelism,
+            min(
+                10_000,
+                (aggregate_limit + len(excluded)) * max(4, len(query_plan)),
+            ),
         )
         query_cursor = 0
         while query_cursor < len(query_plan):
@@ -783,6 +815,11 @@ class TwitterService:
             "normalizedCount": total_normalized,
             "dateRejectedCount": date_rejected,
             "duplicateRejectedCount": duplicate_rejected,
+            "historicalExcludedCount": len(excluded),
+            "newCandidateTarget": requested_new_target,
+            "newCandidateCount": len(qualified),
+            "uniqueCandidateTarget": requested_unique_target,
+            "continuation": continuation_state,
             "termRejectedCount": term_rejected,
             "multiConceptRejectedCount": term_rejected if intent.kind == "MULTI_CONCEPT" else 0,
             "qualifiedCount": len(qualified),

@@ -1051,8 +1051,12 @@ export class ReportService {
           // recordCount includes top comments. Public report counts must
           // represent posting/article cards, not posts plus comment rows.
           sourceCount: chunk.sources.length,
-          sourceText: this.truncateAtWord(sourceText, 28_000),
-          maxTokens: 1_400,
+          // Keep every platform represented by using smaller planner chunks,
+          // then cap each request below the Cloudflare 524 danger zone. A
+          // larger 28k prompt repeatedly exceeded 9Router's edge deadline even
+          // though the same model completed compact requests successfully.
+          sourceText: this.truncateAtWord(sourceText, 12_000),
+          maxTokens: 900,
           repairIncomplete: false,
           acceptIncompleteIntermediate: true,
         };
@@ -1128,7 +1132,15 @@ export class ReportService {
       sourceText: [this.reportSourceCoverage(sources), intermediateText]
         .filter(Boolean)
         .join("\n\n"),
+      // Cross-platform JSON needs enough room for all required cards. The
+      // input is already compact, so a larger output budget does not restore
+      // the old oversized request that caused gateway timeouts.
       maxTokens: 1_800,
+      // Every intermediate block above is a successful live-AI result. If the
+      // combo returns truncated JSON twice, finish the envelope
+      // deterministically from those AI blocks instead of degrading the whole
+      // report or discarding the previous report.
+      acceptAiAssistedCompletion: true,
     };
     let synthesized: ReportAiAnalysis;
     try {
@@ -1172,7 +1184,7 @@ export class ReportService {
       context,
       sourceCount: sources.length,
       sourceText: intelligenceSourceText,
-      maxTokens: 1_800,
+      maxTokens: 2_400,
     };
     let generatedIntelligence: ReportIntelligenceAnalysis;
     try {
@@ -1318,17 +1330,20 @@ export class ReportService {
       !/batchId\s*=|status\s*=\s*(?:success|degraded)|DRAFT_|SOURCE_TEXT|INTERMEDIATE|ANALISIS PLATFORM|\{\s*"(?:summary|sourceOverview)"/i.test(
         value,
       );
-    const compactList = (values: string[], limit = 3) =>
+    const compactList = (values: string[], limit = 1) =>
       values
         .filter(safe)
         .slice(0, limit)
-        .map((value) => this.truncateAtWord(value, 360));
+        .map((value) => this.truncateAtWord(value, 120));
     return {
-      summary: safe(analysis.summary) ? this.truncateAtWord(analysis.summary, 900) : "",
+      // Twenty large-report chunks must all survive into synthesis. Compact
+      // each one uniformly instead of truncating the combined text, which
+      // would bias the result toward the first platform and can trigger a 524.
+      summary: safe(analysis.summary) ? this.truncateAtWord(analysis.summary, 240) : "",
       sourceOverview: compactList(analysis.sourceOverview),
       issues: compactList(analysis.issues),
       findings: compactList(analysis.findings),
-      sentiment: safe(analysis.sentiment) ? this.truncateAtWord(analysis.sentiment, 600) : "",
+      sentiment: safe(analysis.sentiment) ? this.truncateAtWord(analysis.sentiment, 160) : "",
       recommendations: compactList(analysis.recommendations),
     };
   }
@@ -1916,6 +1931,11 @@ export class ReportService {
         adaptive: true,
         batch_size: 20,
         confidence_threshold: 0.92,
+        // The TikTok page can expose a valid video id while the comment API is
+        // challenged until its request deadline. Carry the search/detail
+        // count so the bridge can distinguish a genuinely empty post from a
+        // false empty result that must be retried.
+        ...(expectedComments > 0 ? { expected_comment_count: Math.trunc(expectedComments) } : {}),
       };
     }
     const tweetId = url.match(/\/status\/(\d+)/)?.[1];

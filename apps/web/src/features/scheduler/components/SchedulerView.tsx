@@ -3912,7 +3912,10 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
                 >
                   <p className="font-semibold">{platformLabel(platform.platform)}</p>
                   <p className="mt-1 text-muted-foreground">
-                    Mentah {funnel.raw} · cache {funnel.cached} · unik {funnel.unique}
+                    Cache {funnel.cached} · baru {funnel.new ?? 0} · unik {funnel.unique}
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    Duplikat dilewati {funnel.duplicateSkipped ?? 0} · mentah {funnel.raw}
                   </p>
                   <p className="mt-1 text-muted-foreground">
                     Tanggal {funnel.inDate} · relevan {funnel.relevant} · metrik lengkap{" "}

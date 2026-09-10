@@ -3074,4 +3074,23 @@ describe("SchedulerService", () => {
     expect(completed).not.toHaveProperty("detail");
     expect(executionDetail).not.toHaveBeenCalled();
   });
+
+  it("returns a terminal failed ticket for a browser job lost during an API restart", async () => {
+    const service = new SchedulerService(
+      {} as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+    jest.spyOn(service, "detail").mockResolvedValue({ id: "scheduler-1" } as never);
+
+    await expect(
+      service.reanalysisStatus("workspace-1", "scheduler-1", "execution-1", "lost-browser-job"),
+    ).resolves.toMatchObject({
+      id: "lost-browser-job",
+      status: "FAILED",
+      reportId: null,
+      errorMessage: expect.stringContaining("API dimulai ulang"),
+    });
+  });
 });

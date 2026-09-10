@@ -4,6 +4,7 @@ import {
   instagramGeneralCandidatePoolLimit,
   schedulerCandidatePoolLimit,
   schedulerInlineRetryDelayMs,
+  SCHEDULER_UNIQUE_CANDIDATE_TARGET,
   SchedulerJobProcessor,
   twitterGeneralCandidatePoolLimit,
   twitterGeneralExpansionDecision,
@@ -288,14 +289,14 @@ describe("SchedulerJobProcessor", () => {
     ).toEqual([150, 150, 250, 250, 300, 300, 350, 350]);
     expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
     expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(300);
-    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(400);
-    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(400);
+    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(300);
+    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(300);
     expect(schedulerCandidatePoolLimit(30, "twitter")).toBe(300);
-    expect(schedulerCandidatePoolLimit(50, "instagram")).toBe(350);
-    expect(schedulerCandidatePoolLimit(50, "twitter")).toBe(350);
+    expect(schedulerCandidatePoolLimit(50, "instagram")).toBe(300);
+    expect(schedulerCandidatePoolLimit(50, "twitter")).toBe(300);
   });
 
-  it("dispatches a 400-candidate TikTok pool for a 50-post target", () => {
+  it("dispatches a 300-unique-candidate TikTok pool for a 50-post target", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withGeneralCandidatePool(
@@ -324,10 +325,84 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(tasks[0]?.params).toMatchObject({
-      max_posts: 400,
-      discovery_candidate_limit: 400,
-      dataset_collection_limit: 400,
+      max_posts: 300,
+      discovery_candidate_limit: 300,
+      dataset_collection_limit: 300,
       schedule_output_limit: 50,
+    });
+  });
+
+  it("counts cached candidates by platform identity before engagement filters", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      scheduledCandidateCoverage(
+        value: SchedulerQueueMessage,
+        sources: Array<Record<string, unknown>>,
+        platform: "instagram",
+        query: string,
+      ): number;
+      withUniqueCandidateContext(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        query: string,
+        sources: Array<Record<string, unknown>>,
+      ): { params: Record<string, unknown> };
+    };
+    const dated = new Date().toISOString();
+    const candidates = [
+      {
+        platform: "instagram",
+        externalId: "same-id",
+        url: "https://instagram.com/p/one",
+        caption: "Bencana Alam di Riau",
+        postedAt: dated,
+      },
+      {
+        platform: "instagram",
+        externalId: "same-id",
+        url: "https://instagram.com/p/duplicate-url",
+        caption: "Bencana Alam di Riau",
+        postedAt: dated,
+      },
+      {
+        platform: "instagram",
+        externalId: "new-id",
+        url: "https://instagram.com/p/two",
+        caption: "Bencana Alam di Riau",
+        postedAt: dated,
+      },
+    ];
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        queryMode: "all_terms",
+        query: "Bencana Alam",
+        queries: ["Bencana Alam"],
+        targetPerPlatform: 50,
+        tasks: [],
+      },
+    };
+
+    expect(
+      internals.scheduledCandidateCoverage(value, candidates, "instagram", "Bencana Alam"),
+    ).toBe(2);
+    const contextual = internals.withUniqueCandidateContext(
+      value,
+      {
+        type: "engine_actor",
+        platform: "instagram",
+        actor: "keyword_search",
+        mode: "async",
+        params: { keyword: "Bencana Alam" },
+      },
+      "Bencana Alam",
+      candidates,
+    );
+    expect(contextual.params).toMatchObject({
+      unique_candidate_target: SCHEDULER_UNIQUE_CANDIDATE_TARGET,
+      new_candidate_target: 298,
+      exclude_post_ids: ["same-id", "new-id"],
     });
   });
 
@@ -420,9 +495,9 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(task?.params).toMatchObject({
-      limit: 250,
+      limit: 300,
       schedule_output_limit: 20,
-      dataset_collection_limit: 250,
+      dataset_collection_limit: 300,
       preserve_unfiltered: true,
       product: "Top",
     });
@@ -769,6 +844,7 @@ describe("SchedulerJobProcessor", () => {
       ): Promise<{ jobs: Array<Record<string, unknown>> }>;
       executeTask: jest.Mock;
       datasetSourcesForSchedule: jest.Mock;
+      datasetCandidatePoolForSchedule: jest.Mock;
       enrichScheduledComments: jest.Mock;
     };
     internals.executeTask = jest.fn(async (_value, task) => ({
@@ -806,6 +882,10 @@ describe("SchedulerJobProcessor", () => {
       .mockResolvedValueOnce(sources(5))
       .mockResolvedValueOnce(sources(16))
       .mockResolvedValue(sources(16));
+    internals.datasetCandidatePoolForSchedule = jest
+      .fn()
+      .mockResolvedValueOnce(sources(100))
+      .mockResolvedValueOnce(sources(300));
     internals.enrichScheduledComments = jest.fn(async () => []);
 
     await internals.executeEngineJobs(
@@ -836,7 +916,7 @@ describe("SchedulerJobProcessor", () => {
     );
     expect(twitterCalls).toHaveLength(2);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
-      limit: 150,
+      limit: 300,
       asre_requested_output: 10,
       asre_candidate_pool_round: 1,
     });
@@ -869,6 +949,7 @@ describe("SchedulerJobProcessor", () => {
       ): Promise<{ jobs: Array<Record<string, unknown>> }>;
       executeTask: jest.Mock;
       datasetSourcesForSchedule: jest.Mock;
+      datasetCandidatePoolForSchedule: jest.Mock;
       enrichScheduledComments: jest.Mock;
     };
     internals.executeTask = jest.fn(async (_value, task) => ({
@@ -893,6 +974,16 @@ describe("SchedulerJobProcessor", () => {
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
         sharesCount: 50 - index,
+      })),
+    );
+    internals.datasetCandidatePoolForSchedule = jest.fn(async () =>
+      Array.from({ length: 300 }, (_, index) => ({
+        platform: "twitter",
+        externalId: `quality-${index}`,
+        text: `Prabowo membahas kebijakan publik ${index}`,
+        url: `https://x.com/quality/status/${index}`,
+        postedAt: "2026-09-08T03:00:00.000Z",
+        matchedQueries: ["Prabowo"],
       })),
     );
     internals.enrichScheduledComments = jest.fn(async () => []);
@@ -924,7 +1015,7 @@ describe("SchedulerJobProcessor", () => {
       (call) => call[1].platform === "twitter",
     );
     expect(twitterCalls).toHaveLength(1);
-    expect(twitterCalls[0]?.[1].params.limit).toBe(150);
+    expect(twitterCalls[0]?.[1].params.limit).toBe(300);
   });
 
   it("uses every distinct recovery lane when raw coverage is full but engagement coverage is short", async () => {
@@ -948,6 +1039,7 @@ describe("SchedulerJobProcessor", () => {
       ): Promise<{ jobs: Array<Record<string, unknown>> }>;
       executeTask: jest.Mock;
       datasetSourcesForSchedule: jest.Mock;
+      datasetCandidatePoolForSchedule: jest.Mock;
       enrichScheduledComments: jest.Mock;
     };
     internals.executeTask = jest.fn(async (_value, task) => ({
@@ -971,6 +1063,21 @@ describe("SchedulerJobProcessor", () => {
         commentsCount: 49,
       })),
     );
+    const candidatePool = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        platform: "twitter",
+        externalId: `coverage-${index}`,
+        text: `Jokowi dan Gibran dalam agenda nasional ${index}`,
+        url: `https://x.com/coverage/status/${index}`,
+        postedAt: "2026-09-08T03:00:00.000Z",
+        matchedQueries: ["Jokowi Gibran"],
+      }));
+    internals.datasetCandidatePoolForSchedule = jest
+      .fn()
+      .mockResolvedValueOnce(candidatePool(50))
+      .mockResolvedValueOnce(candidatePool(100))
+      .mockResolvedValueOnce(candidatePool(200))
+      .mockResolvedValueOnce(candidatePool(300));
     internals.enrichScheduledComments = jest.fn(async () => []);
 
     await internals.executeEngineJobs(
@@ -1104,6 +1211,7 @@ describe("SchedulerJobProcessor", () => {
       ): Promise<{ jobs: Array<Record<string, unknown>> }>;
       executeTask: jest.Mock;
       datasetSourcesForSchedule: jest.Mock;
+      datasetCandidatePoolForSchedule: jest.Mock;
       enrichScheduledComments: jest.Mock;
       limitSourcesForSchedule(
         value: SchedulerQueueMessage,
@@ -1127,6 +1235,10 @@ describe("SchedulerJobProcessor", () => {
       .mockResolvedValueOnce(pool(150))
       .mockResolvedValueOnce(pool(200))
       .mockResolvedValueOnce(pool(250));
+    internals.datasetCandidatePoolForSchedule = jest
+      .fn()
+      .mockResolvedValueOnce(pool(100))
+      .mockResolvedValueOnce(pool(300));
     internals.enrichScheduledComments = jest.fn(async () => []);
     const twitterMessage: SchedulerQueueMessage = {
       ...message,
@@ -1153,7 +1265,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([150, 350]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([300, 350]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
@@ -1243,6 +1355,7 @@ describe("SchedulerJobProcessor", () => {
       await internals.datasetSourcesForSchedule(
         {
           ...message,
+          queuedAt: "2026-08-09T03:00:00.000Z",
           configuration: {
             type: "engine_actor_group",
             query: "BEM UI",
@@ -1786,6 +1899,7 @@ describe("SchedulerJobProcessor", () => {
       };
       const value: SchedulerQueueMessage = {
         ...message,
+        queuedAt: "2026-08-09T03:00:00.000Z",
         configuration: {
           type: "engine_actor_group",
           queries: ["BEM UI"],
@@ -2498,6 +2612,7 @@ describe("SchedulerJobProcessor", () => {
       };
       const value: SchedulerQueueMessage = {
         ...message,
+        queuedAt: "2026-08-10T03:00:00.000Z",
         configuration: {
           type: "engine_actor_group",
           query: "Demo Mahasiswa",
@@ -3614,6 +3729,7 @@ describe("SchedulerJobProcessor", () => {
         const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
         const rollingMessage: SchedulerQueueMessage = {
           ...message,
+          queuedAt: "2026-09-05T03:00:00.000Z",
           configuration: {
             type: "engine_actor_group",
             recurrenceMode,
@@ -3633,7 +3749,15 @@ describe("SchedulerJobProcessor", () => {
         expect(bounds.to.toISOString()).toBe("2026-09-05T16:59:59.999Z");
 
         jest.setSystemTime(new Date("2026-09-06T03:00:00.000Z"));
-        const nextDayBounds = internals.scheduledSourceDateBounds(rollingMessage);
+        // The same execution keeps its original window even when recovery
+        // crosses midnight. A newly queued execution receives the new day.
+        const sameExecutionBounds = internals.scheduledSourceDateBounds(rollingMessage);
+        expect(sameExecutionBounds).toEqual(bounds);
+        const nextDayBounds = internals.scheduledSourceDateBounds({
+          ...rollingMessage,
+          executionId: "execution-2",
+          queuedAt: "2026-09-06T03:00:00.000Z",
+        });
         expect(nextDayBounds.from.toISOString()).toBe("2026-08-30T17:00:00.000Z");
         expect(nextDayBounds.to.toISOString()).toBe("2026-09-06T16:59:59.999Z");
       } finally {
@@ -3655,6 +3779,7 @@ describe("SchedulerJobProcessor", () => {
         }
       ).scheduledSourceDateBounds({
         ...message,
+        queuedAt: "2026-09-05T03:00:00.000Z",
         configuration: {
           type: "engine_actor_group",
           dateRangeMode: "rolling",
@@ -3682,6 +3807,7 @@ describe("SchedulerJobProcessor", () => {
         }
       ).scheduledSourceDateBounds({
         ...message,
+        queuedAt: "2026-09-08T03:00:00.000Z",
         configuration: {
           type: "engine_actor_group",
           dateRangeMode: "custom",
@@ -3705,6 +3831,7 @@ describe("SchedulerJobProcessor", () => {
       const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
       const customMessage: SchedulerQueueMessage = {
         ...message,
+        queuedAt: "2026-08-09T03:00:00.000Z",
         configuration: {
           type: "engine_actor_group",
           dateRangeMode: "custom",
@@ -5102,7 +5229,7 @@ describe("SchedulerJobProcessor", () => {
         }
       ).commentEnrichmentTimeout(references);
 
-      expect(timeout).toBe(795_000);
+      expect(timeout).toBe(1_305_000);
     } finally {
       if (configuredTimeout === undefined) {
         delete process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS;

@@ -152,6 +152,32 @@ test("keyword search forwards the complete session-pool controls", async () => {
   }
 });
 
+test("keyword search forwards bounded scheduler dedupe context", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedBody;
+  globalThis.fetch = async (_url, options = {}) => {
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("dedupe-context", "keyword_search", {
+      keyword: "Bencana Alam",
+      unique_candidate_target: 300,
+      new_candidate_target: 50,
+      exclude_post_ids: ["old-1", "old-2"],
+      continuation: { round: 2 },
+    });
+    assert.equal(submittedBody.unique_candidate_target, 300);
+    assert.equal(submittedBody.new_candidate_target, 50);
+    assert.deepEqual(submittedBody.exclude_post_ids, ["old-1", "old-2"]);
+    assert.deepEqual(submittedBody.continuation, { round: 2 });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("search candidate pools scale with the requested result limit up to 500", async () => {
   const originalFetch = globalThis.fetch;
   const submittedBodies = [];
@@ -248,9 +274,11 @@ test("scheduled video comments use the full requested pool without adaptive samp
       max_comments: 100,
       adaptive_maximum: 100,
       adaptive: false,
+      expected_comment_count: 275,
     });
     assert.equal(submittedBody.max_total, 100);
     assert.equal(submittedBody.adaptive, false);
+    assert.equal(submittedBody.expected_comment_count, 275);
   } finally {
     globalThis.fetch = originalFetch;
   }

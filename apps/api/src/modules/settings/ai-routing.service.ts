@@ -180,6 +180,9 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
       updated.enabled = input.enabled;
     }
     if (input.apiKey?.trim()) Object.assign(updated, this.encrypt(input.apiKey.trim()));
+    if (input.enabled === true) {
+      for (const route of routes) route.enabled = false;
+    }
     routes[index] = updated;
     await this.save(routes);
     return this.publicRoute(updated);
@@ -206,7 +209,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     const testedAt = new Date().toISOString();
     try {
       const apiKey = this.apiKey(route);
-      const combos = await this.fetchCombos(route.baseUrl, apiKey);
+      const combos = await this.fetchCombosForRoute(route, apiKey);
       route.availableCombos = combos;
       this.reconcileComboHealth(route, combos);
       route.lastDiscoveryAt = testedAt;
@@ -274,7 +277,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     const route = routes[index]!;
     const checkedAt = new Date().toISOString();
     try {
-      const combos = await this.fetchCombos(route.baseUrl, this.apiKey(route));
+      const combos = await this.fetchCombosForRoute(route, this.apiKey(route));
       route.availableCombos = combos;
       this.reconcileComboHealth(route, combos);
       route.lastDiscoveryAt = checkedAt;
@@ -323,7 +326,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     route.combo = selected;
     try {
       const apiKey = this.apiKey(route);
-      const combos = await this.fetchCombos(route.baseUrl, apiKey);
+      const combos = await this.fetchCombosForRoute(route, apiKey);
       route.availableCombos = combos;
       route.lastDiscoveryAt = testedAt;
       this.reconcileComboHealth(route, combos);
@@ -331,6 +334,10 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
         throw new Error(`Combo ${selected} tidak ditemukan pada provider`);
       }
       const latencyMs = await this.verifyCombo(route.baseUrl, apiKey, selected);
+      // A 9Router combo already owns the LLM fallback chain. Keep exactly one
+      // O.M.E.G.A route active so reports cannot silently jump to a direct
+      // model or a second route outside the combo selected by the operator.
+      for (const candidate of routes) candidate.enabled = candidate.id === route.id;
       route.enabled = true;
       route.lastTestAt = testedAt;
       route.lastTestStatus = "healthy";
@@ -356,15 +363,16 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async testAll(id: string) {
+  async testAll(id: string, activateWhenHealthy = false) {
     const routes = await this.withEnvironmentRoute();
     const index = routes.findIndex((item) => item.id === id);
     if (index < 0) throw new NotFoundException("Konfigurasi 9Router tidak ditemukan");
     const route = routes[index]!;
+    const wasEnabled = route.enabled;
     const checkedAt = new Date().toISOString();
     try {
       const apiKey = this.apiKey(route);
-      const combos = await this.fetchCombos(route.baseUrl, apiKey);
+      const combos = await this.fetchCombosForRoute(route, apiKey);
       route.availableCombos = combos;
       route.lastDiscoveryAt = checkedAt;
       this.reconcileComboHealth(route, combos);
@@ -405,18 +413,33 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
       }
       const healthyCount = results.filter((item) => item.status === "healthy").length;
       const selectedResult = results.find((item) => item.combo === route.combo);
-      const replacement = results.find((item) => item.status === "healthy");
-      const previousCombo = route.combo;
-      if (selectedResult?.status === "failed" && replacement) {
-        route.combo = replacement.combo;
-        route.enabled = true;
-      }
+      const selectedBeforeTest = route.combo;
+      const selectedHealthy = selectedResult?.status === "healthy" ? selectedResult : undefined;
+      const chosen = selectedHealthy ?? results.find((item) => item.status === "healthy");
       route.lastTestAt = checkedAt;
-      route.lastTestStatus = healthyCount > 0 ? "healthy" : "failed";
-      route.lastTestMessage =
-        previousCombo !== route.combo
-          ? `${healthyCount} dari ${results.length} combo/model sehat; otomatis beralih dari ${previousCombo} ke ${route.combo}`
-          : `${healthyCount} dari ${results.length} combo/model lulus uji inferensi JSON`;
+      route.lastTestStatus = chosen ? "healthy" : "failed";
+      route.enabled = Boolean(chosen) && (wasEnabled || activateWhenHealthy);
+      if (chosen) {
+        if (route.enabled) {
+          for (const candidate of routes) candidate.enabled = candidate.id === route.id;
+        }
+        route.combo = chosen.combo;
+        route.quotaStatus = "available";
+        route.quotaMessage = "Sedikitnya satu combo siap menerima permintaan AI.";
+        route.quotaCheckedAt = checkedAt;
+        delete route.retryAfter;
+      }
+      const routeFallback =
+        !chosen && wasEnabled ? this.enableBestHealthyRoute(routes, route.id) : undefined;
+      route.lastTestMessage = chosen
+        ? `${healthyCount} dari ${results.length} combo lulus; ${
+            selectedBeforeTest && selectedBeforeTest !== chosen.combo
+              ? `rolling dari ${selectedBeforeTest} ke ${chosen.combo}`
+              : `${chosen.combo} dipertahankan sebagai combo utama`
+          }`
+        : `0 dari ${results.length} combo lulus uji inferensi JSON${
+            routeFallback ? `; koneksi dialihkan ke ${routeFallback.name}` : ""
+          }`;
       route.updatedAt = checkedAt;
       await this.save(routes);
       return this.publicRoute(route);
@@ -434,15 +457,21 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
   async recordProviderSuccess(id: string, combo?: string) {
     await this.updateRuntimeState(id, (route, now) => {
       const testedCombo = combo || route.combo;
+      const previousCombo = route.combo;
+      if (combo && combo !== route.combo && (route.availableCombos ?? []).includes(combo)) {
+        route.combo = combo;
+        route.enabled = true;
+      }
       route.quotaStatus = "available";
       route.quotaMessage = "Permintaan AI terakhir berhasil";
       route.quotaCheckedAt = now;
       delete route.retryAfter;
-      if (!combo || combo === route.combo) {
-        route.lastTestAt = now;
-        route.lastTestStatus = "healthy";
-        route.lastTestMessage = `Inferensi laporan berhasil melalui ${testedCombo}`;
-      }
+      route.lastTestAt = now;
+      route.lastTestStatus = "healthy";
+      route.lastTestMessage =
+        previousCombo !== route.combo
+          ? `Rolling otomatis dari ${previousCombo} ke ${route.combo}; inferensi laporan berhasil`
+          : `Inferensi laporan berhasil melalui ${testedCombo}`;
       if (testedCombo) {
         this.setComboHealth(
           route,
@@ -462,19 +491,78 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     message: string,
     combo?: string,
   ) {
-    await this.updateRuntimeState(id, (route, now) => {
+    await this.updateRuntimeState(id, (route, now, routes) => {
       const testedCombo = combo || route.combo;
-      const classified = this.applyProviderFailureState(route, status, message, now);
-      const failureMessage = classified
-        ? (route.quotaMessage ?? message)
-        : this.safeErrorMessage(message);
-      if (!combo || combo === route.combo || classified) {
+      const failureMessage = this.safeErrorMessage(message);
+      if (combo && testedCombo) {
+        this.setComboHealth(route, testedCombo, "failed", now, undefined, failureMessage);
+
+        const fallback = this.healthyFallbackCombo(route, testedCombo);
+        if (fallback) {
+          if (testedCombo === route.combo) route.combo = fallback;
+          route.enabled = true;
+          route.quotaStatus = "available";
+          route.quotaMessage = `Combo ${testedCombo} bermasalah; rolling otomatis ke ${fallback}.`;
+          route.quotaCheckedAt = now;
+          route.lastTestAt = now;
+          route.lastTestStatus = "healthy";
+          route.lastTestMessage = route.quotaMessage;
+          delete route.retryAfter;
+          return;
+        }
+
+        const kind = this.providerFailureKind(status, message);
+        if (status === 403 || kind === "exhausted") {
+          route.enabled = false;
+          const routeFallback = this.enableBestHealthyRoute(routes, route.id);
+          route.quotaStatus = "unknown";
+          route.quotaMessage =
+            status === 403
+              ? `Combo ${testedCombo} ditolak provider dan belum ada combo sehat cadangan.${routeFallback ? ` Koneksi dialihkan ke ${routeFallback.name}.` : ""}`
+              : `Kuota/token combo ${testedCombo} habis dan belum ada combo sehat cadangan.${routeFallback ? ` Koneksi dialihkan ke ${routeFallback.name}.` : ""}`;
+          route.quotaCheckedAt = now;
+          route.lastTestAt = now;
+          route.lastTestStatus = "failed";
+          route.lastTestMessage = route.quotaMessage;
+          delete route.retryAfter;
+          return;
+        }
+
+        if (kind === "rate_limited") {
+          route.enabled = true;
+          route.quotaStatus = "rate_limited";
+          route.quotaMessage = `Combo ${testedCombo} terkena rate limit; akan dicoba kembali otomatis.`;
+          route.quotaCheckedAt = now;
+          route.retryAfter = new Date(Date.now() + 5 * 60_000).toISOString();
+        }
         route.lastTestAt = now;
         route.lastTestStatus = "failed";
         route.lastTestMessage = failureMessage;
+        return;
+      }
+
+      if (status === 403 && testedCombo) {
+        this.setComboHealth(route, testedCombo, "failed", now, undefined, failureMessage);
+        route.enabled = false;
+        route.quotaStatus = "unknown";
+        route.quotaMessage = `API key valid untuk daftar model, tetapi tidak berhak memakai combo ${testedCombo}.`;
+        route.quotaCheckedAt = now;
+        route.lastTestAt = now;
+        route.lastTestStatus = "failed";
+        route.lastTestMessage = route.quotaMessage;
+        delete route.retryAfter;
+        return;
+      }
+
+      const classified = this.applyProviderFailureState(route, status, message, now);
+      const routeFailureMessage = classified ? (route.quotaMessage ?? message) : failureMessage;
+      if (!combo || combo === route.combo || classified) {
+        route.lastTestAt = now;
+        route.lastTestStatus = "failed";
+        route.lastTestMessage = routeFailureMessage;
       }
       if (testedCombo) {
-        this.setComboHealth(route, testedCombo, "failed", now, undefined, failureMessage);
+        this.setComboHealth(route, testedCombo, "failed", now, undefined, routeFailureMessage);
       }
     });
   }
@@ -484,7 +572,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     const routes = await this.withEnvironmentRoute();
     let routeStateChanged = false;
     let decryptionFailure = false;
-    const configured = routes
+    const configuredRoutes = routes
       .filter(
         (item) =>
           item.enabled &&
@@ -497,44 +585,54 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
             Date.parse(item.retryAfter) > Date.now()
           ),
       )
-      .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt))
-      .flatMap((item): AiProviderCandidate[] => {
-        try {
-          const apiKey = this.apiKey(item);
-          const healthyAlternatives = (item.availableCombos ?? []).filter(
-            (combo) => combo !== item.combo && item.comboHealth?.[combo]?.status === "healthy",
-          );
-          return [item.combo, ...healthyAlternatives].map((combo, index) => ({
-            id: index === 0 ? item.id : `${item.id}::${combo}`,
-            ...(index === 0 ? {} : { routeId: item.id }),
-            name: index === 0 ? item.name : `${item.name} / ${combo}`,
-            baseUrl: item.baseUrl,
-            model: combo,
-            apiKey,
-          }));
-        } catch {
-          // A changed VPS encryption secret must not turn every AI-backed API
-          // request into HTTP 500. Disable only the unreadable route and allow
-          // the explicitly configured environment provider to keep reports live.
-          const now = new Date().toISOString();
-          item.enabled = false;
-          item.lastTestAt = now;
-          item.lastTestStatus = "failed";
-          item.lastTestMessage =
-            "API key tersimpan tidak dapat didekripsi. Samakan AI_ROUTER_ENCRYPTION_KEY atau simpan ulang API key.";
-          item.updatedAt = now;
-          routeStateChanged = true;
-          decryptionFailure = true;
-          return [];
-        }
-      });
+      .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
+    const configured = configuredRoutes.slice(0, 1).flatMap((item): AiProviderCandidate[] => {
+      try {
+        const apiKey = this.apiKey(item);
+        const healthyBackups = (item.availableCombos ?? []).filter(
+          (combo) => combo !== item.combo && item.comboHealth?.[combo]?.status === "healthy",
+        );
+        const selectedFailed = item.comboHealth?.[item.combo]?.status === "failed";
+        const candidateCombos = [
+          ...(!selectedFailed || healthyBackups.length === 0 ? [item.combo] : []),
+          ...healthyBackups,
+        ];
+        return candidateCombos.map((combo): AiProviderCandidate => ({
+          // The circuit breaker must follow the selected combo, not only the
+          // route. Switching a degraded route to a new/existing combo then
+          // receives a fresh circuit immediately instead of inheriting the
+          // previous combo's cooldown.
+          id: `${item.id}::${combo}`,
+          routeId: item.id,
+          name: `${item.name} / ${combo}`,
+          baseUrl: item.baseUrl,
+          model: combo,
+          apiKey,
+        }));
+      } catch {
+        // A changed VPS encryption secret must not turn every AI-backed API
+        // request into HTTP 500. Disable only the unreadable route and allow
+        // the explicitly configured environment provider to keep reports live.
+        const now = new Date().toISOString();
+        item.enabled = false;
+        item.lastTestAt = now;
+        item.lastTestStatus = "failed";
+        item.lastTestMessage =
+          "API key tersimpan tidak dapat didekripsi. Samakan AI_ROUTER_ENCRYPTION_KEY atau simpan ulang API key.";
+        item.updatedAt = now;
+        routeStateChanged = true;
+        decryptionFailure = true;
+        return [];
+      }
+    });
     if (routeStateChanged) await this.save(routes).catch(() => undefined);
     if (configured.length > 0 || !decryptionFailure) return configured;
     const environment = routes.find((item) => item.id === ENVIRONMENT_ROUTE_ID);
     return environment?.enabled && environment.combo
       ? [
           {
-            id: environment.id,
+            id: `${environment.id}::${environment.combo}`,
+            routeId: environment.id,
             name: environment.name,
             baseUrl: environment.baseUrl,
             model: environment.combo,
@@ -574,7 +672,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     let changed = false;
     for (const route of enabled) {
       try {
-        const combos = await this.fetchCombos(route.baseUrl, this.apiKey(route));
+        const combos = await this.fetchCombosForRoute(route, this.apiKey(route));
         route.availableCombos = combos;
         this.reconcileComboHealth(route, combos);
         route.lastDiscoveryAt = checkedAt;
@@ -607,12 +705,38 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
 
   private async testEnabledRoutesAutomatically(): Promise<void> {
     const routes = await this.withEnvironmentRoute().catch(() => []);
-    for (const route of routes.filter((item) => item.enabled && Boolean(item.combo))) {
+    const enabled = routes
+      .filter((item) => item.enabled && Boolean(item.combo))
+      .sort((left, right) => right.priority - left.priority);
+    for (const route of enabled) {
       try {
-        await this.testAll(route.id);
+        await this.test(route.id);
       } catch (error) {
         this.logger.warn(
-          `Pemeriksaan harian route ${route.name} gagal: ${this.safeErrorMessage(error)}`,
+          `Pemeriksaan otomatis route ${route.name} gagal: ${this.safeErrorMessage(error)}`,
+        );
+      }
+    }
+
+    // A database route with a deliberately higher priority is the preferred
+    // combo pool. Probe all of its combos while it is offline; as soon as one
+    // becomes healthy it replaces the direct/environment safety route.
+    const activePriority = enabled[0]?.priority ?? 0;
+    const preferredDatabaseRoute = routes
+      .filter(
+        (item) =>
+          item.managedBy !== "environment" &&
+          !item.enabled &&
+          item.priority > activePriority &&
+          (item.availableCombos?.length ?? 0) > 0,
+      )
+      .sort((left, right) => right.priority - left.priority)[0];
+    if (preferredDatabaseRoute) {
+      try {
+        await this.testAll(preferredDatabaseRoute.id, true);
+      } catch (error) {
+        this.logger.warn(
+          `Pemulihan otomatis route ${preferredDatabaseRoute.name} gagal: ${this.safeErrorMessage(error)}`,
         );
       }
     }
@@ -803,7 +927,15 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     return Math.min(maxMs, Math.max(1_000, Math.trunc(configured)));
   }
 
-  private async fetchCombos(baseUrl: string, apiKey: string): Promise<string[]> {
+  private fetchCombosForRoute(route: StoredAiRoute, apiKey: string): Promise<string[]> {
+    return this.fetchCombos(route.baseUrl, apiKey, (route.managedBy ?? "database") === "database");
+  }
+
+  private async fetchCombos(
+    baseUrl: string,
+    apiKey: string,
+    combosOnly = false,
+  ): Promise<string[]> {
     const response = await fetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(
@@ -819,7 +951,7 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
       combos?: Array<{ id?: unknown; name?: unknown } | string>;
     };
     const comboModels = Array.isArray(payload.data)
-      ? payload.data.filter((item) => String(item.owned_by ?? "").toLocaleLowerCase() === "combo")
+      ? payload.data.filter((item) => String(item.owned_by ?? "").toLowerCase() === "combo")
       : [];
     const values = [
       ...(Array.isArray(payload.combos)
@@ -827,7 +959,9 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
             typeof item === "string" ? item : String(item.id ?? item.name ?? ""),
           )
         : []),
-      ...(comboModels.length > 0
+      // Prefer operator-defined 9Router combos. If an older gateway omits the
+      // owned_by metadata, retain the OpenAI-compatible all-model fallback.
+      ...(combosOnly && comboModels.length > 0
         ? comboModels.map((item) => String(item.id ?? ""))
         : Array.isArray(payload.data)
           ? payload.data.map((item) => String(item.id ?? ""))
@@ -903,6 +1037,30 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  private healthyFallbackCombo(route: StoredAiRoute, failedCombo: string): string | undefined {
+    return (route.availableCombos ?? []).find(
+      (combo) => combo !== failedCombo && route.comboHealth?.[combo]?.status === "healthy",
+    );
+  }
+
+  private enableBestHealthyRoute(
+    routes: StoredAiRoute[],
+    excludedId: string,
+  ): StoredAiRoute | undefined {
+    const fallback = routes
+      .filter(
+        (candidate) =>
+          candidate.id !== excludedId &&
+          Boolean(candidate.combo) &&
+          (candidate.lastTestStatus === "healthy" ||
+            candidate.comboHealth?.[candidate.combo]?.status === "healthy"),
+      )
+      .sort((left, right) => right.priority - left.priority)[0];
+    if (!fallback) return undefined;
+    for (const candidate of routes) candidate.enabled = candidate.id === fallback.id;
+    return fallback;
+  }
+
   private setComboHealth(
     route: StoredAiRoute,
     combo: string,
@@ -922,13 +1080,13 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
 
   private async updateRuntimeState(
     id: string,
-    update: (route: StoredAiRoute, now: string) => void,
+    update: (route: StoredAiRoute, now: string, routes: StoredAiRoute[]) => void,
   ) {
     const routes = await this.withEnvironmentRoute();
     const route = routes.find((item) => item.id === id);
     if (!route) return;
     const now = new Date().toISOString();
-    update(route, now);
+    update(route, now, routes);
     route.updatedAt = now;
     await this.save(routes);
   }
@@ -936,7 +1094,6 @@ export class AiRoutingService implements OnModuleInit, OnModuleDestroy {
   private providerFailureKind(status: number | undefined, message: string) {
     if (
       status === 401 ||
-      status === 403 ||
       /unauthori[sz]ed|forbidden|invalid[^\n]{0,40}(?:api.?key|token|credential)/i.test(message)
     ) {
       return "auth_failed" as const;

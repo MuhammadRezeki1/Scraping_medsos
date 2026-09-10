@@ -302,6 +302,45 @@ describe("ReportAiService", () => {
     expect(result.summary).toContain("transparansi");
   });
 
+  it("keeps a live AI-assisted synthesis when the combo truncates both JSON envelopes", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const response = new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+    jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const result = await new ReportAiService().summarize({
+      context: "Issue: Makanan Bergizi Gratis",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=instagram | posts=1 | articles=0 | commentGroups=1 | comments=5]",
+        "[SOURCE_COVERAGE platform=tiktok | posts=1 | articles=0 | commentGroups=1 | comments=5]",
+        "ANALISIS PLATFORM 1: instagram",
+        "Ringkasan: Respons publik membahas pelaksanaan Makanan Bergizi Gratis.",
+        "ANALISIS PLATFORM 2: tiktok",
+        "Ringkasan: Percakapan menyoroti kualitas pelaksanaan Makanan Bergizi Gratis.",
+      ].join("\n\n"),
+      sourceCount: 10,
+      acceptAiAssistedCompletion: true,
+    });
+
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("test-model");
+    expect(result.sourceOverview).toHaveLength(2);
+    expect(result.issues.length).toBeGreaterThanOrEqual(3);
+    expect(result.findings.length).toBeGreaterThanOrEqual(3);
+    expect(result.recommendations.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("repairs incomplete executive intelligence before returning a live result", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";

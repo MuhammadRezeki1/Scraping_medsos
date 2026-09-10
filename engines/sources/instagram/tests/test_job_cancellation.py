@@ -121,6 +121,26 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["session_parallel"]["per_session_limit"], 300)
         self.assertEqual(result["session_parallel"]["aggregate_candidate_limit"], 600)
 
+    def test_historical_and_lane_duplicates_do_not_consume_new_target(self) -> None:
+        result = InstagramScrapingEngine._apply_dedupe_contract(
+            {
+                "posts": [
+                    {"shortcode": "cached", "url": "https://instagram.com/p/cached"},
+                    {"shortcode": "fresh", "url": "https://instagram.com/p/fresh"},
+                    {"shortcode": "fresh", "url": "https://instagram.com/p/fresh"},
+                ]
+            },
+            {
+                "exclude_post_ids": ["cached"],
+                "unique_candidate_target": 300,
+                "new_candidate_target": 1,
+            },
+        )
+
+        self.assertEqual([post["shortcode"] for post in result["posts"]], ["fresh"])
+        self.assertEqual(result["dedupeDiagnostics"]["duplicateSkipped"], 2)
+        self.assertEqual(result["dedupeDiagnostics"]["stopReason"], "target_reached")
+
     async def test_cancel_terminates_active_scraper_process(self) -> None:
         engine = InstagramScrapingEngine()
         process = multiprocessing.get_context("spawn").Process(

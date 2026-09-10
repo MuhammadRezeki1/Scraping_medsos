@@ -184,6 +184,34 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
 
 
 class CommentBridgeConfigurationTests(unittest.TestCase):
+    def test_expected_comments_turn_false_empty_deadline_into_retryable_failure(self) -> None:
+        result = {
+            "video_id": "123",
+            "username": "example",
+            "comment_count": 250,
+            "comments_count": 0,
+            "comments": [],
+            "retrieval": {
+                "complete": True,
+                "stop_reason": "EMPTY_DEADLINE_REACHED",
+                "interrupted_reason": "request_deadline",
+            },
+        }
+        with patch.object(bridge, "_scrape_video_checkpoint_engine", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "harus dicoba ulang"):
+                bridge._job_scrape_video_checkpoint(
+                    "https://www.tiktok.com/@example/video/123",
+                    20,
+                    100,
+                    0,
+                    4,
+                    8,
+                    False,
+                    True,
+                    0.92,
+                    250,
+                )
+
     def test_checkpoint_uses_safe_fixed_batch_confidence_and_deadlines(self) -> None:
         captured = {}
 

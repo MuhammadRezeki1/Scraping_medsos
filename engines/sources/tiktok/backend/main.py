@@ -250,6 +250,7 @@ class CheckpointVideoScrapeRequest(BaseModel):
     analyze_sentiment: bool = False
     adaptive: bool = False
     confidence_threshold: float = Field(default=0.92, ge=0.5, le=1.0)
+    expected_comment_count: int = Field(default=0, ge=0, le=2_000_000_000)
 
 
 class CookieSaveRequest(BaseModel):
@@ -843,7 +844,7 @@ def _job_scrape_video_unified(
 def _job_scrape_video_checkpoint(
     url: str, batch_size: int, max_total: int, sort_type: int,
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
-    adaptive: bool, confidence_threshold: float,
+    adaptive: bool, confidence_threshold: float, expected_comment_count: int = 0,
 ) -> dict:
     result = _scrape_video_checkpoint_engine(
         url, batch_size, max_total, sort_type,
@@ -855,6 +856,16 @@ def _job_scrape_video_checkpoint(
         retrieval.get("stop_reason") == "SOFT_DEADLINE_REACHED"
         and int(result.get("comments_count") or 0) > 0
     )
+    declared_comments = max(
+        int(expected_comment_count or 0),
+        int(result.get("comment_count") or 0),
+    )
+    if declared_comments > 0 and int(result.get("comments_count") or 0) <= 0:
+        reason = retrieval.get("interrupted_reason") or retrieval.get("stop_reason") or "unknown"
+        raise RuntimeError(
+            "Pengambilan komentar TikTok kosong meski posting memiliki "
+            f"{declared_comments} komentar ({reason}); hasil harus dicoba ulang"
+        )
     if not bool(adaptive) and not retrieval.get("complete", False) and not has_valid_partial:
         reason = retrieval.get("interrupted_reason") or retrieval.get("stop_reason") or "unknown"
         raise RuntimeError(
@@ -1114,7 +1125,7 @@ def api_scrape_video_checkpoint(req: CheckpointVideoScrapeRequest):
         "checkpoint", req.url, _job_scrape_video_checkpoint,
         req.url, req.batch_size, req.max_total, req.sort_type,
         req.cooldown_min, req.cooldown_max, bool(req.analyze_sentiment),
-        bool(req.adaptive), req.confidence_threshold,
+        bool(req.adaptive), req.confidence_threshold, req.expected_comment_count,
     )
     return success({"job_id": job_id, "status": "queued"}, "Scrape checkpoint dimulai")
 

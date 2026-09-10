@@ -1123,7 +1123,20 @@ export class SchedulerService {
       job.schedulerId !== schedulerId ||
       job.executionId !== executionId
     ) {
-      throw new NotFoundException("Job analisis ulang tidak ditemukan atau API baru dimulai ulang");
+      // Browser storage survives an API deploy while this lightweight job map
+      // intentionally does not. Return a terminal ticket so the FE can release
+      // its loading state immediately without treating normal restart recovery
+      // as an unhandled HTTP 404.
+      const recoveredAt = new Date().toISOString();
+      return {
+        id: jobId,
+        status: "FAILED" as const,
+        startedAt: recoveredAt,
+        finishedAt: recoveredAt,
+        reportId: null,
+        errorMessage:
+          "Analisis ulang sebelumnya terputus karena layanan API dimulai ulang. Pilih combo aktif yang sehat lalu klik Analisis Ulang kembali.",
+      };
     }
     // Keep polling responses small and fast. A completed report can contain hundreds
     // of hydrated sources; embedding it here makes the status request vulnerable to

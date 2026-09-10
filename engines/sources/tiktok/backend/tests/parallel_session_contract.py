@@ -173,6 +173,46 @@ class TikTokSessionRollingTests(unittest.TestCase):
         self.assertEqual(result["session_parallel"]["failed_lanes"], 1)
         self.assertTrue(result["session_parallel"]["fallback_used"])
 
+    def test_historical_duplicates_are_removed_without_using_backup_session(self) -> None:
+        lanes = [
+            {"id": "tt-0", "session_file": "session-0.json", "profile_dir": "x"},
+            {"id": "tt-1", "session_file": "session-1.json", "profile_dir": "x"},
+        ]
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(
+                search,
+                "_run_search_keyword",
+                return_value={
+                    "success": True,
+                    "posts": [
+                        {"video_id": "cached"},
+                        {"video_id": "fresh"},
+                        {"video_id": "fresh"},
+                    ],
+                },
+            ) as run_keyword,
+            patch.object(search, "_mark_lane_used"),
+        ):
+            result = search._run_parallel_search(
+                keyword="Bencana Alam",
+                hashtag="",
+                max_posts=300,
+                media_only=False,
+                official_media_accounts=[],
+                expanded_terms=[],
+                session_concurrency=1,
+                use_all_sessions=True,
+                exclude_post_ids=["cached"],
+                unique_candidate_target=300,
+                new_candidate_target=1,
+            )
+
+        self.assertEqual(run_keyword.call_count, 1)
+        self.assertEqual([post["video_id"] for post in result["posts"]], ["fresh"])
+        self.assertEqual(result["dedupeDiagnostics"]["duplicateSkipped"], 2)
+        self.assertEqual(result["session_parallel"]["attempted_lanes"], 1)
+
     def test_non_session_failure_does_not_burn_the_remaining_sessions(self) -> None:
         lanes = [
             {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}

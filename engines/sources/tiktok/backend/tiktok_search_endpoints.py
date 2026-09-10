@@ -92,6 +92,10 @@ class SearchHashtagRequest(BaseModel):
     session_concurrency: int = 1
     use_all_sessions: bool = False
     require_all_terms: bool = False
+    unique_candidate_target: int = 300
+    new_candidate_target: int = 300
+    exclude_post_ids: list[str] = []
+    continuation: dict[str, Any] = {}
 
 class SearchKeywordRequest(BaseModel):
     keyword: str
@@ -102,6 +106,10 @@ class SearchKeywordRequest(BaseModel):
     session_concurrency: int = 1
     use_all_sessions: bool = False
     require_all_terms: bool = False
+    unique_candidate_target: int = 300
+    new_candidate_target: int = 300
+    exclude_post_ids: list[str] = []
+    continuation: dict[str, Any] = {}
 
 class DeepHashtagRequest(BaseModel):
     hashtag: str
@@ -544,10 +552,16 @@ def _merge_parallel_results(
     errors: list[str],
     max_concurrent_lanes: int,
     attempted_lanes: int,
+    exclude_post_ids: list[str] | None = None,
+    unique_candidate_target: int = 300,
+    new_candidate_target: int = 300,
+    continuation: dict[str, Any] | None = None,
 ) -> dict:
     merged = dict(results[0])
     posts: list[dict] = []
-    seen: set[str] = set()
+    excluded = {str(value).strip() for value in (exclude_post_ids or []) if str(value).strip()}
+    seen: set[str] = set(excluded)
+    duplicate_skipped = 0
     for result in results:
         for post in result.get("posts", []) if isinstance(result.get("posts"), list) else []:
             if not isinstance(post, dict):
@@ -559,6 +573,7 @@ def _merge_parallel_results(
                 or ""
             )
             if identity and identity in seen:
+                duplicate_skipped += 1
                 continue
             if identity:
                 seen.add(identity)
@@ -569,6 +584,25 @@ def _merge_parallel_results(
             break
     merged["posts"] = posts
     merged["total_fetched"] = len(posts)
+    merged["dedupeDiagnostics"] = {
+        "targetUnique": max(1, int(unique_candidate_target or 300)),
+        "newCandidateTarget": max(0, int(new_candidate_target or 0)),
+        "newCandidates": len(posts),
+        "duplicateSkipped": duplicate_skipped,
+        "excludedCount": len(excluded),
+        "continuation": continuation or {},
+        "stopReason": (
+            "target_reached"
+            if len(posts) >= max(0, int(new_candidate_target or 0))
+            else "deadline_reached"
+            if any(
+                isinstance(result.get("search_diagnostics"), dict)
+                and result["search_diagnostics"].get("deadline_reached") is True
+                for result in results
+            )
+            else "source_exhausted"
+        ),
+    }
     diagnostics = [
         result.get("search_diagnostics")
         for result in results
@@ -652,6 +686,10 @@ def _run_parallel_search(
     session_concurrency: int,
     use_all_sessions: bool = False,
     require_all_terms: bool = False,
+    exclude_post_ids: list[str] | None = None,
+    unique_candidate_target: int = 300,
+    new_candidate_target: int = 300,
+    continuation: dict[str, Any] | None = None,
 ) -> dict:
     worker_limit = max(
         1,
@@ -659,14 +697,28 @@ def _run_parallel_search(
     )
     lanes = _parallel_session_lanes(None if use_all_sessions else worker_limit)
     if not lanes:
-        if hashtag:
-            return _run_search_hashtag(hashtag, max_posts)
-        return _run_search_keyword(
-            keyword,
+        result = (
+            _run_search_hashtag(hashtag, max_posts)
+            if hashtag
+            else _run_search_keyword(
+                keyword,
+                max_posts,
+                media_only,
+                official_media_accounts,
+                require_all_terms=require_all_terms,
+            )
+        )
+        return _merge_parallel_results(
+            [result],
             max_posts,
-            media_only,
-            official_media_accounts,
-            require_all_terms=require_all_terms,
+            1,
+            [],
+            1,
+            1,
+            exclude_post_ids,
+            unique_candidate_target,
+            new_candidate_target,
+            continuation,
         )
 
     # Session lanes are failover candidates, not shards of the result target.
@@ -743,6 +795,10 @@ def _run_parallel_search(
         errors,
         1,
         attempted_lanes,
+        exclude_post_ids,
+        unique_candidate_target,
+        new_candidate_target,
+        continuation,
     )
 
 # ============================================================================
@@ -824,6 +880,10 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
                 session_concurrency=req.session_concurrency,
                 use_all_sessions=req.use_all_sessions,
                 require_all_terms=req.require_all_terms,
+                exclude_post_ids=req.exclude_post_ids[:1000],
+                unique_candidate_target=req.unique_candidate_target,
+                new_candidate_target=req.new_candidate_target,
+                continuation=req.continuation,
             )
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -850,6 +910,10 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 session_concurrency=req.session_concurrency,
                 use_all_sessions=req.use_all_sessions,
                 require_all_terms=req.require_all_terms,
+                exclude_post_ids=req.exclude_post_ids[:1000],
+                unique_candidate_target=req.unique_candidate_target,
+                new_candidate_target=req.new_candidate_target,
+                continuation=req.continuation,
             )
         diagnostics = result.get("search_diagnostics", {})
         print(

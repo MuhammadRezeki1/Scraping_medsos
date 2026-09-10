@@ -295,28 +295,35 @@ async function waitForReanalysisJob(
   jobId: string,
 ): Promise<SchedulerExecutionDetail> {
   const deadline = Date.now() + 24 * 60_000;
-  while (Date.now() < deadline) {
-    const status = await api.get<SchedulerReanalysisJob, SchedulerReanalysisJob>(
-      `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalysis-jobs/${encodeURIComponent(jobId)}`,
-      { timeout: 30_000 },
-    );
-    if (status.status === "FAILED") {
-      clearReanalysisJob(schedulerId, executionId, jobId);
-      throw new Error(
-        status.errorMessage ||
-          "Analisis ulang AI gagal. Laporan sebelumnya tetap ditampilkan; periksa AI Routing.",
+  try {
+    while (Date.now() < deadline) {
+      const status = await api.get<SchedulerReanalysisJob, SchedulerReanalysisJob>(
+        `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/reanalysis-jobs/${encodeURIComponent(jobId)}`,
+        { timeout: 30_000 },
       );
+      if (status.status === "FAILED") {
+        throw new Error(
+          status.errorMessage ||
+            "Analisis ulang AI gagal. Laporan sebelumnya tetap ditampilkan; periksa AI Routing.",
+        );
+      }
+      if (status.status === "COMPLETED") {
+        clearReanalysisJob(schedulerId, executionId, jobId);
+        if (status.detail) return normalizeExecutionDetail(status.detail);
+        return schedulerService.executionDetail(schedulerId, executionId);
+      }
+      await wait(2_000);
     }
-    if (status.status === "COMPLETED") {
-      clearReanalysisJob(schedulerId, executionId, jobId);
-      if (status.detail) return normalizeExecutionDetail(status.detail);
-      return schedulerService.executionDetail(schedulerId, executionId);
-    }
-    await wait(2_000);
+    throw new Error(
+      "Analisis ulang AI belum selesai setelah 24 menit. Tiket lama sudah dilepas; klik Analisis Ulang untuk memeriksa atau memulai kembali proses.",
+    );
+  } catch (error) {
+    // The backend ticket is intentionally process-local. A deploy/restart can
+    // invalidate it while localStorage survives, so every terminal polling
+    // error must release the UI instead of leaving the button disabled.
+    clearReanalysisJob(schedulerId, executionId, jobId);
+    throw error;
   }
-  throw new Error(
-    "Analisis ulang AI belum selesai setelah 24 menit. Proses mungkin masih berjalan; muat ulang halaman untuk memeriksa versi laporan terbaru.",
-  );
 }
 
 export const schedulerService = {

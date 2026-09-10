@@ -70,14 +70,20 @@ class InstagramScrapingEngine:
         if actor in {"hashtag_search", "keyword_search"} and (
             concurrency > 1 or use_all_sessions
         ):
-            return await self._run_parallel_search(
+            result = await self._run_parallel_search(
                 actor,
                 params,
                 job_uid=job_uid,
                 concurrency=concurrency,
                 use_all_sessions=use_all_sessions,
             )
-        return await self._run_process(actor, params, job_uid=job_uid)
+            return self._apply_dedupe_contract(result, params)
+        result = await self._run_process(actor, params, job_uid=job_uid)
+        return (
+            self._apply_dedupe_contract(result, params)
+            if actor in {"hashtag_search", "keyword_search"}
+            else result
+        )
 
     async def _run_process(
         self,
@@ -191,6 +197,15 @@ class InstagramScrapingEngine:
             lane_params["issue_requested_results"] = per_lane
             lane_params["_session_file"] = session["path"]
             lane_params["_session_lane"] = session["id"]
+            lane_params["_session_lane_index"] = index
+            lane_params["continuation"] = {
+                **(
+                    params.get("continuation")
+                    if isinstance(params.get("continuation"), dict)
+                    else {}
+                ),
+                "session_lane": index,
+            }
             if actor == "hashtag_search" and index > 0:
                 lane_actor = "keyword_search"
                 lane_params["keyword"] = str(
@@ -305,6 +320,59 @@ class InstagramScrapingEngine:
             "aggregate_candidate_limit": limit,
         }
         return merged
+
+    @staticmethod
+    def _apply_dedupe_contract(
+        result: dict[str, Any], params: dict[str, Any]
+    ) -> dict[str, Any]:
+        if not isinstance(result, dict):
+            return result
+        candidates = result.get("posts") or result.get("items") or result.get("results")
+        if not isinstance(candidates, list):
+            return result
+        excluded = {
+            str(value).strip()
+            for value in (params.get("exclude_post_ids") or [])[:1000]
+            if str(value).strip()
+        }
+        seen = set(excluded)
+        unique: list[dict[str, Any]] = []
+        duplicate_skipped = 0
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            identity = str(
+                item.get("post_id")
+                or item.get("media_id")
+                or item.get("id")
+                or item.get("shortcode")
+                or item.get("url")
+                or ""
+            ).strip()
+            if identity and identity in seen:
+                duplicate_skipped += 1
+                continue
+            if identity:
+                seen.add(identity)
+            unique.append(item)
+        output = dict(result)
+        output["posts"] = unique
+        output["total_fetched"] = len(unique)
+        requested_new = max(0, int(params.get("new_candidate_target") or 0))
+        output["dedupeDiagnostics"] = {
+            "targetUnique": max(1, int(params.get("unique_candidate_target") or 300)),
+            "newCandidateTarget": requested_new,
+            "newCandidates": len(unique),
+            "duplicateSkipped": duplicate_skipped,
+            "excludedCount": len(excluded),
+            "continuation": params.get("continuation") or {},
+            "stopReason": (
+                "target_reached"
+                if requested_new == 0 or len(unique) >= requested_new
+                else "source_exhausted"
+            ),
+        }
+        return output
 
     async def _terminate_process(self, job_uid: str, process: BaseProcess) -> None:
         if process.is_alive():

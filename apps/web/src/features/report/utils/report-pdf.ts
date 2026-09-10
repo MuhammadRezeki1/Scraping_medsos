@@ -171,11 +171,18 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const criticalIssues = criticalIssueTexts.map(toExecutiveInsight);
   const risk = limitWords(firstAvailable(report.threatAssessment), 135);
   const implication = limitWords(firstAvailable(report.impactAssessment), 135);
+  const actionEvidence = corpusActionEvidence(report, issue, [
+    ...criticalIssueTexts,
+    ...keyFindingTexts,
+    ...narrativeTexts,
+  ]);
   const requestedActions = cleanItems(report.priorityActions ?? report.recommendations, 8).filter(
-    (item) => !isNonSubstantiveAction(item),
+    (item) =>
+      !isNonSubstantiveAction(item) && isGroundedDecisionAction(item, issue, actionEvidence),
   );
+  const fallbackActions = fallbackPriorityActions(issue, actionEvidence);
   const actionTexts = semanticUnique(
-    requestedActions.length > 0 ? requestedActions : fallbackPriorityActions(issue),
+    requestedActions.length >= 2 ? requestedActions : [...requestedActions, ...fallbackActions],
     [],
     4,
   );
@@ -248,8 +255,8 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
         risk,
         implication,
       },
-      { title: "Tindakan Prioritas", actions },
     ],
+    [{ title: "Tindakan Prioritas", actions }],
     [{ title: "Kesimpulan Eksekutif", paragraphs: conclusion }],
   ];
 
@@ -644,7 +651,7 @@ function sentenceCase(value: string) {
 }
 
 function isTechnicalMetadataText(value: string) {
-  return /\b(?:confidence(?:\s+(?:score|level))?|assessment\s+confidence|data\s+(?:completeness|coverage\s+status|availability|limitation)|partial\s+(?:status|metrics?)|missing\s+metrics?|unavailable\s+metrics?|scrap(?:er|ing)(?:\s+status)?|crawler|engine\s+status|provider\s+status|api(?:\s+status)?|endpoint|database|job\s+ids?|internal\s+(?:score|ranking)|quality\s+score|pipeline(?:\s+duration)?|ranking|candidate\s+count|filtering\s+statistics|what\s+to\s+watch)\b/i.test(
+  return /\b(?:confidence(?:\s+(?:score|level))?|assessment\s+confidence|data\s+(?:completeness|coverage\s+status|availability|limitation)|partial\s+(?:status|metrics?)|missing\s+metrics?|unavailable\s+metrics?|scrap(?:er|ing)(?:\s+status)?|crawler|engine(?:\s+status)?|provider(?:\s+status)?|api(?:\s+status)?|endpoint|database|job\s+ids?|internal\s+(?:score|ranking)|quality\s+score|pipeline(?:\s+duration)?|ranking|candidate\s+count|filtering\s+statistics|what\s+to\s+watch|frontend|backend|gateway|routing|route|token|kuota|http\s*\d+|latency|timeout|retry|fallback|validator|validasi\s+(?:teknis|data|sistem)|status\s+sistem|waktu\s+pemrosesan|proses\s+internal|siklus\s+eksekusi|worker|queue|cron|cache|hydration|deterministic)\b/i.test(
     value,
   );
 }
@@ -780,16 +787,161 @@ function hasInternalExportMarkers(value: string): boolean {
 }
 
 function isNonSubstantiveAction(value: string): boolean {
-  return /\b(?:review\s+manual|data\s+terstruktur|hasil_pro_kontra|scrap(?:er|ing)|crawler|engine|api|endpoint|database|job\s*id|pipeline|ranking|jadwalkan\s+pemantauan\s+ulang|bandingkan\s+perubahan\s+komentar)\b/i.test(
+  return (
+    isTechnicalMetadataText(value) ||
+    /\b(?:review\s+manual|data\s+terstruktur|hasil_pro_kontra|scrap(?:er|ing)|crawler|engine|api|endpoint|database|job\s*id|pipeline|ranking|jadwalkan\s+pemantauan\s+ulang|bandingkan\s+perubahan\s+komentar|kerangka\s+respons\s+komunikasi|telaah\s+(?:terhadap\s+)?komentar|komentar\s+(?:netral|pro|kontra)|jaga\s+koordinasi\s+internal|interpretasi\s+percakapan|tidak\s+melampaui\s+bukti|respons\s+tidak\s+berlebihan)\b/i.test(
+      value,
+    )
+  );
+}
+
+function corpusActionEvidence(
+  report: ExecutivePdfInput,
+  issue: string,
+  analysisEvidence: string[],
+): string[] {
+  const sourceEvidence = [...report.sources]
+    .sort((left, right) => sourceEngagementScore(right) - sourceEngagementScore(left))
+    .flatMap((source) => [source.summary ?? "", source.caption ?? ""]);
+  return semanticUnique(
+    [...analysisEvidence, ...sourceEvidence]
+      .flatMap((value) => executiveParagraphs(value, 2, 90))
+      .filter(
+        (value) =>
+          value.length >= 35 &&
+          !isTechnicalSituationNote(value) &&
+          !isGenericCorpusObservation(value) &&
+          hasDecisionGrounding(value, issue),
+      )
+      .sort((left, right) => substantiveEvidenceScore(right) - substantiveEvidenceScore(left)),
+    [],
+    12,
+  );
+}
+
+function isGroundedDecisionAction(value: string, issue: string, evidence: string[]): boolean {
+  const actionTokens = decisionGroundingTokens(value);
+  if (actionTokens.size === 0) return false;
+  const corpusTokens = decisionGroundingTokens([issue, ...evidence].join(" "));
+  return [...actionTokens].some((token) => corpusTokens.has(token));
+}
+
+function hasDecisionGrounding(value: string, issue: string): boolean {
+  const valueTokens = decisionGroundingTokens(value);
+  const issueTokens = decisionGroundingTokens(issue);
+  if ([...valueTokens].some((token) => issueTokens.has(token))) return true;
+  return substantiveEvidenceScore(value) > 0;
+}
+
+function decisionGroundingTokens(value: string): Set<string> {
+  const generic = new Set([
+    "analisis",
+    "bukti",
+    "data",
+    "informasi",
+    "internal",
+    "isu",
+    "komentar",
+    "komunikasi",
+    "koordinasi",
+    "lapor",
+    "media",
+    "narasi",
+    "netral",
+    "opini",
+    "platform",
+    "publik",
+    "respons",
+    "sumber",
+    "tindak",
+    "utama",
+  ]);
+  return new Set([...semanticTokens(value)].filter((token) => !generic.has(token)));
+}
+
+function substantiveEvidenceScore(value: string): number {
+  const matches = value.match(
+    /\b(?:akuntabilitas|anggaran|ancaman|dampak|distribusi|dugaan|gangguan|harga|kebakaran|kebijakan|keluhan|keamanan|kesehatan|keracunan|kerusakan|kesenjangan|korban|kritik|kualitas|layanan|lingkungan|masalah|pelanggaran|pelaksanaan|penolakan|penyimpangan|program|risiko|sekolah|tanggung\s+jawab)\b/gi,
+  );
+  return matches?.length ?? 0;
+}
+
+function isGenericCorpusObservation(value: string): boolean {
+  return /\b(?:percakapan\s+(?:publik\s+)?(?:masih\s+)?didominasi|posisi\s+netral|dukungan\s+eksplisit|kritik\s+muncul\s+dalam\s+jumlah|framing\s+substantif\s+belum|belum\s+ada\s+bukti\s+temporal|pola\s+percakapan\s+utama\s+masih\s+berkisar|materi\s+yang\s+tersedia\s+belum)\b/i.test(
     value,
   );
 }
 
-function fallbackPriorityActions(issue: string): string[] {
+function fallbackPriorityActions(issue: string, evidence: string[]): string[] {
+  const corpus = `${issue} ${evidence.join(" ")}`;
+
+  if (hasCorpusTerms(corpus, ["keracunan", "korban", "kesehatan", "mual", "diare"])) {
+    const program = hasCorpusTerms(corpus, ["mbg", "makan bergizi", "sppg"])
+      ? "program MBG"
+      : issue;
+    const responsibleParties = hasCorpusTerms(corpus, ["bgn", "sppg"])
+      ? "BGN, dinas kesehatan, dan pemerintah daerah terkait"
+      : "dinas kesehatan dan pemerintah daerah terkait";
+    return [
+      `Perintahkan ${responsibleParties} menuntaskan pemeriksaan kasus dugaan keracunan dalam ${program}, termasuk penyebab, jumlah korban, dan unit pelaksana yang bertanggung jawab. | Alasan: Korpus memuat laporan keracunan, jumlah korban, serta dugaan tanggung jawab unit pelaksana.`,
+      `Pastikan seluruh korban yang terdampak dugaan keracunan dalam ${program} memperoleh pemeriksaan dan pendampingan medis lanjutan. | Alasan: Korpus memuat laporan korban dengan gangguan kesehatan yang masih berlanjut setelah kejadian.`,
+      `Audit kepatuhan keamanan pangan pada unit penyedia dan alur distribusi ${program}, lalu hentikan sementara layanan yang belum memenuhi standar sampai perbaikannya terverifikasi. | Alasan: Korpus menunjukkan kejadian pada penerima manfaat di sekolah dan menyoroti tanggung jawab penyedia makanan.`,
+    ];
+  }
+
+  if (
+    hasCorpusTerms(corpus, [
+      "karhutla",
+      "kebakaran",
+      "titik api",
+      "asap",
+      "banjir",
+      "longsor",
+      "bencana",
+    ])
+  ) {
+    return [
+      `Prioritaskan pengerahan sumber daya lapangan ke wilayah yang paling terdampak ${issue}, disertai target pengendalian yang jelas untuk setiap lokasi.`,
+      `Pastikan perlindungan warga terdampak ${issue} melalui layanan kesehatan, dukungan evakuasi, dan pemenuhan kebutuhan dasar sesuai kondisi lapangan.`,
+      `Tindaklanjuti penyebab dan pihak yang bertanggung jawab atas ${issue}, termasuk penegakan aturan serta pencegahan agar kejadian serupa tidak berulang.`,
+    ];
+  }
+
+  if (
+    hasCorpusTerms(corpus, [
+      "korupsi",
+      "penyimpangan",
+      "anggaran",
+      "pengadaan",
+      "suap",
+      "gratifikasi",
+    ])
+  ) {
+    return [
+      `Lakukan pemeriksaan atas penggunaan anggaran dan keputusan yang dipersoalkan dalam isu ${issue}, dengan prioritas pada transaksi, pelaksana, dan penerima manfaat yang disebut dalam korpus.`,
+      `Hentikan sementara kegiatan yang terindikasi menyimpang sampai akuntabilitas pihak terkait dan dasar keputusannya dapat dipastikan.`,
+      `Sampaikan hasil pemeriksaan, langkah koreksi, dan penanggung jawab tindak lanjut secara terbuka untuk menjawab persoalan utama ${issue}.`,
+    ];
+  }
+
+  if (hasCorpusTerms(corpus, ["harga", "pasokan", "kelangkaan", "pangan", "inflasi"])) {
+    return [
+      `Pastikan ketersediaan pasokan dan keterjangkauan harga pada komoditas yang paling terdampak dalam isu ${issue}.`,
+      `Koordinasikan intervensi distribusi pada wilayah dan kelompok yang paling terdampak, dengan sasaran waktu dan penanggung jawab yang jelas.`,
+      `Umumkan langkah stabilisasi beserta indikator hasilnya agar masyarakat memperoleh kepastian atas penanganan ${issue}.`,
+    ];
+  }
+
   return [
-    `Sampaikan penjelasan faktual dan terkoordinasi mengenai perkembangan ${issue}.`,
-    "Prioritaskan respons pada isu yang paling material dengan membedakan fakta terverifikasi, dugaan, dan persepsi publik.",
+    `Tetapkan penanggung jawab dan tenggat penyelesaian untuk persoalan utama ${issue} yang teridentifikasi dalam korpus.`,
+    `Ambil langkah korektif pada aktor, lokasi, atau layanan yang paling terdampak oleh ${issue}, sesuai fakta yang tersedia.`,
+    `Sampaikan keputusan, alasan, dan perkembangan penanganan ${issue} kepada kelompok yang terdampak secara langsung.`,
   ];
+}
+
+function hasCorpusTerms(value: string, terms: string[]): boolean {
+  const normalized = normalizeComparison(value);
+  return terms.some((term) => normalized.includes(normalizeComparison(term)));
 }
 
 function narrativeItems(value: string): string[] {
@@ -999,7 +1151,7 @@ class PdfDocument {
   sourceAppendix(sources: ExecutivePdfSource[]) {
     if (sources.length === 0) return;
     this.pageBreak();
-    this.sourceAppendixHeading(sources.length, false);
+    this.sourceAppendixHeading(sources.length);
     this.sourceTableHeader();
     sources.forEach((source, index) => this.sourceRow(source, index + 1));
   }
@@ -1255,27 +1407,18 @@ class PdfDocument {
     return units * size * (bold ? 1.03 : 1);
   }
 
-  private sourceAppendixHeading(sourceCount: number, continued: boolean) {
+  private sourceAppendixHeading(sourceCount: number) {
+    this.labelAt("A. LAMPIRAN SUMBER LENGKAP", this.margin, this.y, 16, true, "0.04 0.10 0.18");
+    this.y -= 29;
     this.labelAt(
-      continued ? "A. LAMPIRAN SUMBER LENGKAP (LANJUTAN)" : "A. LAMPIRAN SUMBER LENGKAP",
+      `${sourceCount} materi yang menjadi dasar laporan, dilengkapi tautan ke sumber asli.`,
       this.margin,
       this.y,
-      continued ? 13 : 16,
-      true,
-      "0.04 0.10 0.18",
+      8.3,
+      false,
+      "0.34 0.39 0.45",
     );
-    this.y -= continued ? 25 : 29;
-    if (!continued) {
-      this.labelAt(
-        `${sourceCount} materi yang menjadi dasar laporan, dilengkapi tautan ke sumber asli.`,
-        this.margin,
-        this.y,
-        8.3,
-        false,
-        "0.34 0.39 0.45",
-      );
-      this.y -= 20;
-    }
+    this.y -= 20;
   }
 
   private sourceTableHeader() {
@@ -1316,7 +1459,6 @@ class PdfDocument {
 
     if (this.y - height < this.minimumY + 5) {
       this.pageBreak();
-      this.sourceAppendixHeading(0, true);
       this.sourceTableHeader();
     }
 

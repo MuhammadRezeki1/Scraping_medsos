@@ -27,7 +27,12 @@ describe("AiRoutingService", () => {
     jest.spyOn(global, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
-          data: [{ id: "analyst" }, { id: "ComboChatBot" }, { id: "analyst" }],
+          data: [
+            { id: "analyst", owned_by: "combo" },
+            { id: "ComboChatBot", owned_by: "combo" },
+            { id: "cx/gpt-5.5", owned_by: "cx" },
+            { id: "analyst", owned_by: "combo" },
+          ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
@@ -66,7 +71,11 @@ describe("AiRoutingService", () => {
     const selected = await service.activate(created.id, "analyst");
     expect(selected).toMatchObject({ combo: "analyst", enabled: true });
     await expect(service.candidates()).resolves.toEqual([
-      expect.objectContaining({ id: created.id, model: "analyst" }),
+      expect.objectContaining({
+        id: `${created.id}::analyst`,
+        routeId: created.id,
+        model: "analyst",
+      }),
     ]);
   });
 
@@ -111,6 +120,66 @@ describe("AiRoutingService", () => {
     await expect(service.candidates()).resolves.toEqual([]);
   });
 
+  it("activates one combo exclusively and gives a switched combo a fresh circuit identity", async () => {
+    let storedValue: unknown = null;
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => (storedValue === null ? null : { value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    jest.spyOn(global, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "combo-lama", owned_by: "combo" },
+              { id: "combo-baru", owned_by: "combo" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"status":"OK"}' } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const service = new AiRoutingService(prisma as never);
+    const first = await service.create({
+      name: "Rute lama",
+      baseUrl: "https://9router.netkrida.cloud/v1",
+      apiKey: "sk-test-routing-key-one",
+    });
+    const second = await service.create({
+      name: "Rute baru",
+      baseUrl: "https://9router.netkrida.cloud/v1",
+      apiKey: "sk-test-routing-key-two",
+    });
+
+    await service.activate(first.id, "combo-lama");
+    await expect(service.candidates()).resolves.toEqual([
+      expect.objectContaining({ id: `${first.id}::combo-lama`, model: "combo-lama" }),
+    ]);
+
+    await service.activate(second.id, "combo-baru");
+
+    const routes = await service.list();
+    expect(routes.filter((route) => route.enabled)).toEqual([
+      expect.objectContaining({ id: second.id, combo: "combo-baru" }),
+    ]);
+    await expect(service.candidates()).resolves.toEqual([
+      expect.objectContaining({
+        id: `${second.id}::combo-baru`,
+        routeId: second.id,
+        model: "combo-baru",
+      }),
+    ]);
+  });
+
   it("marks HTTP 401 as an authorization failure and removes the route from candidates", async () => {
     let storedValue: unknown = null;
     const prisma = {
@@ -148,6 +217,61 @@ describe("AiRoutingService", () => {
       }),
     ]);
     await expect(service.candidates()).resolves.toEqual([]);
+  });
+
+  it("rolls from a combo-specific HTTP 403 to the next healthy combo", async () => {
+    const now = new Date().toISOString();
+    let storedValue: unknown = [
+      {
+        id: "route-1",
+        name: "9Router utama",
+        baseUrl: "https://9router.netkrida.cloud/v1",
+        combo: "blocked-combo",
+        availableCombos: ["blocked-combo", "healthy-combo"],
+        comboHealth: {
+          "blocked-combo": { status: "healthy", checkedAt: now },
+          "healthy-combo": { status: "healthy", checkedAt: now },
+        },
+        enabled: true,
+        priority: 100,
+        encryptedApiKey: "ciphertext",
+        iv: "iv",
+        authTag: "tag",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    const prisma = {
+      applicationSetting: {
+        findUnique: jest.fn(async () => ({ value: storedValue })),
+        upsert: jest.fn(async (args: { update: { value: unknown } }) => {
+          storedValue = args.update.value;
+          return { value: storedValue };
+        }),
+      },
+    };
+    const service = new AiRoutingService(prisma as never);
+
+    await service.recordProviderFailure(
+      "route-1",
+      403,
+      "upstream model access denied",
+      "blocked-combo",
+    );
+
+    await expect(service.list()).resolves.toEqual([
+      expect.objectContaining({
+        combo: "healthy-combo",
+        enabled: true,
+        quotaStatus: "available",
+        lastTestStatus: "healthy",
+        lastTestMessage: expect.stringContaining("rolling otomatis"),
+        comboHealth: expect.arrayContaining([
+          expect.objectContaining({ combo: "blocked-combo", status: "failed" }),
+          expect.objectContaining({ combo: "healthy-combo", status: "healthy" }),
+        ]),
+      }),
+    ]);
   });
 
   it("persists a clear authorization diagnostic when the live combo test returns HTTP 401", async () => {
@@ -287,7 +411,11 @@ describe("AiRoutingService", () => {
       lastTestStatus: "healthy",
     });
     await expect(service.candidates()).resolves.toEqual([
-      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+      expect.objectContaining({
+        id: "environment::ChatabotMini",
+        routeId: "environment",
+        model: "ChatabotMini",
+      }),
     ]);
     expect(JSON.stringify(storedValue)).not.toContain("environment-provider-key");
 
@@ -331,7 +459,8 @@ describe("AiRoutingService", () => {
     await expect(service.candidates()).resolves.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: "environment",
+          id: "environment::environment-combo",
+          routeId: "environment",
           model: "environment-combo",
           apiKey: "environment-provider-key",
         }),
@@ -394,7 +523,7 @@ describe("AiRoutingService", () => {
       }),
     ]);
     await expect(service.candidates()).resolves.toEqual([
-      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+      expect.objectContaining({ id: "environment::ChatabotMini", model: "ChatabotMini" }),
     ]);
 
     if (originalApiKey === undefined) delete process.env.AI_API_KEY;
@@ -403,7 +532,7 @@ describe("AiRoutingService", () => {
     else process.env.AI_MODEL = originalModel;
   });
 
-  it("automatically switches to the healthy combo after a full route check", async () => {
+  it("rolls an enabled route to a healthy combo after a full route check", async () => {
     const originalApiKey = process.env.AI_API_KEY;
     const originalModel = process.env.AI_MODEL;
     process.env.AI_API_KEY = "environment-provider-key";
@@ -443,7 +572,6 @@ describe("AiRoutingService", () => {
         expect.objectContaining({ combo: "ChatabotMini", status: "healthy" }),
       ]),
     });
-    await service.recordProviderFailure("environment", 408, "alternate combo timed out", "analyst");
     await expect(service.list()).resolves.toEqual([
       expect.objectContaining({
         combo: "ChatabotMini",
@@ -455,7 +583,11 @@ describe("AiRoutingService", () => {
       }),
     ]);
     await expect(service.candidates()).resolves.toEqual([
-      expect.objectContaining({ id: "environment", model: "ChatabotMini" }),
+      expect.objectContaining({
+        id: "environment::ChatabotMini",
+        routeId: "environment",
+        model: "ChatabotMini",
+      }),
     ]);
 
     if (originalApiKey === undefined) delete process.env.AI_API_KEY;

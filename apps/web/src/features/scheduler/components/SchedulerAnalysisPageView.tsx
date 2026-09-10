@@ -61,6 +61,8 @@ export function SchedulerAnalysisPageView({
   const [notice, setNotice] = useState<"copy" | "pdf" | "reanalyze" | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [resumedReanalysis, setResumedReanalysis] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const [confirmReanalysis, setConfirmReanalysis] = useState(false);
   const [activeSection, setActiveSection] = useState<AnalysisSection>("overview");
 
   useEffect(() => {
@@ -70,6 +72,7 @@ export function SchedulerAnalysisPageView({
     let active = true;
     const resume = async () => {
       setResumedReanalysis(true);
+      setResumeError(null);
       try {
         const result = await schedulerService.resumeReanalysis(schedulerId, executionId, jobId);
         if (!active) return;
@@ -78,8 +81,15 @@ export function SchedulerAnalysisPageView({
         if (!active) return;
         setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
         setNotice("reanalyze");
-      } catch {
+      } catch (error) {
         schedulerService.clearReanalysis(schedulerId, executionId, jobId);
+        if (active) {
+          setResumeError(
+            error instanceof Error
+              ? error.message
+              : "Status analisis ulang sebelumnya tidak dapat dipulihkan.",
+          );
+        }
       } finally {
         if (active) setResumedReanalysis(false);
       }
@@ -105,6 +115,20 @@ export function SchedulerAnalysisPageView({
   const history = detail.data.analysisHistory ?? [];
   const report = history.find((entry) => entry.id === selectedReportId) ?? detail.data.dailyReport;
   const isAnalyzing = reanalysis.isPending || resumedReanalysis;
+  const runReanalysis = () => {
+    setConfirmReanalysis(false);
+    setResumeError(null);
+    reanalysis.reset();
+    reanalysis.mutate(undefined, {
+      onSuccess: async (result) => {
+        setSelectedReportId(result.dailyReport?.id ?? null);
+        const refreshed = await detail.refetch();
+        setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
+        setActiveSection("overview");
+        setNotice("reanalyze");
+      },
+    });
+  };
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
@@ -130,6 +154,22 @@ export function SchedulerAnalysisPageView({
           <RefreshCw className="h-4 w-4" />
         </Button>
       </header>
+
+      {resumeError || reanalysis.isError ? (
+        <ErrorAlert
+          title="Analisis ulang gagal"
+          message={
+            resumeError ??
+            reanalysis.error?.message ??
+            "Analisis ulang gagal. Periksa combo aktif pada AI Routing lalu coba kembali."
+          }
+          onRetry={() => {
+            setResumeError(null);
+            reanalysis.reset();
+            setConfirmReanalysis(true);
+          }}
+        />
+      ) : null}
 
       {report ? (
         <>
@@ -168,17 +208,7 @@ export function SchedulerAnalysisPageView({
                   size="sm"
                   className="gap-2"
                   disabled={isAnalyzing}
-                  onClick={() =>
-                    reanalysis.mutate(undefined, {
-                      onSuccess: async (result) => {
-                        setSelectedReportId(result.dailyReport?.id ?? null);
-                        const refreshed = await detail.refetch();
-                        setSelectedReportId(refreshed.data?.dailyReport?.id ?? null);
-                        setActiveSection("overview");
-                        setNotice("reanalyze");
-                      },
-                    })
-                  }
+                  onClick={() => setConfirmReanalysis(true)}
                 >
                   {isAnalyzing ? (
                     <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -523,6 +553,19 @@ export function SchedulerAnalysisPageView({
       )}
 
       <AlertDialog
+        open={confirmReanalysis}
+        title="Jalankan Analisis Ulang?"
+        description="Analisis ulang akan memakai combo AI aktif, membuat versi laporan terbaru, dan mempertahankan versi sebelumnya di riwayat. Proses dapat memerlukan beberapa menit."
+        confirmLabel="Ya, Analisis Ulang"
+        cancelLabel="Tidak"
+        loading={isAnalyzing}
+        onConfirm={runReanalysis}
+        onOpenChange={(open) => {
+          if (!isAnalyzing) setConfirmReanalysis(open);
+        }}
+      />
+
+      <AlertDialog
         open={notice !== null}
         title={
           notice === "copy"
@@ -544,13 +587,6 @@ export function SchedulerAnalysisPageView({
         onConfirm={() => setNotice(null)}
         onOpenChange={(open) => !open && setNotice(null)}
       />
-      {reanalysis.isError && (
-        <ErrorAlert
-          title="Analisis ulang gagal"
-          message={reanalysis.error.message}
-          onRetry={() => reanalysis.mutate()}
-        />
-      )}
     </div>
   );
 }

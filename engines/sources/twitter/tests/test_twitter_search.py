@@ -242,6 +242,32 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(service._search_query.await_count, 2)
         self.assertEqual(result.diagnostics["rawFetched"], 51)
 
+    async def test_historical_duplicate_does_not_stop_following_query_lane(self) -> None:
+        service = self.service()
+        service._search_queue_cooldown = AsyncMock(return_value=None)
+        service._search_query = AsyncMock(
+            side_effect=[
+                [tweet("cached", "Bencana Alam terjadi")],
+                [tweet("fresh-1", "Bencana Alam terjadi")],
+                [tweet("fresh-2", "Bencana Alam terjadi")],
+                *([[]] * 20),
+            ]
+        )
+
+        result = await service.search_tweets_with_diagnostics(
+            "Bencana Alam",
+            limit=3,
+            search_scope="broad",
+            unique_candidate_target=3,
+            new_candidate_target=2,
+            exclude_post_ids=["cached"],
+        )
+
+        self.assertEqual([item["id_str"] for item in result.items], ["fresh-1", "fresh-2"])
+        self.assertGreaterEqual(service._search_query.await_count, 3)
+        self.assertEqual(result.diagnostics["historicalExcludedCount"], 1)
+        self.assertGreaterEqual(result.diagnostics["duplicateRejectedCount"], 1)
+
     async def test_raw_target_with_too_few_qualified_continues(self) -> None:
         service = self.service()
         first = [tweet(str(index), f"Riau tanpa topik {index}") for index in range(10)]

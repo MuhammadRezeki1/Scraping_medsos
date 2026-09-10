@@ -294,6 +294,11 @@ def _clean_search_result(actor: str, item: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item.get("session_parallel"), dict)
             else None
         ),
+        "dedupeDiagnostics": (
+            item.get("dedupeDiagnostics")
+            if isinstance(item.get("dedupeDiagnostics"), dict)
+            else None
+        ),
     }
     if actor == "hashtag_search":
         payload["summary"].update(

@@ -706,6 +706,7 @@ describe("ReportService scraping", () => {
           url: "https://www.tiktok.com/@omega/video/123",
           query: "Bahlil",
           likesCount: 100,
+          commentsCount: 275,
         },
       ],
     });
@@ -720,6 +721,7 @@ describe("ReportService scraping", () => {
           max_comments: 100,
           adaptive_maximum: 100,
           adaptive: true,
+          expected_comment_count: 275,
         }),
       }),
       expect.objectContaining({

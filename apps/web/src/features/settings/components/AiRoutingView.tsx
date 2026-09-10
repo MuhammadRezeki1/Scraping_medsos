@@ -58,7 +58,7 @@ export function AiRoutingView() {
       setForm((current) => ({ ...initialForm, baseUrl: current.baseUrl, apiKey: "" }));
       setMessage(
         route.availableCombos.length > 0
-          ? `API key tersimpan terenkripsi. ${route.availableCombos.length} combo/model ditemukan; pilih combo yang akan diaktifkan.`
+          ? `API key tersimpan terenkripsi. ${route.availableCombos.length} combo ditemukan; pilih satu combo yang akan diaktifkan.`
           : (route.lastTestMessage ?? "API key tersimpan, tetapi combo belum tersedia."),
       );
     } catch (error) {
@@ -72,8 +72,9 @@ export function AiRoutingView() {
         <CardHeader>
           <CardTitle>Tambahkan konfigurasi 9Router</CardTitle>
           <CardDescription>
-            Simpan API key terlebih dahulu. O.M.E.G.A akan mengambil daftar combo/model langsung
-            dari 9Router, lalu Anda dapat memilih combo yang diaktifkan.
+            Simpan API key terlebih dahulu. O.M.E.G.A akan mengambil combo langsung dari 9Router,
+            memakai satu combo utama untuk schedule dan Analisis Ulang, lalu rolling otomatis ke
+            combo sehat berikutnya saat kuota habis, akses ditolak, atau gateway bermasalah.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -193,8 +194,16 @@ export function AiRoutingView() {
                     {route.quotaMessage}
                   </p>
                 )}
+                {route.enabled &&
+                  route.comboHealth.filter((item) => item.status === "healthy").length > 1 && (
+                    <p className="text-xs text-emerald-500">
+                      Rolling siap:{" "}
+                      {route.comboHealth.filter((item) => item.status === "healthy").length - 1}{" "}
+                      combo sehat cadangan.
+                    </p>
+                  )}
                 <label className="block max-w-xl space-y-1 pt-2 text-xs">
-                  <span className="text-muted-foreground">Combo/model dari API key ini</span>
+                  <span className="text-muted-foreground">Combo dari API key ini</span>
                   <select
                     value={comboDrafts[route.id] ?? route.combo}
                     disabled={route.availableCombos.length === 0 || updateMutation.isPending}
@@ -300,7 +309,7 @@ export function AiRoutingView() {
                   size="sm"
                   disabled={testAllMutation.isPending}
                   onClick={async () => {
-                    setMessage(`Menguji semua combo/model pada ${route.name}...`);
+                    setMessage(`Menguji semua combo pada ${route.name}...`);
                     try {
                       const tested = await testAllMutation.mutateAsync(route.id);
                       setMessage(tested.lastTestMessage ?? "Pemeriksaan semua combo selesai.");
@@ -355,7 +364,7 @@ export function AiRoutingView() {
                       const discovered = await discoverMutation.mutateAsync(route.id);
                       setMessage(
                         discovered.availableCombos.length > 0
-                          ? `${discovered.availableCombos.length} combo/model tersedia.`
+                          ? `${discovered.availableCombos.length} combo tersedia.`
                           : (discovered.lastTestMessage ?? "Combo tidak tersedia."),
                       );
                     } catch (error) {

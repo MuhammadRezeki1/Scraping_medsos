@@ -169,6 +169,8 @@ export interface SchedulerMission {
     {
       raw: number;
       cached: number;
+      new: number;
+      duplicateSkipped: number;
       unique: number;
       inDate: number;
       relevant: number;

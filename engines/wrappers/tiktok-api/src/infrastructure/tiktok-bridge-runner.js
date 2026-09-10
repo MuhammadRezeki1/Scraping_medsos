@@ -21,6 +21,18 @@ const ACTORS = {
         ? {}
         : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
       ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
+      ...(Array.isArray(params.exclude_post_ids)
+        ? { exclude_post_ids: optionalList(params.exclude_post_ids).slice(0, 1000) }
+        : {}),
+      ...(params.unique_candidate_target === undefined
+        ? {}
+        : { unique_candidate_target: boundedNumber(params.unique_candidate_target, 300, 1, 500) }),
+      ...(params.new_candidate_target === undefined
+        ? {}
+        : { new_candidate_target: boundedNumber(params.new_candidate_target, 300, 0, 500) }),
+      ...(params.continuation && typeof params.continuation === "object"
+        ? { continuation: params.continuation }
+        : {}),
     }),
   },
   hashtag_search: {
@@ -38,6 +50,18 @@ const ACTORS = {
         ? {}
         : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
       ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
+      ...(Array.isArray(params.exclude_post_ids)
+        ? { exclude_post_ids: optionalList(params.exclude_post_ids).slice(0, 1000) }
+        : {}),
+      ...(params.unique_candidate_target === undefined
+        ? {}
+        : { unique_candidate_target: boundedNumber(params.unique_candidate_target, 300, 1, 500) }),
+      ...(params.new_candidate_target === undefined
+        ? {}
+        : { new_candidate_target: boundedNumber(params.new_candidate_target, 300, 0, 500) }),
+      ...(params.continuation && typeof params.continuation === "object"
+        ? { continuation: params.continuation }
+        : {}),
     }),
   },
   deep_keyword_search: {
@@ -82,6 +106,16 @@ const ACTORS = {
       analyze_sentiment: false,
       adaptive: params.adaptive === true,
       confidence_threshold: boundedDecimal(params.confidence_threshold, 0.92, 0.5, 1),
+      ...(params.expected_comment_count === undefined
+        ? {}
+        : {
+            expected_comment_count: boundedNumber(
+              params.expected_comment_count,
+              0,
+              0,
+              2_000_000_000,
+            ),
+          }),
     }),
     background: true,
   },

@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -14,6 +14,10 @@ class TwitterSearchTweetsInput(BaseModel):
     use_all_sessions: bool = False
     search_scope: Literal["strict", "broad"] = "strict"
     query_variants: list[str] = Field(default_factory=list, max_length=8)
+    unique_candidate_target: int = Field(default=300, ge=1, le=500)
+    new_candidate_target: int = Field(default=300, ge=0, le=500)
+    exclude_post_ids: list[str] = Field(default_factory=list, max_length=1000)
+    continuation: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("query_variants")
     @classmethod
