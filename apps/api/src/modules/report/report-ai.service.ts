@@ -176,16 +176,26 @@ export class ReportAiService {
       "Tulis Bahasa Indonesia formal yang ringkas, substantif, objektif, mudah dipindai, berbasis data, dan berorientasi keputusan.",
       "Gunakan hanya materi yang diberikan. Jangan mengarang fakta, aktor, angka, sentimen, hubungan sebab-akibat, tren, atau perubahan waktu.",
       "Bedakan secara tegas fakta atau temuan, interpretasi, implikasi, dan tindakan. Proyeksi harus bersyarat.",
+      "Setiap insight wajib mengikuti alur bukti, pola, makna, dampak bagi keputusan, lalu tindakan yang relevan. Setiap bagian harus memberi nilai analitis berbeda dan tidak boleh mengulang paragraf bagian lain dengan susunan kata baru.",
+      "Temukan subisu nyata di dalam korpus, misalnya keselamatan, korban, pelaksanaan, pertanggungjawaban, hukum, anggaran, kepercayaan, atau politisasi bila memang didukung materi. Jangan menggantinya dengan frasa umum seperti pembahasan umum, topik laporan, atau percakapan beragam.",
       "Konten eksekutif tidak boleh menyebut nomor SOURCE, Source, Sources, Sumber, URL, tautan, hyperlink, situs, confidence, confidence score, confidence percentage, atau confidence label.",
       "Konten eksekutif juga tidak boleh membahas scraping, scraper, crawler, API, endpoint, database, ID internal, job ID, pipeline, ranking, debugging, status partial, atau kegagalan teknis.",
       "Jangan membuat bagian What to Watch atau bagian khusus keterbatasan teknis. Bila data terbatas, nyatakan dampaknya secara natural dan proporsional pada bagian relevan tanpa istilah N/A, TBD, Unknown, null, atau undefined.",
       "Struktur makna keluaran wajib mengikuti tujuh bagian laporan: (1) executiveSummary untuk RINGKASAN EKSEKUTIF dalam 2-4 paragraf; (2) keyJudgments untuk TEMUAN UTAMA sebanyak 3-5 butir, masing-masing dengan inti temuan dan maknanya; (3) situationOverview, actorsAndNarratives, dan indicators untuk DINAMIKA PERCAKAPAN; (4) impactAssessment untuk implikasi SENTIMEN DAN FRAMING; (5) threatAssessment dan intelligenceGaps untuk ISU YANG MEMERLUKAN PERHATIAN; (6) priorityActions untuk TINDAKAN PRIORITAS sebanyak 2-4 tindakan substantif; (7) outlook untuk KESIMPULAN EKSEKUTIF tepat 2 paragraf yang merangkum seluruh platform tanpa merinci jumlah postingan, komentar, atau keterbatasan ketersediaan komentar.",
       "Dinamika percakapan hanya boleh menyatakan perubahan waktu bila tersedia bukti temporal yang valid. Jika tidak ada, nyatakan bahwa belum ada bukti perubahan signifikan dan jelaskan pola yang benar-benar terlihat.",
       "Perbandingan lintas platform hanya berdasarkan pola yang teramati. Sentimen dan framing harus menjelaskan bentuk, pemicu yang didukung data, dan implikasinya; jangan hanya mengulang angka.",
+      "Angka views, likes, komentar, dan shares adalah metrik agregat materi yang dapat tumpang tindih, bukan audiens unik. Jelaskan arti engagement dan pengulangan narasi lintas akun; jangan menjumlahkannya sebagai jumlah orang atau bukti tren tanpa pembanding temporal.",
+      "Status BELUM DINILAI tidak sama dengan netral. Jika klasifikasi hanya mencakup sebagian komentar atau materi, sebutkan cakupan subset itu dan jangan menggeneralisasikannya sebagai sentimen seluruh korpus atau opini publik.",
+      "Jika komentar tersedia, analisis tema komentar teratas dan dilarang menyatakan komentar tidak tersedia. Bedakan reaksi pada posting tertentu dari sikap publik secara keseluruhan.",
+      "Klaim dari posting atau berita mengenai korban, penyebab, jumlah kejadian, tindakan lembaga, atau konsekuensi hukum harus tetap diatribusikan sebagai isi materi bila belum ada verifikasi pembanding; jangan menaikkannya menjadi fakta independen.",
       "Isu perhatian hanya boleh diklasifikasikan sebagai reputasional, operasional, kebijakan, sosial, keamanan, atau diplomatik bila didukung materi.",
+      "Uraikan risiko melalui jalur sebab yang dapat ditelusuri ke bukti, termasuk risiko kesehatan atau keselamatan, operasional, hukum, anggaran atau tata kelola, kepercayaan, politisasi, dan evaluasi program nasional hanya bila relevan. Jangan menyimpulkan tekanan rendah hanya dari sedikit label kontra ketika jangkauan, pembagian ulang, korban, atau tingkat keparahan materi menunjukkan risiko lain.",
+      "Implikasi harus menjawab keputusan apa yang perlu diprioritaskan pimpinan, keputusan apa yang perlu ditunda sampai fakta cukup, dan konsekuensi bila tidak ditangani.",
       "Tindakan prioritas harus menanggapi substansi isu melalui keputusan, komunikasi publik, akuntabilitas, perlindungan pihak terdampak, atau koordinasi pemangku kepentingan. Jangan menyarankan perbaikan sistem, scraping, dataset, API, pipeline, validasi teknis, atau proses analisis internal. Ranking internal hanya urutan prioritas, bukan alasan membuang bukti yang relevan.",
       "Setiap tindakan wajib menyebut secara eksplisit isu, peristiwa, aktor, lokasi, dampak, atau masalah konkret yang ditemukan dalam korpus. Dilarang memberi saran generik berupa menelaah komentar pro/kontra/netral, memantau percakapan, menjaga interpretasi internal, membuat kerangka komunikasi umum, atau sekadar meminta analisis lanjutan.",
       "Setiap tindakan prioritas wajib dapat ditelusuri ke temuan, dampak, risiko, aktor, atau kebutuhan pihak terdampak yang benar-benar muncul pada materi. Jangan memberi saran generik yang dapat ditempel pada isu apa pun.",
+      "Tulis setiap priorityActions dengan format 'Tindakan konkret | Alasan: hubungan langsung dengan temuan atau risiko'. Alasan harus menerangkan mengapa tindakan itu diperlukan, bukan mengulang tindakannya.",
+      "Kesimpulan wajib menghasilkan arah keputusan: prioritas segera, hal yang tetap perlu dikonfirmasi, dan kondisi yang dapat mengubah penilaian. Jangan menutup laporan dengan rangkuman generik.",
       "Jawab hanya JSON valid dengan field executiveSummary, situationOverview, impactAssessment, outlook, keyJudgments, threatAssessment, actorsAndNarratives, indicators, intelligenceGaps, recommendations, priorityActions, confidence. Semua field jamak harus array string. Field confidence dipertahankan hanya untuk kompatibilitas internal dan tidak boleh dirujuk dalam field lain.",
     ].join(" ");
   }
@@ -1486,7 +1496,51 @@ export class ReportAiService {
       this.usableAnalysisList(value.intelligenceGaps).length < 2 ||
       this.usableAnalysisList(value.recommendations).length < 2 ||
       this.usableAnalysisList(value.priorityActions).length < 2 ||
-      !this.hasGeneratedScalar(value.confidence, "tidak ditentukan")
+      !this.hasGeneratedScalar(value.confidence, "tidak ditentukan") ||
+      this.violatesExecutiveEditorialQuality(value, sourceText)
+    );
+  }
+
+  private violatesExecutiveEditorialQuality(
+    value: ReportIntelligenceAnalysisBody,
+    sourceText: string,
+  ): boolean {
+    const statements = [
+      value.executiveSummary,
+      value.situationOverview,
+      value.impactAssessment,
+      value.outlook,
+      value.threatAssessment,
+      ...this.usableAnalysisList(value.keyJudgments),
+      ...this.usableAnalysisList(value.actorsAndNarratives),
+      ...this.usableAnalysisList(value.indicators),
+      ...this.usableAnalysisList(value.recommendations),
+      ...this.usableAnalysisList(value.priorityActions),
+    ];
+    const narrative = statements.join(" ");
+    if (
+      /\b(?:pembahasan\s+umum|tidak\s+memuat\s+rincian\s+subisu|tekanan\s+(?:publik\s+)?rendah|kerangka\s+respons\s+komunikasi|telaah\s+(?:terhadap\s+)?komentar\s+(?:pro|kontra|netral)|jaga\s+koordinasi\s+internal|interpretasi\s+percakapan\s+tidak\s+melampaui\s+bukti)\b/i.test(
+        narrative,
+      )
+    ) {
+      return true;
+    }
+    const commentsAvailable =
+      /\bSOCIAL_COMMENT\b/i.test(sourceText) ||
+      Array.from(sourceText.matchAll(/\bcomments=(\d+)/gi)).some((match) => Number(match[1]) > 0);
+    if (
+      commentsAvailable &&
+      statements.some((statement) =>
+        /(?:belum\s+(?:ada|tersedia)[^.]{0,100}komentar|komentar[^.]{0,100}belum\s+(?:ada|tersedia))/i.test(
+          statement,
+        ),
+      )
+    ) {
+      return true;
+    }
+    return (
+      /\bBELUM[ _-]DINILAI\b/i.test(sourceText) &&
+      /(?:didominasi|mayoritas|sebagian\s+besar)\s+(?:oleh\s+)?(?:sikap\s+)?netral/i.test(narrative)
     );
   }
 
@@ -2032,6 +2086,12 @@ export class ReportAiService {
           values.indexOf(value) === index,
       )
       .slice(0, 3);
+    const actionLines = actions.flatMap((action) => {
+      const parsed = this.splitDecisionAction(action);
+      return parsed.reason
+        ? [`• ${parsed.action}`, `  Alasan: ${parsed.reason}`]
+        : [`• ${parsed.action}`];
+    });
     return this.cleanWhatsappBrief(
       [
         "🛡️ O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN",
@@ -2059,8 +2119,8 @@ export class ReportAiService {
         impact || "Arah perkembangan mengikuti perubahan situasi pada periode berikutnya.",
         "",
         "Saran Tindakan",
-        ...(actions.length > 0
-          ? actions.map((action) => `• ${action}`)
+        ...(actionLines.length > 0
+          ? actionLines
           : ["• Belum ada saran tindakan yang cukup kuat dari bahan yang tersedia."]),
         "",
         "━━━━━━━━━━━━━━━━━━",
@@ -2070,6 +2130,14 @@ export class ReportAiService {
         reportUrl ?? "Tersedia pada dashboard OMEGA",
       ].join("\n"),
     );
+  }
+
+  private splitDecisionAction(value: string): { action: string; reason: string } {
+    const [rawAction, ...rawReason] = value.split(/\s*\|\s*Alasan\s*:\s*/i);
+    return {
+      action: rawAction?.trim() || value.trim(),
+      reason: rawReason.join(" ").trim(),
+    };
   }
 
   private cleanWhatsappBrief(value: string): string {

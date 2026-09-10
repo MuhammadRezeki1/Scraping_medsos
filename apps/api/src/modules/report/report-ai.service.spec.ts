@@ -515,6 +515,64 @@ describe("ReportAiService", () => {
     expect(result.priorityActions.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("repairs an executive draft that contradicts available comments and stance coverage", async () => {
+    process.env.AI_API_KEY = "test-key";
+    process.env.AI_MODEL = "test-model";
+    const complete = {
+      executiveSummary: "Keselamatan penerima menjadi prioritas berdasarkan materi kejadian.",
+      situationOverview: "Materi menghubungkan kondisi korban dengan pelaksanaan program.",
+      impactAssessment: "Pimpinan perlu mendahulukan perlindungan penerima.",
+      outlook: "Arah penilaian bergantung pada hasil pemeriksaan dan penanganan korban.",
+      keyJudgments: ["Temuan satu.", "Temuan dua.", "Temuan tiga."],
+      threatAssessment: "Risiko kesehatan dapat berkembang menjadi risiko kepercayaan.",
+      actorsAndNarratives: ["Narasi korban.", "Narasi pertanggungjawaban."],
+      indicators: ["Hasil pemeriksaan.", "Kondisi korban."],
+      intelligenceGaps: ["Penyebab belum pasti.", "Jumlah korban perlu dikonfirmasi."],
+      recommendations: ["Pastikan perawatan korban.", "Periksa kepatuhan pelaksana."],
+      priorityActions: [
+        "Pastikan perawatan korban | Alasan: kondisi korban menjadi perhatian utama.",
+        "Periksa kepatuhan pelaksana | Alasan: materi memuat risiko keselamatan.",
+      ],
+      confidence: "sedang",
+    };
+    const generic = {
+      ...complete,
+      executiveSummary: "Percakapan didominasi netral dan komentar belum tersedia.",
+    };
+    const fetchMock = jest
+      .spyOn(global, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: JSON.stringify(generic) } }] }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: JSON.stringify(complete) } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const result = await new ReportAiService().generateIntelligence({
+      context: "Brief eksekutif program pangan",
+      sourceText: [
+        "[SOURCE_COVERAGE platform=tiktok | posts=10 | articles=0 | commentGroups=2 | comments=10]",
+        "SOURCE 1 [TIKTOK] stance=BELUM DINILAI\nContent: Materi memuat kondisi korban.",
+        "SOCIAL_COMMENT komentar penerima tersedia.",
+      ].join("\n\n"),
+      sourceCount: 10,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.executiveSummary).toContain("Keselamatan penerima");
+    expect(JSON.stringify(result)).not.toContain("komentar belum tersedia");
+    expect(JSON.stringify(result)).not.toContain("didominasi netral");
+  });
+
   it("returns a local fallback when the API key is not configured", async () => {
     delete process.env.AI_API_KEY;
     const result = await new ReportAiService().summarize({
@@ -851,7 +909,9 @@ describe("ReportAiService", () => {
         executiveSummary: "Program MBG menjadi perhatian utama publik.",
         keyJudgments: ["Distribusi perlu diawasi", "Kualitas makanan menjadi perhatian"],
         threatAssessment: "Gangguan distribusi dapat menurunkan kepercayaan.",
-        priorityActions: ["Validasi distribusi di wilayah prioritas"],
+        priorityActions: [
+          "Pastikan mutu makanan di wilayah prioritas | Alasan: keluhan penerima berulang.",
+        ],
       },
     });
 
@@ -859,6 +919,8 @@ describe("ReportAiService", () => {
     expect(result.text).toContain("Makanan Bergizi Gratis");
     expect(result.text).toContain("Dampak dan Arah Perkembangan");
     expect(result.text).toContain("Saran Tindakan");
+    expect(result.text).toContain("Alasan: keluhan penerima berulang.");
+    expect(result.text).not.toContain("| Alasan:");
     expect(result.text).not.toContain("Generated Automatically");
     expect(result.text).not.toContain("Ringkas laporan eksekutif");
     expect(result.text.length).toBeLessThanOrEqual(1600);

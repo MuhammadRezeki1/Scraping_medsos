@@ -157,10 +157,10 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   const criticalIssueTexts = semanticUnique(
     editorialCandidates(
       [
-        report.impactAssessment ?? "",
-        report.threatAssessment ?? "",
-        ...report.findings,
         ...report.issues,
+        report.threatAssessment ?? "",
+        report.impactAssessment ?? "",
+        ...report.findings,
         ...(report.indicators ?? []),
       ],
       18,
@@ -221,7 +221,7 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
   document.section({
     title: "Ruang Lingkup Data",
     paragraphs: [
-      `Laporan ini merangkum ${coverageCount} postingan lintas platform untuk isu ${issue}. Periode pemantauan mengikuti tanggal publikasi data yang tersimpan pada Schedule.`,
+      `Laporan ini merangkum ${coverageCount} materi lintas kanal untuk isu ${issue}. Periode pemantauan mengikuti tanggal publikasi materi dalam korpus laporan.`,
       ...assessment,
     ],
   });
@@ -297,7 +297,10 @@ function profileCoverage(
 }
 
 function profileConfidence(value: string | undefined): string {
-  const confidence = sanitizeExecutiveText(value ?? "") || "Belum ditetapkan";
+  const confidence = (sanitizeExecutiveText(value ?? "") || "Belum ditetapkan").replace(
+    /[.;,]+$/,
+    "",
+  );
   return `${confidence.toLocaleUpperCase("id-ID")}, sesuai kekuatan bukti yang tersedia pada korpus laporan.`;
 }
 
@@ -360,9 +363,9 @@ function formatMetric(value: number | undefined): string {
 
 function framingStatement(report: ExecutivePdfInput): string {
   const framing = executiveParagraphs(
-    firstAvailable(report.impactAssessment, report.situationOverview),
+    firstAvailable(report.sentiment, report.impactAssessment, report.situationOverview),
     1,
-    100,
+    130,
   )[0];
   return framing ? `Framing utama: ${framing}` : "";
 }

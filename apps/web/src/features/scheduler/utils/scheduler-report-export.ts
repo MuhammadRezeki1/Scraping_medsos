@@ -35,18 +35,18 @@ export function buildSchedulerWhatsAppBrief(
     report.keyJudgments.length > 0
       ? report.keyJudgments
       : report.findings.filter(isReadableNarrative),
-    5,
+    3,
   );
   const commentInsights = uniqueItems(
     report.controversialCommentInsights.filter(isReadableNarrative),
-    3,
+    2,
   );
-  const representativeComments = selectRepresentativeComments(report, 5);
+  const representativeComments = selectRepresentativeComments(report, 2);
   const recommendations = uniqueItems(
     report.priorityActions.length > 0
       ? report.priorityActions
       : report.recommendations.filter(isReadableNarrative),
-    5,
+    3,
   );
 
   const lines = [
@@ -56,16 +56,16 @@ export function buildSchedulerWhatsAppBrief(
     `*Diperbarui:* ${formatDate(report.updatedAt)}`,
     "",
     "*1. Situasi Utama*",
-    cleanParagraph(report.executiveSummary || report.summary || report.context),
+    cleanParagraph(report.executiveSummary || report.summary || report.context, 500),
     "",
     "*2. Narasi dan Temuan Utama*",
     ...(findings.length > 0
-      ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
+      ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item, 220)}`)
       : ["Belum ada temuan utama yang cukup kuat untuk diringkas."]),
     "",
     "*3. Respons Publik*",
     ...(commentInsights.length > 0
-      ? commentInsights.map((item) => `- ${cleanParagraph(item)}`)
+      ? commentInsights.map((item) => `- ${cleanParagraph(item, 250)}`)
       : []),
     ...(representativeComments.length > 0
       ? representativeComments.map((item) => `- ${item}`)
@@ -76,11 +76,20 @@ export function buildSchedulerWhatsAppBrief(
     "*4. Dampak dan Arah Perkembangan*",
     cleanParagraph(
       [report.impactAssessment, report.outlook].filter(Boolean).join(" ") || report.summary,
+      450,
     ),
     "",
     "*5. Saran Tindakan*",
     ...(recommendations.length > 0
-      ? recommendations.map((item, index) => `*${index + 1}.* ${cleanParagraph(item)}`)
+      ? recommendations.flatMap((item, index) => {
+          const parsed = splitDecisionAction(cleanParagraph(item, 1_000));
+          return parsed.reason
+            ? [
+                `*${index + 1}.* ${cleanParagraph(parsed.action, 180)}`,
+                `   _Alasan:_ ${cleanParagraph(parsed.reason, 170)}`,
+              ]
+            : [`*${index + 1}.* ${cleanParagraph(parsed.action, 220)}`];
+        })
       : ["Belum ada saran tindakan yang cukup kuat dari bahan yang tersedia."]),
     "",
     `Laporan lengkap: ${input.origin}/schedulers/${encodeURIComponent(
@@ -88,7 +97,10 @@ export function buildSchedulerWhatsAppBrief(
     )}/analysis?execution=${encodeURIComponent(input.executionId)}`,
   ];
 
-  return lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n");
+  return fitWhatsappLength(
+    lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n"),
+    lines.at(-1) ?? "",
+  );
 }
 
 function sourcePeriod(report: SchedulerDailyReport): string {
@@ -133,7 +145,7 @@ function selectRepresentativeComments(report: SchedulerDailyReport, maximum: num
       })),
     )
     .filter((comment) => {
-      const text = cleanInline(comment.text, 280);
+      const text = cleanInline(comment.text, 180);
       const normalized = text.toLocaleLowerCase("id-ID");
       if (text.length < 20 || blocked.test(text) || seen.has(normalized)) return false;
       seen.add(normalized);
@@ -143,7 +155,7 @@ function selectRepresentativeComments(report: SchedulerDailyReport, maximum: num
     .slice(0, maximum)
     .map(
       (comment) =>
-        `*${platformLabel(comment.platform)} / @${cleanInline(comment.author || "pengguna")}*: "${cleanInline(comment.text, 280)}"`,
+        `*${platformLabel(comment.platform)} / @${cleanInline(comment.author || "pengguna")}*: "${cleanInline(comment.text, 180)}"`,
     );
 }
 
@@ -154,8 +166,19 @@ function isReadableNarrative(value: string): boolean {
     !/\b(?:batchId|status=success|entri analisis terstruktur|partial|parsial|validator|validasi\s+(?:sumber|data|hasil|proses|teknis)|degraded|model\s+ai|sistem|otomatis|audit\s+teknis|engagement|posting(?:an)?\s+tertinggi)\b/i.test(
       cleaned,
     ) &&
-    !/(?:belum (?:ada|tersedia).*komentar|komentar.*belum (?:ada|tersedia))/i.test(cleaned)
+    !/(?:belum (?:ada|tersedia).*komentar|komentar.*belum (?:ada|tersedia))/i.test(cleaned) &&
+    !/\b(?:pembahasan\s+umum|tidak\s+memuat\s+rincian\s+subisu|tekanan\s+(?:publik\s+)?rendah|kerangka\s+respons\s+komunikasi|telaah\s+(?:terhadap\s+)?komentar|jaga\s+koordinasi\s+internal)\b/i.test(
+      cleaned,
+    )
   );
+}
+
+function splitDecisionAction(value: string): { action: string; reason: string } {
+  const [rawAction, ...rawReason] = value.split(/\s*\|\s*Alasan\s*:\s*/i);
+  return {
+    action: rawAction?.trim() || value.trim(),
+    reason: rawReason.join(" ").trim(),
+  };
 }
 
 function uniqueItems(values: string[], maximum: number): string[] {
@@ -170,8 +193,17 @@ function uniqueItems(values: string[], maximum: number): string[] {
     .slice(0, maximum);
 }
 
-function cleanParagraph(value: string): string {
-  return cleanInline(value, 1_200) || "Data belum tersedia.";
+function cleanParagraph(value: string, maximum = 1_200): string {
+  return cleanInline(value, maximum) || "Data belum tersedia.";
+}
+
+function fitWhatsappLength(value: string, reportLink: string): string {
+  if (value.length <= 4_000) return value;
+  const tail = `\n\n${reportLink}`;
+  const candidate = value.slice(0, Math.max(1, 4_000 - tail.length - 4)).trimEnd();
+  const paragraphEnd = candidate.lastIndexOf("\n\n");
+  const head = (paragraphEnd >= 2_400 ? candidate.slice(0, paragraphEnd) : candidate).trimEnd();
+  return `${head}\n...${tail}`;
 }
 
 function cleanInline(value: string, maximum = 180): string {
@@ -184,5 +216,10 @@ function cleanInline(value: string, maximum = 180): string {
       .trim(),
   );
   if (cleaned.length <= maximum) return cleaned;
-  return `${cleaned.slice(0, maximum - 3).trimEnd()}...`;
+  const candidate = cleaned.slice(0, maximum - 3).trimEnd();
+  const wordEnd = candidate.lastIndexOf(" ");
+  const safe = (wordEnd >= maximum * 0.65 ? candidate.slice(0, wordEnd) : candidate)
+    .trimEnd()
+    .replace(/[.,;:!?]+$/, "");
+  return `${safe}...`;
 }
