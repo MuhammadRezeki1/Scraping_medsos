@@ -58,7 +58,7 @@ export function DailyReportWorkspace({
   queryMode,
   preloadedSources,
   maxPostsPerPlatform = 50,
-  topCommentsLimit = 50,
+  topCommentsLimit = 10,
   displayFilters,
   scheduleDateFrom,
   scheduleDateTo,
@@ -80,7 +80,7 @@ export function DailyReportWorkspace({
   scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const displayedTopCommentsLimit = Math.min(
-    50,
+    10,
     Math.max(1, Math.trunc(Number(topCommentsLimit) || 10)),
   );
   const report = detail.dailyReport;

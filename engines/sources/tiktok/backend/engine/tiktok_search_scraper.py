@@ -58,6 +58,24 @@ CDP_FETCH_TIMEOUT_MS = min(
     max(5_000, int(os.getenv("TIKTOK_CDP_FETCH_TIMEOUT_MS", "15000"))),
 )
 
+
+def _write_search_checkpoint(payload: Dict) -> None:
+    """Persist recoverable search progress before browser teardown can block."""
+    result_path = os.getenv("SIOS_SEARCH_RESULT_FILE", "").strip()
+    if not result_path:
+        return
+    temporary_path = f"{result_path}.partial"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as output:
+            json.dump(payload, output, ensure_ascii=False, default=str)
+        os.replace(temporary_path, result_path)
+    except OSError as error:
+        print(Fore.YELLOW + f"   Checkpoint hasil TikTok gagal ditulis: {error}")
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
+
 DEFAULT_PRIORITY_MEDIA_ACCOUNTS = [
     "detikcom", "kompascom", "cnnindonesia", "tempodotco",
     "liputan6", "kumparan", "antaranews", "metrotv",
@@ -85,6 +103,10 @@ PRIORITY_MEDIA_ACCOUNT_LIST = [
     if username in configured_media_accounts
 ] or DEFAULT_PRIORITY_MEDIA_ACCOUNTS
 PRIORITY_MEDIA_ACCOUNTS = set(PRIORITY_MEDIA_ACCOUNT_LIST)
+
+SEARCH_CONCEPT_ALIASES = {
+    "kkb": ["kelompok kriminal bersenjata", "kelompok separatis bersenjata"],
+}
 
 
 def _canonical_media_account(username: object) -> str:
@@ -544,6 +566,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         posts:   List[Dict] = []
         seen:    set        = set()
         offset:  int        = 0
+        search_id           = ""
         page_num             = 0
         max_pages            = min(50, (max_posts // 10) + 5)
 
@@ -556,7 +579,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 f"?keyword={quote(query)}"
                 f"&offset={offset}"
                 f"&count=20"
-                f"&search_id="
+                f"&search_id={quote(search_id)}"
                 f"&aid=1988"
                 f"&app_language=id-ID"
             )
@@ -568,6 +591,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     f"?keyword={quote(query)}"
                     f"&offset={offset}"
                     f"&count=20"
+                    f"&search_id={quote(search_id)}"
                     f"&aid=1988"
                 )
                 data = self._cdp_get_with_retry(path2, deadline=deadline)
@@ -610,11 +634,49 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
             print(Fore.CYAN + f"   📡 Search API page {page_num}: +{added} (total {len(posts)})")
 
-            has_more = bool(
-                data.get("has_more", False)
-                or data.get("hasMore", False)
+            has_more_value = data.get("has_more", data.get("hasMore", False))
+            has_more = (
+                has_more_value is True
+                or str(has_more_value).strip().lower() in {"1", "true", "yes"}
             )
-            offset = offset + len(actual_items)
+            pagination_sources = [
+                data,
+                data.get("extra") if isinstance(data.get("extra"), dict) else {},
+                data.get("log_pb") if isinstance(data.get("log_pb"), dict) else {},
+            ]
+            next_search_id = next(
+                (
+                    str(source.get(key)).strip()
+                    for source in pagination_sources
+                    for key in ("search_id", "searchId")
+                    if source.get(key)
+                ),
+                "",
+            )
+            if next_search_id:
+                search_id = next_search_id
+            cursor_value = next(
+                (
+                    source.get("cursor")
+                    for source in pagination_sources
+                    if source.get("cursor") is not None
+                ),
+                None,
+            )
+            if cursor_value is None:
+                cursor_value = next(
+                    (
+                        source.get("offset")
+                        for source in pagination_sources
+                        if source.get("offset") is not None
+                    ),
+                    None,
+                )
+            try:
+                next_offset = int(cursor_value)
+            except (TypeError, ValueError):
+                next_offset = 0
+            offset = next_offset if next_offset > offset else offset + len(actual_items)
             if not has_more or added == 0:
                 break
 
@@ -880,6 +942,19 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         return ""
 
     @staticmethod
+    def _dedupe_queries(queries: List[str]) -> List[str]:
+        unique: List[str] = []
+        seen = set()
+        for query in queries:
+            clean = " ".join(str(query or "").split()).strip()
+            key = clean.casefold()
+            if not clean or key in seen:
+                continue
+            seen.add(key)
+            unique.append(clean)
+        return unique
+
+    @staticmethod
     def _keyword_direct_queries(
         keyword: str,
         media_only: bool,
@@ -904,25 +979,30 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 # TikTok tidak menyediakan Boolean AND. Prioritaskan query yang
                 # mempertahankan konteks sebelum kata tunggal; Core API tetap
                 # menjadi penjaga akhir yang mewajibkan seluruh konsep.
-                return list(
-                    dict.fromkeys(
-                        [
-                            keyword,
-                            anchor_pair,
-                            *reversed(adjacent_pairs),
-                            f"#{compact}",
-                            *distinctive_terms,
-                        ]
-                    )
+                concept_queries = []
+                for index, term in enumerate(broad_terms):
+                    for alias in SEARCH_CONCEPT_ALIASES.get(term, []):
+                        expanded = list(broad_terms)
+                        expanded[index] = alias
+                        concept_queries.append(" ".join(expanded))
+                return TikTokSearchScraper._dedupe_queries(
+                    [
+                        keyword,
+                        *concept_queries,
+                        anchor_pair,
+                        *reversed(adjacent_pairs),
+                        f"#{compact}",
+                        *distinctive_terms,
+                    ]
                 )[:8]
-            return list(dict.fromkeys([keyword, *broad_terms]))
+            return TikTokSearchScraper._dedupe_queries([keyword, *broad_terms])
 
         # Official-media mode keeps the complete issue phrase. Searching each
         # standalone token creates noisy results and multiplied browser calls.
         account_limit = min(MAX_PRIORITY_QUERIES, max(2, min(6, max_posts)))
         selected_accounts = list(dict.fromkeys(accounts))[:account_limit]
-        return list(
-            dict.fromkeys([keyword, *[f"{keyword} {account}" for account in selected_accounts]])
+        return TikTokSearchScraper._dedupe_queries(
+            [keyword, *[f"{keyword} {account}" for account in selected_accounts]]
         )
 
     def _parse_video_item(self, item: dict, source: str, rank: int) -> Optional[Dict]:
@@ -1198,8 +1278,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         print(Fore.CYAN + "=" * 70)
 
         try:
-            self.initialize_browser()
-
+            # The subprocess timeout starts before Chromium is opened. Count
+            # browser startup inside the same budget so result serialization
+            # and browser teardown retain a predictable safety margin.
+            search_started_at = time.monotonic()
+            search_deadline = search_started_at + KEYWORD_SEARCH_BUDGET_SECONDS
             normalized_query = " ".join(re.findall(r"[A-Za-z0-9]+", kw)).lower()
             seen: set  = set()
             agg:  List[Dict] = []
@@ -1229,8 +1312,6 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 max_posts,
                 require_all_terms,
             )
-            search_deadline = time.monotonic() + KEYWORD_SEARCH_BUDGET_SECONDS
-            search_started_at = time.monotonic()
             result["search_diagnostics"] = {
                 "require_all_terms": require_all_terms,
                 "collection_scope": "all_available",
@@ -1239,11 +1320,45 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 "executed_queries": 0,
                 "budget_seconds": KEYWORD_SEARCH_BUDGET_SECONDS,
             }
+
+            def _checkpoint(stop_reason: str = "in_progress") -> None:
+                checkpoint_posts = (
+                    [
+                        post
+                        for post in agg
+                        if _canonical_media_account(post.get("username")) in allowed_media
+                    ]
+                    if media_only
+                    else list(agg)
+                )
+                checkpoint_posts = checkpoint_posts[:max_posts]
+                checkpoint = {
+                    **result,
+                    "success": True,
+                    "error": None,
+                    "posts": checkpoint_posts,
+                    "total_fetched": len(checkpoint_posts),
+                    "partial": len(checkpoint_posts) < max_posts,
+                    "target_shortfall": max(0, max_posts - len(checkpoint_posts)),
+                    "search_diagnostics": {
+                        **result["search_diagnostics"],
+                        "raw_unique_candidates": len(seen),
+                        "returned_candidates": len(checkpoint_posts),
+                        "elapsed_ms": round((time.monotonic() - search_started_at) * 1000),
+                        "deadline_reached": time.monotonic() >= search_deadline,
+                        "stop_reason": stop_reason,
+                        "searched_sources": result["searched_sources"],
+                        "checkpoint": True,
+                    },
+                }
+                _write_search_checkpoint(checkpoint)
+
+            self.initialize_browser()
             if "amran" in normalized_query and "gula" in normalized_query:
                 direct_queries.append("mentan amran pabrik gula")
             if "gula" in normalized_query and "tebu" in normalized_query:
                 direct_queries.append("pabrik gula kebun tebu")
-            unique_direct_queries = list(dict.fromkeys(direct_queries))
+            unique_direct_queries = self._dedupe_queries(direct_queries)
             for query_index, direct_query in enumerate(unique_direct_queries):
                 if time.monotonic() >= search_deadline:
                     print(
@@ -1284,6 +1399,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     "duration_ms": round((time.monotonic() - query_started_at) * 1000),
                 })
                 result["search_diagnostics"]["executed_queries"] += 1
+                _checkpoint()
                 print(
                     Fore.CYAN
                     + f"   +{added_direct} posts dari direct search (total: {len(agg)})"
@@ -1313,6 +1429,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                         "method": hashtag_result.get("method") or "hashtag_search",
                         "fetched": added_hashtag,
                     })
+                    _checkpoint()
                     time.sleep(random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX))
 
             media_posts = [
@@ -1359,16 +1476,19 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
             result["success"]       = True
+            deadline_reached = time.monotonic() >= search_deadline
+            result["partial"] = deadline_reached and len(agg) < max_posts
+            result["target_shortfall"] = max(0, max_posts - len(agg))
             result["search_diagnostics"].update({
                 "raw_unique_candidates": len(seen),
                 "returned_candidates": len(agg),
                 "elapsed_ms": round((time.monotonic() - search_started_at) * 1000),
-                "deadline_reached": time.monotonic() >= search_deadline,
+                "deadline_reached": deadline_reached,
                 "stop_reason": (
                     "target_reached"
                     if len(agg) >= max_posts
                     else "deadline_reached"
-                    if time.monotonic() >= search_deadline
+                    if deadline_reached
                     else "queries_exhausted"
                 ),
                 "searched_sources": result["searched_sources"],
@@ -1376,6 +1496,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             result["retrieval_architecture"] = (
                 "media_first_caption_search" if media_only else "general_ranked_caption_search"
             )
+            # Persist before __exit__ closes Playwright. If Chromium teardown
+            # stalls, the parent process can still return this completed data.
+            _write_search_checkpoint(result)
             print(Fore.GREEN + f"\n✅ '{kw}': {len(agg)} post")
 
         except Exception as e:

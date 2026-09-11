@@ -50,6 +50,10 @@ const TWITTER_GENERAL_MAX_POOL = 350;
 const TWITTER_GENERAL_ENGAGEMENT_COVERAGE_RATIO = 0.7;
 const TWITTER_GENERAL_MATERIAL_IMPROVEMENT_SCORE = 5;
 const MAX_INLINE_SCHEDULER_RETRY_MS = 120_000;
+const SCHEDULER_ACQUISITION_WAVES: ReadonlyArray<ReadonlyArray<SourcePlatform>> = [
+  ["instagram", "news"],
+  ["tiktok", "twitter"],
+];
 
 export function schedulerInlineRetryDelayMs(
   reliabilityDelayMs: number,
@@ -78,14 +82,12 @@ export function instagramGeneralCandidatePoolLimit(target: number): number {
  * keyword and platform.  It is a total budget for the platform, not a budget
  * multiplied by the number of browser sessions used by the engine.
  */
-export function schedulerCandidatePoolLimit(target: number, platform?: SourcePlatform): number {
-  const requested = Math.max(1, Math.min(50, Math.trunc(Number(target) || 1)));
+export function schedulerCandidatePoolLimit(_target: number, platform?: SourcePlatform): number {
   if (platform === "instagram" || platform === "tiktok" || platform === "twitter") {
     return SCHEDULER_UNIQUE_CANDIDATE_TARGET;
   }
-  if (requested <= 10) return 150;
-  if (requested <= 20) return 250;
-  if (requested <= 30) return 300;
+  // News needs the same acquisition effort for a small display request as it
+  // does for 50 results. Final output is still capped by targetPerPlatform.
   return 350;
 }
 
@@ -870,7 +872,6 @@ export class SchedulerJobProcessor {
     const dedupeDiagnostics = new Map<string, SchedulerDedupeDiagnostic>();
     const pendingCommentSearchReferences: ScrapingJobReferenceDto[] = [];
     const refreshedQueries = new Set<string>();
-    const platformOrder: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
     const queryOrder = [
       ...new Set(
         tasks.map((task) =>
@@ -885,8 +886,8 @@ export class SchedulerJobProcessor {
         ),
       ),
     ];
-    // Satu keyword harus menuntaskan Instagram -> TikTok -> Twitter -> News
-    // sebelum worker berpindah ke keyword berikutnya.
+    // One keyword completes two balanced acquisition waves before the worker
+    // moves to the next keyword. Each platform remains serial inside its lane.
     for (const query of queryOrder) {
       const requiredPlatforms = [
         ...new Set(
@@ -913,58 +914,85 @@ export class SchedulerJobProcessor {
       if (!reuseCachedQuery) {
         refreshedQueries.add(query);
       }
-      for (const platform of platformOrder) {
-        const platformJobs: SchedulerManagedJob[] = [];
-        const matchingTasks = tasks.filter(
-          (candidate) =>
-            candidate.platform === platform &&
-            String(
-              candidate.params.schedule_query ??
-                candidate.params.keyword ??
-                candidate.params.hashtag ??
-                candidate.params.query ??
-                candidate.params.target ??
-                "",
-            ).trim() === query,
+      for (const wave of SCHEDULER_ACQUISITION_WAVES) {
+        const waveResults = await Promise.all(
+          wave.map(async (platform) => {
+            const platformJobs: SchedulerManagedJob[] = [];
+            const matchingTasks = tasks.filter(
+              (candidate) =>
+                candidate.platform === platform &&
+                String(
+                  candidate.params.schedule_query ??
+                    candidate.params.keyword ??
+                    candidate.params.hashtag ??
+                    candidate.params.query ??
+                    candidate.params.target ??
+                    "",
+                ).trim() === query,
+            );
+            for (const task of matchingTasks) {
+              const cached = this.scheduledCandidateCoverage(
+                message,
+                candidateStored,
+                platform,
+                query,
+              );
+              const target = this.discoveryTarget(platform, message);
+              if (cached >= target) {
+                dedupeDiagnostics.set(`${platform}|${normalizeEntityText(query)}`, {
+                  target,
+                  cached,
+                  new: 0,
+                  duplicateSkipped: 0,
+                  unique: cached,
+                  stopReason: "cache_target_reached",
+                });
+                continue;
+              }
+              if (await this.isExecutionCancelled(message)) {
+                return platformJobs;
+              }
+              const contextualTask = this.withUniqueCandidateContext(
+                message,
+                task,
+                query,
+                candidateStored,
+              );
+              // TikTok already has its own bounded adaptive-recovery rounds below.
+              // Disabling inline retries here prevents one five-minute transport
+              // timeout from multiplying into three stale browser requests before
+              // adaptive recovery even starts.
+              const dispatchMessage =
+                platform === "tiktok" ? { ...message, maxRetries: 0 } : message;
+              const job = await this.executeTaskBestEffort(
+                dispatchMessage,
+                contextualTask,
+                existingJobs,
+              );
+              platformJobs.push(job);
+              await this.updateMissionProgress(message.workspaceId, message.executionId, {
+                currentPlatform: platform,
+                currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query}`,
+                worker: `${platform}-engine`,
+                datasets: preloadedCounts,
+                dedupeDiagnostics: this.dedupeDiagnosticsJson(dedupeDiagnostics),
+                updatedAt: new Date().toISOString(),
+              });
+            }
+            return platformJobs;
+          }),
         );
-        for (const task of matchingTasks) {
-          const cached = this.scheduledCandidateCoverage(message, candidateStored, platform, query);
-          const target = this.discoveryTarget(platform, message);
-          if (cached >= target) {
-            dedupeDiagnostics.set(`${platform}|${normalizeEntityText(query)}`, {
-              target,
-              cached,
-              new: 0,
-              duplicateSkipped: 0,
-              unique: cached,
-              stopReason: "cache_target_reached",
-            });
-            continue;
-          }
-          if (await this.isExecutionCancelled(message)) {
-            return { jobs, commentReferences, hydration: recoveryHydration };
-          }
-          const contextualTask = this.withUniqueCandidateContext(
-            message,
-            task,
-            query,
-            candidateStored,
-          );
-          const job = await this.executeTask(message, contextualTask, existingJobs);
-          jobs.push(job);
-          platformJobs.push(job);
-          await this.updateMissionProgress(message.workspaceId, message.executionId, {
-            currentPlatform: platform,
-            currentTask: `${platform === "twitter" ? "X / Twitter" : platform} untuk ${query}`,
-            worker: `${platform}-engine`,
-            datasets: preloadedCounts,
-            scrapedDatasets: this.scrapedKeywordCoverage(message, jobs),
-            dedupeDiagnostics: this.dedupeDiagnosticsJson(dedupeDiagnostics),
-            updatedAt: new Date().toISOString(),
-          });
-        }
-
-        const searchReferences = platformJobs
+        const completedWaveJobs = waveResults.flat();
+        jobs.push(...completedWaveJobs);
+        // Publish scrape coverage once per completed wave. Updating this field
+        // from each parallel platform caused a last-writer-wins race where the
+        // TikTok branch could temporarily reset an already completed Twitter
+        // count to zero (and vice versa).
+        await this.updateMissionProgress(message.workspaceId, message.executionId, {
+          scrapedDatasets: this.scrapedKeywordCoverage(message, jobs),
+          updatedAt: new Date().toISOString(),
+        });
+        const searchReferences = completedWaveJobs
           .filter(
             (job) =>
               job.status === "completed" && job.records > 0 && this.isReportPlatform(job.platform),
@@ -975,8 +1003,9 @@ export class SchedulerJobProcessor {
             query: job.query,
             kind: "search" as const,
           }));
-        if (searchReferences.length > 0) {
-          pendingCommentSearchReferences.push(...searchReferences);
+        pendingCommentSearchReferences.push(...searchReferences);
+        if (await this.isExecutionCancelled(message)) {
+          return { jobs, commentReferences, hydration: recoveryHydration };
         }
       }
       const hasNextQuery = queryOrder.indexOf(query) < queryOrder.length - 1;
@@ -1137,7 +1166,14 @@ export class SchedulerJobProcessor {
               );
             }
           }
-          let dispatched = false;
+          if (await this.isExecutionCancelled(message)) {
+            return { jobs, commentReferences, hydration: recoveryHydration };
+          }
+          const recoveryPlans: Array<{
+            platform: SourcePlatform;
+            message: SchedulerQueueMessage;
+            task: SchedulerActorTask;
+          }> = [];
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
@@ -1151,7 +1187,7 @@ export class SchedulerJobProcessor {
                 normalizeEntityText(this.queryFromParams(task.params)) ===
                   normalizeEntityText(logicalQuery),
             );
-            if (!sourceTask || (await this.isExecutionCancelled(message))) continue;
+            if (!sourceTask) continue;
             const currentLimit = this.requestedResultLimit(sourceTask.params) ?? configuredTarget;
             const recoveryLimit =
               message.configuration.relevanceMode === "broad" && platform === "twitter"
@@ -1195,27 +1231,42 @@ export class SchedulerJobProcessor {
               logicalQuery,
               candidateStored,
             );
-            // Social/news adaptive expansion stays best-effort. Twitter is the
-            // exception: transient provider cooldowns must use the mission retry
-            // policy so all four contracted lanes get a fair acquisition attempt.
-            const recovery = await this.executeTask(
-              platform === "twitter" ? message : { ...message, maxRetries: 0 },
-              recoveryTask,
-              existingJobs,
+            recoveryPlans.push({
+              platform,
+              // Social/news adaptive expansion stays best-effort. Twitter is
+              // allowed to use the mission retry policy for provider cooldowns.
+              message: platform === "twitter" ? message : { ...message, maxRetries: 0 },
+              task: recoveryTask,
+            });
+          }
+          let dispatched = false;
+          for (const wave of SCHEDULER_ACQUISITION_WAVES) {
+            const wavePlans = recoveryPlans.filter((plan) => wave.includes(plan.platform));
+            if (wavePlans.length === 0) continue;
+            const recoveries = await Promise.all(
+              wavePlans.map((plan) =>
+                this.executeTaskBestEffort(plan.message, plan.task, existingJobs),
+              ),
             );
             dispatched = true;
-            jobs.push(recovery);
-            if (
-              recovery.status === "completed" &&
-              recovery.records > 0 &&
-              this.isReportPlatform(recovery.platform)
-            ) {
-              pendingCommentSearchReferences.push({
-                platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
-                registryJobId: recovery.registryJobId,
-                query: recovery.query,
-                kind: "search",
-              });
+            jobs.push(...recoveries);
+            pendingCommentSearchReferences.push(
+              ...recoveries
+                .filter(
+                  (recovery) =>
+                    recovery.status === "completed" &&
+                    recovery.records > 0 &&
+                    this.isReportPlatform(recovery.platform),
+                )
+                .map((recovery) => ({
+                  platform: recovery.platform as "instagram" | "tiktok" | "twitter" | "news",
+                  registryJobId: recovery.registryJobId,
+                  query: recovery.query,
+                  kind: "search" as const,
+                })),
+            );
+            if (await this.isExecutionCancelled(message)) {
+              return { jobs, commentReferences, hydration: recoveryHydration };
             }
           }
           if (!dispatched) break;
@@ -1493,17 +1544,19 @@ export class SchedulerJobProcessor {
     tasks: SchedulerActorTask[],
   ): SchedulerActorTask[] {
     return tasks.map((task) => {
+      const officialNews =
+        task.platform === "news" && message.configuration.relevanceMode === "strict";
       const params: Record<string, unknown> = {
         ...task.params,
         collection_relevance_mode: "broad",
         relevance_mode: "broad",
-        media_only: task.platform === "news",
+        media_only: officialNews,
       };
       delete params.exclude_official_media;
 
       // Collection stays broad. Relevance mode belongs to Dataset Center
       // selection, after the reusable raw pool has been persisted.
-      if (task.platform !== "news") {
+      if (!officialNews) {
         delete params.official_media_source_ids;
         delete params.official_media_accounts;
         delete params.official_media_domains;
@@ -1774,6 +1827,41 @@ export class SchedulerJobProcessor {
     });
   }
 
+  private async executeTaskBestEffort(
+    message: SchedulerQueueMessage,
+    task: SchedulerActorTask,
+    existingJobs: ExistingEngineJob[],
+  ): Promise<SchedulerManagedJob> {
+    try {
+      return await this.executeTask(message, task, existingJobs);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (/scheduler execution cancelled/i.test(errorMessage)) throw error;
+      const query = this.queryFromParams(task.params);
+      this.logger.warn(
+        JSON.stringify({
+          event: "scheduler_acquisition_lane_failed",
+          executionId: message.executionId,
+          platform: task.platform,
+          actor: task.actor,
+          query,
+          error: errorMessage,
+        }),
+      );
+      return {
+        jobId: "",
+        registryJobId: "",
+        platform: task.platform,
+        actor: task.actor,
+        query,
+        status: "failed",
+        records: 0,
+        errorMessage,
+        purpose: "acquisition",
+      };
+    }
+  }
+
   private async executeTask(
     message: SchedulerQueueMessage,
     task: {
@@ -1870,6 +1958,7 @@ export class SchedulerJobProcessor {
         currentTask: `${task.actor}: ${query}`,
         worker: `${task.platform}-engine`,
         retryCount: attempt,
+        retryAt: null,
         updatedAt: new Date().toISOString(),
       });
       await this.reliability
@@ -2478,16 +2567,32 @@ export class SchedulerJobProcessor {
       jobs: references,
     });
     const freshSources = this.extractSources(batch.items, message.configuration.relevanceMode);
-    const sources = await this.withDatasetPostIds(
-      message.workspaceId,
-      this.limitSourcesForSchedule(
-        message,
-        queries,
-        this.mergeReportSources(freshSources, storedSources),
-      ),
-      this.scheduledCommentSelectionStrategy(message),
-      this.scheduledTopCommentsLimit(message),
+    const scheduleCommentsBySource = new Map(
+      freshSources
+        .filter((source) => Array.isArray(source.analysisComments))
+        .map((source) => [
+          `${String(source.platform ?? "").toLocaleLowerCase()}|${this.normalizedSourceUrl(
+            String(source.url ?? ""),
+          )}`,
+          Array.isArray(source.analysisComments) ? source.analysisComments : [],
+        ]),
     );
+    const scheduleScopedSources = this.limitSourcesForSchedule(
+      message,
+      queries,
+      this.mergeReportSources(freshSources, storedSources),
+    ).map((source) => {
+      const key = `${String(source.platform ?? "").toLocaleLowerCase()}|${this.normalizedSourceUrl(
+        String(source.url ?? ""),
+      )}`;
+      const analysisComments = this.rankScheduleComments(scheduleCommentsBySource.get(key) ?? []);
+      return {
+        ...source,
+        analysisComments,
+        topComments: analysisComments.slice(0, FINAL_TOP_COMMENT_LIMIT),
+      };
+    });
+    const sources = await this.withDatasetPostIds(message.workspaceId, scheduleScopedSources);
     let generated;
     if (typeof databaseAnalyzer === "function") {
       generated = await this.withMissionHeartbeat(
@@ -2547,6 +2652,27 @@ export class SchedulerJobProcessor {
       failedJobs: operationalFailedJobs,
       pendingJobs: 0,
     };
+    const displaySources = sources.map((source) => {
+      const displaySource = { ...source };
+      delete displaySource.analysisComments;
+      displaySource.topComments = Array.isArray(source.topComments)
+        ? source.topComments.slice(0, FINAL_TOP_COMMENT_LIMIT)
+        : [];
+      return displaySource;
+    });
+    const scheduleCommentCorpus = sources.flatMap((source) => {
+      const comments = Array.isArray(source.analysisComments) ? source.analysisComments : [];
+      if (comments.length === 0) return [];
+      return [
+        {
+          datasetPostId: source.datasetPostId ?? null,
+          platform: String(source.platform ?? "unknown"),
+          url: String(source.url ?? ""),
+          capturedCount: comments.length,
+          comments,
+        },
+      ];
+    });
 
     await this.updateMissionProgress(message.workspaceId, message.executionId, {
       progress: 99,
@@ -2602,7 +2728,8 @@ export class SchedulerJobProcessor {
           analysisDurationMs,
           totalDurationMs: Math.max(0, Date.now() - Date.parse(message.queuedAt)),
         },
-        sources,
+        scheduleCommentCorpus,
+        sources: displaySources,
       },
     });
     this.logger.log(
@@ -2621,7 +2748,7 @@ export class SchedulerJobProcessor {
             : "SUCCESS",
       }),
     );
-    return sources;
+    return displaySources;
   }
 
   private async generateScheduledAnalysis(
@@ -2959,6 +3086,11 @@ export class SchedulerJobProcessor {
       // "hasil" count or the comment denominator.
       await this.updateMissionProgress(message.workspaceId, message.executionId, {
         datasets: this.selectedPlatformCoverage(this.configuredPlatforms(message), selectedSources),
+        currentPlatform: null,
+        currentTask: "Menyiapkan antrean komentar",
+        worker: "comment-queue",
+        retryCount: 0,
+        retryAt: null,
         updatedAt: new Date().toISOString(),
       });
       expectedCommentTargets = combinedSources.filter((source) =>
@@ -4801,6 +4933,7 @@ export class SchedulerJobProcessor {
         sharesCount: number;
         metricAvailability: string[];
         topComments: Array<Record<string, unknown>>;
+        analysisComments: Array<Record<string, unknown>>;
       }
     >();
     for (const item of items) {
@@ -4822,6 +4955,10 @@ export class SchedulerJobProcessor {
             ? result.parentPostCaption
             : (current?.caption ?? "");
         const embedded = this.embeddedEngagement(rawCaption);
+        const analysisComments = this.rankScheduleComments([
+          ...(current?.analysisComments ?? []),
+          ...result.topComments,
+        ]);
         commentSources.set(key, {
           platform,
           query: typeof item.query === "string" ? item.query : (current?.query ?? ""),
@@ -4854,15 +4991,8 @@ export class SchedulerJobProcessor {
             ...(embedded.viewsCount > 0 ? ["views"] : []),
             ...(embedded.sharesCount > 0 ? ["shares"] : []),
           ].filter((value, index, values) => values.indexOf(value) === index),
-          topComments: [...(current?.topComments ?? []), ...result.topComments]
-            .map((comment) => this.jsonRecord(comment))
-            .filter((comment): comment is Record<string, unknown> => Boolean(comment))
-            .sort(
-              (left, right) =>
-                Number(right.likes ?? right.likeCount ?? 0) -
-                Number(left.likes ?? left.likeCount ?? 0),
-            )
-            .slice(0, 10),
+          topComments: analysisComments.slice(0, FINAL_TOP_COMMENT_LIMIT),
+          analysisComments,
         });
       }
     }
@@ -4874,7 +5004,10 @@ export class SchedulerJobProcessor {
       const query = typeof item.query === "string" ? item.query : "";
       const resultEnvelope = this.jsonRecord(item.result);
       const records = this.flattenRecords(resultEnvelope?.result ?? item.result);
-      return records.slice(0, 80).flatMap((record) => {
+      // Preserve the complete bounded acquisition pool for scheduler
+      // reconciliation. Truncating at 80 discarded valid candidates before
+      // date, AND-query, deduplication, and ranking filters were evaluated.
+      return records.slice(0, GENERAL_CANDIDATE_SAFE_LIMIT).flatMap((record) => {
         if (
           platform === "twitter" &&
           relevanceMode === "strict" &&
@@ -4987,6 +5120,9 @@ export class SchedulerJobProcessor {
             ],
             topComments:
               commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)?.topComments ?? [],
+            analysisComments:
+              commentSources.get(`${platform}|${this.normalizedSourceUrl(url)}`)
+                ?.analysisComments ?? [],
           },
         ];
       });
@@ -5030,6 +5166,7 @@ export class SchedulerJobProcessor {
             commentSource.matchedQueries,
           ),
           topComments: commentSource.topComments,
+          analysisComments: commentSource.analysisComments,
         });
         continue;
       }
@@ -5529,6 +5666,11 @@ export class SchedulerJobProcessor {
             : Array.isArray(current?.topComments)
               ? current.topComments
               : [],
+        analysisComments: Array.isArray(source.analysisComments)
+          ? source.analysisComments
+          : Array.isArray(current?.analysisComments)
+            ? current.analysisComments
+            : [],
       });
     }
     const grouped = new Map<string, Array<Record<string, unknown>>>();
@@ -5544,8 +5686,6 @@ export class SchedulerJobProcessor {
   private async withDatasetPostIds(
     workspaceId: string,
     sources: Array<Record<string, unknown>>,
-    commentSelectionStrategy: CommentSelectionStrategy = "top_engagement",
-    topCommentsLimit = FINAL_TOP_COMMENT_LIMIT,
   ): Promise<Array<Record<string, unknown>>> {
     if (!this.prisma) return sources;
     const urls = sources.map((source) => String(source.url ?? "")).filter(Boolean);
@@ -5565,23 +5705,6 @@ export class SchedulerJobProcessor {
       },
       include: {
         keyword: { select: { keyword: true } },
-        comments: {
-          orderBy:
-            commentSelectionStrategy === "latest_activity"
-              ? [
-                  { postedAt: "desc" },
-                  { likeCount: "desc" },
-                  { replyCount: "desc" },
-                  { externalId: "asc" },
-                ]
-              : [
-                  { likeCount: "desc" },
-                  { replyCount: "desc" },
-                  { postedAt: "desc" },
-                  { externalId: "asc" },
-                ],
-          take: COMMENT_CANDIDATE_LIMIT,
-        },
       },
       orderBy: { updatedAt: "desc" },
     });
@@ -5613,11 +5736,54 @@ export class SchedulerJobProcessor {
           source.matchedQueries,
           post.keyword?.keyword ? [post.keyword.keyword] : [],
         ),
-        topComments:
-          post.comments.length > 0
-            ? this.finalTopComments(post.comments, commentSelectionStrategy, topCommentsLimit)
-            : source.topComments,
+        // Comment data remains the immutable snapshot returned by this
+        // scheduler execution. Dataset Center is used only for post identity
+        // and engagement enrichment, never to widen the analysis corpus.
+        topComments: Array.isArray(source.topComments)
+          ? source.topComments.slice(0, FINAL_TOP_COMMENT_LIMIT)
+          : [],
+        analysisComments: Array.isArray(source.analysisComments) ? source.analysisComments : [],
       };
+    });
+  }
+
+  private rankScheduleComments(values: unknown[]): Array<Record<string, unknown>> {
+    const unique = new Map<string, Record<string, unknown>>();
+    for (const value of values) {
+      const comment = this.jsonRecord(value);
+      if (!comment) continue;
+      const text = this.stringField(comment, ["text", "comment", "content"]);
+      if (!text) continue;
+      const author = this.stringField(comment, [
+        "author",
+        "authorUsername",
+        "author_username",
+        "username",
+        "user",
+      ]);
+      const id = this.stringField(comment, ["id", "commentId", "comment_id", "externalId"]);
+      const fingerprint = id
+        ? `id:${id}`
+        : `text:${author.toLocaleLowerCase("id-ID")}|${text
+            .toLocaleLowerCase("id-ID")
+            .replace(/\s+/g, " ")}`;
+      const normalized = {
+        ...comment,
+        ...(id ? { id } : {}),
+        author: author || "pengguna",
+        text,
+        likes: Number(comment.likes ?? comment.likeCount ?? comment.like_count ?? 0) || 0,
+        replies: Number(comment.replies ?? comment.replyCount ?? comment.reply_count ?? 0) || 0,
+      };
+      const current = unique.get(fingerprint);
+      if (!current || Number(normalized.likes) > Number(current.likes ?? 0)) {
+        unique.set(fingerprint, normalized);
+      }
+    }
+    return [...unique.values()].sort((left, right) => {
+      const likes = Number(right.likes ?? 0) - Number(left.likes ?? 0);
+      if (likes !== 0) return likes;
+      return Number(right.replies ?? 0) - Number(left.replies ?? 0);
     });
   }
 

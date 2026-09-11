@@ -4,6 +4,19 @@ import { records } from "../infrastructure/tiktok-bridge-runner.js";
 
 export class JobNotFoundError extends Error {}
 
+function normalizedError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const cause =
+    error instanceof Error && error.cause && typeof error.cause === "object" ? error.cause : null;
+  const causeCode = typeof cause?.code === "string" ? cause.code : null;
+  const causeMessage = typeof cause?.message === "string" ? cause.message : null;
+  return {
+    message: causeCode && !message.includes(causeCode) ? `${message} (${causeCode})` : message,
+    causeCode,
+    causeMessage,
+  };
+}
+
 export class JobService {
   constructor(store, runner) {
     this.store = store;
@@ -95,10 +108,10 @@ export class JobService {
     } catch (error) {
       const current = await this.store.get(job.jobId);
       if (current?.status !== "cancelled") {
-        const message = error instanceof Error ? error.message : String(error);
+        const failure = normalizedError(error);
         await this.store.update(job.jobId, {
           status: "failed",
-          errorMessage: message,
+          errorMessage: failure.message,
           finishedAt: new Date().toISOString(),
         });
         console.error(
@@ -110,7 +123,9 @@ export class JobService {
             ...(query ? { query } : {}),
             duration_ms: Date.now() - startedAt,
             error_type: error instanceof Error ? error.name : "UnknownError",
-            error: message.slice(0, 500),
+            error: failure.message.slice(0, 500),
+            cause_code: failure.causeCode,
+            cause_message: failure.causeMessage?.slice(0, 500) ?? null,
           }),
         );
       }

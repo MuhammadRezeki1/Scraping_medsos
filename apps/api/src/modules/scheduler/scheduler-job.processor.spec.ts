@@ -234,7 +234,7 @@ describe("SchedulerJobProcessor", () => {
     ).toEqual({ instagram: 52, tiktok: 60 });
   });
 
-  it("enforces all-account broad discovery while keeping News media mode", () => {
+  it("enforces all-source broad discovery including News in general mode", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withRelevanceMode(
@@ -290,9 +290,9 @@ describe("SchedulerJobProcessor", () => {
     expect(tasks[0]?.params).not.toHaveProperty("official_media_accounts");
     expect(tasks[1]?.params).toMatchObject({
       relevance_mode: "broad",
-      media_only: true,
-      official_media_domains: ["detik.com"],
+      media_only: false,
     });
+    expect(tasks[1]?.params).not.toHaveProperty("official_media_domains");
   });
 
   it("separates the requested output from a bounded adaptive General candidate pool", () => {
@@ -321,10 +321,10 @@ describe("SchedulerJobProcessor", () => {
     expect([1, 10, 50].map(twitterGeneralQualityBufferTarget)).toEqual([2, 15, 50]);
   });
 
-  it("uses the requested-size bands for the raw scheduler candidate pool", () => {
+  it("uses a full raw candidate pool even when the requested display target is small", () => {
     expect(
       [5, 10, 11, 20, 21, 30, 31, 50].map((value) => schedulerCandidatePoolLimit(value)),
-    ).toEqual([150, 150, 250, 250, 300, 300, 350, 350]);
+    ).toEqual([350, 350, 350, 350, 350, 350, 350, 350]);
     expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
     expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(300);
     expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(300);
@@ -2292,8 +2292,8 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(result.jobs).toEqual([
-      expect.objectContaining({ platform: "tiktok", records: 3 }),
       expect.objectContaining({ platform: "news", records: 3 }),
+      expect.objectContaining({ platform: "tiktok", records: 3 }),
     ]);
     expect(executeTask).toHaveBeenCalledTimes(2);
     expect(repository.updateMissionProgress).toHaveBeenCalledWith(
@@ -2303,9 +2303,157 @@ describe("SchedulerJobProcessor", () => {
         currentPlatform: "tiktok",
         currentTask: expect.stringContaining("tiktok untuk TNI"),
         datasets: { tiktok: 5, news: 5 },
+      }),
+      undefined,
+    );
+    expect(repository.updateMissionProgress).toHaveBeenCalledWith(
+      "workspace-1",
+      "execution-1",
+      expect.objectContaining({
         scrapedDatasets: { tiktok: 3 },
       }),
       undefined,
+    );
+  });
+
+  it("runs Instagram with News first, then TikTok with Twitter", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const started: string[] = [];
+    const retryLimits = new Map<string, number>();
+    let releaseFirstWave!: () => void;
+    const firstWaveGate = new Promise<void>((resolve) => {
+      releaseFirstWave = resolve;
+    });
+    const executeTask = jest.fn(
+      async (taskMessage: SchedulerQueueMessage, task: { platform: string }) => {
+        started.push(task.platform);
+        retryLimits.set(task.platform, taskMessage.maxRetries);
+        if (task.platform === "instagram" || task.platform === "news") {
+          await firstWaveGate;
+        }
+        return {
+          jobId: `${task.platform}-job`,
+          registryJobId: `${task.platform}-registry`,
+          platform: task.platform,
+          actor: "keyword_search",
+          query: "KKB Papua",
+          status: "completed",
+          records: 1,
+        };
+      },
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(value: SchedulerQueueMessage, existing: []): Promise<{ jobs: unknown[] }>;
+      executeTask: typeof executeTask;
+    };
+    internals.executeTask = executeTask;
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+    const running = internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          query: "KKB Papua",
+          queries: ["KKB Papua"],
+          targetPerPlatform: 10,
+          tasks: platforms.map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: { keyword: "KKB Papua", max_posts: 10 },
+          })),
+        },
+      },
+      [],
+    );
+
+    for (let attempt = 0; attempt < 10 && started.length < 2; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(started).toEqual(["instagram", "news"]);
+    releaseFirstWave();
+    await running;
+    expect(started).toEqual(["instagram", "news", "tiktok", "twitter"]);
+    expect(retryLimits.get("tiktok")).toBe(0);
+    expect(retryLimits.get("twitter")).toBe(message.maxRetries);
+    const progressCalls = repository.updateMissionProgress.mock.calls as unknown as Array<
+      [string, string, { scrapedDatasets?: Record<string, number> }]
+    >;
+    const scrapeSnapshots = progressCalls
+      .map((call) => call[2])
+      .filter((state) => state.scrapedDatasets)
+      .map((state) => state.scrapedDatasets);
+    expect(scrapeSnapshots.at(-1)).toEqual({
+      instagram: 1,
+      tiktok: 1,
+      twitter: 1,
+      news: 1,
+    });
+  });
+
+  it("continues the paired acquisition waves when one platform lane throws", async () => {
+    const repository = {
+      updateMissionProgress: jest.fn(async () => undefined),
+      findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const executeTask = jest.fn(
+      async (_message: SchedulerQueueMessage, task: { platform: string }) => {
+        if (task.platform === "news") throw new Error("provider sementara tidak tersedia");
+        return {
+          jobId: `${task.platform}-job`,
+          registryJobId: `${task.platform}-registry`,
+          platform: task.platform,
+          actor: "keyword_search",
+          query: "KKB Papua",
+          status: "completed",
+          records: 1,
+        };
+      },
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(
+        value: SchedulerQueueMessage,
+        existing: [],
+      ): Promise<{ jobs: Array<{ platform: string; status: string }> }>;
+      executeTask: typeof executeTask;
+    };
+    internals.executeTask = executeTask;
+    const platforms = ["instagram", "tiktok", "twitter", "news"] as const;
+
+    const result = await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          query: "KKB Papua",
+          queries: ["KKB Papua"],
+          targetPerPlatform: 10,
+          tasks: platforms.map((platform) => ({
+            type: "engine_actor" as const,
+            platform,
+            actor: platform === "twitter" ? "twitter_search_tweets" : "keyword_search",
+            mode: "async" as const,
+            params: { keyword: "KKB Papua", max_posts: 10 },
+          })),
+        },
+      },
+      [],
+    );
+
+    expect(executeTask).toHaveBeenCalledTimes(4);
+    expect(result.jobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ platform: "news", status: "failed" }),
+        expect.objectContaining({ platform: "twitter", status: "completed" }),
+      ]),
     );
   });
 
@@ -2417,9 +2565,9 @@ describe("SchedulerJobProcessor", () => {
     expect(executeTask).toHaveBeenCalledTimes(4);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
       "instagram",
+      "news",
       "tiktok",
       "twitter",
-      "news",
     ]);
     expect(result.jobs).toHaveLength(4);
   });
@@ -2490,9 +2638,9 @@ describe("SchedulerJobProcessor", () => {
     expect(result.jobs).toHaveLength(4);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
       "instagram",
+      "news",
       "tiktok",
       "twitter",
-      "news",
     ]);
   });
 
@@ -2568,7 +2716,11 @@ describe("SchedulerJobProcessor", () => {
     expect(executeTask).toHaveBeenCalledTimes(8);
     expect(result.jobs).toHaveLength(8);
     expect(result.jobs.map((job) => `${job.query}:${job.platform}`)).toEqual(
-      queries.flatMap((query) => platforms.map((platform) => `${query}:${platform}`)),
+      queries.flatMap((query) =>
+        (["instagram", "news", "tiktok", "twitter"] as const).map(
+          (platform) => `${query}:${platform}`,
+        ),
+      ),
     );
   });
 
@@ -2634,16 +2786,16 @@ describe("SchedulerJobProcessor", () => {
     expect(executeTask).toHaveBeenCalledTimes(4);
     expect(executeTask.mock.calls.map((call) => call[1].platform)).toEqual([
       "instagram",
+      "news",
       "tiktok",
       "twitter",
-      "news",
     ]);
-    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([1, 1, 1, 1]);
+    expect(executeTask.mock.calls.map((call) => call[0].maxRetries)).toEqual([1, 1, 0, 1]);
     expect(result.jobs.map((job) => job.platform)).toEqual([
       "instagram",
+      "news",
       "tiktok",
       "twitter",
-      "news",
     ]);
   });
 
@@ -5501,6 +5653,99 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.map((source) => source.url)).toEqual(posts.map((post) => post.url));
   });
 
+  it("keeps the complete schedule comment corpus while exposing only the top 10 by likes", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const extractSources = (
+      processor as unknown as {
+        extractSources(values: Array<Record<string, unknown>>): Array<Record<string, unknown>>;
+      }
+    ).extractSources.bind(processor);
+    const comments = Array.from({ length: 18 }, (_, index) => ({
+      id: `schedule-comment-${index}`,
+      author: `user-${index}`,
+      text: `Komentar schedule ${index}`,
+      likes: index,
+    }));
+
+    const [source] = extractSources([
+      {
+        platform: "tiktok",
+        query: "MBG",
+        kind: "comments",
+        result: {
+          result: {
+            parentPostUrl: "https://www.tiktok.com/@media/video/mbg-1",
+            parentPostAuthor: "media",
+            topComments: comments,
+          },
+        },
+      },
+    ]);
+
+    expect(source?.analysisComments).toHaveLength(18);
+    expect(source?.topComments).toHaveLength(10);
+    expect(
+      (source?.topComments as Array<{ likes: number }>).map((comment) => comment.likes),
+    ).toEqual([17, 16, 15, 14, 13, 12, 11, 10, 9, 8]);
+  });
+
+  it("does not replace the schedule comment snapshot with Dataset Center comments", async () => {
+    const prisma = {
+      datasetPost: {
+        findMany: jest.fn(async () => [
+          {
+            id: "dataset-post-1",
+            platform: "tiktok",
+            sourceUrl: "https://www.tiktok.com/@media/video/mbg-1",
+            authorDisplayName: "Media",
+            authorUsername: "media",
+            text: "Posting MBG",
+            thumbnailUrl: null,
+            postedAt: new Date("2026-09-10T05:00:00.000Z"),
+            likeCount: 100n,
+            commentCount: 322_909n,
+            viewCount: 1_000n,
+            shareCount: 10n,
+            keyword: { keyword: "MBG" },
+            comments: Array.from({ length: 200 }, (_, index) => ({
+              text: `Komentar historis ${index}`,
+            })),
+          },
+        ]),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const withDatasetPostIds = (
+      processor as unknown as {
+        withDatasetPostIds(
+          workspaceId: string,
+          sources: Array<Record<string, unknown>>,
+        ): Promise<Array<Record<string, unknown>>>;
+      }
+    ).withDatasetPostIds.bind(processor);
+    const scheduleComments = [
+      { id: "schedule-1", author: "warga", text: "Komentar dari schedule", likes: 9 },
+    ];
+
+    const [source] = await withDatasetPostIds("workspace-1", [
+      {
+        platform: "tiktok",
+        url: "https://www.tiktok.com/@media/video/mbg-1",
+        topComments: scheduleComments,
+        analysisComments: scheduleComments,
+      },
+    ]);
+
+    expect(source?.analysisComments).toEqual(scheduleComments);
+    expect(source?.topComments).toEqual(scheduleComments);
+    expect(JSON.stringify(source)).not.toContain("Komentar historis");
+  });
+
   it("uses a proven editorial acronym variant for recovery without changing the logical query", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const internals = processor as unknown as {
@@ -5651,6 +5896,35 @@ describe("SchedulerJobProcessor", () => {
     expect(extractor.extractSources(items, "strict")).toEqual([
       expect.objectContaining({ url: "https://x.com/kompascom/status/2" }),
     ]);
+  });
+
+  it("keeps the full bounded acquisition pool before scheduler filtering", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const extractor = processor as unknown as {
+      extractSources(
+        values: Array<Record<string, unknown>>,
+        relevanceMode?: "strict" | "broad",
+      ): Array<Record<string, unknown>>;
+    };
+    const tweets = Array.from({ length: 300 }, (_, index) => ({
+      url: `https://x.com/source/status/${index}`,
+      username: `source-${index}`,
+      text: `KKB Papua laporan ${index}`,
+    }));
+
+    expect(
+      extractor.extractSources(
+        [
+          {
+            platform: "twitter",
+            query: "KKB Papua",
+            kind: "search",
+            result: { result: { tweets } },
+          },
+        ],
+        "broad",
+      ),
+    ).toHaveLength(300);
   });
 
   it("normalizes fresh source timestamps and thumbnails before final date filtering", () => {

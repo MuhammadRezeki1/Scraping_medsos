@@ -47,6 +47,15 @@ export interface ExecutivePdfInput {
         neutralCount: number;
       }
     | undefined;
+  commentCorpus?:
+    | {
+        scope: "schedule";
+        capturedCount: number;
+        uniqueCount: number;
+        displayedLimitPerPost: number;
+        platformCounts: Record<string, number>;
+      }
+    | undefined;
   sources: ExecutivePdfSource[];
 }
 
@@ -95,7 +104,7 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     sanitizeExecutiveText(report.queries.filter(Boolean).join(" & ") || report.title) ||
     "Laporan Intelijen";
   const platformCounts = countPlatforms(report.sources);
-  const availableComments = report.sources.reduce(
+  const displayedComments = report.sources.reduce(
     (total, source) =>
       total +
       (Array.isArray(source.topComments)
@@ -103,10 +112,18 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
         : 0),
     0,
   );
+  const capturedComments = Math.max(
+    0,
+    Number(report.commentCorpus?.capturedCount ?? displayedComments) || 0,
+  );
+  const uniqueComments = Math.max(
+    0,
+    Number(report.commentCorpus?.uniqueCount ?? capturedComments) || 0,
+  );
   const coverageCount = Math.max(report.sourceCount, report.sources.length);
   const coverage =
     platformCounts.length > 0
-      ? `${coverageCount} entri | ${platformCounts.length} platform | ${availableComments} komentar tersedia`
+      ? `${coverageCount} entri | ${platformCounts.length} platform | ${capturedComments} komentar schedule`
       : `${coverageCount} entri analisis`;
   const assessment = semanticUnique(
     [report.executiveSummary, report.summary, report.context]
@@ -212,7 +229,7 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     classification: classificationLabel(report.classification),
     period: sourcePeriod,
     reportDate,
-    coverage: profileCoverage(coverageCount, platformCounts),
+    coverage: profileCoverage(coverageCount, platformCounts, capturedComments, uniqueComments),
     confidence: profileConfidence(report.confidence),
     importantNote,
   });
@@ -222,6 +239,9 @@ export function createExecutiveReportPdfBlob(report: ExecutivePdfInput): Blob {
     title: "Ruang Lingkup Data",
     paragraphs: [
       `Laporan ini merangkum ${coverageCount} materi lintas kanal untuk isu ${issue}. Periode pemantauan mengikuti tanggal publikasi materi dalam korpus laporan.`,
+      capturedComments > 0
+        ? `${capturedComments} rekaman komentar yang dihimpun oleh schedule menjadi korpus analisis. Setelah deduplikasi, ${uniqueComments} komentar unik dinilai. Tampilan sumber dibatasi pada 10 komentar dengan like tertinggi per posting.`
+        : "Belum ada komentar dari eksekusi schedule yang tersedia untuk dianalisis.",
       ...assessment,
     ],
   });
@@ -287,21 +307,23 @@ function reportSourcePeriod(sources: ExecutivePdfSource[], reportDate: string): 
 function profileCoverage(
   coverageCount: number,
   platformCounts: Array<{ platform: string; count: number }>,
+  capturedComments: number,
+  uniqueComments: number,
 ): string {
   const channels = platformCounts
     .map(({ platform, count }) => `${count} ${platformLabel(platform)}`)
     .join(", ");
   return channels
-    ? `${coverageCount} materi relevan pada ${platformCounts.length} kanal: ${channels}.`
+    ? `${coverageCount} materi pada ${platformCounts.length} kanal: ${channels}. Korpus komentar schedule: ${capturedComments} rekaman, ${uniqueComments} unik.`
     : `${coverageCount} materi relevan dalam korpus laporan.`;
 }
 
 function profileConfidence(value: string | undefined): string {
-  const confidence = (sanitizeExecutiveText(value ?? "") || "Belum ditetapkan").replace(
-    /[.;,]+$/,
-    "",
+  const confidence = limitWords(
+    (sanitizeExecutiveText(value ?? "") || "Belum ditetapkan").replace(/[.;,]+$/, ""),
+    28,
   );
-  return `${confidence.toLocaleUpperCase("id-ID")}, sesuai kekuatan bukti yang tersedia pada korpus laporan.`;
+  return `${confidence}. Penilaian berlaku untuk korpus schedule ini.`;
 }
 
 function reportImportantSituation(report: ExecutivePdfInput): string {
@@ -974,7 +996,7 @@ export function sanitizeExecutiveText(value: string): string {
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/\b(?:[a-z0-9-]+\.)+(?:com|id|net|org|co)(?:\/[^\s)]*)?/gi, "")
     .replace(/\bSOURCE\s*\d+(?:\s*[-\u2013]\s*\d+)?\b/gi, "")
-    .replace(/\b(?:sources?|sumber(?:\s+data)?)\b/gi, "data")
+    .replace(/\b(?:source\s+(?:text|data)|sumber\s+data)\b/gi, "data")
     .replace(/\b(?:N\/?A|TBD|Unknown|null|undefined)\b/gi, "")
     .replace(/\bWhat\s+to\s+Watch\b/gi, "")
     .replace(/\bGunakan\s+HASIL_PRO_KONTRA\b[^.!?]*(?:[.!?]|$)/gi, "")

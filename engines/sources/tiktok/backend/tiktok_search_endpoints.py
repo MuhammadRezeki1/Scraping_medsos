@@ -42,6 +42,17 @@ os.makedirs(_OUTPUT_VIDEO_DIR, exist_ok=True)
 tiktok_search_router = APIRouter()
 _SESSION_POOL_LOCK = threading.RLock()
 
+# Keep synchronous search responses below Node/Undici's roughly five-minute
+# response-header timeout. The deadline starts before the shared browser lock
+# is acquired so an abandoned request can never start stale browser work after
+# its caller has already disconnected.
+TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS = max(
+    90,
+    min(270, int(os.environ.get("TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS", "270"))),
+)
+TIKTOK_MIN_LANE_BUDGET_SECONDS = 60
+TIKTOK_LANE_RESPONSE_MARGIN_SECONDS = 10
+
 # Synchronous search routes can outlive the HTTP client that started them. The
 # shared runtime lock also excludes comment-browser jobs, so only one Chromium
 # process tree performs TikTok work at a time.
@@ -186,12 +197,16 @@ def _run_isolated_python(
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as error:
+    except subprocess.TimeoutExpired:
         _terminate_process_tree(process)
         stdout, stderr = process.communicate()
-        raise RuntimeError(
+        timeout_message = (
             f"{tag} timeout setelah {timeout}s; seluruh process-tree browser dihentikan."
-        ) from error
+        )
+        stderr = f"{stderr or ''}\n{timeout_message}".strip()
+        # Status 124 identifies a hard timeout while allowing the caller to
+        # recover a checkpoint written before browser teardown stalled.
+        return subprocess.CompletedProcess(process.args, 124, stdout, stderr)
     return subprocess.CompletedProcess(
         process.args,
         process.returncode,
@@ -252,16 +267,44 @@ def _run_search_subprocess(
             for line in proc.stderr.strip().splitlines()[-40:]:
                 print(f"[{tag}] stderr: {line}")
 
+        saved_result = None
+        if os.path.isfile(result_path):
+            try:
+                with open(result_path, "r", encoding="utf-8") as result_file:
+                    saved_result = json.load(result_file)
+            except (OSError, json.JSONDecodeError) as error:
+                print(f"[{tag}] result file tidak valid: {error}")
+
+        if proc.returncode == 124 and isinstance(saved_result, dict):
+            if saved_result.get("success") is True:
+                diagnostics = saved_result.get("search_diagnostics")
+                if not isinstance(diagnostics, dict):
+                    diagnostics = {}
+                is_partial = bool(saved_result.get("partial", True))
+                saved_result["partial"] = is_partial
+                saved_result["timeout_recovered"] = True
+                saved_result["search_diagnostics"] = {
+                    **diagnostics,
+                    "deadline_reached": is_partial,
+                    "stop_reason": (
+                        "hard_timeout_checkpoint"
+                        if is_partial
+                        else diagnostics.get("stop_reason", "target_reached")
+                    ),
+                    "checkpoint_recovered": True,
+                }
+                print(
+                    f"[{tag}] hard-timeout dipulihkan dari checkpoint "
+                    f"({len(saved_result.get('posts') or [])} post)."
+                )
+                return saved_result
+
         if proc.returncode != 0:
             tail = (proc.stderr or "")[-1500:]
             raise RuntimeError(f"Search engine exit {proc.returncode}.\n{tail}")
 
-        if os.path.isfile(result_path):
-            try:
-                with open(result_path, "r", encoding="utf-8") as result_file:
-                    return json.load(result_file)
-            except (OSError, json.JSONDecodeError) as error:
-                print(f"[{tag}] result file tidak valid: {error}")
+        if isinstance(saved_result, dict):
+            return saved_result
 
         # Ambil JSON dari stdout (scan dari baris terakhir ke atas)
         for line in reversed(proc.stdout.strip().splitlines()):
@@ -282,7 +325,7 @@ def _run_search_subprocess(
             f"stdout_tail={stdout_tail!r}; stderr_tail={stderr_tail!r}"
         )
     finally:
-        for path in (script_path, result_path):
+        for path in (script_path, result_path, f"{result_path}.partial"):
             try:
                 os.unlink(path)
             except OSError:
@@ -310,6 +353,7 @@ def _run_search_hashtag(
     hashtag: str,
     max_posts: int,
     env_overrides: Optional[dict[str, str]] = None,
+    timeout_cap_seconds: Optional[int] = None,
 ) -> dict:
     script = f"""
 import json
@@ -325,6 +369,8 @@ with TikTokSearchScraper() as scraper:
     print("__SIOS_JSON__" + payload, flush=True)
 """
     timeout = max(180, 120 + (max_posts // 10) * 15)
+    if timeout_cap_seconds is not None:
+        timeout = min(timeout, max(1, int(timeout_cap_seconds)))
     return _run_search_subprocess(
         script,
         timeout=timeout,
@@ -339,6 +385,7 @@ def _run_search_keyword(
     official_media_accounts: Optional[list[str]] = None,
     env_overrides: Optional[dict[str, str]] = None,
     require_all_terms: bool = False,
+    timeout_cap_seconds: Optional[int] = None,
 ) -> dict:
     script = f"""
 import json
@@ -360,11 +407,20 @@ with TikTokSearchScraper() as scraper:
     # roughly five minutes. Finish (or kill the complete browser process-tree)
     # before that boundary so the adapter receives a deterministic response and
     # does not leave an orphaned search behind.
-    budget = max(90, int(os.environ.get("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "240")))
+    configured_budget = (env_overrides or {}).get(
+        "TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS",
+        os.environ.get("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "240"),
+    )
+    budget = max(90, int(configured_budget))
     configured_timeout = int(
-        os.environ.get("TIKTOK_KEYWORD_SUBPROCESS_TIMEOUT_SECONDS", str(budget + 30))
+        (env_overrides or {}).get(
+            "TIKTOK_KEYWORD_SUBPROCESS_TIMEOUT_SECONDS",
+            os.environ.get("TIKTOK_KEYWORD_SUBPROCESS_TIMEOUT_SECONDS", str(budget + 45)),
+        )
     )
     timeout = min(285, max(120, configured_timeout))
+    if timeout_cap_seconds is not None:
+        timeout = min(timeout, max(1, int(timeout_cap_seconds)))
     return _run_search_subprocess(
         script,
         timeout=timeout,
@@ -442,13 +498,19 @@ def _tiktok_session_payload(entry: dict) -> dict:
     }
 
 
-def _lane_env(lane: dict[str, str]) -> dict[str, str]:
+def _keyword_search_budget(max_posts: int) -> int:
+    """Scale recall time without crossing the adapter's five-minute boundary."""
+    requested = max(1, min(500, int(max_posts or 1)))
+    return min(240, max(150, 150 + ((requested + 49) // 50) * 15))
+
+
+def _lane_env(lane: dict[str, str], max_posts: int = 60) -> dict[str, str]:
     return {
         "TIKTOK_SESSION_FILE": lane["session_file"],
         "TIKTOK_SEARCH_PROFILE_DIR": lane["profile_dir"],
         # The rolling scheduler runs one Chromium lane at a time.
         "TIKTOK_BROWSER_CPU_HINT": "1",
-        "TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS": "150",
+        "TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS": str(_keyword_search_budget(max_posts)),
         "TIKTOK_MAX_PRIORITY_QUERIES": "2",
     }
 
@@ -584,6 +646,14 @@ def _merge_parallel_results(
             break
     merged["posts"] = posts
     merged["total_fetched"] = len(posts)
+    effective_new_target = max(0, min(limit, int(new_candidate_target or 0)))
+    deadline_reached = any(
+        isinstance(result.get("search_diagnostics"), dict)
+        and result["search_diagnostics"].get("deadline_reached") is True
+        for result in results
+    )
+    merged["partial"] = deadline_reached and len(posts) < effective_new_target
+    merged["target_shortfall"] = max(0, effective_new_target - len(posts))
     merged["dedupeDiagnostics"] = {
         "targetUnique": max(1, int(unique_candidate_target or 300)),
         "newCandidateTarget": max(0, int(new_candidate_target or 0)),
@@ -593,13 +663,9 @@ def _merge_parallel_results(
         "continuation": continuation or {},
         "stopReason": (
             "target_reached"
-            if len(posts) >= max(0, int(new_candidate_target or 0))
+            if len(posts) >= effective_new_target
             else "deadline_reached"
-            if any(
-                isinstance(result.get("search_diagnostics"), dict)
-                and result["search_diagnostics"].get("deadline_reached") is True
-                for result in results
-            )
+            if deadline_reached
             else "source_exhausted"
         ),
     }
@@ -641,17 +707,12 @@ def _merge_parallel_results(
                 int(diagnostic.get("elapsed_ms") or 0)
                 for diagnostic in diagnostics
             ),
-            "deadline_reached": any(
-                diagnostic.get("deadline_reached") is True for diagnostic in diagnostics
-            ),
+            "deadline_reached": deadline_reached,
             "stop_reason": (
                 "target_reached"
                 if len(posts) >= limit
                 else "deadline_reached"
-                if any(
-                    diagnostic.get("deadline_reached") is True
-                    for diagnostic in diagnostics
-                )
+                if deadline_reached
                 else "queries_exhausted"
             ),
             "searched_sources": [
@@ -690,15 +751,39 @@ def _run_parallel_search(
     unique_candidate_target: int = 300,
     new_candidate_target: int = 300,
     continuation: dict[str, Any] | None = None,
+    request_deadline_monotonic: float | None = None,
 ) -> dict:
+    deadline = request_deadline_monotonic or (
+        time.monotonic() + TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS
+    )
+
+    def remaining_lane_seconds() -> int:
+        return max(
+            0,
+            int(deadline - time.monotonic()) - TIKTOK_LANE_RESPONSE_MARGIN_SECONDS,
+        )
+
+    def assert_lane_budget() -> int:
+        remaining = remaining_lane_seconds()
+        if remaining < TIKTOK_MIN_LANE_BUDGET_SECONDS:
+            raise RuntimeError(
+                "TikTok request deadline reached before a new browser lane could start"
+            )
+        return remaining
+
     worker_limit = max(
         1,
         min(MAX_PARALLEL_SESSION_WORKERS, int(session_concurrency or 1)),
     )
     lanes = _parallel_session_lanes(None if use_all_sessions else worker_limit)
     if not lanes:
+        timeout_cap = assert_lane_budget()
         result = (
-            _run_search_hashtag(hashtag, max_posts)
+            _run_search_hashtag(
+                hashtag,
+                max_posts,
+                timeout_cap_seconds=timeout_cap,
+            )
             if hashtag
             else _run_search_keyword(
                 keyword,
@@ -706,6 +791,7 @@ def _run_parallel_search(
                 media_only,
                 official_media_accounts,
                 require_all_terms=require_all_terms,
+                timeout_cap_seconds=timeout_cap,
             )
         )
         return _merge_parallel_results(
@@ -721,13 +807,25 @@ def _run_parallel_search(
             continuation,
         )
 
-    # Session lanes are failover candidates, not shards of the result target.
-    # Every attempted lane must receive the complete request; otherwise five
-    # ready sessions divide a 50-post target into only 10 posts per browser.
-    def run_lane(lane: dict[str, str]) -> dict:
-        env = _lane_env(lane)
+    # Session lanes are failover candidates, not recall shards. The first
+    # successful (including checkpoint-partial) result ends this HTTP request.
+    # More recall is handled by the scheduler's bounded adaptive recovery so a
+    # pair of long browser lanes can never cross the adapter timeout together.
+    def run_lane(lane: dict[str, str], timeout_cap: int) -> dict:
+        env = _lane_env(lane, max_posts)
+        search_budget = min(
+            int(env["TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS"]),
+            max(30, timeout_cap - 30),
+        )
+        env["TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS"] = str(search_budget)
+        env["TIKTOK_KEYWORD_SUBPROCESS_TIMEOUT_SECONDS"] = str(timeout_cap)
         if hashtag:
-            return _run_search_hashtag(hashtag, max_posts, env)
+            return _run_search_hashtag(
+                hashtag,
+                max_posts,
+                env,
+                timeout_cap_seconds=timeout_cap,
+            )
         return _run_search_keyword(
             keyword,
             max_posts,
@@ -735,6 +833,7 @@ def _run_parallel_search(
             official_media_accounts,
             env,
             require_all_terms,
+            timeout_cap_seconds=timeout_cap,
         )
 
     # TikTok uses one browser/session at a time. A successful lane completes
@@ -744,6 +843,7 @@ def _run_parallel_search(
     errors: list[str] = []
     attempted_lanes = 0
     for lane_index, lane in enumerate(lanes, start=1):
+        timeout_cap = assert_lane_budget()
         attempted_lanes += 1
         lane_started_at = time.monotonic()
         _log_session_failover(
@@ -754,10 +854,11 @@ def _run_parallel_search(
         )
         _mark_lane_used(lane["id"])
         try:
-            result = run_lane(lane)
+            result = run_lane(lane, timeout_cap)
             if result.get("success") is False:
                 raise RuntimeError(str(result.get("error") or "TikTok lane gagal"))
             successful.append(result)
+            diagnostics = result.get("search_diagnostics", {})
             _log_session_failover(
                 "lane_completed",
                 lane_index=lane_index,
@@ -765,6 +866,8 @@ def _run_parallel_search(
                 returned_posts=int(result.get("total_fetched") or 0),
                 duration_ms=round((time.monotonic() - lane_started_at) * 1000),
                 remaining_lanes_skipped=max(0, len(lanes) - lane_index),
+                partial=bool(result.get("partial")),
+                stop_reason=diagnostics.get("stop_reason", "unknown"),
             )
             break
         except Exception as error:
@@ -868,6 +971,7 @@ def search_discover(req: DiscoverRequest):
 @tiktok_search_router.post("/api/search/hashtag")
 def search_hashtag_endpoint(req: SearchHashtagRequest):
     max_posts = max(1, min(req.max_posts, 500))
+    request_deadline = time.monotonic() + TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS
     try:
         with exclusive_browser_execution():
             result = _run_parallel_search(
@@ -884,6 +988,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
                 unique_candidate_target=req.unique_candidate_target,
                 new_candidate_target=req.new_candidate_target,
                 continuation=req.continuation,
+                request_deadline_monotonic=request_deadline,
             )
         if result.get("success"):
             fn = f"tt_search_tag_{_sanitize(result.get('hashtag', 'tag'))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -898,6 +1003,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 @tiktok_search_router.post("/api/search/keyword")
 def search_keyword_endpoint(req: SearchKeywordRequest):
     max_posts = max(1, min(req.max_posts, 500))
+    request_deadline = time.monotonic() + TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS
     try:
         with exclusive_browser_execution():
             result = _run_parallel_search(
@@ -914,6 +1020,7 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 unique_candidate_target=req.unique_candidate_target,
                 new_candidate_target=req.new_candidate_target,
                 continuation=req.continuation,
+                request_deadline_monotonic=request_deadline,
             )
         diagnostics = result.get("search_diagnostics", {})
         print(

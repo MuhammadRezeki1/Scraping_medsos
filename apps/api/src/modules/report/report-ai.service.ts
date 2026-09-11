@@ -601,6 +601,11 @@ export class ReportAiService {
               if (!this.canonicalCommentStanceJson(candidateContent)) {
                 throw new BadGatewayException("Format klasifikasi AI tidak lengkap");
               }
+              if (!this.hasCompleteCommentStanceCoverage(candidateContent, batch)) {
+                throw new BadGatewayException(
+                  "Format klasifikasi AI tidak lengkap: tidak semua commentId dikembalikan",
+                );
+              }
             },
             input.signal,
             0,
@@ -620,7 +625,7 @@ export class ReportAiService {
         } catch (error) {
           if (
             error instanceof BadGatewayException &&
-            /Format klasifikasi AI tidak lengkap/i.test(error.message)
+            error.message === "Format klasifikasi AI tidak lengkap"
           ) {
             throw error;
           }
@@ -935,8 +940,8 @@ export class ReportAiService {
   }
 
   private commentStanceBatchSize(): number {
-    const configured = Number(process.env.AI_COMMENT_STANCE_BATCH_SIZE ?? 100);
-    return Number.isFinite(configured) ? Math.min(100, Math.max(10, Math.trunc(configured))) : 100;
+    const configured = Number(process.env.AI_COMMENT_STANCE_BATCH_SIZE ?? 60);
+    return Number.isFinite(configured) ? Math.min(100, Math.max(10, Math.trunc(configured))) : 60;
   }
 
   private completionMaxTokens(requested: number | undefined, fallback: number): number {
@@ -2735,6 +2740,47 @@ export class ReportAiService {
       });
     } catch {
       return null;
+    }
+  }
+
+  private hasCompleteCommentStanceCoverage(
+    content: string,
+    comments: Array<Record<string, unknown>>,
+  ): boolean {
+    try {
+      const decoded = JSON.parse(this.extractJsonObject(content)) as Record<string, unknown>;
+      const groups = this.commentStanceGroups(decoded);
+      if (!groups) return false;
+      const expected = new Set(
+        comments
+          .map((comment) => String(comment.id ?? comment.externalId ?? "").trim())
+          .filter(Boolean),
+      );
+      if (expected.size !== comments.length) return false;
+      const returned: string[] = [];
+      for (const group of [groups.pro ?? [], groups.kontra ?? [], groups.netral ?? []]) {
+        for (const entry of group) {
+          const id =
+            typeof entry === "string"
+              ? entry.trim()
+              : entry !== null && typeof entry === "object" && !Array.isArray(entry)
+                ? String(
+                    (entry as Record<string, unknown>).commentId ??
+                      (entry as Record<string, unknown>).comment_id ??
+                      (entry as Record<string, unknown>).id ??
+                      "",
+                  ).trim()
+                : "";
+          if (id) returned.push(id);
+        }
+      }
+      return (
+        returned.length === expected.size &&
+        new Set(returned).size === expected.size &&
+        returned.every((id) => expected.has(id))
+      );
+    } catch {
+      return false;
     }
   }
 

@@ -363,7 +363,7 @@ describe("ReportService scraping", () => {
       Array.from({ length: 20 }, (_, index) => ({
         id: `${prefix}-${index}`,
         author: `author-${index}`,
-        text: `Komentar ${index}`,
+        text: `${prefix} komentar ${index}`,
         likes: index,
       }));
     const progress = jest.fn(async () => undefined);
@@ -463,26 +463,27 @@ describe("ReportService scraping", () => {
       engines as never,
       hierarchicalAi as never,
     );
-    const comments = Array.from({ length: 20 }, (_, index) => ({
-      id: `comment-${index}`,
-      text: `Komentar ${index}`,
-      likes: index,
-    }));
+    const comments = (prefix: string) =>
+      Array.from({ length: 20 }, (_, index) => ({
+        id: `${prefix}-comment-${index}`,
+        text: `${prefix} komentar ${index}`,
+        likes: index,
+      }));
 
     await expect(
       hierarchicalService.analyzeDatabaseSources(
         "Analisis lintas platform",
         "Laporan lintas platform",
         [
-          { platform: "instagram", caption: "Instagram", topComments: comments },
-          { platform: "twitter", caption: "Twitter", topComments: comments },
+          { platform: "instagram", caption: "Instagram", topComments: comments("instagram") },
+          { platform: "twitter", caption: "Twitter", topComments: comments("twitter") },
         ],
         { requireLiveAi: true },
       ),
     ).rejects.toThrow("Analisis ulang dihentikan pada analisis platform instagram");
   });
 
-  it("caps stance classification while retaining every available platform", () => {
+  it("retains the complete unique stance corpus across every available platform", () => {
     const manyComments = (platform: string) =>
       Array.from({ length: 30 }, (_, index) => ({
         id: `${platform}-${index}`,
@@ -507,13 +508,13 @@ describe("ReportService scraping", () => {
       ),
     );
 
-    expect(selected).toHaveLength(40);
+    expect(selected).toHaveLength(240);
     expect(new Set(selected.map((comment) => comment.platform))).toEqual(
       new Set(["instagram", "tiktok", "twitter", "news"]),
     );
   });
 
-  it("caps the full AI analysis corpus at 200 comments while retaining every post", () => {
+  it("retains the full unique AI analysis corpus while keeping every post", () => {
     const bounded = (
       service as unknown as {
         analysisSourcesWithinCommentBudget: (
@@ -538,9 +539,9 @@ describe("ReportService scraping", () => {
           total + (Array.isArray(source.topComments) ? source.topComments.length : 0),
         0,
       ),
-    ).toBe(200);
+    ).toBe(500);
     expect(bounded.every((source) => Array.isArray(source.topComments))).toBe(true);
-    expect(bounded.every((source) => (source.topComments as unknown[]).length === 4)).toBe(true);
+    expect(bounded.every((source) => (source.topComments as unknown[]).length === 10)).toBe(true);
   });
 
   it("scales the AI deadline from 17 to 23 minutes for 20 through 50 posts per platform", () => {

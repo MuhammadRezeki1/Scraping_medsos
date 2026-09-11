@@ -1,6 +1,7 @@
 export type SchedulerQueryMode = "single" | "all_terms" | "separate";
 
 const SCHEDULER_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["kkb", ["kkb", "kelompok kriminal bersenjata", "kelompok separatis bersenjata"]],
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
   ["perampasan", ["perampasan", "perampas", "merampas", "dirampas", "rampas"]],

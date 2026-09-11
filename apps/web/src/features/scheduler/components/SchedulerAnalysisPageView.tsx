@@ -324,7 +324,7 @@ export function SchedulerAnalysisPageView({
                 report.proContra.kontraCount +
                 report.proContra.neutralCount
               ).toLocaleString("id-ID")}
-              description={`${report.proContra.proCount} pro · ${report.proContra.kontraCount} kontra · ${report.proContra.neutralCount} netral`}
+              description={`${report.proContra.proCount} pro · ${report.proContra.kontraCount} kontra · ${report.proContra.neutralCount} netral · ${report.commentCorpus.uniqueCount.toLocaleString("id-ID")} unik dari ${report.commentCorpus.capturedCount.toLocaleString("id-ID")} komentar schedule`}
             />
             <ReportMetric
               icon={<Clock3 className="h-4 w-4" />}

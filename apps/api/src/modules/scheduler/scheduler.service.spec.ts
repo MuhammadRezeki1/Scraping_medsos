@@ -417,6 +417,64 @@ describe("SchedulerService", () => {
     ]);
   });
 
+  it("reports schedule-only comment totals and preserves the top 10 display limit", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const serialize = (
+      service as unknown as {
+        serializeDailyReport(report: {
+          id: string;
+          title: string;
+          status: ReportStatus;
+          content: Record<string, unknown>;
+          updatedAt: Date;
+        }): {
+          commentCorpus: {
+            capturedCount: number;
+            uniqueCount: number;
+            displayedLimitPerPost: number;
+          };
+          sources: Array<{ topComments: unknown[] }>;
+        };
+      }
+    ).serializeDailyReport.bind(service);
+    const comments = Array.from({ length: 12 }, (_, index) => ({
+      id: `comment-${index}`,
+      author: `user-${index}`,
+      text: `Komentar schedule ${index}`,
+      likes: index,
+    }));
+
+    const report = serialize({
+      id: "report-schedule-corpus",
+      title: "Pantau MBG",
+      status: ReportStatus.PUBLISHED,
+      updatedAt: new Date("2026-09-10T05:30:00.000Z"),
+      content: {
+        scheduleCommentCorpus: [
+          {
+            datasetPostId: "post-1",
+            platform: "tiktok",
+            url: "https://www.tiktok.com/@media/video/mbg-1",
+            comments,
+          },
+        ],
+        sources: [
+          {
+            datasetPostId: "post-1",
+            platform: "tiktok",
+            url: "https://www.tiktok.com/@media/video/mbg-1",
+            topComments: comments,
+          },
+        ],
+      },
+    });
+
+    expect(report.commentCorpus).toEqual(
+      expect.objectContaining({ capturedCount: 12, uniqueCount: 12, displayedLimitPerPost: 10 }),
+    );
+    expect(report.sources[0]?.topComments).toHaveLength(10);
+  });
+
   it("validates the end-date boundary using the WIB calendar day", () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-08-20T18:30:00.000Z"));
     try {
@@ -966,7 +1024,7 @@ describe("SchedulerService", () => {
     expect(engineConfiguration({ ...base, topCommentsLimit: 999 }).topCommentsLimit).toBe(50);
   });
 
-  it("keeps broad social discovery while News remains official-media only", () => {
+  it("keeps every platform including News broad in general mode", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const configuration = (
       service as unknown as {
@@ -1060,10 +1118,10 @@ describe("SchedulerService", () => {
     expect(configuration.tasks[3]?.params).toMatchObject({
       keyword: "gibran",
       relevance_mode: "broad",
-      media_only: true,
-      official_media_source_ids: OFFICIAL_MEDIA_SOURCES.map((source) => source.id),
-      official_media_domains: OFFICIAL_MEDIA_SOURCES.map((source) => source.newsDomain),
+      media_only: false,
     });
+    expect(configuration.tasks[3]?.params).not.toHaveProperty("official_media_source_ids");
+    expect(configuration.tasks[3]?.params).not.toHaveProperty("official_media_domains");
   });
 
   it("keeps an explicit Instagram keyword phrase on keyword search", () => {
@@ -1351,7 +1409,7 @@ describe("SchedulerService", () => {
     expect(executions[0]?.jobs[0]).toMatchObject({ records: 0, resultAvailable: false });
   });
 
-  it("maps broad social collection and official News filters into the detail API", async () => {
+  it("maps broad collection including News into the detail API", async () => {
     const repository = {
       findById: jest.fn(async () => ({
         id: "scheduler-filter",
@@ -1403,7 +1461,7 @@ describe("SchedulerService", () => {
       label: "Umum",
       platforms: {
         tiktok: { mode: "general", label: "Umum" },
-        news: { mode: "official", label: "Media Resmi" },
+        news: { mode: "general", label: "Umum" },
       },
     });
   });

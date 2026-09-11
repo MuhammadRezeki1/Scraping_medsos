@@ -65,6 +65,25 @@ describe("scheduler query semantics", () => {
     );
   });
 
+  it("treats the expanded KKB wording as the same required concept", () => {
+    const query = "KKB Papua";
+    expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([
+      ["kkb", "kelompok kriminal bersenjata", "kelompok separatis bersenjata"],
+      ["papua"],
+    ]);
+    expect(
+      matchesSchedulerQuery(
+        "Kelompok kriminal bersenjata kembali beraksi di Papua Pegunungan",
+        query,
+        "all_terms",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSchedulerQuery("Kelompok separatis bersenjata di wilayah Papua", query, "all_terms"),
+    ).toBe(true);
+    expect(matchesSchedulerQuery("Peristiwa keamanan di Papua", query, "all_terms")).toBe(false);
+  });
+
   it("keeps RUU mandatory while accepting validated perampas root variations", () => {
     const query = "ruu AND perampasan AND aset";
     expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([

@@ -980,13 +980,25 @@ export class SchedulerService {
     );
     const latest = existingReports[0];
     if (!latest) throw new NotFoundException("Laporan analisis untuk eksekusi ini belum tersedia");
+    const previousContent = this.jsonRecord(latest.content);
     const serialized = await this.hydrateDailyReportSources(
       workspaceId,
       this.serializeDailyReport(latest),
+      false,
+      true,
     );
-    const sources = serialized.sources
+    const scheduleCorpus = this.scheduleCommentCorpus(previousContent, serialized.sources);
+    const sources: Array<Record<string, unknown>> = serialized.sources
       .map((source) => this.jsonRecord(source))
-      .filter((source): source is Record<string, unknown> => Boolean(source));
+      .filter((source): source is Record<string, unknown> => Boolean(source))
+      .map((source) => {
+        const comments = this.scheduleCommentsForSource(source, scheduleCorpus);
+        return {
+          ...source,
+          topComments: comments.slice(0, 10),
+          analysisComments: comments,
+        };
+      });
     if (sources.length === 0) {
       throw new ConflictException("Sumber laporan belum tersedia untuk analisis ulang");
     }
@@ -997,7 +1009,24 @@ export class SchedulerService {
       sources,
       { requireLiveAi: true },
     );
-    const previousContent = this.jsonRecord(latest.content);
+    const displaySources = sources.map((source) => {
+      const displaySource = { ...source };
+      delete displaySource.analysisComments;
+      return displaySource;
+    });
+    const persistedScheduleCorpus = sources.flatMap((source) => {
+      const comments = Array.isArray(source.analysisComments) ? source.analysisComments : [];
+      if (comments.length === 0) return [];
+      return [
+        {
+          datasetPostId: source.datasetPostId ?? null,
+          platform: String(source.platform ?? "unknown"),
+          url: String(source.url ?? ""),
+          capturedCount: comments.length,
+          comments,
+        },
+      ];
+    });
     const previousScraping = this.jsonRecord(previousContent?.scraping);
     await this.reports.create(workspaceId, userId, {
       investigationId: scheduler.investigationId,
@@ -1044,7 +1073,8 @@ export class SchedulerService {
           analysisDurationMs: Date.now() - startedAt,
           totalDurationMs: Date.now() - startedAt,
         },
-        sources,
+        scheduleCommentCorpus: persistedScheduleCorpus,
+        sources: displaySources,
       },
     });
     await this.record(workspaceId, userId, "scheduler.analysis.rerun", executionId);
@@ -1190,6 +1220,7 @@ export class SchedulerService {
               ...source,
               stance: stance.value,
               stanceBasis: stance.basis,
+              topComments: Array.isArray(source.topComments) ? source.topComments.slice(0, 10) : [],
             },
           ];
         })
@@ -1278,6 +1309,7 @@ export class SchedulerService {
             ? processingMetrics.totalDurationMs
             : null,
       },
+      commentCorpus: this.scheduleCommentCorpusStats(content, sources),
       sources,
     };
   }
@@ -1377,6 +1409,118 @@ export class SchedulerService {
       typeof author === "string" ? author.trim().toLocaleLowerCase("id-ID") : "";
     const normalizedText = text.trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
     return `${normalizedAuthor}|${normalizedText}`;
+  }
+
+  private rankedScheduleComments(values: unknown[]): Array<Record<string, unknown>> {
+    const unique = new Map<string, Record<string, unknown>>();
+    for (const value of values) {
+      const comment = this.jsonRecord(value);
+      if (!comment) continue;
+      const text = String(comment.text ?? comment.comment ?? comment.content ?? "").trim();
+      if (!text) continue;
+      const author = String(
+        comment.author ??
+          comment.authorUsername ??
+          comment.author_username ??
+          comment.username ??
+          "pengguna",
+      ).trim();
+      const id = String(comment.id ?? comment.commentId ?? comment.comment_id ?? "").trim();
+      const fingerprint = id ? `id:${id}` : this.reportCommentFingerprint(author, text);
+      const normalized = {
+        ...comment,
+        ...(id ? { id } : {}),
+        author: author || "pengguna",
+        text,
+        likes: Number(comment.likes ?? comment.likeCount ?? comment.like_count ?? 0) || 0,
+        replies: Number(comment.replies ?? comment.replyCount ?? comment.reply_count ?? 0) || 0,
+      };
+      const current = unique.get(fingerprint);
+      if (!current || Number(normalized.likes) > Number(current.likes ?? 0)) {
+        unique.set(fingerprint, normalized);
+      }
+    }
+    return [...unique.values()].sort((left, right) => {
+      const likes = Number(right.likes ?? 0) - Number(left.likes ?? 0);
+      if (likes !== 0) return likes;
+      return Number(right.replies ?? 0) - Number(left.replies ?? 0);
+    });
+  }
+
+  private scheduleCommentCorpus(
+    content: Record<string, unknown> | null,
+    legacySources: unknown[],
+  ): Map<string, Array<Record<string, unknown>>> {
+    const result = new Map<string, Array<Record<string, unknown>>>();
+    const entries = Array.isArray(content?.scheduleCommentCorpus)
+      ? content.scheduleCommentCorpus
+      : [];
+    const register = (source: Record<string, unknown>, values: unknown[]) => {
+      const comments = this.rankedScheduleComments(values);
+      const id = String(source.datasetPostId ?? "").trim();
+      const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+      const url = String(source.url ?? "");
+      if (id) result.set(`id:${id}`, comments);
+      if (url) result.set(`url:${platform}|${this.canonicalSourceUrl(url)}`, comments);
+    };
+    for (const value of entries) {
+      const entry = this.jsonRecord(value);
+      if (!entry || !Array.isArray(entry.comments)) continue;
+      register(entry, entry.comments);
+    }
+    if (result.size === 0) {
+      for (const value of legacySources) {
+        const source = this.jsonRecord(value);
+        if (!source || !Array.isArray(source.topComments)) continue;
+        register(source, source.topComments);
+      }
+    }
+    return result;
+  }
+
+  private scheduleCommentsForSource(
+    source: Record<string, unknown>,
+    corpus: Map<string, Array<Record<string, unknown>>>,
+  ): Array<Record<string, unknown>> {
+    const id = String(source.datasetPostId ?? "").trim();
+    if (id && corpus.has(`id:${id}`)) return corpus.get(`id:${id}`) ?? [];
+    const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+    const url = String(source.url ?? "");
+    if (url) return corpus.get(`url:${platform}|${this.canonicalSourceUrl(url)}`) ?? [];
+    return [];
+  }
+
+  private scheduleCommentCorpusStats(
+    content: Record<string, unknown> | null,
+    sources: Array<Record<string, unknown>>,
+  ) {
+    const corpus = this.scheduleCommentCorpus(content, sources);
+    const uniqueLists = new Set(corpus.values());
+    const fingerprints = new Set<string>();
+    const platformCounts: Record<string, number> = {};
+    let capturedCount = 0;
+    for (const comments of uniqueLists) {
+      capturedCount += comments.length;
+      for (const comment of comments) {
+        const fingerprint =
+          String(comment.id ?? "").trim() ||
+          this.reportCommentFingerprint(comment.author, comment.text);
+        if (fingerprint) fingerprints.add(fingerprint);
+      }
+    }
+    for (const source of sources) {
+      const comments = this.scheduleCommentsForSource(source, corpus);
+      if (comments.length === 0) continue;
+      const platform = String(source.platform ?? "unknown").toLocaleLowerCase("id-ID");
+      platformCounts[platform] = (platformCounts[platform] ?? 0) + comments.length;
+    }
+    return {
+      scope: "schedule" as const,
+      capturedCount,
+      uniqueCount: fingerprints.size,
+      displayedLimitPerPost: 10,
+      platformCounts,
+    };
   }
 
   private async hydrateDailyReportSources<T extends { sources: unknown[] }>(
@@ -1543,18 +1687,22 @@ export class SchedulerService {
           query: matchedQueries.join(", ") || String(source.query ?? ""),
           matchedQueries,
           masterTopic: post.masterTopic?.name ?? null,
-          topComments:
-            likedStoredComments.length > 0
-              ? likedStoredComments.map((comment) => ({
-                  author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
-                  text: comment.text,
-                  likes: Number(comment.likeCount),
-                }))
-              : Array.isArray(source.topComments)
-                ? source.topComments
-                    .filter((comment) => Number(this.jsonRecord(comment)?.likes ?? 0) > 0)
-                    .slice(0, 10)
-                : [],
+          topComments: (() => {
+            const snapshotComments = Array.isArray(source.topComments)
+              ? source.topComments
+                  .map((comment) => this.jsonRecord(comment))
+                  .filter((comment): comment is Record<string, unknown> => Boolean(comment))
+                  .filter((comment) => includeUnlikedComments || Number(comment.likes ?? 0) > 0)
+              : [];
+            if (snapshotComments.length > 0) {
+              return this.rankedScheduleComments(snapshotComments).slice(0, 10);
+            }
+            return likedStoredComments.map((comment) => ({
+              author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
+              text: comment.text,
+              likes: Number(comment.likeCount),
+            }));
+          })(),
         };
       }),
     );
@@ -2620,12 +2768,10 @@ export class SchedulerService {
     const platforms = Object.fromEntries(
       tasks.map((task) => {
         const taskMode =
-          task.platform === "news"
-            ? "official"
-            : (groupMode ??
-              (task.params.relevance_mode === "broad" || task.params.media_only === false
-                ? "general"
-                : "official"));
+          groupMode ??
+          (task.params.relevance_mode === "broad" || task.params.media_only === false
+            ? "general"
+            : "official");
         return [
           task.platform,
           {
@@ -2832,7 +2978,7 @@ export class SchedulerService {
             }
           }
         }
-        const officialNews = normalized.platform === "news";
+        const officialOnly = relevanceMode === "strict";
         if (
           normalized.platform === "instagram" ||
           normalized.platform === "tiktok" ||
@@ -2845,8 +2991,8 @@ export class SchedulerService {
           params.use_all_sessions = true;
         }
         params.relevance_mode = relevanceMode;
-        params.media_only = officialNews || relevanceMode === "strict";
-        if (relevanceMode === "broad" && !officialNews) {
+        params.media_only = officialOnly;
+        if (!officialOnly) {
           delete params.exclude_official_media;
           for (const key of [
             "official_media_source_ids",
@@ -2862,7 +3008,7 @@ export class SchedulerService {
           delete params.exclude_official_media;
           params.official_media_source_ids = [...ALL_OFFICIAL_MEDIA_IDS];
           params.official_media_domains = [...ALL_OFFICIAL_MEDIA_DOMAINS];
-          if (officialNews) {
+          if (normalized.platform === "news") {
             delete params.official_media_accounts;
             delete params.official_media_account;
           } else {

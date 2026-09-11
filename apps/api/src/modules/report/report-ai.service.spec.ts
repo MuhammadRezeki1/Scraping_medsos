@@ -1196,7 +1196,7 @@ describe("ReportAiService", () => {
     expect(result.netral).toHaveLength(0);
   });
 
-  it("normalizes provider stance aliases and omitted empty categories without retrying", async () => {
+  it("normalizes provider stance aliases with complete comment coverage", async () => {
     process.env.AI_API_KEY = "test-key";
     process.env.AI_MODEL = "test-model";
     const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
@@ -1208,6 +1208,7 @@ describe("ReportAiService", () => {
                 content: JSON.stringify({
                   SUPPORTING: [{ id: "comment-1" }],
                   OPPOSING: ["comment-2"],
+                  NEUTRAL: ["comment-3"],
                 }),
               },
             },
@@ -1338,7 +1339,7 @@ describe("ReportAiService", () => {
     expect(result.kontra).toEqual([expect.objectContaining({ commentId: "comment-2" })]);
   });
 
-  it("does not recursively split a structurally invalid stance response", async () => {
+  it("recursively splits an invalid stance response and preserves full coverage", async () => {
     const aiRouting = {
       candidates: jest.fn(async () => [
         {
@@ -1396,9 +1397,9 @@ describe("ReportAiService", () => {
       comments,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.degraded).toBe(true);
-    expect(result.model).toBe("local-keyword-fallback");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result.degraded).toBe(false);
+    expect(result.model).toBe("analyst");
     expect(
       new Set([...result.pro, ...result.kontra, ...result.netral].map((item) => item.commentId))
         .size,

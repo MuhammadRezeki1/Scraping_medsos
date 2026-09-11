@@ -780,12 +780,32 @@ export class ReportService {
     );
     const maximumTimeout = this.integerEnvironment(
       "AI_ANALYSIS_MAX_TIMEOUT_MS",
-      1_380_000,
+      2_100_000,
       baseTimeout,
       3_600_000,
     );
     const additionalSteps = Math.ceil(Math.max(0, postsPerPlatform - 20) / 10);
-    return Math.min(maximumTimeout, baseTimeout + additionalSteps * stepTimeout);
+    const commentCount = sources.reduce(
+      (total, source) =>
+        total +
+        (Array.isArray(source.analysisComments)
+          ? source.analysisComments.length
+          : Array.isArray(source.topComments)
+            ? source.topComments.length
+            : 0),
+      0,
+    );
+    const stanceBatches = Math.ceil(commentCount / this.commentStanceBatchSize());
+    const commentStepTimeout = this.integerEnvironment(
+      "AI_COMMENT_STANCE_TIMEOUT_STEP_MS",
+      30_000,
+      5_000,
+      120_000,
+    );
+    return Math.min(
+      maximumTimeout,
+      baseTimeout + additionalSteps * stepTimeout + stanceBatches * commentStepTimeout,
+    );
   }
 
   private async runDatabaseSourceAnalysis(
@@ -962,7 +982,6 @@ export class ReportService {
     return {
       analysis: {
         ...analysis,
-        ...(commentStance ? { commentStance } : {}),
         sourceCount: sources.length,
         failedJobs: 0,
         pendingJobs: 0,
@@ -997,14 +1016,19 @@ export class ReportService {
         completed: 0,
         total: plan.chunks.length + 3,
       });
-      // For hierarchical reports this is deterministic preprocessing, not a
-      // generation stage. It prevents several provider round trips from using
-      // the deadline needed by platform chunks, synthesis, executive analysis,
-      // and the final WhatsApp brief.
-      commentStance = this.ai.analyzeCommentStanceLocally({
-        context,
-        comments: stanceComments,
-      });
+      const classifiedStance = await this.timedReportAiStage(
+        "comment_stance",
+        async (signal) =>
+          options.skipLiveAi
+            ? this.ai.analyzeCommentStanceLocally({ context, comments: stanceComments })
+            : this.ai.analyzeCommentStance({ context, comments: stanceComments, signal }),
+        options.signal,
+        this.commentStanceStageTimeoutMs(stanceComments.length),
+      );
+      commentStance = classifiedStance;
+      if (options.requireLiveAi) {
+        this.assertLiveAiResult("analisis pro dan kontra", classifiedStance);
+      }
       this.throwIfOverallCancelled(options.signal);
       await this.reportAnalysisProgress(options, {
         stage: "comment_stance",
@@ -1251,7 +1275,6 @@ export class ReportService {
     return {
       analysis: {
         ...analysis,
-        ...(commentStance ? { commentStance } : {}),
         sourceCount: sources.length,
         failedJobs: 0,
         pendingJobs: 0,
@@ -1273,7 +1296,7 @@ export class ReportService {
                 .map((comment) => this.jsonRecord(comment))
                 .filter((comment): comment is Record<string, unknown> => comment !== null)
             : [];
-          const selectedComments = this.compactReportComments(rankedComments);
+          const selectedComments = this.compactReportComments(rankedComments, 200);
           return [
             `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
             `Source ID: ${String(source.datasetPostId ?? source.externalId ?? source.id ?? "")}`,
@@ -1302,27 +1325,48 @@ export class ReportService {
   private analysisSourcesWithinCommentBudget(
     sources: Array<Record<string, unknown>>,
   ): Array<Record<string, unknown>> {
-    const maximum = this.integerEnvironment("AI_ANALYSIS_MAX_COMMENTS", 200, 0, 200);
+    const maximum = this.integerEnvironment("AI_ANALYSIS_MAX_COMMENTS", 2_000, 0, 10_000);
     const queues = sources.map((source) =>
-      Array.isArray(source.topComments) ? [...source.topComments] : [],
+      Array.isArray(source.analysisComments)
+        ? [...source.analysisComments]
+        : Array.isArray(source.topComments)
+          ? [...source.topComments]
+          : [],
     );
     const selected = sources.map(() => [] as unknown[]);
+    const seen = new Set<string>();
     let selectedCount = 0;
     while (selectedCount < maximum) {
       let added = false;
       for (let index = 0; index < queues.length && selectedCount < maximum; index += 1) {
         const comment = queues[index]!.shift();
         if (comment === undefined) continue;
+        const record = this.jsonRecord(comment);
+        const text = String(record?.text ?? "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!text) continue;
+        const author = String(record?.author ?? record?.authorUsername ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLocaleLowerCase("id-ID");
+        const fingerprint = `${author}|${text.toLocaleLowerCase("id-ID")}`;
+        if (seen.has(fingerprint)) continue;
+        seen.add(fingerprint);
         selected[index]!.push(comment);
         selectedCount += 1;
         added = true;
       }
-      if (!added) break;
+      if (!added && !queues.some((queue) => queue.length > 0)) break;
     }
-    return sources.map((source, index) => ({
-      ...source,
-      ...(Array.isArray(source.topComments) ? { topComments: selected[index] } : {}),
-    }));
+    return sources.map((source, index) => {
+      const rest = { ...source };
+      delete rest.analysisComments;
+      return {
+        ...rest,
+        topComments: selected[index],
+      };
+    });
   }
 
   private compactIntermediateAnalysis(analysis: ReportAiAnalysis) {
@@ -1411,13 +1455,14 @@ export class ReportService {
     stage: string,
     work: (signal: AbortSignal) => Promise<T>,
     parentSignal?: AbortSignal,
+    timeoutOverrideMs?: number,
   ): Promise<T> {
     const startedAt = Date.now();
     const stageController = new AbortController();
     const signal = parentSignal
       ? AbortSignal.any([parentSignal, stageController.signal])
       : stageController.signal;
-    const timeoutMs = this.aiStageTimeoutMs();
+    const timeoutMs = timeoutOverrideMs ?? this.aiStageTimeoutMs();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -1447,20 +1492,16 @@ export class ReportService {
               .map((value) => this.jsonRecord(value))
               .filter((comment): comment is Record<string, unknown> => comment !== null)
           : [];
-        const selected = selectComments(comments, {
-          strategy: "top_engagement",
-          maxCandidates: COMMENT_CANDIDATE_LIMIT,
-          selectedLimit: 10,
-        }).selected;
-        return selected
+        return comments
           .map((comment, commentIndex) => ({
             ...comment,
             id:
               String(comment.externalId ?? "").trim() ||
               `schedule-${sourceIndex + 1}-${commentIndex + 1}`,
-            text: comment.text.trim(),
-            authorUsername: comment.author || "anonim",
-            likeCount: comment.likes,
+            text: String(comment.text ?? "").trim(),
+            authorUsername: String(comment.author ?? comment.authorUsername ?? "anonim"),
+            likeCount: Number(comment.likes ?? comment.likeCount ?? 0),
+            replies: Number(comment.replies ?? comment.replyCount ?? 0),
             platform:
               String(source.platform ?? "unknown")
                 .trim()
@@ -1474,10 +1515,20 @@ export class ReportService {
           Number(right.replies ?? 0) - Number(left.replies ?? 0) ||
           String(left.id).localeCompare(String(right.id)),
       );
-    const limit = this.integerEnvironment("AI_COMMENT_STANCE_MAX_COMMENTS", 40, 10, 200);
-    if (ranked.length <= limit) return ranked;
+    const unique = ranked.filter((comment, index, values) => {
+      const fingerprint = `${String(comment.authorUsername).toLocaleLowerCase("id-ID")}|${comment.text.toLocaleLowerCase("id-ID")}`;
+      return (
+        values.findIndex(
+          (candidate) =>
+            `${String(candidate.authorUsername).toLocaleLowerCase("id-ID")}|${candidate.text.toLocaleLowerCase("id-ID")}` ===
+            fingerprint,
+        ) === index
+      );
+    });
+    const limit = this.integerEnvironment("AI_COMMENT_STANCE_MAX_COMMENTS", 2_000, 10, 10_000);
+    if (unique.length <= limit) return unique;
     const byPlatform = new Map<string, typeof ranked>();
-    for (const comment of ranked) {
+    for (const comment of unique) {
       const platformComments = byPlatform.get(comment.platform) ?? [];
       platformComments.push(comment);
       byPlatform.set(comment.platform, platformComments);
@@ -1495,6 +1546,21 @@ export class ReportService {
       if (!added) break;
     }
     return balanced;
+  }
+
+  private commentStanceBatchSize(): number {
+    return this.integerEnvironment("AI_COMMENT_STANCE_BATCH_SIZE", 60, 10, 100);
+  }
+
+  private commentStanceStageTimeoutMs(commentCount: number): number {
+    const batches = Math.max(1, Math.ceil(commentCount / this.commentStanceBatchSize()));
+    const perBatch = this.integerEnvironment(
+      "AI_COMMENT_STANCE_STAGE_PER_BATCH_MS",
+      45_000,
+      10_000,
+      120_000,
+    );
+    return Math.min(1_800_000, Math.max(this.aiStageTimeoutMs(), batches * perBatch));
   }
 
   private reportSourceCoverage(sources: Array<Record<string, unknown>>): string {
@@ -1556,7 +1622,10 @@ export class ReportService {
     return this.truncateAtWord(lines.join("\n\n"), 6_500);
   }
 
-  private compactReportComments(comments: Array<Record<string, unknown>>): Array<{
+  private compactReportComments(
+    comments: Array<Record<string, unknown>>,
+    limit = FINAL_TOP_COMMENT_LIMIT,
+  ): Array<{
     author: string;
     text: string;
     categories: string[];
@@ -1581,7 +1650,7 @@ export class ReportService {
         text: this.truncateAtWord(text.replace(/[|\]]/g, " "), 180),
         categories: categories.length > 0 ? categories.slice(0, 3) : ["representative"],
       });
-      if (selected.length >= FINAL_TOP_COMMENT_LIMIT) break;
+      if (selected.length >= limit) break;
     }
     return selected;
   }

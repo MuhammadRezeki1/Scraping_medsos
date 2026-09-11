@@ -702,7 +702,7 @@ function ReportAnalysisDetail({ report }: { report: ReportDetail }) {
                         Lihat komentar teratas ({source.topComments.length})
                       </summary>
                       <div className="divide-y divide-border border-t border-border">
-                        {source.topComments.map((comment, index) => (
+                        {source.topComments.slice(0, 10).map((comment, index) => (
                           <div key={`${comment.author}-${index}`} className="p-3">
                             <div className="flex justify-between gap-2">
                               <span className="font-semibold">{comment.author}</span>

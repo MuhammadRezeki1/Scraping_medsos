@@ -286,6 +286,13 @@ export interface SchedulerDailyReport {
     analysisDurationMs: number | null;
     totalDurationMs: number | null;
   };
+  commentCorpus: {
+    scope: "schedule";
+    capturedCount: number;
+    uniqueCount: number;
+    displayedLimitPerPost: number;
+    platformCounts: Record<string, number>;
+  };
   sources: Array<{
     datasetPostId?: string;
     platform: string;

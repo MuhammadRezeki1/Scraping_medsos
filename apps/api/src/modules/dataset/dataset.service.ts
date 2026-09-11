@@ -1497,7 +1497,7 @@ export class DatasetService {
         // Relevance and source ownership are separate concerns. Strict social
         // searches still collect public creators; the required term groups
         // enforce topic precision after discovery.
-        media_only: platform === "news",
+        media_only: false,
         dataset_keyword_id: keyword.id,
         master_topic_id: keyword.masterTopicId,
         master_topic: keyword.masterTopic.name,

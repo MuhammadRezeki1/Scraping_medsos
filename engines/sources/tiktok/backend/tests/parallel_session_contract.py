@@ -111,7 +111,11 @@ class TikTokSessionRollingTests(unittest.TestCase):
             time.sleep(0.02)
             with lock:
                 active -= 1
-            return {"success": True, "posts": []}
+            return {
+                "success": True,
+                "posts": [{"video_id": f"video-{index}"} for index in range(60)],
+                "search_diagnostics": {"stop_reason": "target_reached"},
+            }
 
         with (
             patch.object(search, "_parallel_session_lanes", return_value=lanes),
@@ -137,6 +141,205 @@ class TikTokSessionRollingTests(unittest.TestCase):
         self.assertEqual(result["session_parallel"]["skipped_lanes"], 5)
         self.assertFalse(result["session_parallel"]["fallback_used"])
         self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 1)
+
+    def test_deadline_shortfall_returns_first_checkpoint_without_second_lane(self) -> None:
+        lanes = [
+            {"id": f"tt-{index}", "session_file": f"session-{index}.json", "profile_dir": "x"}
+            for index in range(3)
+        ]
+        results = [
+            {
+                "success": True,
+                "posts": [{"video_id": "first"}],
+                "search_diagnostics": {
+                    "deadline_reached": True,
+                    "stop_reason": "deadline_reached",
+                },
+            },
+            {
+                "success": True,
+                "posts": [{"video_id": "first"}, {"video_id": "second"}],
+                "search_diagnostics": {"stop_reason": "queries_exhausted"},
+            },
+        ]
+
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(search, "_run_search_keyword", side_effect=results) as run_keyword,
+            patch.object(search, "_mark_lane_used"),
+        ):
+            result = search._run_parallel_search(
+                keyword="KKB Papua",
+                hashtag="",
+                max_posts=300,
+                media_only=False,
+                official_media_accounts=[],
+                expanded_terms=[],
+                session_concurrency=1,
+                use_all_sessions=True,
+                new_candidate_target=3,
+            )
+
+        self.assertEqual(run_keyword.call_count, 1)
+        self.assertEqual([post["video_id"] for post in result["posts"]], ["first"])
+        self.assertEqual(result["session_parallel"]["attempted_lanes"], 1)
+        self.assertEqual(result["session_parallel"]["successful_lanes"], 1)
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["target_shortfall"], 2)
+
+    def test_expired_request_does_not_start_a_stale_browser_lane(self) -> None:
+        lanes = [
+            {"id": "tt-0", "session_file": "session-0.json", "profile_dir": "x"}
+        ]
+
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(search, "_run_search_keyword") as run_keyword,
+            patch.object(search, "_mark_lane_used") as mark_used,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "request deadline reached"):
+                search._run_parallel_search(
+                    keyword="KKB Papua",
+                    hashtag="",
+                    max_posts=300,
+                    media_only=False,
+                    official_media_accounts=[],
+                    expanded_terms=[],
+                    session_concurrency=1,
+                    use_all_sessions=True,
+                    request_deadline_monotonic=time.monotonic() - 1,
+                )
+
+        run_keyword.assert_not_called()
+        mark_used.assert_not_called()
+
+    def test_lane_timeout_is_capped_below_the_outer_request_deadline(self) -> None:
+        lanes = [
+            {"id": "tt-0", "session_file": "session-0.json", "profile_dir": "x"}
+        ]
+
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(
+                search,
+                "_run_search_keyword",
+                return_value={
+                    "success": True,
+                    "partial": True,
+                    "posts": [{"video_id": "checkpoint"}],
+                    "search_diagnostics": {"stop_reason": "hard_timeout_checkpoint"},
+                },
+            ) as run_keyword,
+            patch.object(search, "_mark_lane_used"),
+        ):
+            result = search._run_parallel_search(
+                keyword="KKB Papua",
+                hashtag="",
+                max_posts=300,
+                media_only=False,
+                official_media_accounts=[],
+                expanded_terms=[],
+                session_concurrency=1,
+                use_all_sessions=True,
+                request_deadline_monotonic=time.monotonic() + 100,
+            )
+
+        self.assertEqual(result["posts"][0]["video_id"], "checkpoint")
+        self.assertLessEqual(run_keyword.call_args.kwargs["timeout_cap_seconds"], 90)
+
+    def test_merged_recall_clears_stale_partial_state_after_target_is_met(self) -> None:
+        result = search._merge_parallel_results(
+            [
+                {
+                    "success": True,
+                    "partial": True,
+                    "target_shortfall": 1,
+                    "posts": [{"video_id": "first"}],
+                    "search_diagnostics": {
+                        "deadline_reached": True,
+                        "stop_reason": "deadline_reached",
+                    },
+                },
+                {
+                    "success": True,
+                    "posts": [{"video_id": "second"}],
+                    "search_diagnostics": {"stop_reason": "queries_exhausted"},
+                },
+            ],
+            limit=2,
+            lanes=2,
+            errors=[],
+            max_concurrent_lanes=1,
+            attempted_lanes=2,
+            new_candidate_target=2,
+        )
+
+        self.assertFalse(result["partial"])
+        self.assertEqual(result["target_shortfall"], 0)
+
+    def test_keyword_budget_scales_and_stays_below_request_timeout(self) -> None:
+        self.assertEqual(search._keyword_search_budget(10), 165)
+        self.assertEqual(search._keyword_search_budget(50), 165)
+        self.assertEqual(search._keyword_search_budget(300), 240)
+        self.assertEqual(search._keyword_search_budget(500), 240)
+
+    def test_hard_timeout_returns_the_last_valid_checkpoint(self) -> None:
+        def timed_out(_script_path, _timeout, _cwd, env, _tag):
+            Path(env["SIOS_SEARCH_RESULT_FILE"]).write_text(
+                json.dumps(
+                    {
+                        "success": True,
+                        "posts": [{"video_id": "kept-before-timeout"}],
+                        "total_fetched": 1,
+                        "search_diagnostics": {"stop_reason": "in_progress"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return search.subprocess.CompletedProcess([], 124, "", "hard timeout")
+
+        with patch.object(search, "_run_isolated_python", side_effect=timed_out):
+            result = search._run_search_subprocess(
+                "pass",
+                timeout=1,
+                tag="tt-checkpoint-contract",
+            )
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["partial"])
+        self.assertTrue(result["timeout_recovered"])
+        self.assertEqual(result["posts"][0]["video_id"], "kept-before-timeout")
+        self.assertEqual(
+            result["search_diagnostics"]["stop_reason"],
+            "hard_timeout_checkpoint",
+        )
+
+    def test_teardown_timeout_does_not_downgrade_a_completed_checkpoint(self) -> None:
+        def timed_out(_script_path, _timeout, _cwd, env, _tag):
+            Path(env["SIOS_SEARCH_RESULT_FILE"]).write_text(
+                json.dumps(
+                    {
+                        "success": True,
+                        "partial": False,
+                        "target_shortfall": 0,
+                        "posts": [{"video_id": "complete-before-teardown"}],
+                        "search_diagnostics": {"stop_reason": "target_reached"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return search.subprocess.CompletedProcess([], 124, "", "hard timeout")
+
+        with patch.object(search, "_run_isolated_python", side_effect=timed_out):
+            result = search._run_search_subprocess(
+                "pass",
+                timeout=1,
+                tag="tt-complete-checkpoint-contract",
+            )
+
+        self.assertFalse(result["partial"])
+        self.assertTrue(result["timeout_recovered"])
+        self.assertEqual(result["search_diagnostics"]["stop_reason"], "target_reached")
 
     def test_invalid_session_fails_over_once_then_stops_after_success(self) -> None:
         lanes = [

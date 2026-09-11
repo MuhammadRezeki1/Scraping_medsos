@@ -585,12 +585,11 @@ function taskForPlatform(
   const timezone = "Asia/Jakarta";
   const effectiveOfficialMediaIds =
     relevanceMode === "strict" ? [...ALL_OFFICIAL_MEDIA_IDS] : officialMediaIds;
-  const selectedMedia =
-    platform === "news" && relevanceMode === "broad"
-      ? OFFICIAL_MEDIA_OPTIONS
-      : OFFICIAL_MEDIA_OPTIONS.filter((source) => effectiveOfficialMediaIds.includes(source.id));
+  const selectedMedia = OFFICIAL_MEDIA_OPTIONS.filter((source) =>
+    effectiveOfficialMediaIds.includes(source.id),
+  );
   const officialMediaParams =
-    relevanceMode === "strict" || platform === "news"
+    relevanceMode === "strict"
       ? {
           official_media_source_ids: effectiveOfficialMediaIds,
           official_media_accounts: selectedMedia.map((source) =>
@@ -619,8 +618,7 @@ function taskForPlatform(
             use_all_sessions: true,
           }),
     relevance_mode: relevanceMode,
-    media_only: platform === "news" || relevanceMode === "strict",
-    ...(relevanceMode === "broad" && platform !== "news" ? { exclude_official_media: true } : {}),
+    media_only: relevanceMode === "strict",
     ...officialMediaParams,
     ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),
   };
@@ -1870,7 +1868,7 @@ export function SchedulerView() {
                     className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                   >
                     <option value="strict">Media Resmi - seluruh sumber terverifikasi</option>
-                    <option value="broad">Umum - seluruh akun publik</option>
+                    <option value="broad">Umum - akun publik dan media resmi</option>
                   </select>
                   <p className="font-sans text-[11px] text-muted-foreground">
                     Pilihan ini mengatur sumber akun. Aturan kecocokan keyword mengikuti mode di
@@ -2137,7 +2135,8 @@ export function SchedulerView() {
                     />
                     <p className="font-sans text-[11px] text-muted-foreground">
                       Top 1-50 postingan untuk setiap keyword pada setiap platform setelah filter,
-                      deduplikasi, dan ranking kandidat.
+                      deduplikasi, dan ranking kandidat. Engine tetap mengambil sekitar 300 kandidat
+                      meskipun target tampilan di bawah 30.
                     </p>
                   </div>
 
