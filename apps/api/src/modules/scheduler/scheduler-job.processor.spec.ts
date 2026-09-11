@@ -149,6 +149,38 @@ describe("SchedulerJobProcessor", () => {
     expect(analyzer).toHaveBeenCalledTimes(1);
   });
 
+  it("checks cancellation through the lightweight status query", async () => {
+    const repository = {
+      findExecutionStatus: jest.fn(async () => ({ id: "execution-1", status: JobStatus.RUNNING })),
+      findExecution: jest.fn(),
+    };
+    const processor = new SchedulerJobProcessor(repository as never, {} as never, {} as never);
+    const isExecutionCancelled = (
+      processor as unknown as {
+        isExecutionCancelled(value: SchedulerQueueMessage): Promise<boolean>;
+      }
+    ).isExecutionCancelled.bind(processor);
+
+    await expect(isExecutionCancelled(message)).resolves.toBe(false);
+    expect(repository.findExecutionStatus).toHaveBeenCalledWith("workspace-1", "execution-1");
+    expect(repository.findExecution).not.toHaveBeenCalled();
+  });
+
+  it("recognizes Prisma pool exhaustion as a recoverable database timeout", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const isDatabasePoolTimeout = (
+      processor as unknown as { isDatabasePoolTimeout(error: unknown): boolean }
+    ).isDatabasePoolTimeout.bind(processor);
+
+    expect(isDatabasePoolTimeout({ code: "P2024" })).toBe(true);
+    expect(
+      isDatabasePoolTimeout(
+        new Error("Timed out fetching a new connection from the connection pool."),
+      ),
+    ).toBe(true);
+    expect(isDatabasePoolTimeout(new Error("provider timeout"))).toBe(false);
+  });
+
   it("sums separate keyword scrape coverage without double-counting retries", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {

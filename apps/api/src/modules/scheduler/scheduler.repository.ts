@@ -34,25 +34,43 @@ export class SchedulerRepository {
   }
 
   list(workspaceId: string) {
-    return this.prisma.scheduler.findMany({
-      where: { workspaceId, deletedAt: null },
-      include: {
-        investigation: { select: { id: true, title: true } },
-        executions: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          include: {
-            engineJobs: {
-              include: { engine: { select: { platform: true, name: true } } },
-              orderBy: { createdAt: "asc" },
+    return this.prisma.scheduler
+      .findMany({
+        where: { workspaceId, deletedAt: null },
+        include: {
+          investigation: { select: { id: true, title: true } },
+          executions: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            include: {
+              engineJobs: {
+                select: {
+                  status: true,
+                  input: true,
+                  startedAt: true,
+                  finishedAt: true,
+                  createdAt: true,
+                  updatedAt: true,
+                  engine: { select: { platform: true, name: true } },
+                },
+                orderBy: { createdAt: "asc" },
+              },
             },
           },
+          queueItems: { orderBy: { createdAt: "desc" }, take: 1 },
+          _count: { select: { executions: true, queueItems: true } },
         },
-        queueItems: { orderBy: { createdAt: "desc" }, take: 1 },
-        _count: { select: { executions: true, queueItems: true } },
-      },
-      orderBy: { updatedAt: "desc" },
-    });
+        orderBy: { updatedAt: "desc" },
+      })
+      .then((schedulers) =>
+        schedulers.map((scheduler) => ({
+          ...scheduler,
+          executions: scheduler.executions.map((execution) => ({
+            ...execution,
+            engineJobs: execution.engineJobs.map((job) => ({ ...job, output: null })),
+          })),
+        })),
+      );
   }
 
   findById(workspaceId: string, id: string) {
@@ -205,6 +223,13 @@ export class SchedulerRepository {
           orderBy: { createdAt: "asc" },
         },
       },
+    });
+  }
+
+  findExecutionStatus(workspaceId: string, id: string) {
+    return this.prisma.schedulerExecution.findFirst({
+      where: { id, workspaceId },
+      select: { id: true, status: true },
     });
   }
 

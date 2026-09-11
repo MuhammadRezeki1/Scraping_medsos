@@ -1,6 +1,51 @@
 import { SchedulerRepository } from "./scheduler.repository";
 
 describe("SchedulerRepository", () => {
+  it("loads scheduler polling progress without raw engine output", async () => {
+    let receivedQuery: Record<string, unknown> | undefined;
+    const findMany = jest.fn(async (query: Record<string, unknown>) => {
+      receivedQuery = query;
+      return [
+        {
+          id: "scheduler-1",
+          executions: [
+            {
+              id: "execution-1",
+              engineJobs: [
+                {
+                  status: "RUNNING",
+                  input: {},
+                  engine: { platform: "instagram", name: "Instagram" },
+                },
+              ],
+            },
+          ],
+        },
+      ];
+    });
+    const repository = new SchedulerRepository({ scheduler: { findMany } } as never);
+
+    const schedulers = await repository.list("workspace-1");
+
+    const include = receivedQuery?.include as {
+      executions?: { include?: { engineJobs?: { select?: Record<string, unknown> } } };
+    };
+    expect(include.executions?.include?.engineJobs?.select).not.toHaveProperty("output");
+    expect(schedulers[0]?.executions[0]?.engineJobs[0]).toMatchObject({ output: null });
+  });
+
+  it("checks execution cancellation using status-only projection", async () => {
+    const findFirst = jest.fn(async () => ({ id: "execution-1", status: "RUNNING" }));
+    const repository = new SchedulerRepository({ schedulerExecution: { findFirst } } as never);
+
+    await repository.findExecutionStatus("workspace-1", "execution-1");
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: "execution-1", workspaceId: "workspace-1" },
+      select: { id: true, status: true },
+    });
+  });
+
   it("filters execution reports in PostgreSQL instead of loading workspace report bodies", async () => {
     const findMany = jest.fn(async () => []);
     const repository = new SchedulerRepository({ report: { findMany } } as never);

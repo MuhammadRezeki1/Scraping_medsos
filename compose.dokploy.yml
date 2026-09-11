@@ -399,6 +399,8 @@ services:
       API_HOST: 0.0.0.0
       # ── Database (external managed) ──
       DATABASE_URL: ${DATABASE_URL}
+      DATABASE_POOL_CONNECTION_LIMIT: ${DATABASE_POOL_CONNECTION_LIMIT:-15}
+      DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-30}
       # ── Redis & RabbitMQ (internal services) ──
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672

@@ -3,6 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import { config as loadEnv } from "dotenv";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { databaseUrlWithPoolSettings } from "./database-url";
 
 const envFiles = [
   join(process.cwd(), ".env"),
@@ -19,6 +20,11 @@ for (const envFile of envFiles) {
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  constructor() {
+    const datasourceUrl = databaseUrlWithPoolSettings(process.env.DATABASE_URL);
+    super(datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : {});
+  }
+
   async onModuleInit(): Promise<void> {
     await this.$connect();
   }

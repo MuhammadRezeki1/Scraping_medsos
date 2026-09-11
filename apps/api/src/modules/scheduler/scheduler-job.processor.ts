@@ -334,6 +334,7 @@ export interface SchedulerQueueMessage {
   correlationId?: string;
   schedulerCreatedAt?: string;
   hasPriorExecutions?: boolean;
+  databaseRecoveryAttempt?: number;
 }
 
 type SchedulerActorTask = NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number];
@@ -758,11 +759,19 @@ export class SchedulerJobProcessor {
         .catch(() => undefined);
       missionSucceeded = true;
     } catch (error) {
-      const latestExecution = await this.repository.findExecution(
-        message.workspaceId,
-        message.executionId,
-      );
-      if (!latestExecution || latestExecution.status === JobStatus.CANCELLED) {
+      const databaseRecoveryAttempt = Math.max(0, message.databaseRecoveryAttempt ?? 0);
+      if (this.isDatabasePoolTimeout(error) && databaseRecoveryAttempt < 2) {
+        const delayMs = 1_000 * 2 ** databaseRecoveryAttempt;
+        this.logger.warn(
+          `Database pool sementara penuh untuk execution ${message.executionId}; melanjutkan misi dari job tersimpan dalam ${delayMs}ms (${databaseRecoveryAttempt + 1}/2)`,
+        );
+        await this.delay(delayMs);
+        return this.process({
+          ...message,
+          databaseRecoveryAttempt: databaseRecoveryAttempt + 1,
+        });
+      }
+      if (await this.isExecutionCancelled(message)) {
         return;
       }
       missionSucceeded = false;
@@ -4362,8 +4371,43 @@ export class SchedulerJobProcessor {
   }
 
   private async isExecutionCancelled(message: SchedulerQueueMessage): Promise<boolean> {
-    const execution = await this.repository.findExecution(message.workspaceId, message.executionId);
-    return !execution || execution.status === JobStatus.CANCELLED;
+    const statusLoader = (
+      this.repository as SchedulerRepository & {
+        findExecutionStatus?: SchedulerRepository["findExecutionStatus"];
+      }
+    ).findExecutionStatus;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const execution =
+          typeof statusLoader === "function"
+            ? await statusLoader.call(this.repository, message.workspaceId, message.executionId)
+            : await this.repository.findExecution(message.workspaceId, message.executionId);
+        return !execution || execution.status === JobStatus.CANCELLED;
+      } catch (error) {
+        if (!this.isDatabasePoolTimeout(error)) throw error;
+        if (attempt < 2) {
+          await this.delay(250 * 2 ** attempt);
+          continue;
+        }
+        // A saturated read must not turn a healthy scrape into FAILED. The next
+        // checkpoint will observe an operator cancellation once the pool frees.
+        this.logger.warn(
+          `Pengecekan status execution ${message.executionId} ditunda karena database pool penuh`,
+        );
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private isDatabasePoolTimeout(error: unknown): boolean {
+    if (typeof error !== "object" || error === null) return false;
+    const candidate = error as { code?: unknown; message?: unknown };
+    return (
+      candidate.code === "P2024" ||
+      (typeof candidate.message === "string" &&
+        /timed out fetching a new connection from the connection pool/i.test(candidate.message))
+    );
   }
 
   private isReportPlatform(
