@@ -1962,10 +1962,10 @@ export class DatasetService {
       select: { input: true, finishedAt: true },
       orderBy: { finishedAt: "desc" },
     });
-    const configured = Number(process.env.DATASET_INTER_KEYWORD_COOLDOWN_MS ?? 30_000);
+    const configured = Number(process.env.DATASET_INTER_KEYWORD_COOLDOWN_MS ?? 120_000);
     const cooldownMs = Number.isFinite(configured)
       ? Math.min(5 * 60_000, Math.max(5_000, Math.trunc(configured)))
-      : 30_000;
+      : 120_000;
     return datasetKeywordCooldownRemaining({
       previousKeywordId: datasetKeywordId(latest?.input) ?? null,
       nextKeywordId,

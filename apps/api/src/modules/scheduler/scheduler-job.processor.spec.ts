@@ -2,6 +2,7 @@ import { JobStatus } from "@prisma/client";
 import {
   adaptiveGeneralCandidatePoolLimit,
   instagramGeneralCandidatePoolLimit,
+  schedulerAdaptiveRecoveryRounds,
   schedulerCandidatePoolLimit,
   schedulerInlineRetryDelayMs,
   SCHEDULER_UNIQUE_CANDIDATE_TARGET,
@@ -38,6 +39,11 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
+  it("limits adaptive recovery to three rounds for a new queue keyword and two for an existing one", () => {
+    expect(schedulerAdaptiveRecoveryRounds(false)).toBe(3);
+    expect(schedulerAdaptiveRecoveryRounds(true)).toBe(2);
+  });
+
   it("caps the configured displayed comments per post at 50", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const scheduledTopCommentsLimit = (
@@ -504,11 +510,14 @@ describe("SchedulerJobProcessor", () => {
   });
 
   it("links Schedule tasks to the matching Dataset Center keyword", async () => {
-    const findMany = jest
-      .fn()
-      .mockResolvedValue([
-        { id: "keyword-gempa", keyword: "Gempa NTT", masterTopicId: "topic-bencana" },
-      ]);
+    const findMany = jest.fn().mockResolvedValue([
+      {
+        id: "keyword-gempa",
+        keyword: "Gempa NTT",
+        masterTopicId: "topic-bencana",
+        createdAt: new Date("2026-09-01T00:00:00.000Z"),
+      },
+    ]);
     const processor = new SchedulerJobProcessor(
       {} as never,
       {} as never,
@@ -531,6 +540,7 @@ describe("SchedulerJobProcessor", () => {
     ).withDatasetKeywordContext(
       {
         ...message,
+        schedulerCreatedAt: "2026-09-02T00:00:00.000Z",
         configuration: { type: "engine_actor_group", tasks: [] },
       },
       [
@@ -552,6 +562,7 @@ describe("SchedulerJobProcessor", () => {
     expect(linked[0]?.params).toMatchObject({
       dataset_keyword: "Gempa NTT",
       dataset_keyword_id: "keyword-gempa",
+      dataset_keyword_preexisting: true,
       master_topic_id: "topic-bencana",
       crawl_mode: "SCHEDULE_REFRESH",
       dataset_cycle_day: `schedule-${message.executionId}`,
@@ -1018,7 +1029,7 @@ describe("SchedulerJobProcessor", () => {
     expect(twitterCalls[0]?.[1].params.limit).toBe(300);
   });
 
-  it("uses every distinct recovery lane when raw coverage is full but engagement coverage is short", async () => {
+  it("caps an existing Dataset Center keyword at two recovery lanes", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -1097,7 +1108,12 @@ describe("SchedulerJobProcessor", () => {
               platform: "twitter",
               actor: "twitter_search_tweets",
               mode: "async",
-              params: { keyword: "Jokowi Gibran", limit: 50, lookback_days: 14 },
+              params: {
+                keyword: "Jokowi Gibran",
+                limit: 50,
+                lookback_days: 14,
+                dataset_keyword_preexisting: true,
+              },
             },
           ],
         },
@@ -1108,11 +1124,10 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(4);
+    expect(twitterCalls).toHaveLength(3);
     expect(twitterCalls.slice(1).map((call) => call[1].params.schedule_query_variant)).toEqual([
       "twitter-coverage-lane-1",
       "twitter-coverage-lane-2",
-      "twitter-coverage-lane-3",
     ]);
     for (const call of twitterCalls) {
       expect(call[1].params).not.toHaveProperty("minLikes");

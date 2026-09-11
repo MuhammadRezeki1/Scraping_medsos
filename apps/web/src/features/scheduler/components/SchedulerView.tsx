@@ -918,7 +918,6 @@ export function SchedulerView() {
     useState<CommentSelectionStrategy>("top_engagement");
   const [scheduleTimes, setScheduleTimes] = useState<DailyScheduleSlot[]>([
     { hour: 8, minute: 0 },
-    { hour: 13, minute: 0 },
     { hour: 20, minute: 0 },
   ]);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
@@ -1043,10 +1042,9 @@ export function SchedulerView() {
         setCommentSelectionStrategy(schedulerCommentStrategy(draft.commentSelectionStrategy));
         setScheduleTimes(
           Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
-            ? draft.scheduleTimes.slice(0, 3)
+            ? draft.scheduleTimes.slice(0, 2)
             : [
                 { hour: 8, minute: 0 },
-                { hour: 13, minute: 0 },
                 { hour: 20, minute: 0 },
               ],
         );
@@ -1243,7 +1241,6 @@ export function SchedulerView() {
     setCommentSelectionStrategy("top_engagement");
     setScheduleTimes([
       { hour: 8, minute: 0 },
-      { hour: 13, minute: 0 },
       { hour: 20, minute: 0 },
     ]);
     setIntervalMinutes(60);
@@ -1331,7 +1328,7 @@ export function SchedulerView() {
       ),
     });
     setCommentSelectionStrategy(schedulerCommentStrategy(configuration.commentSelectionStrategy));
-    setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 3));
+    setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 2));
     setFrequencyMode(configuration.recurrenceMode ?? "daily");
     setScheduleWeekdays(
       configuration.scheduleWeekdays?.length ? configuration.scheduleWeekdays : [1],

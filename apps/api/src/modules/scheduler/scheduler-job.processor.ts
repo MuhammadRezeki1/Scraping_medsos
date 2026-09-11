@@ -41,7 +41,9 @@ const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
 export const SCHEDULER_UNIQUE_CANDIDATE_TARGET = 300;
 const SCHEDULER_EXCLUDED_ID_LIMIT = 1_000;
-const SCHEDULER_MAX_DISCOVERY_ROUNDS = 8;
+const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 3;
+const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 2;
+const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 2 * 60_000;
 const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
 const TWITTER_GENERAL_MAX_POOL = 350;
@@ -55,6 +57,12 @@ export function schedulerInlineRetryDelayMs(
 ): number | null {
   const requested = Math.max(0, reliabilityDelayMs, providerCooldownMs);
   return requested > MAX_INLINE_SCHEDULER_RETRY_MS ? null : requested;
+}
+
+export function schedulerAdaptiveRecoveryRounds(keywordAlreadyQueued: boolean): number {
+  return keywordAlreadyQueued
+    ? SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS
+    : SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS;
 }
 
 export function instagramGeneralCandidatePoolLimit(target: number): number {
@@ -324,6 +332,8 @@ export interface SchedulerQueueMessage {
   };
   queuedAt: string;
   correlationId?: string;
+  schedulerCreatedAt?: string;
+  hasPriorExecutions?: boolean;
 }
 
 type SchedulerActorTask = NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number];
@@ -960,6 +970,19 @@ export class SchedulerJobProcessor {
           pendingCommentSearchReferences.push(...searchReferences);
         }
       }
+      const hasNextQuery = queryOrder.indexOf(query) < queryOrder.length - 1;
+      if (hasNextQuery && !(await this.isExecutionCancelled(message))) {
+        const cooldownMs = this.interKeywordCooldownMs();
+        if (cooldownMs > 0) {
+          await this.updateMissionProgress(message.workspaceId, message.executionId, {
+            currentPlatform: null,
+            currentTask: `Cooldown keyword ${Math.ceil(cooldownMs / 60_000)} menit sebelum keyword berikutnya`,
+            worker: "scheduler-keyword-queue",
+            updatedAt: new Date().toISOString(),
+          });
+          await this.delay(cooldownMs);
+        }
+      }
     }
 
     if (
@@ -974,10 +997,28 @@ export class SchedulerJobProcessor {
       stored = await this.datasetSourcesForSchedule(message, queryOrder);
       candidateStored =
         (await this.datasetCandidatePoolForSchedule(message, queryOrder)) ?? candidateStored;
-      const maximumRecoveryRounds = SCHEDULER_MAX_DISCOVERY_ROUNDS;
-
       for (const logicalQuery of queryOrder) {
         if (!refreshedQueries.has(logicalQuery)) continue;
+        const maximumRecoveryRounds = schedulerAdaptiveRecoveryRounds(
+          tasks.some(
+            (task) =>
+              normalizeEntityText(this.queryFromParams(task.params)) ===
+                normalizeEntityText(logicalQuery) &&
+              task.params.dataset_keyword_preexisting === true,
+          ),
+        );
+        this.logger.log(
+          JSON.stringify({
+            event: "scheduler_adaptive_recovery_budget",
+            executionId: message.executionId,
+            keyword: logicalQuery,
+            keywordQueueState:
+              maximumRecoveryRounds === SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS
+                ? "existing"
+                : "new",
+            maximumRecoveryRounds,
+          }),
+        );
         let forceTwitterExpansion = false;
         let twitterExpansionComplete = false;
         const noNewRounds: Partial<Record<SourcePlatform, number>> = {};
@@ -1540,7 +1581,7 @@ export class SchedulerJobProcessor {
         deletedAt: null,
         OR: queries.map((keyword) => ({ keyword: { equals: keyword, mode: "insensitive" } })),
       },
-      select: { id: true, keyword: true, masterTopicId: true },
+      select: { id: true, keyword: true, masterTopicId: true, createdAt: true },
     });
     const byKeyword = new Map(
       keywords.map((keyword) => [normalizeEntityText(keyword.keyword), keyword]),
@@ -1549,11 +1590,19 @@ export class SchedulerJobProcessor {
       const query = String(task.params.dataset_keyword ?? this.queryFromParams(task.params)).trim();
       const keyword = byKeyword.get(normalizeEntityText(query));
       if (!keyword) return task;
+      const schedulerCreatedAt = Date.parse(message.schedulerCreatedAt ?? "");
+      const keywordCreatedAt = new Date(keyword.createdAt).getTime();
+      const existedBeforeScheduler =
+        Number.isFinite(schedulerCreatedAt) &&
+        Number.isFinite(keywordCreatedAt) &&
+        keywordCreatedAt <= schedulerCreatedAt;
       return {
         ...task,
         params: {
           ...task.params,
           dataset_keyword_id: keyword.id,
+          dataset_keyword_preexisting:
+            message.hasPriorExecutions === true || existedBeforeScheduler,
           master_topic_id: keyword.masterTopicId,
           crawl_mode: "SCHEDULE_REFRESH",
           dataset_cycle_day: `schedule-${message.executionId}`,
@@ -6158,5 +6207,13 @@ export class SchedulerJobProcessor {
 
   private delay(milliseconds: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+
+  private interKeywordCooldownMs(): number {
+    const configured = process.env.SCHEDULER_INTER_KEYWORD_COOLDOWN_MS;
+    if (configured === undefined && process.env.NODE_ENV === "test") return 0;
+    const value = Number(configured ?? DEFAULT_INTER_KEYWORD_COOLDOWN_MS);
+    if (!Number.isFinite(value)) return DEFAULT_INTER_KEYWORD_COOLDOWN_MS;
+    return Math.min(10 * 60_000, Math.max(0, Math.trunc(value)));
   }
 }

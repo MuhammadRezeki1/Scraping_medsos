@@ -11,7 +11,7 @@ import {
 } from "./dataset-crawl-policy";
 
 describe("dataset inter-keyword cooldown", () => {
-  it("waits 30 seconds when the next keyword differs", () => {
+  it("waits 2 minutes when the next keyword differs", () => {
     expect(
       datasetKeywordCooldownRemaining({
         previousKeywordId: "keyword-a",
@@ -19,7 +19,7 @@ describe("dataset inter-keyword cooldown", () => {
         previousFinishedAt: new Date("2026-08-27T00:00:00.000Z"),
         now: new Date("2026-08-27T00:00:12.000Z"),
       }),
-    ).toBe(18_000);
+    ).toBe(108_000);
   });
 
   it("does not delay another platform for the same keyword", () => {

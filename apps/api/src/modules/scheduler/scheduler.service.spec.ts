@@ -567,7 +567,6 @@ describe("SchedulerService", () => {
     expect(configuration.targetPerPlatform).toBe(50);
     expect(configuration.scheduleTimes).toEqual([
       { hour: 1, minute: 0 },
-      { hour: 2, minute: 0 },
       { hour: 3, minute: 0 },
     ]);
 
@@ -815,6 +814,30 @@ describe("SchedulerService", () => {
     });
     expect(cronExpression(SchedulerTriggerType.CRON, "0 8 * * *", weekly)).toBe("0 8 * * 1,3");
     expect(cronExpression(SchedulerTriggerType.CRON, "0 8 * * *", monthly)).toBe("0 8 1,10,31 * *");
+  });
+
+  it("rejects more than two automatic executions per day", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const cronExpression = (
+      service as unknown as {
+        scheduleCronExpression: (
+          trigger: SchedulerTriggerType,
+          cron: string,
+          config: unknown,
+        ) => string;
+      }
+    ).scheduleCronExpression.bind(service);
+
+    expect(() =>
+      cronExpression(SchedulerTriggerType.CRON, "0 8 * * *", {
+        type: "engine_actor_group",
+        scheduleTimes: [
+          { hour: 8, minute: 0 },
+          { hour: 13, minute: 0 },
+          { hour: 20, minute: 0 },
+        ],
+      }),
+    ).toThrow("maksimal 2 kali sehari");
   });
 
   it("respects the scheduler comment enrichment toggle", () => {

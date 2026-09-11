@@ -602,6 +602,11 @@ export class SchedulerService {
       const payload = {
         schedulerId: id,
         schedulerName: scheduler.name,
+        schedulerCreatedAt:
+          scheduler.createdAt instanceof Date
+            ? scheduler.createdAt.toISOString()
+            : new Date().toISOString(),
+        hasPriorExecutions: (scheduler.executions?.length ?? 0) > 0,
         workspaceId,
         investigationId: scheduler.investigationId,
         userId,
@@ -3316,7 +3321,12 @@ export class SchedulerService {
     if (slots.length !== value.length || unique.length !== slots.length) {
       throw new BadRequestException("Waktu jadwal harian tidak valid atau duplikat");
     }
-    return unique.sort((left, right) => left.hour - right.hour || left.minute - right.minute);
+    const ordered = unique.sort(
+      (left, right) => left.hour - right.hour || left.minute - right.minute,
+    );
+    // Legacy schedules could contain three daily slots. Compact them to the
+    // first and last slot so existing records also obey the twice-daily policy.
+    return ordered.length > 2 ? [ordered[0]!, ordered.at(-1)!] : ordered;
   }
 
   private scheduleWeekdays(value: unknown): number[] {
@@ -3387,6 +3397,9 @@ export class SchedulerService {
   ): string | undefined {
     if (triggerType !== SchedulerTriggerType.CRON || configuration.type !== "engine_actor_group") {
       return cronExpression;
+    }
+    if ((configuration.scheduleTimes?.length ?? 0) > 2) {
+      throw new BadRequestException("Jadwal otomatis dibatasi maksimal 2 kali sehari");
     }
     const first = configuration.scheduleTimes?.[0];
     if (!first) return cronExpression;

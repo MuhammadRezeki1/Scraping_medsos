@@ -7,7 +7,7 @@ import type { DailyScheduleSlot } from "../types/scheduler.types";
 
 export type FrequencyMode = "daily" | "weekly" | "monthly";
 
-const MAX_DAILY_SCHEDULE_SLOTS = 3;
+const MAX_DAILY_SCHEDULE_SLOTS = 2;
 
 interface SchedulePresetsProps {
   selectedSlots: DailyScheduleSlot[];
@@ -67,7 +67,7 @@ export function SchedulePresets({
       updateSlots(selectedSlots.filter((slot) => slot.hour !== hour));
     } else {
       if (selectedSlots.length >= MAX_DAILY_SCHEDULE_SLOTS) {
-        setTimeError("Maksimal 3 waktu eksekusi untuk setiap schedule per hari.");
+        setTimeError("Maksimal 2 waktu eksekusi untuk setiap schedule per hari.");
         return;
       }
       setTimeError(null);
@@ -123,7 +123,7 @@ export function SchedulePresets({
       return;
     }
     if (!editingSlot && selectedSlots.length >= MAX_DAILY_SCHEDULE_SLOTS) {
-      setTimeError("Maksimal 3 waktu eksekusi untuk setiap schedule per hari.");
+      setTimeError("Maksimal 2 waktu eksekusi untuk setiap schedule per hari.");
       return;
     }
 
@@ -198,7 +198,7 @@ export function SchedulePresets({
         </button>
       </div>
 
-      {/* CRON MODE: CUSTOM SCHEDULE, MAXIMUM THREE DAILY SLOTS */}
+      {/* CRON MODE: CUSTOM SCHEDULE, MAXIMUM TWO DAILY SLOTS */}
       {triggerType === "CRON" && (
         <div className="space-y-5 border-t border-border pt-4">
           <div className="space-y-3">
@@ -294,7 +294,7 @@ export function SchedulePresets({
               Jadwal Kustom
             </span>
             <p className="font-sans text-xs text-muted-foreground">
-              Pilih satu sampai tiga waktu eksekusi per hari. Semua waktu menggunakan zona WIB.
+              Pilih satu atau dua waktu eksekusi per hari. Semua waktu menggunakan zona WIB.
             </p>
           </div>
 
