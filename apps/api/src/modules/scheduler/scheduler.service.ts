@@ -501,7 +501,9 @@ export class SchedulerService {
         ? { retryDelaySeconds: input.retryDelaySeconds }
         : {}),
       configuration: configuration as unknown as Prisma.InputJsonValue,
-      ...(nextRunAt ? { nextRunAt } : {}),
+      // Keep the persisted clock state aligned with the edited trigger. In
+      // particular, switching to MANUAL must not leave an old recurring date.
+      nextRunAt: existing.status === SchedulerStatus.PAUSED ? null : nextRunAt,
     };
     const guardedUpdate = (
       this.repository as SchedulerRepository & {
@@ -557,24 +559,6 @@ export class SchedulerService {
       this.engineConfiguration(scheduler.configuration),
       scheduler.createdAt,
     );
-    const timingCandidatesLoader = (
-      this.repository as SchedulerRepository & {
-        listTimingCandidates?: SchedulerRepository["listTimingCandidates"];
-      }
-    ).listTimingCandidates;
-    if (timingCandidatesLoader) {
-      const timingCandidates = await timingCandidatesLoader.call(this.repository, workspaceId, id);
-      this.assertScheduleSpacing(
-        {
-          id,
-          name: scheduler.name,
-          triggerType: scheduler.triggerType,
-          cronExpression: scheduler.cronExpression,
-          configuration,
-        },
-        timingCandidates,
-      );
-    }
     const recurring =
       scheduler.triggerType === SchedulerTriggerType.CRON ||
       scheduler.triggerType === SchedulerTriggerType.INTERVAL;
@@ -628,6 +612,7 @@ export class SchedulerService {
         missionPriority,
         payload as unknown as Prisma.InputJsonValue,
         correlationId,
+        nextRunAt,
       );
       try {
         await this.queueInfrastructure.publish(
@@ -642,6 +627,8 @@ export class SchedulerService {
           queued.execution.id,
           queued.queue.id,
           error instanceof Error ? error.message : "Queue dispatch failed",
+          recurring ? SchedulerStatus.SCHEDULED : SchedulerStatus.FAILED,
+          nextRunAt,
         );
         throw error;
       }
@@ -1758,12 +1745,33 @@ export class SchedulerService {
     status: SchedulerStatus,
     event: string,
   ) {
-    await this.detail(workspaceId, id);
+    const existing = await this.detail(workspaceId, id);
+    let nextRunAt: Date | null | undefined;
+    if (status === SchedulerStatus.PAUSED) {
+      nextRunAt = null;
+    } else if (status === SchedulerStatus.SCHEDULED) {
+      const recurring =
+        existing.triggerType === SchedulerTriggerType.CRON ||
+        existing.triggerType === SchedulerTriggerType.INTERVAL;
+      if (recurring) {
+        const configuration = this.engineConfiguration(existing.configuration);
+        nextRunAt = this.nextRun({
+          triggerType: existing.triggerType,
+          ...(existing.cronExpression ? { cronExpression: existing.cronExpression } : {}),
+          ...(existing.intervalSeconds ? { intervalSeconds: existing.intervalSeconds } : {}),
+          timezone: configuration.timezone,
+          scheduleTimes: this.scheduleTimesFromConfiguration(configuration),
+        });
+      } else {
+        nextRunAt = null;
+      }
+    }
     const scheduler = await this.repository.transition(
       workspaceId,
       id,
       status,
       `Scheduler ${event}`,
+      nextRunAt,
     );
     await this.record(workspaceId, userId, `scheduler.${event}`, id);
     return scheduler;
@@ -1775,6 +1783,7 @@ export class SchedulerService {
     intervalSeconds?: number;
     timezone?: string;
     scheduleTimes?: Array<{ hour: number; minute: number }> | undefined;
+    currentDate?: Date;
   }): Date | null {
     if (input.triggerType === SchedulerTriggerType.CRON) {
       if (!input.cronExpression) {
@@ -1790,7 +1799,7 @@ export class SchedulerService {
         return expressions
           .map((expression) =>
             CronExpressionParser.parse(expression, {
-              currentDate: new Date(),
+              currentDate: input.currentDate ?? new Date(),
               tz: input.timezone ?? "Asia/Jakarta",
             })
               .next()
@@ -1805,7 +1814,7 @@ export class SchedulerService {
       if (!input.intervalSeconds || input.intervalSeconds < 30) {
         throw new BadRequestException("Interval must be at least 30 seconds");
       }
-      return new Date(Date.now() + input.intervalSeconds * 1000);
+      return new Date((input.currentDate ?? new Date()).getTime() + input.intervalSeconds * 1000);
     }
     return null;
   }

@@ -1,6 +1,65 @@
+import { QueuePriority, SchedulerStatus, SchedulerTriggerType } from "@prisma/client";
 import { SchedulerRepository } from "./scheduler.repository";
 
 describe("SchedulerRepository", () => {
+  it("recovers due recurring schedules with failed, null, or stale clock state", async () => {
+    const findMany = jest.fn(async () => []);
+    const repository = new SchedulerRepository({ scheduler: { findMany } } as never);
+    const now = new Date("2026-09-11T05:00:00.000Z");
+
+    await repository.findDue(now);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: { in: [SchedulerStatus.SCHEDULED, SchedulerStatus.FAILED] },
+          triggerType: { in: [SchedulerTriggerType.CRON, SchedulerTriggerType.INTERVAL] },
+          deletedAt: null,
+          OR: [{ nextRunAt: { lte: now } }, { nextRunAt: null }],
+        },
+      }),
+    );
+  });
+
+  it("persists the following recurrence in the same transaction as enqueue", async () => {
+    const nextRunAt = new Date("2026-09-12T05:00:00.000Z");
+    const transaction = {
+      schedulerExecution: {
+        create: jest.fn(async () => ({ id: "execution-1" })),
+      },
+      schedulerQueue: {
+        create: jest.fn(async () => ({ id: "queue-1" })),
+      },
+      scheduler: { update: jest.fn(async () => ({})) },
+      schedulerHistory: { create: jest.fn(async () => ({})) },
+    };
+    const prisma = {
+      $transaction: jest.fn(async (operation: (tx: typeof transaction) => Promise<unknown>) =>
+        operation(transaction),
+      ),
+    };
+    const repository = new SchedulerRepository(prisma as never);
+
+    await repository.enqueue(
+      "workspace-1",
+      "scheduler-1",
+      "investigation-1",
+      QueuePriority.NORMAL,
+      {},
+      "correlation-1",
+      nextRunAt,
+    );
+
+    expect(transaction.scheduler.update).toHaveBeenCalledWith({
+      where: { id: "scheduler-1", workspaceId: "workspace-1" },
+      data: {
+        status: SchedulerStatus.QUEUED,
+        lastRunAt: expect.any(Date),
+        nextRunAt,
+      },
+    });
+  });
+
   it("loads scheduler polling progress without raw engine output", async () => {
     let receivedQuery: Record<string, unknown> | undefined;
     const findMany = jest.fn(async (query: Record<string, unknown>) => {

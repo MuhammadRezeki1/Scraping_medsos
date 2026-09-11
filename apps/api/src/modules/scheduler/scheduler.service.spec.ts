@@ -9,6 +9,50 @@ import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
 import { SchedulerService } from "./scheduler.service";
 
 describe("SchedulerService", () => {
+  it("calculates future daily, weekly, and monthly slots in WIB", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const nextRun = (
+      service as unknown as {
+        nextRun(input: {
+          triggerType: SchedulerTriggerType;
+          cronExpression: string;
+          timezone: string;
+          scheduleTimes?: Array<{ hour: number; minute: number }>;
+          currentDate: Date;
+        }): Date | null;
+      }
+    ).nextRun.bind(service);
+
+    expect(
+      nextRun({
+        triggerType: SchedulerTriggerType.CRON,
+        cronExpression: "0 8 * * *",
+        timezone: "Asia/Jakarta",
+        scheduleTimes: [
+          { hour: 8, minute: 0 },
+          { hour: 20, minute: 0 },
+        ],
+        currentDate: new Date("2026-09-11T02:00:00.000Z"),
+      })?.toISOString(),
+    ).toBe("2026-09-11T13:00:00.000Z");
+    expect(
+      nextRun({
+        triggerType: SchedulerTriggerType.CRON,
+        cronExpression: "0 8 * * 1,3",
+        timezone: "Asia/Jakarta",
+        currentDate: new Date("2026-09-11T02:00:00.000Z"),
+      })?.toISOString(),
+    ).toBe("2026-09-14T01:00:00.000Z");
+    expect(
+      nextRun({
+        triggerType: SchedulerTriggerType.CRON,
+        cronExpression: "0 8 9,15,31 * *",
+        timezone: "Asia/Jakarta",
+        currentDate: new Date("2026-09-11T02:00:00.000Z"),
+      })?.toISOString(),
+    ).toBe("2026-09-15T01:00:00.000Z");
+  });
+
   it("repairs scheduler thumbnails through the durable media cache before returning the report", async () => {
     const cachedUrl = `/api/v1/media/thumbnails/${"c".repeat(64)}.jpg`;
     const repository = {
@@ -1657,6 +1701,136 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("keeps a recurring scheduler recoverable when queue publication fails", async () => {
+    const scheduler = {
+      id: "scheduler-retry",
+      workspaceId: "workspace-1",
+      investigationId: "investigation-1",
+      name: "Pantauan berulang",
+      status: SchedulerStatus.SCHEDULED,
+      triggerType: SchedulerTriggerType.CRON,
+      cronExpression: "0 12 * * *",
+      intervalSeconds: null,
+      priority: QueuePriority.NORMAL,
+      maxRetries: 1,
+      retryDelaySeconds: 30,
+      configuration: {
+        type: "engine_actor_group",
+        query: "hercules",
+        queries: ["hercules"],
+        lookbackDays: 7,
+        scheduleTimes: [{ hour: 12, minute: 0 }],
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "news",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "hercules", max_articles: 5 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    };
+    const repository = {
+      findById: jest.fn(async () => scheduler),
+      findActiveExecution: jest.fn(async () => null),
+      enqueue: jest.fn(async () => ({
+        execution: { id: "execution-retry", status: JobStatus.QUEUED },
+        queue: { id: "queue-retry", status: JobStatus.QUEUED },
+      })),
+      markDispatched: jest.fn(async () => undefined),
+      markDispatchFailed: jest.fn(async () => undefined),
+    };
+    const queueInfrastructure = {
+      withLock: jest.fn(async (_key: string, operation: () => Promise<unknown>) => operation()),
+      publish: jest.fn(async () => {
+        throw new Error("broker unavailable");
+      }),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      queueInfrastructure as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    await expect(service.run("workspace-1", "user-1", scheduler.id)).rejects.toThrow(
+      "broker unavailable",
+    );
+
+    expect(repository.markDispatchFailed).toHaveBeenCalledWith(
+      "workspace-1",
+      scheduler.id,
+      "execution-retry",
+      "queue-retry",
+      "broker unavailable",
+      SchedulerStatus.SCHEDULED,
+      expect.any(Date),
+    );
+  });
+
+  it("clears the clock while paused and calculates a fresh date when resumed", async () => {
+    const scheduler = {
+      id: "scheduler-transition",
+      workspaceId: "workspace-1",
+      triggerType: SchedulerTriggerType.CRON,
+      cronExpression: "0 12 * * 1,3",
+      intervalSeconds: null,
+      configuration: {
+        type: "engine_actor_group",
+        query: "hercules",
+        queries: ["hercules"],
+        lookbackDays: 7,
+        recurrenceMode: "weekly",
+        scheduleWeekdays: [1, 3],
+        scheduleTimes: [{ hour: 12, minute: 0 }],
+        tasks: [
+          {
+            type: "engine_actor",
+            platform: "news",
+            actor: "keyword_search",
+            mode: "async",
+            params: { keyword: "hercules", max_articles: 5 },
+            timezone: "Asia/Jakarta",
+          },
+        ],
+        timezone: "Asia/Jakarta",
+      },
+    };
+    const repository = {
+      findById: jest.fn(async () => scheduler),
+      transition: jest.fn(async () => scheduler),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      { record: jest.fn(async () => undefined) } as never,
+      {} as never,
+    );
+
+    await service.pause("workspace-1", "user-1", scheduler.id);
+    await service.resume("workspace-1", "user-1", scheduler.id);
+
+    expect(repository.transition).toHaveBeenNthCalledWith(
+      1,
+      "workspace-1",
+      scheduler.id,
+      SchedulerStatus.PAUSED,
+      "Scheduler paused",
+      null,
+    );
+    expect(repository.transition).toHaveBeenNthCalledWith(
+      2,
+      "workspace-1",
+      scheduler.id,
+      SchedulerStatus.SCHEDULED,
+      "Scheduler resumed",
+      expect.any(Date),
+    );
+  });
+
   it("preserves configured scheduler priority while reserving priority five for interactive work", async () => {
     const scheduler = {
       id: "scheduler-low",
@@ -1719,6 +1893,7 @@ describe("SchedulerService", () => {
       QueuePriority.LOW,
       expect.objectContaining({ missionPriority: "LOW", queuePriority: 2 }),
       expect.stringMatching(/^mission-/),
+      null,
     );
     expect(queueInfrastructure.publish).toHaveBeenCalledWith(
       expect.objectContaining({ missionPriority: "LOW", queuePriority: 2 }),

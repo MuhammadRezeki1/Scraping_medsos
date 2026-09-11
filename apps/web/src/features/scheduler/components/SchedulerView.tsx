@@ -103,6 +103,29 @@ const SCHEDULER_DRAFT_VERSION = 4;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
   "Tanggal selesai berada setelah hari ini menurut kalender WIB. Pilih hari ini atau tanggal sebelumnya.";
+const JAKARTA_TIME_ZONE = "Asia/Jakarta";
+
+function futureNextRun(value: string | null, now = Date.now()): Date | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.getTime() >= now ? parsed : null;
+}
+
+function nextRunLabel(item: SchedulerItem, now = Date.now()): string {
+  const nextRun = futureNextRun(item.nextRunAt, now);
+  if (nextRun) {
+    return `Berikutnya: ${nextRun.toLocaleString("id-ID", { timeZone: JAKARTA_TIME_ZONE })}`;
+  }
+  if (
+    item.nextRunAt &&
+    (item.triggerType === "CRON" || item.triggerType === "INTERVAL") &&
+    item.status !== "PAUSED" &&
+    item.status !== "CANCELLED"
+  ) {
+    return "Berikutnya: sedang disinkronkan otomatis";
+  }
+  return "Tidak ada jadwal berikutnya";
+}
 
 interface SchedulerFormDraft {
   version: number;
@@ -1167,12 +1190,16 @@ export function SchedulerView() {
 
   const nextExecution = useMemo(() => {
     const upcoming = allItems
-      .filter((i) => i.nextRunAt)
-      .map((i) => new Date(i.nextRunAt!).getTime())
+      .map((item) => futureNextRun(item.nextRunAt))
+      .filter((value): value is Date => value !== null)
+      .map((value) => value.getTime())
       .sort((a, b) => a - b);
     return upcoming.length > 0
-      ? new Date(upcoming[0]!).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) +
-          " WIB"
+      ? new Date(upcoming[0]!).toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: JAKARTA_TIME_ZONE,
+        }) + " WIB"
       : "-";
   }, [allItems]);
 
@@ -2795,9 +2822,7 @@ export function SchedulerView() {
                               : "Eksekusi Manual"}
                         </p>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          {item.nextRunAt
-                            ? `Berikutnya: ${new Date(item.nextRunAt).toLocaleString("id-ID")}`
-                            : "Tidak ada jadwal berikutnya"}
+                          {nextRunLabel(item)}
                         </p>
                       </div>
                       {item.activeMission ? (

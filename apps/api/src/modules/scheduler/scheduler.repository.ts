@@ -186,9 +186,10 @@ export class SchedulerRepository {
   async findDue(now: Date) {
     const candidates = await this.prisma.scheduler.findMany({
       where: {
-        status: SchedulerStatus.SCHEDULED,
+        status: { in: [SchedulerStatus.SCHEDULED, SchedulerStatus.FAILED] },
+        triggerType: { in: [SchedulerTriggerType.CRON, SchedulerTriggerType.INTERVAL] },
         deletedAt: null,
-        nextRunAt: { lte: now },
+        OR: [{ nextRunAt: { lte: now } }, { nextRunAt: null }],
       },
       include: {
         investigation: { select: { createdBy: true } },
@@ -697,11 +698,17 @@ export class SchedulerRepository {
     });
   }
 
-  transition(workspaceId: string, id: string, status: SchedulerStatus, event: string) {
+  transition(
+    workspaceId: string,
+    id: string,
+    status: SchedulerStatus,
+    event: string,
+    nextRunAt?: Date | null,
+  ) {
     return this.prisma.$transaction(async (transaction) => {
       const scheduler = await transaction.scheduler.update({
         where: { id, workspaceId },
-        data: { status },
+        data: { status, ...(nextRunAt !== undefined ? { nextRunAt } : {}) },
       });
       await transaction.schedulerHistory.create({
         data: { workspaceId, schedulerId: id, event, status },
@@ -749,6 +756,7 @@ export class SchedulerRepository {
     priority: QueuePriority,
     payload: Prisma.InputJsonValue,
     correlationId?: string,
+    nextRunAt?: Date | null,
   ) {
     return this.prisma.$transaction(async (transaction) => {
       const execution = await transaction.schedulerExecution.create({
@@ -771,7 +779,11 @@ export class SchedulerRepository {
       });
       await transaction.scheduler.update({
         where: { id: schedulerId, workspaceId },
-        data: { status: SchedulerStatus.QUEUED, lastRunAt: new Date() },
+        data: {
+          status: SchedulerStatus.QUEUED,
+          lastRunAt: new Date(),
+          ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+        },
       });
       await transaction.schedulerHistory.create({
         data: {
@@ -812,6 +824,8 @@ export class SchedulerRepository {
     executionId: string,
     queueId: string,
     message: string,
+    schedulerStatus: SchedulerStatus = SchedulerStatus.FAILED,
+    nextRunAt?: Date | null,
   ) {
     return this.prisma.$transaction([
       this.prisma.schedulerExecution.update({
@@ -828,9 +842,38 @@ export class SchedulerRepository {
       }),
       this.prisma.scheduler.update({
         where: { id: schedulerId, workspaceId },
-        data: { status: SchedulerStatus.FAILED },
+        data: {
+          status: schedulerStatus,
+          ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+        },
       }),
     ]);
+  }
+
+  deferAfterClockFailure(workspaceId: string, schedulerId: string, retryAt: Date, detail: string) {
+    return this.prisma.$transaction(async (transaction) => {
+      const updated = await transaction.scheduler.updateMany({
+        where: {
+          id: schedulerId,
+          workspaceId,
+          deletedAt: null,
+          triggerType: { in: [SchedulerTriggerType.CRON, SchedulerTriggerType.INTERVAL] },
+          status: { in: [SchedulerStatus.SCHEDULED, SchedulerStatus.FAILED] },
+        },
+        data: { status: SchedulerStatus.SCHEDULED, nextRunAt: retryAt },
+      });
+      if (updated.count === 0) return false;
+      await transaction.schedulerHistory.create({
+        data: {
+          workspaceId,
+          schedulerId,
+          event: "Scheduler clock retry deferred",
+          status: SchedulerStatus.SCHEDULED,
+          detail,
+        },
+      });
+      return true;
+    });
   }
 
   markDispatched(

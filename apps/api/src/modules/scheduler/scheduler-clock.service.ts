@@ -36,11 +36,25 @@ export class SchedulerClockService implements OnApplicationBootstrap, OnModuleDe
         try {
           await this.scheduler.run(item.workspaceId, item.investigation.createdBy, item.id);
         } catch (error) {
-          this.logger.warn(
-            `Scheduler ${item.id} gagal diantrikan: ${
-              error instanceof Error ? error.message : "unknown error"
-            }`,
-          );
+          const message = error instanceof Error ? error.message : "unknown error";
+          this.logger.warn(`Scheduler ${item.id} gagal diantrikan: ${message}`);
+          // A permanently stale row must not occupy one of the limited due
+          // slots on every poll and starve other schedules. It remains active
+          // and is retried after a short, visible backoff.
+          await this.repository
+            .deferAfterClockFailure(
+              item.workspaceId,
+              item.id,
+              new Date(Date.now() + 60_000),
+              message.slice(0, 500),
+            )
+            .catch((deferError: unknown) => {
+              this.logger.warn(
+                `Scheduler ${item.id} gagal dijadwalkan ulang: ${
+                  deferError instanceof Error ? deferError.message : "unknown error"
+                }`,
+              );
+            });
         }
       }
     } catch (error) {
