@@ -3497,63 +3497,91 @@ function SchedulerExecutionResults({
         </p>
       ) : (
         <>
-          <div className="grid gap-2 lg:grid-cols-2">
-            {paginatedExecutions.map((execution) => {
-              const active = execution.id === effectiveExecutionId;
-              const records = execution.mission.platforms.reduce(
-                (total, platform) => total + platform.records,
-                0,
-              );
-              const canDelete = !readOnly && execution.status.toLowerCase() === "cancelled";
-              return (
-                <div
-                  key={execution.id}
-                  className={`flex min-h-14 items-center gap-2 rounded-lg border p-2 ${
-                    active
-                      ? "border-primary bg-primary/5 shadow-xs"
-                      : "border-border bg-card hover:bg-muted/40"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedExecutionId(execution.id);
-                      setSelectedJobPlatform("");
-                    }}
-                    className="grid min-w-0 flex-1 gap-2 p-1 text-left sm:grid-cols-[1fr_auto] sm:items-center"
-                  >
-                    <span>
-                      <span className="block font-mono text-xs font-bold text-foreground">
-                        {new Date(execution.createdAt).toLocaleString("id-ID")}
-                      </span>
-                      <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
-                        {execution.jobs.length} jobs · {records} records
-                      </span>
-                    </span>
-                    <Badge
-                      variant={statusVariant(execution.status)}
-                      title={statusTitle(execution.status)}
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full min-w-[620px] text-left text-xs">
+              <thead className="border-b border-border bg-muted/30 text-muted-foreground">
+                <tr>
+                  <th scope="col" className="w-16 px-4 py-3 font-semibold">
+                    No.
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-semibold">
+                    Waktu eksekusi
+                  </th>
+                  <th scope="col" className="w-24 px-4 py-3 text-right font-semibold">
+                    Jobs
+                  </th>
+                  <th scope="col" className="w-28 px-4 py-3 text-right font-semibold">
+                    Hasil
+                  </th>
+                  <th scope="col" className="w-36 px-4 py-3 font-semibold">
+                    Status
+                  </th>
+                  <th scope="col" className="w-20 px-4 py-3 text-right font-semibold">
+                    Aksi
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {paginatedExecutions.map((execution, index) => {
+                  const active = execution.id === effectiveExecutionId;
+                  const sequence = (normalizedExecutionPage - 1) * executionPageSize + index + 1;
+                  const records = execution.mission.platforms.reduce(
+                    (total, platform) => total + platform.records,
+                    0,
+                  );
+                  const canDelete = !readOnly && execution.status.toLowerCase() === "cancelled";
+                  return (
+                    <tr
+                      key={execution.id}
+                      className={active ? "bg-primary/10" : "bg-card hover:bg-muted/30"}
                     >
-                      {statusLabel(execution.status)}
-                    </Badge>
-                  </button>
-                  {canDelete ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      disabled={deleteExecution.isPending}
-                      title="Hapus riwayat canceled (dataset tetap tersimpan)"
-                      aria-label="Hapus riwayat canceled"
-                      onClick={() => setPendingDeleteExecutionId(execution.id)}
-                      className="shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  ) : null}
-                </div>
-              );
-            })}
+                      <td className="px-4 py-3 font-mono font-semibold tabular-nums">{sequence}</td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedExecutionId(execution.id);
+                            setSelectedJobPlatform("");
+                          }}
+                          aria-current={active ? "true" : undefined}
+                          className="font-mono font-semibold text-foreground hover:text-primary hover:underline"
+                        >
+                          {new Date(execution.createdAt).toLocaleString("id-ID")}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums">
+                        {execution.jobs.length}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums">{records}</td>
+                      <td className="px-4 py-3">
+                        <Badge
+                          variant={statusVariant(execution.status)}
+                          title={statusTitle(execution.status)}
+                        >
+                          {statusLabel(execution.status)}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {canDelete ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            disabled={deleteExecution.isPending}
+                            title="Hapus riwayat canceled (dataset tetap tersimpan)"
+                            aria-label="Hapus riwayat canceled"
+                            onClick={() => setPendingDeleteExecutionId(execution.id)}
+                            className="shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
 
           <div className="border-t border-border pt-4">
@@ -3868,6 +3896,19 @@ function SchedulerExecutionResults({
   );
 }
 
+function funnelShortfallLabel(reason: string): string {
+  const labels: Record<string, string> = {
+    source_empty: "Tidak ada kandidat dari sumber",
+    outside_date_window: "Tidak ada kandidat dalam rentang tanggal",
+    required_concepts_missing: "Kandidat tidak memenuhi kata kunci",
+    metric_hydration_unavailable: "Metrik yang diperlukan belum tersedia",
+    source_lane_failed: "Sebagian jalur pengumpulan gagal",
+    below_engagement_threshold: "Kandidat di bawah ambang engagement",
+    qualified_supply_exhausted: "Kandidat yang lolos belum cukup untuk target",
+  };
+  return labels[reason] ?? reason;
+}
+
 function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["mission"] }) {
   return (
     <section className="space-y-4 rounded-lg border border-border bg-card p-4">
@@ -3922,6 +3963,23 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
       {mission.selectionFunnel && Object.keys(mission.selectionFunnel).length > 0 ? (
         <div className="space-y-2 border-t border-border pt-3">
           <p className="font-mono text-xs font-bold">Funnel Seleksi Postingan</p>
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer text-primary">Arti angka pada funnel</summary>
+            <p className="mt-2 leading-5">
+              Mentah adalah jumlah hasil job pengumpulan, termasuk hasil berulang. Cache adalah
+              postingan yang sudah tersimpan di Dataset Center dan cocok dengan keyword. Baru adalah
+              kandidat unik yang tidak ada dalam cache tersebut; unik adalah seluruh kandidat
+              setelah deduplikasi. Terlewati adalah selisih mentah dan baru, sehingga mencakup hasil
+              berulang maupun yang sudah ada di cache.
+            </p>
+            <p className="mt-2 leading-5">
+              Tanggal berarti kandidat dalam rentang waktu schedule; relevan berarti cocok dengan
+              kata kunci; metrik lengkap berarti angka engagement yang disyaratkan tersedia.
+              Hydration adalah percobaan melengkapi metrik postingan dari detail sumber (berhasil/
+              dicoba). Lane adalah jumlah jalur/job pengumpulan yang dicoba. Lolos engagement
+              berarti memenuhi ambang metrik; final adalah postingan terpilih dari target.
+            </p>
+          </details>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {mission.platforms.map((platform) => {
               const funnel = mission.selectionFunnel?.[platform.platform];
@@ -3936,7 +3994,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
                     Cache {funnel.cached} · baru {funnel.new ?? 0} · unik {funnel.unique}
                   </p>
                   <p className="mt-1 text-muted-foreground">
-                    Duplikat dilewati {funnel.duplicateSkipped ?? 0} · mentah {funnel.raw}
+                    Terlewati (duplikat/cache) {funnel.duplicateSkipped ?? 0} · mentah {funnel.raw}
                   </p>
                   <p className="mt-1 text-muted-foreground">
                     Tanggal {funnel.inDate} · relevan {funnel.relevant} · metrik lengkap{" "}
@@ -3950,9 +4008,9 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
                     Lolos engagement {funnel.engagementQualified} · final {funnel.final}/
                     {funnel.desired}
                   </p>
-                  {funnel.shortfallReason ? (
+                  {funnel.shortfallReason && funnel.final < funnel.desired ? (
                     <p className="mt-1 break-words font-mono text-[10px] text-muted-foreground">
-                      {funnel.shortfallReason}
+                      {funnelShortfallLabel(funnel.shortfallReason)}
                     </p>
                   ) : null}
                 </div>

@@ -29,7 +29,11 @@ import { Input } from "../../../components/ui/input";
 import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
 import { copyText } from "../../report/utils/executive-brief";
-import type { SchedulerDisplayFilter, SchedulerExecutionDetail } from "../types/scheduler.types";
+import type {
+  SchedulerDailyReport,
+  SchedulerDisplayFilter,
+  SchedulerExecutionDetail,
+} from "../types/scheduler.types";
 import {
   buildSchedulerWhatsAppBrief,
   saveSchedulerExecutivePdf,
@@ -54,6 +58,7 @@ export function DailyReportWorkspace({
   detail,
   schedulerId,
   executionId,
+  selectedReport,
   configuredQuery,
   queryMode,
   preloadedSources,
@@ -68,6 +73,7 @@ export function DailyReportWorkspace({
   detail: SchedulerExecutionDetail;
   schedulerId: string;
   executionId: string;
+  selectedReport?: SchedulerDailyReport;
   configuredQuery?: string;
   queryMode?: "single" | "all_terms" | "separate";
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
@@ -83,7 +89,7 @@ export function DailyReportWorkspace({
     10,
     Math.max(1, Math.trunc(Number(topCommentsLimit) || 10)),
   );
-  const report = detail.dailyReport;
+  const report = selectedReport ?? detail.dailyReport;
   const executionStatus = String(detail.status ?? "").toLocaleLowerCase();
   const executionActive = ["created", "queued", "waiting", "running", "retry", "retrying"].includes(
     executionStatus,
@@ -107,7 +113,7 @@ export function DailyReportWorkspace({
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [subject, setSubject] = useState<SubjectFilter>("all");
   const [period, setPeriod] = useState<PeriodFilter>(() =>
-    effectiveDateRangeMode !== "custom" && effectiveLookbackDays
+    !report && effectiveDateRangeMode !== "custom" && effectiveLookbackDays
       ? (`${effectiveLookbackDays}d` as PeriodFilter)
       : "all",
   );
@@ -128,34 +134,39 @@ export function DailyReportWorkspace({
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
     const finalReportSources = report?.sources ?? [];
-    const availableSources =
-      !executionActive && finalReportSources.length > 0
-        ? mergeDailySources(finalReportSources, displayedTopCommentsLimit)
-        : mergeDailySources(
-            [
-              ...(preloadedSources ?? []),
-              ...searchSources,
-              ...(detail.liveSources ?? []),
-              ...finalReportSources,
-            ],
-            displayedTopCommentsLimit,
-          );
+    const hasFinalSnapshot = !executionActive && Boolean(report);
+    const availableSources = hasFinalSnapshot
+      ? mergeDailySources(finalReportSources, displayedTopCommentsLimit)
+      : mergeDailySources(
+          [
+            ...(preloadedSources ?? []),
+            ...searchSources,
+            ...(detail.liveSources ?? []),
+            ...finalReportSources,
+          ],
+          displayedTopCommentsLimit,
+        );
     const normalizedSources = mergeLiveComments(
       availableSources,
       detail.jobs,
       displayedTopCommentsLimit,
-    )
-      .map((source) => normalizeSource(source, displayedTopCommentsLimit))
-      .filter((source) =>
-        inConfiguredDateRange(source.postedAt, scheduleBounds.from, scheduleBounds.to),
-      )
-      .filter((source) =>
-        queryMode === "all_terms" && configuredQuery
-          ? sourceContainsAllTerms(source, configuredQuery)
-          : true,
-      );
-    const allSources = normalizedSources;
+    ).map((source) => normalizeSource(source, displayedTopCommentsLimit));
+    // Completed reports are already selected by the API. Applying the current
+    // scheduler filters again can discard evidence from an older execution.
+    const eligibleSources = hasFinalSnapshot
+      ? normalizedSources
+      : normalizedSources
+          .filter((source) =>
+            inConfiguredDateRange(source.postedAt, scheduleBounds.from, scheduleBounds.to),
+          )
+          .filter((source) =>
+            queryMode === "all_terms" && configuredQuery
+              ? sourceContainsAllTerms(source, configuredQuery)
+              : true,
+          );
+    const allSources = eligibleSources;
     const visibleSources = allSources.filter((source) => {
+      if (hasFinalSnapshot) return true;
       const filter = displayFilters?.[source.platform.toLowerCase()];
       return (
         (!filter?.minLikes || source.likesCount >= filter.minLikes) &&
@@ -175,8 +186,8 @@ export function DailyReportWorkspace({
       });
     };
     return {
-      allSources: capPerPlatform(visibleSources),
-      visibleSources: capPerPlatform(visibleSources),
+      allSources: hasFinalSnapshot ? visibleSources : capPerPlatform(visibleSources),
+      visibleSources: hasFinalSnapshot ? visibleSources : capPerPlatform(visibleSources),
     };
   }, [
     configuredQuery,

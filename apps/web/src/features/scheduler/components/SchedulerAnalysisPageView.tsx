@@ -481,6 +481,7 @@ export function SchedulerAnalysisPageView({
                 detail={detail.data}
                 schedulerId={schedulerId}
                 executionId={executionId}
+                selectedReport={report}
               />
             </section>
           ) : null}
