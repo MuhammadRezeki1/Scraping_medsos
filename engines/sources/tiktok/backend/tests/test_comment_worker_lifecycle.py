@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -91,6 +92,24 @@ class EmptyDeadlineScraper(TikTokCheckpointMixin):
         return [], None, True
 
 
+class RetryingRequestPage:
+    def __init__(self, responses: list[dict]) -> None:
+        self.responses = list(responses)
+        self.timeouts: list[int] = []
+
+    def evaluate(self, _script: str, payload: dict) -> dict:
+        self.timeouts.append(int(payload["timeoutMs"]))
+        return self.responses.pop(0)
+
+
+class RequestRetryScraper(TikTokCheckpointMixin):
+    def __init__(self, responses: list[dict]) -> None:
+        self.page = RetryingRequestPage(responses)
+
+    def _detect_captcha(self) -> bool:
+        return False
+
+
 class PersistentSessionLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         worker._scraper = None
@@ -141,8 +160,8 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(fake.initialize_calls, 1)
         self.assertEqual(fake.warm_up_calls, 1)
         self.assertEqual(fake.scrape_calls, 10)
-        self.assertEqual(fake.last_kwargs["soft_timeout_seconds"], 55.0)
-        self.assertEqual(fake.last_kwargs["hard_timeout_seconds"], 75.0)
+        self.assertEqual(fake.last_kwargs["soft_timeout_seconds"], 150.0)
+        self.assertEqual(fake.last_kwargs["hard_timeout_seconds"], 180.0)
         self.assertEqual(
             sum(call.args == ("job start; session_reused=true",) for call in log.call_args_list),
             10,
@@ -184,6 +203,77 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
 
 
 class CommentBridgeConfigurationTests(unittest.TestCase):
+    def test_cdp_request_timeout_retries_same_cursor_before_stopping(self) -> None:
+        scraper = RequestRetryScraper(
+            [
+                {"error": "request_timeout", "raw": "AbortError"},
+                {
+                    "comments": [
+                        {
+                            "cid": "comment-1",
+                            "text": "Komentar tersedia",
+                            "digg_count": 4,
+                            "create_time": 1,
+                            "reply_comment_total": 0,
+                            "user": {"unique_id": "user-1", "nickname": "User 1"},
+                        }
+                    ],
+                    "cursor": 20,
+                    "has_more": False,
+                },
+            ]
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "TIKTOK_COMMENT_REQUEST_TIMEOUT_SECONDS": "25",
+                "TIKTOK_COMMENT_REQUEST_TIMEOUT_RETRIES": "3",
+            },
+        ), patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"):
+            comments, cursor, has_more = scraper._fetch_batch_cdp_tiktok(
+                "123",
+                20,
+                0,
+                0,
+                time.monotonic() + 100,
+            )
+
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(cursor, 20)
+        self.assertFalse(has_more)
+        self.assertEqual(len(scraper.page.timeouts), 2)
+        self.assertGreater(scraper.page.timeouts[0], 12_000)
+        self.assertLessEqual(scraper.page.timeouts[0], 25_000)
+        self.assertIsNone(scraper._checkpoint_interrupted_reason)
+
+    def test_cdp_request_timeout_exhaustion_is_distinct_from_deadline(self) -> None:
+        scraper = RequestRetryScraper(
+            [
+                {"error": "request_timeout", "raw": "AbortError"},
+                {"error": "request_timeout", "raw": "AbortError"},
+            ]
+        )
+
+        with patch.dict(
+            os.environ,
+            {"TIKTOK_COMMENT_REQUEST_TIMEOUT_RETRIES": "2"},
+        ), patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"):
+            comments, _, _ = scraper._fetch_batch_cdp_tiktok(
+                "123",
+                20,
+                0,
+                0,
+                time.monotonic() + 100,
+            )
+
+        self.assertEqual(comments, [])
+        self.assertEqual(len(scraper.page.timeouts), 2)
+        self.assertEqual(
+            scraper._checkpoint_interrupted_reason,
+            "request_timeout_exhausted",
+        )
+
     def test_expected_comments_turn_false_empty_deadline_into_retryable_failure(self) -> None:
         result = {
             "video_id": "123",

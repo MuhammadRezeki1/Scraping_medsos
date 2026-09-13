@@ -148,8 +148,8 @@ def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
         cooldown_max=int(payload.get("cooldown_max", 20)),
         adaptive=bool(payload.get("adaptive", False)),
         confidence_threshold=float(payload.get("confidence_threshold", 0.92)),
-        soft_timeout_seconds=float(payload.get("soft_timeout_seconds", 55)),
-        hard_timeout_seconds=float(payload.get("hard_timeout_seconds", 75)),
+        soft_timeout_seconds=float(payload.get("soft_timeout_seconds", 150)),
+        hard_timeout_seconds=float(payload.get("hard_timeout_seconds", 180)),
     )
     _log(
         "job complete; "

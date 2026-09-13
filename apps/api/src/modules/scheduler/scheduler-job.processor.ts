@@ -41,8 +41,8 @@ const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
 export const SCHEDULER_UNIQUE_CANDIDATE_TARGET = 300;
 const SCHEDULER_EXCLUDED_ID_LIMIT = 1_000;
-const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 3;
-const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 2;
+const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 4;
+const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 4;
 const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 2 * 60_000;
 const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
@@ -54,6 +54,23 @@ const SCHEDULER_ACQUISITION_WAVES: ReadonlyArray<ReadonlyArray<SourcePlatform>> 
   ["instagram", "news"],
   ["tiktok", "twitter"],
 ];
+const SCHEDULER_ENGINE_DATE_FILTER_KEYS = new Set([
+  "date_from",
+  "date_to",
+  "dateFrom",
+  "dateTo",
+  "lookback_days",
+  "lookbackDays",
+  "days",
+  "since",
+  "until",
+  "watermark_from",
+  "watermarkFrom",
+  "start_date",
+  "end_date",
+  "startDate",
+  "endDate",
+]);
 
 export function schedulerInlineRetryDelayMs(
   reliabilityDelayMs: number,
@@ -267,10 +284,12 @@ interface SchedulerExecutionOutcome {
 
 interface SchedulerDedupeDiagnostic {
   target: number;
+  qualifiedTarget: number;
   cached: number;
   new: number;
   duplicateSkipped: number;
   unique: number;
+  qualified: number;
   stopReason: string | null;
 }
 
@@ -630,6 +649,29 @@ export class SchedulerJobProcessor {
         preloadedCandidates,
         hydration,
       );
+      for (const [platform, diagnostic] of Object.entries(selectionFunnel)) {
+        const counts = this.jsonRecord(diagnostic) ?? {};
+        this.logger.log(
+          JSON.stringify({
+            event: "scheduler_selection_funnel",
+            schedulerId: message.schedulerId,
+            executionId: message.executionId,
+            platform,
+            ...counts,
+          }),
+        );
+        await this.reliability
+          ?.trace({
+            workspaceId: message.workspaceId,
+            correlationId,
+            executionId: message.executionId,
+            platform,
+            event: "SCHEDULER_SELECTION_FUNNEL",
+            status: Number(counts.final) >= Number(counts.desired) ? "completed" : "partial",
+            detail: counts,
+          })
+          .catch(() => undefined);
+      }
       const finalizedTargets = { desired: desiredTargets, actual: actualCounts };
       const uncoveredFailures = failed.filter((job) => Number(counts[job.platform] ?? 0) <= 0);
       const commentCoverage = this.scheduledCommentCoverage(
@@ -908,7 +950,19 @@ export class SchedulerJobProcessor {
       ];
       const queryHasReusableCoverage = requiredPlatforms.every((platform) => {
         const target = this.discoveryTarget(platform, message);
-        return this.scheduledCandidateCoverage(message, candidateStored, platform, query) >= target;
+        const candidates = this.scheduledCandidateCoverage(
+          message,
+          candidateStored,
+          platform,
+          query,
+        );
+        const qualified = this.scheduledQualifiedCoverage(
+          message,
+          candidateStored,
+          platform,
+          query,
+        );
+        return candidates >= target && qualified >= this.scheduledQueryTarget(message);
       });
       const reuseCachedQuery = queryHasReusableCoverage;
       if (!reuseCachedQuery) {
@@ -938,13 +992,52 @@ export class SchedulerJobProcessor {
                 query,
               );
               const target = this.discoveryTarget(platform, message);
-              if (cached >= target) {
+              const qualified = this.scheduledQualifiedCoverage(
+                message,
+                candidateStored,
+                platform,
+                query,
+              );
+              const desired = this.scheduledQueryTarget(message);
+              const reuseCache = cached >= target && qualified >= desired;
+              const cacheDecision = {
+                candidates: cached,
+                candidateTarget: target,
+                qualified,
+                desired,
+                decision: reuseCache ? "reuse_cache" : "dispatch_engine",
+              };
+              this.logger.log(
+                JSON.stringify({
+                  event: "scheduler_acquisition_cache_decision",
+                  schedulerId: message.schedulerId,
+                  executionId: message.executionId,
+                  platform,
+                  query,
+                  ...cacheDecision,
+                }),
+              );
+              await this.reliability
+                ?.trace?.({
+                  workspaceId: message.workspaceId,
+                  correlationId: message.correlationId ?? `mission-${message.executionId}`,
+                  executionId: message.executionId,
+                  platform,
+                  keyword: query,
+                  event: "SCHEDULER_ACQUISITION_CACHE_DECISION",
+                  status: reuseCache ? "completed" : "running",
+                  detail: cacheDecision,
+                })
+                .catch(() => undefined);
+              if (reuseCache) {
                 dedupeDiagnostics.set(`${platform}|${normalizeEntityText(query)}`, {
                   target,
+                  qualifiedTarget: desired,
                   cached,
                   new: 0,
                   duplicateSkipped: 0,
                   unique: cached,
+                  qualified,
                   stopReason: "cache_target_reached",
                 });
                 continue;
@@ -1096,6 +1189,17 @@ export class SchedulerJobProcessor {
                 : this.scheduledCandidateCoverage(message, candidateStored, platform, logicalQuery),
             ]),
           );
+          const qualifiedCounts = Object.fromEntries(
+            (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => [
+              platform,
+              this.scheduledQualifiedCoverage(
+                message,
+                platform === "news" ? querySources : candidateStored,
+                platform,
+                logicalQuery,
+              ),
+            ]),
+          );
           const configuredQueryPlatforms = (
             ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]
           ).filter((platform) =>
@@ -1110,7 +1214,8 @@ export class SchedulerJobProcessor {
             configuredQueryPlatforms.length > 0 &&
             configuredQueryPlatforms.every(
               (platform) =>
-                Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message),
+                Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message) &&
+                Number(qualifiedCounts[platform] ?? 0) >= this.scheduledQueryTarget(message),
             )
           ) {
             break;
@@ -1129,6 +1234,13 @@ export class SchedulerJobProcessor {
               ]),
             ),
           };
+          for (const platform of configuredQueryPlatforms) {
+            const shortfall = Math.max(
+              0,
+              this.scheduledQueryTarget(message) - Number(qualifiedCounts[platform] ?? 0),
+            );
+            if (shortfall > 0) additions[platform] = Math.max(additions[platform] ?? 0, shortfall);
+          }
           if (
             message.configuration.relevanceMode === "broad" &&
             tasks.some(
@@ -1178,7 +1290,10 @@ export class SchedulerJobProcessor {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             if ((noNewRounds[platform] ?? 0) >= 2) continue;
-            if (Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message)) {
+            if (
+              Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message) &&
+              Number(qualifiedCounts[platform] ?? 0) >= this.scheduledQueryTarget(message)
+            ) {
               continue;
             }
             const sourceTask = tasks.find(
@@ -1293,10 +1408,23 @@ export class SchedulerJobProcessor {
                 : this.scheduledCandidateCoverage(message, candidateStored, platform, logicalQuery),
             ]),
           );
+          const expandedQualifiedCounts = Object.fromEntries(
+            (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => [
+              platform,
+              this.scheduledQualifiedCoverage(
+                message,
+                platform === "news" ? expandedQuerySources : candidateStored,
+                platform,
+                logicalQuery,
+              ),
+            ]),
+          );
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             if (!tasks.some((task) => task.platform === platform)) continue;
             const previous = Number(previousCandidateCounts[platform] ?? 0);
             const current = Number(expandedCounts[platform] ?? 0);
+            const qualified = Number(expandedQualifiedCounts[platform] ?? 0);
+            const qualifiedTarget = this.scheduledQueryTarget(message);
             noNewRounds[platform] = current > previous ? 0 : (noNewRounds[platform] ?? 0) + 1;
             if (platform === "news") continue;
             const key = `${platform}|${normalizeEntityText(logicalQuery)}`;
@@ -1308,6 +1436,7 @@ export class SchedulerJobProcessor {
             );
             dedupeDiagnostics.set(key, {
               target: SCHEDULER_UNIQUE_CANDIDATE_TARGET,
+              qualifiedTarget,
               cached,
               new: Math.max(0, current - cached),
               duplicateSkipped: Math.max(
@@ -1322,13 +1451,16 @@ export class SchedulerJobProcessor {
                   Math.max(0, current - cached),
               ),
               unique: current,
+              qualified,
               stopReason:
-                current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET
+                current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET && qualified >= qualifiedTarget
                   ? "target_reached"
                   : (noNewRounds[platform] ?? 0) >= 2
                     ? "source_exhausted_no_new_unique"
                     : recoveryRound >= maximumRecoveryRounds
-                      ? "deadline_reached"
+                      ? qualified < qualifiedTarget
+                        ? "qualified_target_not_reached_after_recovery"
+                        : "candidate_target_not_reached_after_recovery"
                       : null,
             });
           }
@@ -1403,7 +1535,8 @@ export class SchedulerJobProcessor {
                 requested: configuredTarget,
                 candidate_pool: counts[platform] ?? 0,
                 expanded_pool: expandedCounts[platform] ?? 0,
-                final_selected: Math.min(configuredTarget, expandedCounts[platform] ?? 0),
+                qualified_pool: expandedQualifiedCounts[platform] ?? 0,
+                final_selected: Math.min(configuredTarget, expandedQualifiedCounts[platform] ?? 0),
                 expansion_rounds: recoveryRound + 1,
                 ...(platform === "twitter" && message.configuration.relevanceMode === "broad"
                   ? {
@@ -1552,6 +1685,7 @@ export class SchedulerJobProcessor {
         relevance_mode: "broad",
         media_only: officialNews,
       };
+      if (task.platform === "twitter") params.search_scope = "broad";
       delete params.exclude_official_media;
 
       // Collection stays broad. Relevance mode belongs to Dataset Center
@@ -1797,34 +1931,28 @@ export class SchedulerJobProcessor {
   ): SchedulerActorTask[] {
     if (message.configuration.type !== "engine_actor_group") return tasks;
     return tasks.map((task) => {
-      const params: Record<string, unknown> = {
-        ...task.params,
+      const params = {
+        ...this.withoutEngineDateFilters(task.params),
         collection_window: "all_available",
       };
       // Engine actors populate the reusable Dataset Center corpus without a
       // schedule date boundary. The scheduler applies its rolling/custom date
       // window only when reading, ranking, displaying, and reporting that corpus.
-      for (const key of [
-        "date_from",
-        "date_to",
-        "dateFrom",
-        "dateTo",
-        "lookback_days",
-        "lookbackDays",
-        "days",
-        "since",
-        "until",
-        "watermark_from",
-        "watermarkFrom",
-        "start_date",
-        "end_date",
-        "startDate",
-        "endDate",
-      ]) {
-        delete params[key];
-      }
       return { ...task, params };
     });
+  }
+
+  private withoutEngineDateFilters(value: Record<string, unknown>): Record<string, unknown> {
+    const visit = (candidate: unknown): unknown => {
+      if (Array.isArray(candidate)) return candidate.map(visit);
+      if (!candidate || typeof candidate !== "object") return candidate;
+      return Object.fromEntries(
+        Object.entries(candidate as Record<string, unknown>).flatMap(([key, nested]) =>
+          SCHEDULER_ENGINE_DATE_FILTER_KEYS.has(key) ? [] : [[key, visit(nested)]],
+        ),
+      );
+    };
+    return visit(value) as Record<string, unknown>;
   }
 
   private async executeTaskBestEffort(
@@ -1873,6 +2001,9 @@ export class SchedulerJobProcessor {
     },
     existingJobs: ExistingEngineJob[],
   ): Promise<SchedulerManagedJob> {
+    if (message.configuration.type === "engine_actor_group") {
+      this.assertNoScheduleDateFilters(task.params);
+    }
     this.assertNoDisplayThresholds(task.params);
     const matchingJobs = existingJobs.filter((job) => this.matchesTask(job, task));
     const configuredTarget = Number(message.configuration.targetPerPlatform ?? 1);
@@ -2020,6 +2151,29 @@ export class SchedulerJobProcessor {
         query: this.queryFromParams(task.params),
       };
       latest = this.capManagedJobRecords(latest, task.params);
+      const providerStopReason =
+        latest.errorMessage
+          ?.match(
+            /\b(?:SOURCE_EXHAUSTED|QUERY_PLAN_EXHAUSTED|SAFETY_CAP|SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i,
+          )?.[0]
+          ?.toUpperCase() ?? null;
+      this.logger.log(
+        JSON.stringify({
+          event: "scheduler_acquisition_job_terminal",
+          schedulerId: message.schedulerId,
+          executionId: message.executionId,
+          engineJobId: latest.registryJobId,
+          platform: task.platform,
+          actor: task.actor,
+          query,
+          attempt,
+          status: latest.status,
+          records: latest.records,
+          target: minimumTarget,
+          providerStopReason,
+          error: latest.errorMessage ?? null,
+        }),
+      );
       if (latest.status === "completed" && latest.matchStatus === "NO_MATCH") {
         return latest;
       }
@@ -2051,6 +2205,8 @@ export class SchedulerJobProcessor {
               records: completedPartial.records,
               target: minimumTarget,
               sourceStatus: latest.status,
+              providerStopReason,
+              error: latest.errorMessage ?? null,
             },
           })
           .catch(() => undefined);
@@ -2069,7 +2225,7 @@ export class SchedulerJobProcessor {
           event: "TASK_FAILED",
           status: "failed",
           ...(classification ? { failureCode: classification.code } : {}),
-          detail: { error: latest.errorMessage, records: latest.records },
+          detail: { error: latest.errorMessage, records: latest.records, providerStopReason },
         })
         .catch(() => undefined);
       if (
@@ -2435,6 +2591,23 @@ export class SchedulerJobProcessor {
           throw new Error(
             `Display engagement filter tidak boleh dikirim ke engine (${path}.${key})`,
           );
+        }
+        visit(nested, `${path}.${key}`);
+      }
+    };
+    visit(params, "params");
+  }
+
+  private assertNoScheduleDateFilters(params: Record<string, unknown>): void {
+    const visit = (value: unknown, path: string): void => {
+      if (!value || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => visit(item, `${path}[${index}]`));
+        return;
+      }
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        if (SCHEDULER_ENGINE_DATE_FILTER_KEYS.has(key)) {
+          throw new Error(`Filter tanggal Schedule tidak boleh dikirim ke engine (${path}.${key})`);
         }
         visit(nested, `${path}.${key}`);
       }
@@ -3252,7 +3425,9 @@ export class SchedulerJobProcessor {
           .flatMap((item) => {
             const failure = classifyEngineFailure(String(item.errorMessage ?? ""));
             const platform = String(item.platform ?? "");
-            return failure?.retryable === false && platform && !stoppedPlatforms.has(platform)
+            return (failure?.code === "rate_limited" || failure?.code === "session_required") &&
+              platform &&
+              !stoppedPlatforms.has(platform)
               ? [platform]
               : [];
           }),
@@ -3951,7 +4126,6 @@ export class SchedulerJobProcessor {
     if (!(["instagram", "tiktok", "twitter"] as SourcePlatform[]).includes(task.platform)) {
       return task;
     }
-    const { from, to } = this.scheduledSourceDateBounds(message);
     const excluded = cachedSources
       .filter(
         (source) =>
@@ -3962,7 +4136,17 @@ export class SchedulerJobProcessor {
       .filter(Boolean)
       .filter((value, index, values) => values.indexOf(value) === index)
       .slice(0, SCHEDULER_EXCLUDED_ID_LIMIT);
-    const shortage = Math.max(0, SCHEDULER_UNIQUE_CANDIDATE_TARGET - excluded.length);
+    const qualified = this.scheduledQualifiedCoverage(
+      message,
+      cachedSources,
+      task.platform,
+      logicalQuery,
+    );
+    const qualifiedShortfall = Math.max(0, this.scheduledQueryTarget(message) - qualified);
+    const shortage = Math.min(
+      SCHEDULER_UNIQUE_CANDIDATE_TARGET,
+      Math.max(SCHEDULER_UNIQUE_CANDIDATE_TARGET - excluded.length, qualifiedShortfall * 6),
+    );
     return {
       ...task,
       params: {
@@ -3978,8 +4162,6 @@ export class SchedulerJobProcessor {
           ),
           round: Math.max(0, Math.trunc(Number(task.params.asre_recovery_round ?? 0))),
           cached: excluded.length,
-          date_from: this.wibDate(from),
-          date_to: this.wibDate(to),
         },
       },
     };
@@ -4451,10 +4633,6 @@ export class SchedulerJobProcessor {
   }
 
   private commentEnrichmentTimeout(references: ScrapingJobReferenceDto[]): number {
-    const configured = Number(process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS);
-    if (Number.isFinite(configured) && configured > 0) {
-      return Math.min(Math.max(configured, 30_000), 7_200_000);
-    }
     const jobsByPlatform = new Map<string, number>();
     for (const reference of references) {
       jobsByPlatform.set(reference.platform, (jobsByPlatform.get(reference.platform) ?? 0) + 1);
@@ -4462,17 +4640,18 @@ export class SchedulerJobProcessor {
     const estimatedQueueTime = Math.max(
       0,
       ...[...jobsByPlatform.entries()].map(([platform, jobs]) => {
-        // Instagram and TikTok protect authenticated sessions with serialized
-        // lanes. Production measurements are roughly 74s/post and 64s/post;
-        // use a conservative 75s budget so a valid 50-post schedule is not
-        // truncated at the former fixed 30-minute ceiling.
-        const perJobMs = platform === "twitter" ? 30_000 : 75_000;
+        // TikTok uses a serialized authenticated lane and can spend up to
+        // 180s on a slow post. Account for the real worker limit, not the
+        // earlier 75s estimate, before imposing the schedule deadline.
+        const perJobMs = platform === "twitter" ? 30_000 : platform === "tiktok" ? 180_000 : 75_000;
         return jobs * perJobMs;
       }),
     );
-    // Comment engines serialize work to protect authenticated sessions. The
-    // phase remains best-effort and must never hold the entire report forever.
-    return Math.min(Math.max(300_000, estimatedQueueTime + 180_000), 7_200_000);
+    const configured = Number(process.env.SCHEDULER_COMMENT_ENRICHMENT_TIMEOUT_MS);
+    const configuredMs = Number.isFinite(configured) && configured > 0 ? configured : 0;
+    // A configured timeout must not cut off a known 50-post TikTok queue.
+    // Retain a bounded deadline for unavailable providers.
+    return Math.min(Math.max(300_000, configuredMs, estimatedQueueTime + 300_000), 14_400_000);
   }
 
   private maximumScheduledCommentRetries(): number {

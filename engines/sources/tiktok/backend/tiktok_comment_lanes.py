@@ -18,7 +18,7 @@ from typing import Callable, Optional
 
 
 REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}
-RATE_LIMIT_MARKERS = ("rate_limit", "rate limit", "too many requests", "status 5", "429")
+RATE_LIMIT_MARKERS = ("rate_limit", "rate limit", "too many requests", "429")
 AUTH_MARKERS = ("session unhealthy", "authentication", "login", "cookie", "unauthorized")
 
 

@@ -140,12 +140,19 @@ export class EngineJobProcessor {
       }
 
       const terminalActionRequired = this.actionRequiredDiagnostic(result, output);
+      const discoveryDiagnostic =
+        message.platform === "twitter" &&
+        /\b(?:SOURCE_EXHAUSTED|QUERY_PLAN_EXHAUSTED|SAFETY_CAP|SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
+          result.errorCode ?? "",
+        )
+          ? `Twitter discovery ${result.errorCode}`
+          : null;
 
       await this.repository.updateJob(current.id, {
         externalJobId: result.jobId,
         status,
         output,
-        errorMessage: result.errorMessage ?? null,
+        errorMessage: result.errorMessage ?? discoveryDiagnostic,
         ...(status === JobStatus.FAILED && result.errorMessage
           ? { failureCode: classifyScrapingFailure(result.errorMessage).code }
           : {}),

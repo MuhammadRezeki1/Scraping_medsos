@@ -416,14 +416,12 @@ function statusVariant(status: string) {
 
 function statusLabel(status: string) {
   const normalized = status.toUpperCase();
-  if (normalized.includes("PARTIAL")) return "Completed";
+  if (normalized.includes("PARTIAL")) return "Selesai";
   return status;
 }
 
 function statusTitle(status: string) {
-  return status.toUpperCase().includes("PARTIAL")
-    ? "Eksekusi selesai dan laporan tersedia."
-    : undefined;
+  return status.toUpperCase().includes("PARTIAL") ? "Eksekusi selesai." : undefined;
 }
 
 function platformLabel(platform: string) {
@@ -866,6 +864,11 @@ function missionEta(seconds: number) {
 }
 
 function missionPlatformStage(platform: SchedulerMissionPlatform) {
+  if (platform.status === "partial") {
+    return platform.comments.total > 0
+      ? `komentar ${platform.comments.completed}/${platform.comments.total} · selesai`
+      : "selesai";
+  }
   if (platform.stage === "comments" && platform.comments.total > 0) {
     return `komentar ${platform.comments.completed}/${platform.comments.total}`;
   }
@@ -3950,7 +3953,7 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <div key={platform.platform} className="rounded-md border border-border p-3 text-xs">
             <p className="font-semibold">{platformLabel(platform.platform)}</p>
             <p className="mt-1 text-muted-foreground">
-              {platform.status === "partial" ? "completed" : platform.status} · {platform.records}/
+              {platform.status === "partial" ? "selesai" : platform.status} · {platform.records}/
               {platform.target} hasil final
             </p>
             <p className="mt-1 text-muted-foreground">

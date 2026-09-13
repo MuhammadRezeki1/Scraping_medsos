@@ -67,7 +67,7 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
   }
 
   if (
-    /endpoint komentar.*tidak mengembalikan data|comment endpoint.*(?:empty|no data)|hasil parsial tidak diterima/i.test(
+    /endpoint komentar.*tidak mengembalikan data|comment endpoint.*(?:empty|no data)|hasil parsial tidak diterima|pengambilan komentar tiktok kosong|empty_deadline_reached/i.test(
       message,
     )
   ) {

@@ -55,6 +55,7 @@ describe("engine date boundaries", () => {
     expect(normalized.params).toMatchObject({
       collection_window: "all_available",
       keyword: "ruu AND perampasan AND aset -filter:retweets",
+      search_scope: "broad",
     });
     for (const key of [
       "date_from",

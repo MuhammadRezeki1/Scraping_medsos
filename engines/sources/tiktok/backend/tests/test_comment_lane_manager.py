@@ -153,6 +153,19 @@ class CommentLaneManagerTests(unittest.TestCase):
         self.assertTrue(any("PROVIDER_COOLDOWN" in error for error in errors))
         self.assertTrue(all(lane.available_after > time.monotonic() for lane in manager.lanes))
 
+    def test_http_5xx_does_not_open_rate_limit_circuit(self) -> None:
+        with patch.dict(os.environ, {"TIKTOK_COMMENT_WORKER_COUNT": "1"}):
+            manager = FakeLaneManager(self.temp.name)
+        manager.responses = [
+            {"error": "upstream status 503", "comments_count": 0},
+            {"error": "upstream status 503", "comments_count": 0},
+        ]
+
+        result = manager.run({"url": "post"}, 10)
+
+        self.assertEqual(result["comments_count"], 0)
+        self.assertEqual(manager.lanes[0].available_after, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

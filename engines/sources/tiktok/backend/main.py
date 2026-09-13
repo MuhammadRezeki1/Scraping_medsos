@@ -684,8 +684,8 @@ def _scrape_video_checkpoint_engine(
     if os.environ.get("TIKTOK_COMMENT_FAST_MODE", "False").lower() == "true":
         cooldown_min = 0
         cooldown_max = 0
-    soft_timeout = max(1, int(os.environ.get("TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS", "55")))
-    hard_timeout = max(soft_timeout, int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "75")))
+    soft_timeout = max(1, int(os.environ.get("TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS", "150")))
+    hard_timeout = max(soft_timeout, int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "180")))
     # Worker startup and IPC begin before the scraper starts its own deadline.
     # Leave a grace window so the scraper can serialize a confidence, soft-
     # deadline, or empty result instead of being killed while returning it.

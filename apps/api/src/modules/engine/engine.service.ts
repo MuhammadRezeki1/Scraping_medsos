@@ -688,6 +688,9 @@ export class EngineService {
       ]) {
         delete params[key];
       }
+      if (platform === "twitter" && input.actor === "twitter_search_tweets") {
+        params.search_scope = "broad";
+      }
     } else if (!isCommentActor) {
       params.lookback_days ??= 30;
       params.days ??= 30;
@@ -787,10 +790,19 @@ export class EngineService {
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
     const status = this.toJobStatus(result.status);
+    const discoveryDiagnostic =
+      platform === "twitter" &&
+      /\b(?:SOURCE_EXHAUSTED|QUERY_PLAN_EXHAUSTED|SAFETY_CAP|SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
+        result.errorCode ?? "",
+      )
+        ? `Twitter discovery ${result.errorCode}`
+        : null;
     const persisted = await this.repository.updateActiveJob(job.id, {
       status,
       output: result as unknown as Prisma.InputJsonValue,
-      ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+      ...(result.errorMessage || discoveryDiagnostic
+        ? { errorMessage: result.errorMessage ?? discoveryDiagnostic }
+        : {}),
       ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
     });
     let updated = await this.repository.getJob(job.id);

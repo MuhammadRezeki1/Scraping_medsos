@@ -99,4 +99,12 @@ describe("classifyEngineFailure", () => {
       requiresSessionUpdate: false,
     });
   });
+
+  it("retries a false-empty TikTok comment result without invalidating the session", () => {
+    expect(
+      classifyEngineFailure(
+        "Pengambilan komentar TikTok kosong meski posting memiliki 250 komentar (EMPTY_DEADLINE_REACHED); hasil harus dicoba ulang",
+      ),
+    ).toEqual({ code: "engine_error", retryable: true, requiresSessionUpdate: false });
+  });
 });

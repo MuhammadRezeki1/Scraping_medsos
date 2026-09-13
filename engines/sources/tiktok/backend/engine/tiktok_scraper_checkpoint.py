@@ -59,8 +59,19 @@ class TikTokCheckpointMixin:
         max_pages = 200
         captcha_fail = 0
         rate_limit_events = 0
+        request_timeout_events = 0
         max_rate_limit_events = max(
             1, int(os.getenv("TIKTOK_ADAPTIVE_MAX_RATE_LIMIT_EVENTS", "2"))
+        )
+        max_request_timeout_events = max(
+            1, int(os.getenv("TIKTOK_COMMENT_REQUEST_TIMEOUT_RETRIES", "3"))
+        )
+        request_timeout_seconds = max(
+            5.0,
+            min(
+                45.0,
+                float(os.getenv("TIKTOK_COMMENT_REQUEST_TIMEOUT_SECONDS", "25")),
+            ),
         )
         self._checkpoint_interrupted_reason = None
 
@@ -76,10 +87,13 @@ class TikTokCheckpointMixin:
                             break
                         request_timeout_ms = max(
                             500,
-                            min(12_000, int((remaining - 0.25) * 1000)),
+                            min(
+                                int(request_timeout_seconds * 1000),
+                                int((remaining - 0.25) * 1000),
+                            ),
                         )
                     else:
-                        request_timeout_ms = 12_000
+                        request_timeout_ms = int(request_timeout_seconds * 1000)
                     result = self.page.evaluate("""async ({awemeId, cursor, sortType, timeoutMs}) => {
                         const url = `/api/comment/list/?aweme_id=${awemeId}&cursor=${cursor}&count=20&sort_type=${sortType}&aid=1988`;
                         try {
@@ -116,8 +130,24 @@ class TikTokCheckpointMixin:
                         raw = (result or {}).get("raw", "")
                         print(Fore.YELLOW + f"   ⚠️  CDP response error: {raw[:80]}")
                         if (result or {}).get("error") == "request_timeout":
-                            self._checkpoint_interrupted_reason = "request_deadline"
-                            break
+                            request_timeout_events += 1
+                            deadline_reached = (
+                                request_deadline is not None
+                                and time.monotonic() >= request_deadline - 0.5
+                            )
+                            if deadline_reached:
+                                self._checkpoint_interrupted_reason = "request_deadline"
+                                break
+                            if request_timeout_events >= max_request_timeout_events:
+                                self._checkpoint_interrupted_reason = "request_timeout_exhausted"
+                                break
+                            print(
+                                Fore.YELLOW
+                                + "   CDP request timeout; ulangi cursor yang sama "
+                                + f"({request_timeout_events}/{max_request_timeout_events})."
+                            )
+                            time.sleep(1.0)
+                            continue
                         if self._detect_captcha():
                             captcha_fail += 1
                             if captcha_fail > 1 or not self._wait_for_captcha_solve():
@@ -126,6 +156,8 @@ class TikTokCheckpointMixin:
                                 break
                             continue
                         break
+
+                    request_timeout_events = 0
 
                     if result.get("status_code") == 5:
                         rate_limit_events += 1
