@@ -128,6 +128,16 @@ export class SchedulerController {
     return this.service.executionDetail(workspaceId, id, executionId);
   }
 
+  @Get(":id/executions/:executionId/status")
+  @RequirePermissions("scheduler.read")
+  executionStatus(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Param("executionId") executionId: string,
+  ) {
+    return this.service.executionStatus(workspaceId, id, executionId);
+  }
+
   @Delete(":id/executions/:executionId")
   @RequirePermissions("scheduler.delete", "scheduler.manage")
   removeExecution(

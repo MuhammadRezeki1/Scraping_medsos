@@ -3,6 +3,7 @@ import type {
   CreateSchedulerInput,
   SchedulerExecution,
   SchedulerExecutionDetail,
+  SchedulerExecutionStatus,
   SchedulerDailyReport,
   SchedulerItem,
   UpdateSchedulerInput,
@@ -259,6 +260,15 @@ function normalizeExecutionDetail(response: SchedulerExecutionDetail): Scheduler
   };
 }
 
+function normalizeExecutionStatus(response: SchedulerExecutionStatus): SchedulerExecutionStatus {
+  return {
+    ...response,
+    mission: normalizeMission(
+      response.mission as unknown as Record<string, unknown>,
+    ) as SchedulerExecutionStatus["mission"],
+  };
+}
+
 interface SchedulerReanalysisJob {
   id: string;
   status: "PROCESSING" | "COMPLETED" | "FAILED";
@@ -367,6 +377,15 @@ export const schedulerService = {
     );
     return normalizeExecutionDetail(response);
   },
+  executionStatus: async (
+    schedulerId: string,
+    executionId: string,
+  ): Promise<SchedulerExecutionStatus> =>
+    normalizeExecutionStatus(
+      await api.get(
+        `/schedulers/${encodeURIComponent(schedulerId)}/executions/${encodeURIComponent(executionId)}/status`,
+      ),
+    ),
   exportAll: async (schedulerId: string) => {
     const [scheduler, executions] = await Promise.all([
       schedulerService.detail(schedulerId),

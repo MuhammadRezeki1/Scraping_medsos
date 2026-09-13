@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
@@ -52,6 +53,7 @@ import {
   useDeleteSchedulerExecution,
   useSchedulerActions,
   useSchedulerExecutionDetail,
+  useSchedulerExecutionStatus,
   useSchedulerExecutions,
   useSchedulers,
 } from "../hooks/useSchedulers";
@@ -78,7 +80,6 @@ import {
 import { PlatformCard } from "./PlatformCard";
 import { SchedulePresets, FrequencyMode } from "./SchedulePresets";
 import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
-import { DailyReportWorkspace } from "./DailyReportWorkspace";
 import { SchedulerDateRangePicker } from "./SchedulerDateRangePicker";
 import {
   buildSchedulerWhatsAppBrief,
@@ -94,6 +95,10 @@ const REPORT_PAGE_SIZE = 5;
 const REPORT_PAGE_SIZE_OPTIONS = [5, 10, 20];
 const EXECUTION_HISTORY_PAGE_SIZE = 4;
 const EXECUTION_HISTORY_PAGE_SIZE_OPTIONS = [4, 8, 12];
+const DailyReportWorkspace = dynamic(
+  () => import("./DailyReportWorkspace").then((module) => module.DailyReportWorkspace),
+  { loading: () => <LoadingState /> },
+);
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
@@ -3427,6 +3432,43 @@ function SchedulerExecutionResults({
     ? selectedExecutionId
     : (paginatedExecutions[0]?.id ?? "");
   const detailQuery = useSchedulerExecutionDetail(workspaceId, schedulerId, effectiveExecutionId);
+  const statusQuery = useSchedulerExecutionStatus(workspaceId, schedulerId, effectiveExecutionId);
+  const detailData = detailQuery.data;
+  const detailDataUpdatedAt = detailQuery.dataUpdatedAt;
+  const refetchDetail = detailQuery.refetch;
+  const executionStatus = statusQuery.data;
+  const refreshedDataVersion = useRef("");
+  useEffect(() => {
+    const status = executionStatus;
+    const detail = detailData;
+    if (!status || !detail || refreshedDataVersion.current === status.dataVersion) return;
+
+    const isActive = (value: string) =>
+      ["created", "queued", "waiting", "running", "retry", "retrying"].includes(
+        value.toLocaleLowerCase(),
+      );
+    const terminalTransition = !isActive(status.status) && isActive(detail.status);
+    const minimumHeavyRefreshMs = 15_000;
+    const elapsed = Date.now() - detailDataUpdatedAt;
+    const delay = terminalTransition ? 0 : Math.max(0, minimumHeavyRefreshMs - elapsed);
+    const timer = window.setTimeout(() => {
+      refreshedDataVersion.current = status.dataVersion;
+      void refetchDetail();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [detailData, detailDataUpdatedAt, refetchDetail, executionStatus]);
+  const displayedDetail = useMemo(() => {
+    if (!detailData || !executionStatus) return detailData;
+    return {
+      ...detailData,
+      status: executionStatus.status,
+      startedAt: executionStatus.startedAt,
+      finishedAt: executionStatus.finishedAt,
+      durationMs: executionStatus.durationMs,
+      validationStatus: executionStatus.validationStatus,
+      mission: executionStatus.mission,
+    };
+  }, [detailData, executionStatus]);
   const readLegacyDetail = () => detailQuery.data;
   const scheduledCommentGroups = useMemo(() => {
     const sources = detailQuery.data?.dailyReport?.sources ?? [];
@@ -3626,12 +3668,12 @@ function SchedulerExecutionResults({
             />
           ) : detailQuery.isLoading ? (
             <LoadingState />
-          ) : detailQuery.data ? (
+          ) : displayedDetail ? (
             <div className="space-y-4">
-              <MissionTransparency mission={detailQuery.data.mission} />
+              <MissionTransparency mission={displayedDetail.mission} />
               <DailyReportWorkspace
                 key={effectiveExecutionId}
-                detail={detailQuery.data}
+                detail={displayedDetail}
                 schedulerId={schedulerId}
                 executionId={effectiveExecutionId}
                 {...(configuredQuery ? { configuredQuery } : {})}

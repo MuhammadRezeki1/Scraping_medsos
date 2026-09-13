@@ -10,8 +10,9 @@ import type {
 
 const ACTIVE_POLL_MS = 2_000;
 const SCHEDULED_POLL_MAX_MS = 30_000;
-const ACTIVE_EXECUTION_LIST_POLL_MS = 5_000;
-const ACTIVE_SCHEDULER_DETAIL_POLL_MS = 30_000;
+const ACTIVE_EXECUTION_STATUS_POLL_MS = 3_000;
+const ACTIVE_EXECUTION_LIST_POLL_MS = 15_000;
+const ACTIVE_SCHEDULER_DETAIL_POLL_MS = 60_000;
 
 function activeStatus(value: unknown) {
   return ["CREATED", "QUEUED", "RUNNING", "RETRYING"].includes(String(value ?? "").toUpperCase());
@@ -50,7 +51,7 @@ export function useSchedulers(workspaceId: string | null) {
     queryFn: () => schedulerService.list(),
     enabled: Boolean(workspaceId),
     refetchInterval: (query) => schedulerRefetchInterval(query.state.data),
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -64,7 +65,7 @@ export function useScheduler(workspaceId: string | null, schedulerId: string) {
     // refreshed less often so one open page cannot saturate API/DB resources.
     refetchInterval: (query) =>
       activeStatus(query.state.data?.status) ? ACTIVE_SCHEDULER_DETAIL_POLL_MS : false,
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -79,7 +80,7 @@ export function useSchedulerExecutions(workspaceId: string | null, schedulerId: 
         ? ACTIVE_EXECUTION_LIST_POLL_MS
         : false;
     },
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -92,11 +93,33 @@ export function useSchedulerExecutionDetail(
     queryKey: ["workspace", workspaceId, "schedulers", schedulerId, "executions", executionId],
     queryFn: () => schedulerService.executionDetail(schedulerId, executionId),
     enabled: Boolean(workspaceId && schedulerId && executionId),
-    refetchInterval: (query) => {
-      const status = String(query.state.data?.status ?? "").toUpperCase();
-      return activeStatus(status) ? ACTIVE_POLL_MS : false;
-    },
-    refetchIntervalInBackground: true,
+    // The lightweight status query owns realtime progress. Full execution
+    // detail is refreshed explicitly when its data version changes.
+    refetchInterval: false,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useSchedulerExecutionStatus(
+  workspaceId: string | null,
+  schedulerId: string,
+  executionId: string,
+) {
+  return useQuery({
+    queryKey: [
+      "workspace",
+      workspaceId,
+      "schedulers",
+      schedulerId,
+      "executions",
+      executionId,
+      "status",
+    ],
+    queryFn: () => schedulerService.executionStatus(schedulerId, executionId),
+    enabled: Boolean(workspaceId && schedulerId && executionId),
+    refetchInterval: (query) =>
+      activeStatus(query.state.data?.status) ? ACTIVE_EXECUTION_STATUS_POLL_MS : false,
+    refetchIntervalInBackground: false,
   });
 }
 

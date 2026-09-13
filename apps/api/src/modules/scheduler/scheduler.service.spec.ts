@@ -2180,6 +2180,80 @@ describe("SchedulerService", () => {
     );
   });
 
+  it("serves a lightweight execution status through the read cache without job output", async () => {
+    const startedAt = new Date("2026-09-13T10:00:00.000Z");
+    const updatedAt = new Date("2026-09-13T10:01:00.000Z");
+    const repository = {
+      findIdentityIncludingDeleted: jest.fn(async () => ({ id: "scheduler-1" })),
+      executionDetail: jest.fn(async () => ({
+        id: "execution-1",
+        status: JobStatus.RUNNING,
+        attempt: 1,
+        startedAt,
+        finishedAt: null,
+        durationMs: null,
+        errorMessage: null,
+        validationStatus: "PENDING",
+        plannedTargets: { desired: { instagram: 5 }, actual: { instagram: 2 } },
+        progressState: { progress: 20, datasets: { instagram: 2 } },
+        createdAt: startedAt,
+        updatedAt,
+        engineJobs: [
+          {
+            id: "job-1",
+            externalJobId: "upstream-1",
+            status: JobStatus.RUNNING,
+            target: "query",
+            input: { actor: "keyword_search", params: { keyword: "query" } },
+            output: null,
+            errorMessage: null,
+            startedAt,
+            finishedAt: null,
+            createdAt: startedAt,
+            updatedAt,
+            engine: { platform: "instagram", name: "Instagram Engine" },
+          },
+        ],
+      })),
+    };
+    const readCache = {
+      remember: jest.fn(async (_key: string, _ttl: number, loader: () => Promise<unknown>) =>
+        loader(),
+      ),
+    };
+    const service = new SchedulerService(
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      undefined,
+      undefined,
+      readCache as never,
+    );
+
+    const status = await service.executionStatus("workspace-1", "scheduler-1", "execution-1");
+
+    expect(repository.executionDetail).toHaveBeenCalledWith(
+      "workspace-1",
+      "scheduler-1",
+      "execution-1",
+      false,
+    );
+    expect(readCache.remember).toHaveBeenCalledWith(
+      "status:workspace-1:scheduler-1:execution-1",
+      2,
+      expect.any(Function),
+    );
+    expect(status).toMatchObject({
+      id: "execution-1",
+      status: "running",
+      dataVersion: `RUNNING:${updatedAt.getTime()}`,
+      mission: { progress: expect.any(Number), currentPlatform: "instagram" },
+    });
+    expect(status).not.toHaveProperty("jobs");
+  });
+
   it("does not show the AI report stage while configured platforms are still queued", async () => {
     const completedAt = new Date();
     const startedAt = new Date(completedAt.getTime() - 60_000);

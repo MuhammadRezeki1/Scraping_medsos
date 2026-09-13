@@ -199,7 +199,7 @@ export function DailyReportWorkspace({
     maxPostsPerPlatform,
     preloadedSources,
     queryMode,
-    report?.sources,
+    report,
     scheduleBounds.from,
     scheduleBounds.to,
   ]);

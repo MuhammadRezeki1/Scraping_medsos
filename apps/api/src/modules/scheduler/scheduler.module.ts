@@ -11,6 +11,7 @@ import { SchedulerClockService } from "./scheduler-clock.service";
 import { SchedulerController } from "./scheduler.controller";
 import { SchedulerJobProcessor } from "./scheduler-job.processor";
 import { SchedulerRepository } from "./scheduler.repository";
+import { SchedulerReadCacheService } from "./scheduler-read-cache.service";
 import { SchedulerService } from "./scheduler.service";
 
 @Module({
@@ -25,6 +26,7 @@ import { SchedulerService } from "./scheduler.service";
   controllers: [SchedulerController],
   providers: [
     SchedulerRepository,
+    SchedulerReadCacheService,
     SchedulerService,
     SchedulerJobProcessor,
     SchedulerClockService,

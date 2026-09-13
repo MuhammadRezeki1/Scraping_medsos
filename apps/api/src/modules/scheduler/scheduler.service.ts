@@ -31,6 +31,7 @@ import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import type { CreateSchedulerDto, UpdateSchedulerDto } from "./dto/scheduler.dto";
 import { QueueInfrastructureService } from "./queue-infrastructure.service";
 import { SchedulerRepository } from "./scheduler.repository";
+import { SchedulerReadCacheService } from "./scheduler-read-cache.service";
 import {
   findSchedulerTimingConflict,
   formatScheduleMinute,
@@ -152,6 +153,7 @@ export class SchedulerService {
     @Optional() private readonly reports?: ReportService,
     @Optional() private readonly thumbnails?: ThumbnailCacheService,
     @Optional() private readonly datasets?: DatasetService,
+    @Optional() private readonly readCache?: SchedulerReadCacheService,
   ) {}
 
   async list(workspaceId: string) {
@@ -740,6 +742,38 @@ export class SchedulerService {
     return executions.map((execution) =>
       this.serializeExecution(execution, { normalizeOutputs: false }),
     );
+  }
+
+  async executionStatus(workspaceId: string, schedulerId: string, executionId: string) {
+    const load = async () => {
+      await this.schedulerReadIdentity(workspaceId, schedulerId);
+      const execution = await this.repository.executionDetail(
+        workspaceId,
+        schedulerId,
+        executionId,
+        false,
+      );
+      if (!execution) throw new NotFoundException("Scheduler execution not found");
+
+      const latestUpdate = execution.engineJobs.reduce(
+        (latest, job) => Math.max(latest, job.updatedAt.getTime()),
+        execution.updatedAt.getTime(),
+      );
+      return {
+        id: execution.id,
+        status: execution.status.toLowerCase(),
+        startedAt: execution.startedAt?.toISOString() ?? null,
+        finishedAt: execution.finishedAt?.toISOString() ?? null,
+        durationMs: execution.durationMs,
+        validationStatus: execution.validationStatus ?? "PENDING",
+        mission: this.missionProgress(execution, { normalizeOutputs: false }),
+        dataVersion: `${execution.status}:${latestUpdate}`,
+      };
+    };
+
+    return this.readCache
+      ? this.readCache.remember(`status:${workspaceId}:${schedulerId}:${executionId}`, 2, load)
+      : load();
   }
 
   async executionDetail(workspaceId: string, schedulerId: string, executionId: string) {

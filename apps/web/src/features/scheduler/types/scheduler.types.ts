@@ -329,3 +329,14 @@ export interface SchedulerExecutionDetail extends Omit<SchedulerExecution, "jobs
   } | null;
   liveSources?: SchedulerDailyReport["sources"];
 }
+
+export interface SchedulerExecutionStatus {
+  id: string;
+  status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  validationStatus: "PENDING" | "VALID" | "PARTIAL" | "INVALID";
+  mission: Omit<SchedulerMission, "type" | "priority">;
+  dataVersion: string;
+}
