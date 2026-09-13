@@ -610,6 +610,14 @@ export class SchedulerJobProcessor {
       if (validation.status === "INVALID") {
         throw new Error(`Dataset validation gagal: ${validation.reasons.join("; ")}`);
       }
+      // Dataset validation persists its own progress payload. Re-attach the
+      // selected source snapshot immediately afterward so active execution
+      // details remain complete throughout the report stage as well.
+      await this.updateMissionProgress(message.workspaceId, message.executionId, {
+        datasets: counts,
+        selectedSources: this.selectedSourceSnapshot(reconciledSources),
+        updatedAt: new Date().toISOString(),
+      });
       const operationalFailedJobs =
         failed.length + this.scheduledCommentFailureCount(latestExecution.engineJobs);
       // Manual and recurring executions share one pipeline. The Dataset Center
@@ -3236,26 +3244,7 @@ export class SchedulerJobProcessor {
       // Large active executions omit raw EngineJob payloads from the detail API.
       // Persist the complete selected post set so the live Dataset cards do not
       // collapse to only posts that happen to have a comment job.
-      const selectedSourceSnapshot = selectedSources.map((source) => ({
-        ...(typeof source.datasetPostId === "string" && source.datasetPostId
-          ? { datasetPostId: source.datasetPostId }
-          : {}),
-        platform: String(source.platform ?? ""),
-        query: String(source.query ?? ""),
-        matchedQueries: Array.isArray(source.matchedQueries)
-          ? source.matchedQueries.map(String).filter(Boolean)
-          : [],
-        author: String(source.author ?? ""),
-        caption: String(source.caption ?? ""),
-        url: String(source.url ?? ""),
-        imageUrl: String(source.imageUrl ?? ""),
-        postedAt: String(source.postedAt ?? ""),
-        likesCount: Math.max(0, Number(source.likesCount ?? 0) || 0),
-        commentsCount: Math.max(0, Number(source.commentsCount ?? 0) || 0),
-        viewsCount: Math.max(0, Number(source.viewsCount ?? 0) || 0),
-        sharesCount: Math.max(0, Number(source.sharesCount ?? 0) || 0),
-        topComments: [],
-      })) as Prisma.InputJsonArray;
+      const selectedSourceSnapshot = this.selectedSourceSnapshot(selectedSources);
       combinedSources = this.eligibleScheduledCommentSources(message, selectedSources);
       this.logger.log(
         JSON.stringify({
@@ -3780,6 +3769,29 @@ export class SchedulerJobProcessor {
     // limitSourcesForSchedule already applies the final per-platform request
     // cap. Comment coverage is intentionally a subset of those final cards.
     return eligible;
+  }
+
+  private selectedSourceSnapshot(sources: Array<Record<string, unknown>>): Prisma.InputJsonArray {
+    return sources.map((source) => ({
+      ...(typeof source.datasetPostId === "string" && source.datasetPostId
+        ? { datasetPostId: source.datasetPostId }
+        : {}),
+      platform: String(source.platform ?? ""),
+      query: String(source.query ?? ""),
+      matchedQueries: Array.isArray(source.matchedQueries)
+        ? source.matchedQueries.map(String).filter(Boolean)
+        : [],
+      author: String(source.author ?? ""),
+      caption: String(source.caption ?? ""),
+      url: String(source.url ?? ""),
+      imageUrl: String(source.imageUrl ?? ""),
+      postedAt: String(source.postedAt ?? ""),
+      likesCount: Math.max(0, Number(source.likesCount ?? 0) || 0),
+      commentsCount: Math.max(0, Number(source.commentsCount ?? 0) || 0),
+      viewsCount: Math.max(0, Number(source.viewsCount ?? 0) || 0),
+      sharesCount: Math.max(0, Number(source.sharesCount ?? 0) || 0),
+      topComments: [],
+    })) as Prisma.InputJsonArray;
   }
 
   private scheduledSourceCommentCount(source: Record<string, unknown>): number {
