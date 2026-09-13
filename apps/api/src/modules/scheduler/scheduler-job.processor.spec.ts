@@ -4979,6 +4979,13 @@ describe("SchedulerJobProcessor", () => {
       "execution-1",
       expect.objectContaining({
         datasets: expect.objectContaining({ tiktok: 1 }),
+        selectedSources: [
+          expect.objectContaining({
+            datasetPostId: "tiktok-visible",
+            platform: "tiktok",
+            url: "https://www.tiktok.com/@omega/video/1",
+          }),
+        ],
       }),
       undefined,
     );

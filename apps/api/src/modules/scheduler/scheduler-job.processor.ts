@@ -3233,6 +3233,29 @@ export class SchedulerJobProcessor {
         this.queries(message, []),
         this.mergeReportSources(freshSources, [...storedSources, ...persistedSources]),
       );
+      // Large active executions omit raw EngineJob payloads from the detail API.
+      // Persist the complete selected post set so the live Dataset cards do not
+      // collapse to only posts that happen to have a comment job.
+      const selectedSourceSnapshot = selectedSources.map((source) => ({
+        ...(typeof source.datasetPostId === "string" && source.datasetPostId
+          ? { datasetPostId: source.datasetPostId }
+          : {}),
+        platform: String(source.platform ?? ""),
+        query: String(source.query ?? ""),
+        matchedQueries: Array.isArray(source.matchedQueries)
+          ? source.matchedQueries.map(String).filter(Boolean)
+          : [],
+        author: String(source.author ?? ""),
+        caption: String(source.caption ?? ""),
+        url: String(source.url ?? ""),
+        imageUrl: String(source.imageUrl ?? ""),
+        postedAt: String(source.postedAt ?? ""),
+        likesCount: Math.max(0, Number(source.likesCount ?? 0) || 0),
+        commentsCount: Math.max(0, Number(source.commentsCount ?? 0) || 0),
+        viewsCount: Math.max(0, Number(source.viewsCount ?? 0) || 0),
+        sharesCount: Math.max(0, Number(source.sharesCount ?? 0) || 0),
+        topComments: [],
+      })) as Prisma.InputJsonArray;
       combinedSources = this.eligibleScheduledCommentSources(message, selectedSources);
       this.logger.log(
         JSON.stringify({
@@ -3259,6 +3282,7 @@ export class SchedulerJobProcessor {
       // "hasil" count or the comment denominator.
       await this.updateMissionProgress(message.workspaceId, message.executionId, {
         datasets: this.selectedPlatformCoverage(this.configuredPlatforms(message), selectedSources),
+        selectedSources: selectedSourceSnapshot,
         currentPlatform: null,
         currentTask: "Menyiapkan antrean komentar",
         worker: "comment-queue",

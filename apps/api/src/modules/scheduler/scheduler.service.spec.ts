@@ -3106,11 +3106,42 @@ describe("SchedulerService", () => {
         durationMs: null,
         errorMessage: null,
         plannedTargets: { desired: { instagram: 50 }, actual: { instagram: 34 } },
-        progressState: { datasets: { instagram: 34 } },
+        progressState: {
+          datasets: { instagram: 34 },
+          selectedSources: [
+            {
+              datasetPostId: "dataset-post-without-comments",
+              platform: "instagram",
+              query: "RUU perampasan aset",
+              matchedQueries: ["RUU perampasan aset"],
+              url: "https://www.instagram.com/p/without-comments/",
+            },
+          ],
+        },
         createdAt,
         engineJobs,
       })),
       dailyReportForExecution: jest.fn(async () => null),
+      dailySourceDatasetPosts: jest.fn(async () => [
+        {
+          id: "dataset-post-without-comments",
+          platform: "instagram",
+          sourceUrl: "https://www.instagram.com/p/without-comments/",
+          thumbnailUrl: null,
+          metadata: null,
+          postedAt: createdAt,
+          authorDisplayName: "Sumber tanpa komentar",
+          authorUsername: "sumber",
+          text: "RUU perampasan aset",
+          likeCount: 1n,
+          commentCount: 0n,
+          viewCount: 10n,
+          shareCount: 0n,
+          keyword: { keyword: "RUU perampasan aset" },
+          masterTopic: null,
+          comments: [],
+        },
+      ]),
     };
     const service = new SchedulerService(
       repository as never,
@@ -3132,6 +3163,12 @@ describe("SchedulerService", () => {
       expect.arrayContaining([expect.objectContaining({ platform: "instagram", records: 34 })]),
     );
     expect(detail.jobs.every((job) => job.result === null && job.records === 0)).toBe(true);
+    expect(detail.liveSources).toEqual([
+      expect.objectContaining({
+        datasetPostId: "dataset-post-without-comments",
+        commentsCount: 0,
+      }),
+    ]);
   });
 
   it("exposes cached social posts and comments while a schedule is still in comment stage", async () => {

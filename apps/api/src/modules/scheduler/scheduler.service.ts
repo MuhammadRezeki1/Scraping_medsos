@@ -794,7 +794,11 @@ export class SchedulerService {
     const liveSources =
       reportHistory.length > 0
         ? []
-        : await this.executionLiveSources(workspaceId, execution.engineJobs);
+        : await this.executionLiveSources(
+            workspaceId,
+            execution.engineJobs,
+            execution.progressState,
+          );
     return {
       ...this.serializeExecution(execution, { normalizeOutputs: includeJobOutput }),
       dailyReport: reportHistory[0] ?? null,
@@ -873,8 +877,15 @@ export class SchedulerService {
       input: Prisma.JsonValue;
       engine: { platform: string };
     }>,
+    progressState?: Prisma.JsonValue | null,
   ): Promise<unknown[]> {
-    const references = jobs.flatMap((job) => {
+    const progress = this.jsonRecord(progressState);
+    const persistedReferences = Array.isArray(progress?.selectedSources)
+      ? progress.selectedSources
+          .map((source) => this.jsonRecord(source))
+          .filter((source): source is Record<string, unknown> => Boolean(source))
+      : [];
+    const commentReferences = jobs.flatMap((job) => {
       const input = this.jsonRecord(job.input);
       const actor = String(input?.actor ?? "");
       const taskKey = String(input?.schedulerTaskKey ?? "");
@@ -912,15 +923,17 @@ export class SchedulerService {
         },
       ];
     });
+    const references = persistedReferences.length > 0 ? persistedReferences : commentReferences;
     if (references.length === 0) return [];
     const unique = references.filter((source, index, values) => {
-      const identity = String(source.datasetPostId ?? "") || this.canonicalSourceUrl(source.url);
+      const identity =
+        String(source.datasetPostId ?? "") || this.canonicalSourceUrl(String(source.url ?? ""));
       return (
         identity.length > 0 &&
         values.findIndex(
           (candidate) =>
-            (String(candidate.datasetPostId ?? "") || this.canonicalSourceUrl(candidate.url)) ===
-            identity,
+            (String(candidate.datasetPostId ?? "") ||
+              this.canonicalSourceUrl(String(candidate.url ?? ""))) === identity,
         ) === index
       );
     });
