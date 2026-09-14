@@ -22,6 +22,7 @@ import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import { ReportAiService } from "../report/report-ai.service";
 import { ReportService } from "../report/report.service";
 import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
+import { DatasetReadCacheService } from "./dataset-read-cache.service";
 import type {
   CreateDatasetAnalysisDto,
   CreateDatasetKeywordDto,
@@ -68,7 +69,7 @@ import {
   keywordProgressTotal,
   nextDatasetCycleAt,
 } from "./dataset-keyword-progress";
-import { latestUniqueDatasetPosts } from "./dataset-post-deduplication";
+import { canonicalDatasetPostKey } from "./dataset-post-deduplication";
 import {
   schedulerQueryDiscoveryTerms,
   schedulerRequiredTermGroups,
@@ -215,6 +216,7 @@ export class DatasetService {
     private readonly reports: ReportService,
     @Optional() private readonly audit?: AuditService,
     @Optional() private readonly thumbnails?: ThumbnailCacheService,
+    @Optional() private readonly readCache?: DatasetReadCacheService,
   ) {}
 
   async seedWorkspace(workspaceId: string): Promise<void> {
@@ -228,6 +230,10 @@ export class DatasetService {
       this.seedPromises.delete(workspaceId);
       throw error;
     }
+  }
+
+  async invalidateReadCache(workspaceId: string): Promise<void> {
+    await this.readCache?.invalidateWorkspace(workspaceId);
   }
 
   private async seedWorkspaceRecords(workspaceId: string): Promise<void> {
@@ -283,6 +289,11 @@ export class DatasetService {
   }
 
   async overview(workspaceId: string) {
+    const loader = () => this.loadOverview(workspaceId);
+    return this.readCache ? this.readCache.remember(workspaceId, "overview", 15, loader) : loader();
+  }
+
+  private async loadOverview(workspaceId: string) {
     await this.archiveExpired(workspaceId);
     const [posts, snapshots, comments, keywords, platformCounts, recent] =
       await this.prisma.$transaction([
@@ -417,10 +428,25 @@ export class DatasetService {
     workspaceId: string,
     query: { page?: number; limit?: number; scope?: "priority" | "all" } = {},
   ) {
+    const page = this.positiveInteger(query.page, 1, 10_000);
+    const limit = this.positiveInteger(query.limit, 20, 100);
+    const scope = query.scope === "priority" ? "priority" : "all";
+    const loader = () => this.loadKeywords(workspaceId, page, limit, scope);
+    return this.readCache
+      ? this.readCache.remember(workspaceId, `keywords:${scope}:${page}:${limit}`, 8, loader)
+      : loader();
+  }
+
+  private async loadKeywords(
+    workspaceId: string,
+    page: number,
+    limit: number,
+    scope: "priority" | "all",
+  ) {
     await this.seedWorkspace(workspaceId);
     await this.reconcileKeywordAliases(workspaceId);
     const operationalPriority =
-      query.scope === "priority" ? await this.ensureOperationalPriorityKeywords(workspaceId) : [];
+      scope === "priority" ? await this.ensureOperationalPriorityKeywords(workspaceId) : [];
     const priorityIds = operationalPriority.map((item) => item.id);
     const priorityRank = new Map(
       operationalPriority.map((item, index) => [
@@ -428,12 +454,10 @@ export class DatasetService {
         index,
       ]),
     );
-    const page = this.positiveInteger(query.page, 1, 10_000);
-    const limit = this.positiveInteger(query.limit, 20, 100);
     const where: Prisma.DatasetKeywordWhereInput = {
       workspaceId,
       deletedAt: null,
-      ...(query.scope === "priority" ? { id: { in: priorityIds } } : {}),
+      ...(scope === "priority" ? { id: { in: priorityIds } } : {}),
     };
     const [items, total] = await Promise.all([
       this.prisma.datasetKeyword.findMany({
@@ -445,7 +469,7 @@ export class DatasetService {
       }),
       this.prisma.datasetKeyword.count({ where }),
     ]);
-    const jobs = await this.keywordProgressJobs(
+    const jobs = await this.keywordProgressJobMetadata(
       workspaceId,
       [JobStatus.COMPLETED, ...ACTIVE_ENGINE_JOB_STATUSES],
       items.map((item) => item.id),
@@ -463,7 +487,7 @@ export class DatasetService {
         queryMode: normalizeDatasetQueryMode(params.query_mode),
       });
     }
-    const latestCycleJobs = jobs.filter((job) => {
+    const latestCycleMetadata = jobs.filter((job) => {
       const keywordId = datasetKeywordId(job.input);
       if (!keywordId) return false;
       const params = this.record(this.record(job.input).params);
@@ -475,6 +499,14 @@ export class DatasetService {
       if (configuredMode && queryMode !== configuredMode) return false;
       return latest?.cycle === cycle && latest.queryMode === queryMode;
     });
+    const completedOutputRows = await this.keywordProgressJobOutputs(
+      latestCycleMetadata.filter((job) => job.status === JobStatus.COMPLETED).map((job) => job.id),
+    );
+    const outputByJobId = new Map(completedOutputRows.map((job) => [job.id, job.output]));
+    const latestCycleJobs = latestCycleMetadata.map((job) => ({
+      ...job,
+      output: outputByJobId.get(job.id) ?? null,
+    }));
     const cycleProgressByKeyword = this.progressByKeyword(latestCycleJobs);
     const storedProgressByKeyword = new Map<string, DatasetKeywordPlatformProgress>();
     const datasetPostCompatibility = this.prisma as unknown as {
@@ -497,29 +529,22 @@ export class DatasetService {
               sourceUrl: true,
               normalizedUrl: true,
               duplicateOfId: true,
-              updatedAt: true,
-              likeCount: true,
-              commentCount: true,
-              viewCount: true,
-              shareCount: true,
             },
           })
         : [];
-    const storedByKeyword = new Map<string, typeof storedPosts>();
+    const storedIdentitiesByKeyword = new Map<string, Set<string>>();
     for (const post of storedPosts) {
       if (!post.keywordId) continue;
-      const current = storedByKeyword.get(post.keywordId) ?? [];
-      current.push(post);
-      storedByKeyword.set(post.keywordId, current);
-    }
-    for (const [keywordId, posts] of storedByKeyword) {
-      const progress = emptyKeywordProgress();
-      for (const post of latestUniqueDatasetPosts(posts)) {
-        if (PLATFORMS.includes(post.platform as DatasetPlatform)) {
-          progress[post.platform as DatasetPlatform] += 1;
-        }
+      const identities = storedIdentitiesByKeyword.get(post.keywordId) ?? new Set<string>();
+      const identity = canonicalDatasetPostKey(post);
+      if (identities.has(identity)) continue;
+      identities.add(identity);
+      storedIdentitiesByKeyword.set(post.keywordId, identities);
+      const progress = storedProgressByKeyword.get(post.keywordId) ?? emptyKeywordProgress();
+      if (PLATFORMS.includes(post.platform as DatasetPlatform)) {
+        progress[post.platform as DatasetPlatform] += 1;
       }
-      storedProgressByKeyword.set(keywordId, progress);
+      storedProgressByKeyword.set(post.keywordId, progress);
     }
     const completedKeywordIds = this.completedKeywordIds(latestCycleJobs);
     const activeJobByKeyword = new Map<
@@ -540,7 +565,7 @@ export class DatasetService {
       items.map((item) => item.id),
     );
     const orderedItems =
-      query.scope === "priority"
+      scope === "priority"
         ? [...items].sort(
             (left, right) =>
               (priorityRank.get(canonicalDatasetKeywordIdentity(left.keyword)) ??
@@ -4059,6 +4084,42 @@ export class DatasetService {
       },
       orderBy: { createdAt: "desc" },
       take: 20_000,
+    });
+  }
+
+  private keywordProgressJobMetadata(
+    workspaceId: string,
+    statuses: JobStatus[],
+    keywordIds: string[],
+  ) {
+    if (keywordIds.length === 0) return Promise.resolve([]);
+    return this.prisma.engineJob.findMany({
+      where: {
+        workspaceId,
+        status: { in: statuses },
+        OR: keywordIds.map((keywordId) => ({
+          input: {
+            path: ["params", "dataset_keyword_id"],
+            equals: keywordId,
+          },
+        })),
+      },
+      select: {
+        id: true,
+        status: true,
+        input: true,
+        engine: { select: { platform: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 20_000,
+    });
+  }
+
+  private keywordProgressJobOutputs(ids: string[]) {
+    if (ids.length === 0) return Promise.resolve([]);
+    return this.prisma.engineJob.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, output: true },
     });
   }
 

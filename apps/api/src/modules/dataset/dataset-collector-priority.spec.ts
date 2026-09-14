@@ -199,8 +199,9 @@ describe("DatasetService collector priority scope", () => {
       updatedAt: new Date(),
       masterTopic: { name: "Sosial", category: "Sosial", trending: false },
     };
-    const findJobs = jest.fn().mockResolvedValue([
+    const progressJobs = [
       {
+        id: "job-running",
         status: "RUNNING",
         input: {
           params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T18" },
@@ -209,6 +210,7 @@ describe("DatasetService collector priority scope", () => {
         engine: { platform: "tiktok" },
       },
       {
+        id: "job-current-completed",
         status: "COMPLETED",
         input: {
           params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T18" },
@@ -222,6 +224,7 @@ describe("DatasetService collector priority scope", () => {
         engine: { platform: "instagram" },
       },
       {
+        id: "job-old-completed",
         status: "COMPLETED",
         input: {
           params: { dataset_keyword_id: keyword.id, dataset_cycle_day: "2026-08-10T17" },
@@ -235,6 +238,7 @@ describe("DatasetService collector priority scope", () => {
         engine: { platform: "news" },
       },
       {
+        id: "job-session-failed",
         status: "FAILED",
         input: {
           params: {
@@ -249,7 +253,14 @@ describe("DatasetService collector priority scope", () => {
         createdAt: new Date(),
         engine: { platform: "twitter" },
       },
-    ]);
+    ];
+    const findJobs = jest
+      .fn()
+      .mockResolvedValueOnce(progressJobs.slice(0, 3))
+      .mockResolvedValueOnce(
+        progressJobs.slice(1, 3).map((job) => ({ id: job.id, output: job.output })),
+      )
+      .mockResolvedValueOnce([progressJobs[3]]);
     const prisma = {
       datasetKeyword: {
         findMany: jest.fn().mockResolvedValue([keyword]),
@@ -313,6 +324,10 @@ describe("DatasetService collector priority scope", () => {
       totalTarget: 200,
     });
     expect(findJobs.mock.calls[0]?.[0]?.where).not.toHaveProperty("input");
+    expect(findJobs.mock.calls[0]?.[0]?.select).not.toHaveProperty("output");
+    expect(findJobs.mock.calls[1]?.[0]?.where).toEqual({
+      id: { in: ["job-current-completed"] },
+    });
   });
 
   it("merges stored posts and priority state from duplicate keyword aliases", async () => {

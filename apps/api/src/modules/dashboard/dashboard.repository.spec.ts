@@ -10,6 +10,7 @@ describe("DashboardRepository", () => {
       return 0;
     });
     const prisma = {
+      $queryRaw: jest.fn(async () => []),
       $transaction: (operations: Array<Promise<unknown>>) => Promise.all(operations),
       datasetPost: { count, findMany, groupBy: jest.fn(async () => []) },
       datasetSnapshot: { count },

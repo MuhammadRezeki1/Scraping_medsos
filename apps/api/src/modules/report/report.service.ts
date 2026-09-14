@@ -902,7 +902,9 @@ export class ReportService {
           return [
             `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
             `Author: ${String(source.author ?? "")}`,
+            `Timestamp: ${String(source.postedAt ?? source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
             `URL: ${String(source.url ?? "")}`,
+            `Engagement: views=${Number(source.viewsCount ?? source.viewCount ?? 0) || 0} | likes=${Number(source.likesCount ?? source.likeCount ?? 0) || 0} | comments=${Number(source.commentsCount ?? source.commentCount ?? 0) || 0} | shares=${Number(source.sharesCount ?? source.shareCount ?? 0) || 0}`,
             `Content: ${String(source.caption ?? "")
               .replace(/\s+/g, " ")
               .trim()}`,
@@ -949,7 +951,7 @@ export class ReportService {
       context: `${context}\n${commentCoverageGuidance}`,
       sourceCount: sources.length,
       sourceText: intelligenceSourceText,
-      maxTokens: 1_800,
+      maxTokens: 3_200,
     };
     const intelligence = await this.timedReportAiStage(
       "intelligence",
@@ -1208,7 +1210,7 @@ export class ReportService {
       context,
       sourceCount: sources.length,
       sourceText: intelligenceSourceText,
-      maxTokens: 2_400,
+      maxTokens: 4_000,
     };
     let generatedIntelligence: ReportIntelligenceAnalysis;
     try {
@@ -1301,9 +1303,9 @@ export class ReportService {
             `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
             `Source ID: ${String(source.datasetPostId ?? source.externalId ?? source.id ?? "")}`,
             `Author: ${String(source.author ?? "")}`,
-            `Timestamp: ${String(source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
+            `Timestamp: ${String(source.postedAt ?? source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
             `URL: ${String(source.url ?? "")}`,
-            `Engagement: ${JSON.stringify(source.engagement ?? {})}`,
+            `Engagement: views=${Number(source.viewsCount ?? source.viewCount ?? 0) || 0} | likes=${Number(source.likesCount ?? source.likeCount ?? 0) || 0} | comments=${Number(source.commentsCount ?? source.commentCount ?? 0) || 0} | shares=${Number(source.sharesCount ?? source.shareCount ?? 0) || 0}`,
             `Content: ${String(source.caption ?? "")
               .replace(/\s+/g, " ")
               .trim()}`,

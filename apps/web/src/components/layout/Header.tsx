@@ -26,6 +26,7 @@ import { CommandPalette } from "../enterprise/CommandPalette";
 import { HealthIndicator } from "../enterprise/HealthIndicator";
 import { useAlertNotifications } from "../../features/alert/hooks/useAlerts";
 import type { AlertItem } from "../../features/alert/types/alert.types";
+import { formatAlertReceivedAt } from "../../features/alert/utils/alert-time";
 
 export function Header() {
   const { theme, setTheme } = useTheme();
@@ -178,6 +179,9 @@ export function Header() {
                               <span className="mt-1 line-clamp-2 block text-[11px] leading-4 text-muted-foreground">
                                 {alert.message}
                               </span>
+                              <span className="mt-1.5 block text-[10px] font-medium text-muted-foreground">
+                                Masuk: {formatAlertReceivedAt(alert.createdAt)}
+                              </span>
                             </span>
                           </span>
                         </button>
@@ -276,6 +280,9 @@ export function Header() {
               <p className="text-sm font-semibold">{sessionNotice.title}</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
                 {sessionNotice.message}
+              </p>
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
+                Masuk: {formatAlertReceivedAt(sessionNotice.createdAt)}
               </p>
             </div>
             <Button

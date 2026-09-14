@@ -195,8 +195,15 @@ function normalizeMission<T extends Record<string, unknown> | null | undefined>(
 function normalizeScheduler(value: SchedulerItem): SchedulerItem {
   const configuration = value.configuration;
   const datasetPreview = value.datasetPreview;
+  const counts = value._count as Partial<SchedulerItem["_count"]> | null | undefined;
+  const executionCount = Number(counts?.executions);
+  const queueItemCount = Number(counts?.queueItems);
   return {
     ...value,
+    _count: {
+      executions: Number.isFinite(executionCount) ? Math.max(0, Math.trunc(executionCount)) : 0,
+      queueItems: Number.isFinite(queueItemCount) ? Math.max(0, Math.trunc(queueItemCount)) : 0,
+    },
     configuration:
       configuration?.type === "engine_actor_group"
         ? {

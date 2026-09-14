@@ -35,64 +35,61 @@ export function buildSchedulerWhatsAppBrief(
     report.keyJudgments.length > 0
       ? report.keyJudgments
       : report.findings.filter(isReadableNarrative),
+    4,
+  );
+  const publicResponses = schedulerPublicResponses(report);
+  const risks = uniqueItems(
+    sentences(report.threatAssessment)
+      .filter(isReadableNarrative)
+      .concat(sentences(report.impactAssessment).filter(isRiskStatement)),
     3,
   );
-  const commentInsights = uniqueItems(
-    report.controversialCommentInsights.filter(isReadableNarrative),
-    2,
-  );
-  const representativeComments = selectRepresentativeComments(report, 2);
   const recommendations = uniqueItems(
     report.priorityActions.length > 0
       ? report.priorityActions
       : report.recommendations.filter(isReadableNarrative),
-    3,
+    4,
   );
+  const bottomLine = schedulerBottomLine(report);
 
   const lines = [
-    "*O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN*",
+    "*O.M.E.G.A. | EXECUTIVE INTELLIGENCE BRIEF*",
     `*Isu:* ${issue}`,
-    `*Periode Pantauan:* ${period}`,
-    `*Diperbarui:* ${formatDate(report.updatedAt)}`,
+    `*Periode:* ${period}`,
+    `*Confidence:* ${cleanInline(report.confidence || "Belum ditetapkan", 100)}`,
     "",
-    "*1. Situasi Utama*",
-    cleanParagraph(report.executiveSummary || report.summary || report.context, 500),
+    "*SITUASI*",
+    cleanParagraph(report.executiveSummary || report.summary || report.context, 700),
     "",
-    "*2. Narasi dan Temuan Utama*",
+    "*PENILAIAN UTAMA*",
     ...(findings.length > 0
-      ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item, 220)}`)
-      : ["Belum ada temuan utama yang cukup kuat untuk diringkas."]),
+      ? findings.map((item, index) => `*${index + 1}.* ${cleanParagraph(item, 340)}`)
+      : ["Belum ada penilaian utama yang cukup kuat dalam korpus laporan."]),
     "",
-    "*3. Respons Publik*",
-    ...(commentInsights.length > 0
-      ? commentInsights.map((item) => `- ${cleanParagraph(item, 250)}`)
-      : []),
-    ...(representativeComments.length > 0
-      ? representativeComments.map((item) => `- ${item}`)
-      : commentInsights.length === 0
-        ? ["Belum ada komentar substantif yang dapat diringkas."]
-        : []),
+    "*RESPONS PUBLIK*",
+    ...publicResponses.map((item) => cleanParagraph(item, 380)),
     "",
-    "*4. Dampak dan Arah Perkembangan*",
-    cleanParagraph(
-      [report.impactAssessment, report.outlook].filter(Boolean).join(" ") || report.summary,
-      450,
-    ),
+    "*RISIKO UTAMA*",
+    ...(risks.length > 0
+      ? risks.map((item) => `- ${cleanParagraph(item, 340)}`)
+      : ["Belum ada risiko spesifik yang dapat ditetapkan dari bukti dalam korpus."]),
     "",
-    "*5. Saran Tindakan*",
+    "*ARAH TINDAKAN*",
     ...(recommendations.length > 0
       ? recommendations.flatMap((item, index) => {
           const parsed = splitDecisionAction(cleanParagraph(item, 1_000));
           return parsed.reason
             ? [
-                `*${index + 1}.* ${cleanParagraph(parsed.action, 180)}`,
-                `   _Alasan:_ ${cleanParagraph(parsed.reason, 170)}`,
+                `*${index + 1}.* ${cleanParagraph(parsed.action, 220)} _Alasan: ${cleanParagraph(parsed.reason, 220)}_`,
               ]
-            : [`*${index + 1}.* ${cleanParagraph(parsed.action, 220)}`];
+            : [`*${index + 1}.* ${cleanParagraph(parsed.action, 320)}`];
         })
-      : ["Belum ada saran tindakan yang cukup kuat dari bahan yang tersedia."]),
+      : ["Belum ada tindakan spesifik yang dapat ditetapkan dari bukti dalam korpus."]),
     "",
-    `Laporan lengkap: ${input.origin}/schedulers/${encodeURIComponent(
+    "*BOTTOM LINE*",
+    cleanParagraph(bottomLine, 520),
+    "",
+    `*Laporan lengkap:* ${input.origin}/schedulers/${encodeURIComponent(
       input.schedulerId,
     )}/analysis?execution=${encodeURIComponent(input.executionId)}`,
   ];
@@ -101,6 +98,49 @@ export function buildSchedulerWhatsAppBrief(
     lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n"),
     lines.at(-1) ?? "",
   );
+}
+
+function schedulerPublicResponses(report: SchedulerDailyReport): string[] {
+  const classified =
+    report.proContra.proCount + report.proContra.kontraCount + report.proContra.neutralCount;
+  const denominator =
+    classified > 0
+      ? `Pada ${new Intl.NumberFormat("id-ID").format(classified)} komentar yang diklasifikasikan: ${new Intl.NumberFormat("id-ID").format(report.proContra.proCount)} pro, ${new Intl.NumberFormat("id-ID").format(report.proContra.kontraCount)} kontra, dan ${new Intl.NumberFormat("id-ID").format(report.proContra.neutralCount)} netral.`
+      : "Belum tersedia komentar yang dapat diklasifikasikan; respons publik tidak dapat disimpulkan dari korpus ini.";
+  const analyses = uniqueItems(
+    [
+      report.proContra.overview,
+      report.proContra.proAnalysis,
+      report.proContra.kontraAnalysis,
+      report.proContra.neutralAnalysis,
+      ...report.controversialCommentInsights,
+    ].filter(isReadableNarrative),
+    2,
+  );
+  return [denominator, ...analyses];
+}
+
+function schedulerBottomLine(report: SchedulerDailyReport): string {
+  const outlook = cleanInline(report.outlook, 1_200);
+  const explicit = outlook.match(/(?:^|\s)BOTTOM\s+LINE\s*:\s*(.+)$/i)?.[1]?.trim();
+  if (explicit) return explicit;
+  return (
+    sentences(outlook).at(-1) ||
+    sentences(report.impactAssessment).at(-1) ||
+    sentences(report.executiveSummary).at(-1) ||
+    "Penilaian akhir belum dapat ditetapkan dari bukti dalam korpus."
+  );
+}
+
+function isRiskStatement(value: string): boolean {
+  return /\b(?:risiko|ancaman|vulnerability|kerentanan|konsekuensi|dampak)\b/i.test(value);
+}
+
+function sentences(value: string): string[] {
+  return value
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function sourcePeriod(report: SchedulerDailyReport): string {
@@ -123,40 +163,6 @@ function formatDate(value: string): string {
     year: "numeric",
     timeZone: "Asia/Jakarta",
   }).format(parsed);
-}
-
-function platformLabel(value: string): string {
-  const normalized = value.toLocaleLowerCase("id-ID");
-  if (normalized === "instagram") return "Instagram";
-  if (normalized === "tiktok") return "TikTok";
-  if (normalized === "twitter" || normalized === "x") return "Twitter/X";
-  if (normalized === "news") return "News / Media Online";
-  return cleanInline(value);
-}
-
-function selectRepresentativeComments(report: SchedulerDailyReport, maximum: number): string[] {
-  const blocked = /\b(?:anjing|bangsat|babi|tolol|goblok|bodoh|kontol|memek)\b/i;
-  const seen = new Set<string>();
-  return report.sources
-    .flatMap((source) =>
-      source.topComments.map((comment) => ({
-        ...comment,
-        platform: source.platform,
-      })),
-    )
-    .filter((comment) => {
-      const text = cleanInline(comment.text, 180);
-      const normalized = text.toLocaleLowerCase("id-ID");
-      if (text.length < 20 || blocked.test(text) || seen.has(normalized)) return false;
-      seen.add(normalized);
-      return true;
-    })
-    .sort((left, right) => right.likes - left.likes)
-    .slice(0, maximum)
-    .map(
-      (comment) =>
-        `*${platformLabel(comment.platform)} / @${cleanInline(comment.author || "pengguna")}*: "${cleanInline(comment.text, 180)}"`,
-    );
 }
 
 function isReadableNarrative(value: string): boolean {

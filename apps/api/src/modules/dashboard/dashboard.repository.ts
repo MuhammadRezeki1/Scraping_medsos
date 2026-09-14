@@ -1,12 +1,26 @@
 import { Injectable } from "@nestjs/common";
-import { JobStatus, RuntimeStatus } from "@prisma/client";
+import { JobStatus, Prisma, RuntimeStatus } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
+
+interface DashboardHourlyPostCount {
+  platform: string;
+  hour: number;
+  records: number;
+}
+
+interface DashboardHourlyJobCount {
+  platform: string;
+  hour: number;
+  jobs: number;
+  failures: number;
+}
 
 @Injectable()
 export class DashboardRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   async summary(workspaceId: string) {
+    const rollingWindowStart = this.startOfRollingWindowJakarta(30);
     const [
       datasetPosts,
       officialPosts,
@@ -21,8 +35,8 @@ export class DashboardRepository {
       topicCounts,
       keywordCounts,
       sourcePosts,
-      hourlyPosts,
-      hourlyJobs,
+      hourlyPostCounts,
+      hourlyJobCounts,
       recentPosts,
       activity,
     ] = await Promise.all([
@@ -92,48 +106,39 @@ export class DashboardRepository {
           shareCount: true,
         },
       }),
-      this.prisma.datasetPost.findMany({
-        where: {
-          workspaceId,
-          archivedAt: null,
-          OR: [
-            { postedAt: { gte: this.startOfRollingWindowJakarta(30) } },
-            { postedAt: null, createdAt: { gte: this.startOfRollingWindowJakarta(30) } },
-          ],
-        },
-        orderBy: { createdAt: "asc" },
-        select: {
-          platform: true,
-          postedAt: true,
-          createdAt: true,
-        },
-      }),
-      this.prisma.engineJob.findMany({
-        where: {
-          workspaceId,
-          createdAt: { gte: this.startOfRollingWindowJakarta(30) },
-        },
-        orderBy: { createdAt: "asc" },
-        select: {
-          status: true,
-          createdAt: true,
-          engine: {
-            select: {
-              platform: true,
-            },
-          },
-        },
-      }),
+      this.hourlyPostCounts(workspaceId, rollingWindowStart),
+      this.hourlyJobCounts(workspaceId, rollingWindowStart),
       this.prisma.datasetPost.findMany({
         where: { workspaceId, archivedAt: null },
         orderBy: [{ postedAt: "desc" }, { createdAt: "desc" }],
         take: 20,
-        include: { masterTopic: { select: { name: true, category: true } } },
+        select: {
+          id: true,
+          platform: true,
+          text: true,
+          authorDisplayName: true,
+          authorUsername: true,
+          postedAt: true,
+          createdAt: true,
+          aiTopic: true,
+          likeCount: true,
+          commentCount: true,
+          viewCount: true,
+          shareCount: true,
+          masterTopic: { select: { name: true, category: true } },
+        },
       }),
       this.prisma.auditLog.findMany({
         where: { workspaceId },
         orderBy: { createdAt: "desc" },
         take: 20,
+        select: {
+          id: true,
+          action: true,
+          resource: true,
+          resourceId: true,
+          createdAt: true,
+        },
       }),
     ]);
 
@@ -151,11 +156,51 @@ export class DashboardRepository {
       topicCounts,
       keywordCounts,
       sourcePosts,
-      hourlyPosts,
-      hourlyJobs,
+      hourlyPostCounts,
+      hourlyJobCounts,
       recentPosts,
       activity,
     };
+  }
+
+  private hourlyPostCounts(workspaceId: string, since: Date) {
+    return this.prisma.$queryRaw<DashboardHourlyPostCount[]>(Prisma.sql`
+      SELECT
+        "platform",
+        FLOOR(
+          EXTRACT(
+            HOUR FROM ((COALESCE("postedAt", "createdAt") AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta')
+          ) / 4
+        )::int AS "hour",
+        COUNT(*)::int AS "records"
+      FROM "DatasetPost"
+      WHERE
+        "workspaceId" = ${workspaceId}
+        AND "archivedAt" IS NULL
+        AND (
+          "postedAt" >= ${since}
+          OR ("postedAt" IS NULL AND "createdAt" >= ${since})
+        )
+      GROUP BY "platform", "hour"
+    `);
+  }
+
+  private hourlyJobCounts(workspaceId: string, since: Date) {
+    return this.prisma.$queryRaw<DashboardHourlyJobCount[]>(Prisma.sql`
+      SELECT
+        engine."platform",
+        FLOOR(
+          EXTRACT(
+            HOUR FROM ((job."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta')
+          ) / 4
+        )::int AS "hour",
+        COUNT(*)::int AS "jobs",
+        COUNT(*) FILTER (WHERE job."status"::text = 'FAILED')::int AS "failures"
+      FROM "EngineJob" AS job
+      INNER JOIN "Engine" AS engine ON engine."id" = job."engineId"
+      WHERE job."workspaceId" = ${workspaceId} AND job."createdAt" >= ${since}
+      GROUP BY engine."platform", "hour"
+    `);
   }
 
   private startOfRollingWindowJakarta(days: number) {

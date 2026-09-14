@@ -57,84 +57,105 @@ export class DatasetController {
 
   @Post("keywords/run-all")
   @RequirePermissions("engine.execute", "system.manage")
-  runAllKeywords(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.service.runAllKeywords(workspaceId, user.id);
+  async runAllKeywords(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const result = await this.service.runAllKeywords(workspaceId, user.id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords")
   @RequirePermissions("system.manage")
-  createKeyword(
+  async createKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() input: CreateDatasetKeywordDto,
   ) {
-    return this.service.createKeyword(workspaceId, user.id, input);
+    const result = await this.service.createKeyword(workspaceId, user.id, input);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords/run-priority")
   @RequirePermissions("engine.execute", "system.manage")
-  runPriorityKeywords(
+  async runPriorityKeywords(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.runPriorityKeywords(workspaceId, user.id);
+    const result = await this.service.runPriorityKeywords(workspaceId, user.id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords/stop")
   @RequirePermissions("operational.control", "system.manage")
-  stopCollector(@CurrentWorkspace() workspaceId: string) {
-    return this.service.stopCollector(workspaceId);
+  async stopCollector(@CurrentWorkspace() workspaceId: string) {
+    const result = await this.service.stopCollector(workspaceId);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Patch("keywords/:id")
   @RequirePermissions("system.manage")
-  updateKeyword(
+  async updateKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
     @Body() input: UpdateDatasetKeywordDto,
   ) {
-    return this.service.updateKeyword(workspaceId, id, input, user.id);
+    const result = await this.service.updateKeyword(workspaceId, id, input, user.id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Delete("keywords/:id")
   @RequirePermissions("system.manage")
-  deleteKeyword(
+  async deleteKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.deleteKeyword(workspaceId, user.id, id);
+    const result = await this.service.deleteKeyword(workspaceId, user.id, id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords/:id/run")
   @RequirePermissions("engine.execute", "system.manage")
-  runKeyword(
+  async runKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.startKeyword(workspaceId, user.id, id);
+    const result = await this.service.startKeyword(workspaceId, user.id, id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords/:id/pause")
   @RequirePermissions("operational.control", "system.manage")
-  pauseKeyword(
+  async pauseKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.pauseKeyword(workspaceId, user.id, id);
+    const result = await this.service.pauseKeyword(workspaceId, user.id, id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("keywords/:id/resume")
   @RequirePermissions("operational.control", "engine.execute", "system.manage")
-  resumeKeyword(
+  async resumeKeyword(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Param("id") id: string,
   ) {
-    return this.service.resumeKeyword(workspaceId, user.id, id);
+    const result = await this.service.resumeKeyword(workspaceId, user.id, id);
+    await this.service.invalidateReadCache(workspaceId);
+    return result;
   }
 
   @Post("topics/:id/expand")

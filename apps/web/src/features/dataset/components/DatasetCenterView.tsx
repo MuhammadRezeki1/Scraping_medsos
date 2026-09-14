@@ -40,7 +40,6 @@ import { Pagination } from "../../../components/ui/pagination";
 import { PostCollectionIntelligence } from "../../../components/intelligence/PostCollectionIntelligence";
 import { PostThumbnail } from "../../../components/intelligence/PostThumbnail";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
-import { dashboardService } from "../../dashboard/services/dashboard.service";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { datasetService } from "../services/dataset.service";
 import type { DatasetKeyword, DatasetPlatform, DatasetPost } from "../types/dataset.types";
@@ -120,13 +119,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     queryKey: ["dataset", workspaceId, "overview"],
     queryFn: datasetService.overview,
     enabled: Boolean(workspaceId),
-    refetchInterval: 15_000,
-  });
-  const dashboardOverview = useQuery({
-    queryKey: ["workspace", workspaceId, "dashboard", "overview"],
-    queryFn: () => dashboardService.getOverview(workspaceId as string),
-    enabled: Boolean(workspaceId),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
   const savedOverview = useQuery({
     queryKey: ["dataset", workspaceId, "saved-overview"],
@@ -137,7 +131,8 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
   const topics = useQuery({
     queryKey: ["dataset", workspaceId, "topics"],
     queryFn: datasetService.topics,
-    enabled: Boolean(workspaceId),
+    enabled: Boolean(workspaceId && view !== "keywords"),
+    staleTime: 60_000,
   });
   const posts = useQuery({
     queryKey: [
@@ -170,8 +165,10 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
       }),
     enabled: Boolean(workspaceId && view === "keywords"),
     placeholderData: (previous) => previous,
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: true,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.activeJob !== null) ? 5_000 : 15_000,
+    refetchIntervalInBackground: false,
+    staleTime: 3_000,
   });
   const runKeyword = useMutation({
     mutationFn: datasetService.runKeyword,
@@ -278,16 +275,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
     setPage(1);
   };
 
-  const dashboardDataset = dashboardOverview.data?.dataset;
-  const total = dashboardDataset
-    ? {
-        posts: dashboardDataset.totals.posts,
-        snapshots: dashboardDataset.totals.snapshots,
-        comments: dashboardDataset.totals.comments,
-        keywords: dashboardDataset.totals.keywords,
-        running: dashboardDataset.totals.activeJobs,
-      }
-    : overview.data?.totals;
+  const total = overview.data?.totals;
   const collector = overview.data?.collector;
   const collectorLabel = !collector?.enabled
     ? "Collector dinonaktifkan"
@@ -298,9 +286,7 @@ export function DatasetCenterView({ lockedPlatform }: { lockedPlatform?: Dataset
         : `Collector otomatis tanpa batas tanggal, budget batch awal ${collector.batchSize}; harvest adaptif`;
   const keywordTotalPages = keywords.data?.totalPages ?? 1;
   const platformOverview = (
-    view === "saved"
-      ? (savedOverview.data?.platforms ?? [])
-      : (dashboardDataset?.platforms ?? overview.data?.platforms ?? [])
+    view === "saved" ? (savedOverview.data?.platforms ?? []) : (overview.data?.platforms ?? [])
   ).filter((item) => !lockedPlatform || item.platform === lockedPlatform);
 
   useEffect(() => {

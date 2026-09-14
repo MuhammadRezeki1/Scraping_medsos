@@ -915,10 +915,11 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("🛡️ O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN");
+    expect(result.text).toContain("O.M.E.G.A. | EXECUTIVE INTELLIGENCE BRIEF");
     expect(result.text).toContain("Makanan Bergizi Gratis");
-    expect(result.text).toContain("Dampak dan Arah Perkembangan");
-    expect(result.text).toContain("Saran Tindakan");
+    expect(result.text).toContain("RISIKO UTAMA");
+    expect(result.text).toContain("ARAH TINDAKAN");
+    expect(result.text).toContain("BOTTOM LINE");
     expect(result.text).toContain("Alasan: keluhan penerima berulang.");
     expect(result.text).not.toContain("| Alasan:");
     expect(result.text).not.toContain("Generated Automatically");
@@ -943,7 +944,7 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("🛡️ O.M.E.G.A. | RINGKASAN UNTUK PIMPINAN");
+    expect(result.text).toContain("O.M.E.G.A. | EXECUTIVE INTELLIGENCE BRIEF");
     expect(result.text).not.toContain("SOCIAL_COMMENT");
     expect(result.text).not.toContain("datasetPostId");
     expect(result.text).not.toContain("source=");
@@ -963,7 +964,7 @@ describe("ReportAiService", () => {
       },
     });
 
-    expect(result.text).toContain("Temuan Utama");
+    expect(result.text).toContain("PENILAIAN UTAMA");
     expect(result.text).toContain("Percakapan meningkat tanpa bukti koordinasi.");
     expect(result.text).not.toContain("Data Diproses");
     expect(result.text).not.toContain("12 Postingan");
@@ -1023,7 +1024,7 @@ describe("ReportAiService", () => {
     expect(result.degraded).toBe(false);
     expect(result.model).toBe("deterministic-whatsapp-formatter");
     expect(result.providerWarning).toBeNull();
-    expect(result.text).toContain("LAPORAN LENGKAP");
+    expect(result.text).toContain("Laporan lengkap:");
     expect(result.text).toContain("Narasi hubungan politik");
   });
 
@@ -1060,7 +1061,7 @@ describe("ReportAiService", () => {
     expect(result.degraded).toBe(true);
     expect(result.model).toBe("local-structured-fallback");
     expect(result.providerWarning).toContain("terpotong atau tidak lengkap");
-    expect(result.text).toContain("LAPORAN LENGKAP");
+    expect(result.text).toContain("Laporan lengkap:");
     expect(result.text).not.toContain("Generated Automatically");
   });
 

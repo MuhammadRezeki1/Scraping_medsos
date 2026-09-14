@@ -12,6 +12,7 @@ import { Input } from "../../../components/ui/input";
 import { useWorkspaceStore } from "../../../stores/workspace.store";
 import { usePermission } from "../../auth/hooks/usePermission";
 import { useAlertActions, useAlerts } from "../hooks/useAlerts";
+import { formatAlertReceivedAt } from "../utils/alert-time";
 
 const PAGE_SIZE = 10;
 
@@ -103,9 +104,7 @@ export function AlertView() {
                     {alert.source} · {alert.message}
                   </p>
                   <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                    {new Date(alert.createdAt).toLocaleString("id-ID", {
-                      timeZone: "Asia/Jakarta",
-                    })} WIB
+                    Masuk: {formatAlertReceivedAt(alert.createdAt)}
                   </p>
                 </div>
                 <Badge variant={severityVariant(alert.severity)} className="w-fit">

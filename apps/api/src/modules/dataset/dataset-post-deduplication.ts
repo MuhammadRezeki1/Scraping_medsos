@@ -1,9 +1,12 @@
-export interface DeduplicableDatasetPost {
+export interface DatasetPostIdentity {
   platform: string;
   externalId: string;
   sourceUrl: string | null;
   normalizedUrl?: string | null;
   duplicateOfId?: string | null;
+}
+
+export interface DeduplicableDatasetPost extends DatasetPostIdentity {
   updatedAt: Date;
   likeCount: bigint;
   commentCount: bigint;
@@ -21,7 +24,7 @@ export function latestUniqueDatasetPosts<T extends DeduplicableDatasetPost>(post
   return [...latest.values()];
 }
 
-export function canonicalDatasetPostKey(post: DeduplicableDatasetPost): string {
+export function canonicalDatasetPostKey(post: DatasetPostIdentity): string {
   const platform = post.platform.toLocaleLowerCase("id-ID");
   const url = post.normalizedUrl || post.sourceUrl;
   if (url) return `${platform}|${canonicalUrl(url)}`;
@@ -39,7 +42,10 @@ function canonicalUrl(value: string): string {
     path = path.replace(/^\/reels\//, "/reel/");
     return `${host}${path}`;
   } catch {
-    return value.replace(/[?#].*$/, "").replace(/\/+$/, "").toLocaleLowerCase("id-ID");
+    return value
+      .replace(/[?#].*$/, "")
+      .replace(/\/+$/, "")
+      .toLocaleLowerCase("id-ID");
   }
 }
 

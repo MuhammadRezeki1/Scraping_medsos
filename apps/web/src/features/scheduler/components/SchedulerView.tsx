@@ -7,8 +7,10 @@ import {
   Copy,
   Download,
   Eye,
+  FilePlus2,
+  FileText,
+  History,
   Play,
-  Plus,
   Search,
   Bot,
   Radio,
@@ -32,7 +34,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { EmptyState } from "../../../components/common/EmptyState";
@@ -109,6 +111,58 @@ const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari i
 const SCHEDULER_TODAY_LIMIT_DESCRIPTION =
   "Tanggal selesai berada setelah hari ini menurut kalender WIB. Pilih hari ini atau tanggal sebelumnya.";
 const JAKARTA_TIME_ZONE = "Asia/Jakarta";
+
+function CompactTabs({
+  value,
+  onValueChange,
+  items,
+  ariaLabel,
+}: {
+  value: string;
+  onValueChange: (value: string) => void;
+  items: Array<{ value: string; label: string; icon?: ReactNode; badge?: number }>;
+  ariaLabel: string;
+}) {
+  return (
+    <nav
+      aria-label={ariaLabel}
+      className="sticky top-20 z-20 rounded-xl border border-border bg-background/95 p-1.5 shadow-sm backdrop-blur"
+    >
+      <div className="flex gap-1 overflow-x-auto" role="tablist">
+        {items.map((item) => {
+          const active = item.value === value;
+          return (
+            <button
+              key={item.value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              onClick={() => onValueChange(item.value)}
+              className={`flex h-10 shrink-0 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                active
+                  ? "bg-card text-foreground shadow-sm ring-1 ring-border"
+                  : "text-muted-foreground hover:bg-card/60 hover:text-foreground"
+              }`}
+            >
+              {item.icon ? <span className={active ? "text-primary" : ""}>{item.icon}</span> : null}
+              <span>{item.label}</span>
+              {typeof item.badge === "number" ? (
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[10px] tabular-nums ${
+                    active ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {item.badge.toLocaleString("id-ID")}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
 
 function futureNextRun(value: string | null, now = Date.now()): Date | null {
   if (!value) return null;
@@ -1562,138 +1616,157 @@ export function SchedulerView() {
 
   return (
     <div className="space-y-6 pb-12">
-      {/* ── STATISTIK RINGKAS DASHBOARD KPI CARDS BAR ──────────────────── */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        {/* Total Scheduler */}
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase">Total Scheduler</span>
-            <Activity className="h-4 w-4 text-primary" />
+      <CompactTabs
+        value={showCreate ? "create" : "schedule"}
+        ariaLabel="Navigasi Schedule Report"
+        items={[
+          {
+            value: "schedule",
+            label: "Schedule Report",
+            icon: <CalendarClock className="h-4 w-4" />,
+            badge: totalCount,
+          },
+          ...(can("scheduler.create") || editingId
+            ? [
+                {
+                  value: "create",
+                  label: editingId ? "Edit Laporan Harian" : "Buat Laporan Harian",
+                  icon: <FilePlus2 className="h-4 w-4" />,
+                },
+              ]
+            : []),
+        ]}
+        onValueChange={(value) => {
+          if (value === "create") {
+            setShowCreate(true);
+            return;
+          }
+          setShowCreate(false);
+          if (!activeWorkspaceId) return;
+          try {
+            const key = schedulerDraftKey(activeWorkspaceId);
+            const raw = window.localStorage.getItem(key);
+            if (!raw) return;
+            const draft = JSON.parse(raw) as Partial<SchedulerFormDraft>;
+            window.localStorage.setItem(key, JSON.stringify({ ...draft, showCreate: false }));
+          } catch {
+            window.localStorage.removeItem(schedulerDraftKey(activeWorkspaceId));
+          }
+        }}
+      />
+
+      {!showCreate ? (
+        <>
+          {/* ── STATISTIK RINGKAS DASHBOARD KPI CARDS BAR ──────────────────── */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {/* Total Scheduler */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="font-mono text-xs font-bold uppercase">Total Scheduler</span>
+                <Activity className="h-4 w-4 text-primary" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
+                {totalCount}
+              </p>
+              <span className="font-sans text-[11px] text-muted-foreground">Misi Terdaftar</span>
+            </div>
+
+            {/* Aktif */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="font-mono text-xs font-bold uppercase text-emerald-600 dark:text-emerald-400">
+                  Aktif
+                </span>
+                <CheckCircle className="h-4 w-4 text-emerald-500" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
+                {activeCount}
+              </p>
+              <span className="font-sans text-[11px] text-muted-foreground">Berjalan Otomatis</span>
+            </div>
+
+            {/* Nonaktif */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="font-mono text-xs font-bold uppercase text-amber-600 dark:text-amber-400">
+                  Nonaktif
+                </span>
+                <PauseCircle className="h-4 w-4 text-amber-500" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
+                {inactiveCount}
+              </p>
+              <span className="font-sans text-[11px] text-muted-foreground">Diberhentikan</span>
+            </div>
+
+            {/* Berjalan Hari Ini */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="font-mono text-xs font-bold uppercase text-purple-600 dark:text-purple-400">
+                  Hari Ini
+                </span>
+                <Calendar className="h-4 w-4 text-purple-500" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
+                {runningTodayCount}
+              </p>
+              <span className="font-sans text-[11px] text-muted-foreground">Siklus Sukses</span>
+            </div>
+
+            {/* Eksekusi Berikutnya */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="font-mono text-xs font-bold uppercase text-primary">
+                  Eksekusi Berikutnya
+                </span>
+                <Clock3 className="h-4 w-4 text-primary" />
+              </div>
+              <p className="mt-2 font-mono text-lg font-extrabold text-foreground truncate">
+                {nextExecution}
+              </p>
+              <span className="font-sans text-[11px] text-muted-foreground">
+                Waktu Jakarta (WIB)
+              </span>
+            </div>
           </div>
-          <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
-            {totalCount}
-          </p>
-          <span className="font-sans text-[11px] text-muted-foreground">Misi Terdaftar</span>
-        </div>
 
-        {/* Aktif */}
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-emerald-600 dark:text-emerald-400">
-              Aktif
-            </span>
-            <CheckCircle className="h-4 w-4 text-emerald-500" />
+          {/* ── DASHBOARD CONTROL BAR (+ BUAT LAPORAN HARIAN BUTTON) ───────── */}
+          <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-1 flex-wrap gap-2">
+              {/* Search */}
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Cari pantauan issue atau keyword..."
+                  className="h-9 pl-9 font-mono text-xs"
+                />
+              </div>
+
+              {/* Filter Status */}
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="ALL">Semua Status</option>
+                <option value="SCHEDULED">Scheduled</option>
+                <option value="QUEUED">Queued</option>
+                <option value="RUNNING">Running</option>
+                <option value="PAUSED">Paused</option>
+                <option value="FAILED">Failed</option>
+              </select>
+            </div>
           </div>
-          <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
-            {activeCount}
-          </p>
-          <span className="font-sans text-[11px] text-muted-foreground">Berjalan Otomatis</span>
-        </div>
-
-        {/* Nonaktif */}
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-amber-600 dark:text-amber-400">
-              Nonaktif
-            </span>
-            <PauseCircle className="h-4 w-4 text-amber-500" />
-          </div>
-          <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
-            {inactiveCount}
-          </p>
-          <span className="font-sans text-[11px] text-muted-foreground">Diberhentikan</span>
-        </div>
-
-        {/* Berjalan Hari Ini */}
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-purple-600 dark:text-purple-400">
-              Hari Ini
-            </span>
-            <Calendar className="h-4 w-4 text-purple-500" />
-          </div>
-          <p className="mt-2 font-mono text-2xl font-extrabold text-foreground tabular-nums">
-            {runningTodayCount}
-          </p>
-          <span className="font-sans text-[11px] text-muted-foreground">Siklus Sukses</span>
-        </div>
-
-        {/* Eksekusi Berikutnya */}
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="font-mono text-xs font-bold uppercase text-primary">
-              Eksekusi Berikutnya
-            </span>
-            <Clock3 className="h-4 w-4 text-primary" />
-          </div>
-          <p className="mt-2 font-mono text-lg font-extrabold text-foreground truncate">
-            {nextExecution}
-          </p>
-          <span className="font-sans text-[11px] text-muted-foreground">Waktu Jakarta (WIB)</span>
-        </div>
-      </div>
-
-      {/* ── DASHBOARD CONTROL BAR (+ BUAT LAPORAN HARIAN BUTTON) ───────── */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-1 flex-wrap gap-2">
-          {/* Search */}
-          <div className="relative min-w-[200px] flex-1">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Cari pantauan issue atau keyword..."
-              className="h-9 pl-9 font-mono text-xs"
-            />
-          </div>
-
-          {/* Filter Status */}
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            className="h-9 rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
-          >
-            <option value="ALL">Semua Status</option>
-            <option value="SCHEDULED">Scheduled</option>
-            <option value="QUEUED">Queued</option>
-            <option value="RUNNING">Running</option>
-            <option value="PAUSED">Paused</option>
-            <option value="FAILED">Failed</option>
-          </select>
-        </div>
-
-        {/* Primary CTA: + Buat Laporan Harian */}
-        {can("scheduler.create") && (
-          <Button
-            onClick={() => {
-              if (showCreate) {
-                setConfirmation({ kind: "cancel-create" });
-              } else {
-                setShowCreate(true);
-              }
-            }}
-            className="gap-2 font-mono text-xs font-bold shrink-0"
-          >
-            {showCreate ? (
-              <>
-                <X className="h-4 w-4" />
-                Tutup Form Creation
-              </>
-            ) : (
-              <>
-                <Plus className="h-4 w-4" />
-                Buat Pantauan Harian
-              </>
-            )}
-          </Button>
-        )}
-      </div>
+        </>
+      ) : null}
 
       {/* ── SECTION FORM CREATION (CONDITIONALLY RENDERED) ───────────────── */}
       {showCreate && (
@@ -2655,323 +2728,332 @@ export function SchedulerView() {
       ) : null}
 
       {/* ── DAFTAR LAPORAN HARIAN TABLE SECTION ─────────────────────────── */}
-      <section className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-          <div>
-            <h2 className="font-mono text-sm font-bold tracking-wide">Schedule Report</h2>
-            <p className="text-xs text-muted-foreground">
-              Running · Waiting · Completed · Retry · Failed dengan worker dan ETA realtime
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {(["running", "queued", "completed", "retry", "failed"] as const).map((status) => (
-              <Badge key={status} variant="outline">
-                {status}{" "}
-                {reportItems.filter((item) => item.activeMission?.status === status).length}
-              </Badge>
-            ))}
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="font-mono uppercase text-muted-foreground">
-              <tr className="border-b border-border">
-                <th className="p-2">Mission</th>
-                <th className="p-2">Status</th>
-                <th className="p-2">Priority</th>
-                <th className="p-2">Platform / Task</th>
-                <th className="p-2">Worker</th>
-                <th className="p-2">Progress</th>
-                <th className="p-2">Estimasi selesai</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleReportItems.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="p-6 text-center text-muted-foreground">
-                    Belum ada laporan eksekusi scheduler.
-                  </td>
-                </tr>
-              ) : (
-                visibleReportItems.map((item) => {
-                  const mission = item.activeMission!;
-                  return (
-                    <tr key={mission.id} className="border-b border-border/60">
-                      <td className="p-2 font-semibold">{item.name}</td>
-                      <td className="p-2">
-                        <Badge
-                          variant={statusVariant(mission.status)}
-                          title={statusTitle(mission.status)}
-                        >
-                          {statusLabel(mission.status)}
-                        </Badge>
-                      </td>
-                      <td className="p-2 font-mono">{mission.priority}</td>
-                      <td className="p-2">
-                        {mission.currentPlatform ?? "-"} · {missionTaskLabel(mission.currentTask)}
-                      </td>
-                      <td className="p-2">{mission.worker ?? "Waiting"}</td>
-                      <td className="p-2">
-                        <p>{mission.progress}%</p>
-                      </td>
-                      <td className="p-2 align-top">
-                        <p className="font-semibold">Total {missionEta(mission.etaSeconds)}</p>
-                        <div className="mt-1 space-y-0.5 text-[10px] text-muted-foreground">
-                          {mission.platforms.map((platform) => (
-                            <p key={platform.platform} className="whitespace-nowrap">
-                              {platformLabel(platform.platform)} {platform.records}/
-                              {platform.target}
-                              {" · "}
-                              {missionPlatformStage(platform)}
-                              {platform.etaSeconds > 0
-                                ? ` · ${missionEta(platform.etaSeconds)}`
-                                : ""}
-                            </p>
-                          ))}
-                        </div>
+      {!showCreate ? (
+        <>
+          <section className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <h2 className="font-mono text-sm font-bold tracking-wide">Schedule Report</h2>
+                <p className="text-xs text-muted-foreground">
+                  Running · Waiting · Completed · Retry · Failed dengan worker dan ETA realtime
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(["running", "queued", "completed", "retry", "failed"] as const).map((status) => (
+                  <Badge key={status} variant="outline">
+                    {status}{" "}
+                    {reportItems.filter((item) => item.activeMission?.status === status).length}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs">
+                <thead className="font-mono uppercase text-muted-foreground">
+                  <tr className="border-b border-border">
+                    <th className="p-2">Mission</th>
+                    <th className="p-2">Status</th>
+                    <th className="p-2">Priority</th>
+                    <th className="p-2">Platform / Task</th>
+                    <th className="p-2">Worker</th>
+                    <th className="p-2">Progress</th>
+                    <th className="p-2">Estimasi selesai</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleReportItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                        Belum ada laporan eksekusi scheduler.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="border-t border-border pt-4">
-          <Pagination
-            page={normalizedReportPage}
-            totalPages={reportPages}
-            onPageChange={setReportPage}
-            label="Pagination Schedule Report"
-            totalItems={reportItems.length}
-            itemLabel="laporan"
-            pageSize={reportPageSize}
-            pageSizeOptions={REPORT_PAGE_SIZE_OPTIONS}
-            onPageSizeChange={(nextPageSize) => {
-              setReportPageSize(nextPageSize);
-              setReportPage(1);
-            }}
-          />
-        </div>
-      </section>
-
-      <section className="space-y-4 rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs">
-        <div className="flex items-center justify-between border-b border-border pb-3">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="h-5 w-5 text-primary" />
-            <div>
-              <h2 className="font-mono text-sm font-bold uppercase tracking-wider text-foreground">
-                DAFTAR LAPORAN HARIAN ({filtered.length})
-              </h2>
-              <p className="font-sans text-xs text-muted-foreground">
-                Daftar misi scraping terjadwal, status cron, dan riwayat laporan tersimpan
-              </p>
-            </div>
-          </div>
-
-          <Badge variant="outline" className="font-mono text-xs">
-            {filtered.length} Scheduler Terdaftar
-          </Badge>
-        </div>
-
-        <div className="space-y-4">
-          {visible.length === 0 ? (
-            <EmptyState
-              icon={<CalendarClock className="h-10 w-10 text-muted-foreground" />}
-              title="Belum ada pantauan issue harian"
-              description="Jadwal scraping dan summarize AI akan tampil di sini setelah dibuat pada workspace aktif."
-            />
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {visible.map((item) => {
-                const hasActiveExecution = ["RUNNING", "QUEUED"].includes(item.status);
-                const isChangingExecution = actions.run.isPending || actions.stop.isPending;
-                return (
-                  <article
-                    key={item.id}
-                    className="flex min-h-64 flex-col rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40"
-                  >
-                    <div className="flex flex-1 flex-col gap-4">
-                      <button
-                        type="button"
-                        className="min-w-0 text-left"
-                        onClick={() => router.push(`/schedulers/${encodeURIComponent(item.id)}`)}
-                      >
-                        <div className="mb-3 flex items-start justify-between gap-3">
-                          <CalendarClock className="h-5 w-5 shrink-0 text-primary" />
-                          <Badge
-                            variant={statusVariant(item.status)}
-                            title={statusTitle(item.status)}
-                          >
-                            {statusLabel(item.status)}
-                          </Badge>
-                        </div>
-                        <p className="text-sm font-bold text-foreground">{item.name}</p>
-                        <p className="mt-1 text-xs text-muted-foreground">Workspace aktif</p>
-                        <p className="mt-2 font-mono text-[11px] text-primary">
-                          {scheduleLabel(item)}
-                        </p>
-                        {item.dataFilter ? (
-                          <Badge variant="outline" className="mt-2">
-                            Filter: {item.dataFilter.label}
-                          </Badge>
-                        ) : null}
-                      </button>
-                      <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs">
-                        <p className="font-semibold uppercase text-foreground">
-                          {item.triggerType}
-                        </p>
-                        <p className="text-muted-foreground">
-                          {item.cronExpression
-                            ? cronDetail(item.cronExpression, item.configuration)
-                            : item.intervalSeconds
-                              ? `${item.intervalSeconds / 60} menit`
-                              : "Eksekusi Manual"}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          {nextRunLabel(item)}
-                        </p>
-                      </div>
-                      {item.activeMission ? (
-                        <div className="space-y-2 rounded-md border border-border bg-muted/10 p-3 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold uppercase">
-                              {item.activeMission.type.replaceAll("_", " ")}
-                            </span>
-                            <Badge variant={statusVariant(item.activeMission.status)}>
-                              {item.activeMission.priority}
+                  ) : (
+                    visibleReportItems.map((item) => {
+                      const mission = item.activeMission!;
+                      return (
+                        <tr key={mission.id} className="border-b border-border/60">
+                          <td className="p-2 font-semibold">{item.name}</td>
+                          <td className="p-2">
+                            <Badge
+                              variant={statusVariant(mission.status)}
+                              title={statusTitle(mission.status)}
+                            >
+                              {statusLabel(mission.status)}
                             </Badge>
+                          </td>
+                          <td className="p-2 font-mono">{mission.priority}</td>
+                          <td className="p-2">
+                            {mission.currentPlatform ?? "-"} ·{" "}
+                            {missionTaskLabel(mission.currentTask)}
+                          </td>
+                          <td className="p-2">{mission.worker ?? "Waiting"}</td>
+                          <td className="p-2">
+                            <p>{mission.progress}%</p>
+                          </td>
+                          <td className="p-2 align-top">
+                            <p className="font-semibold">Total {missionEta(mission.etaSeconds)}</p>
+                            <div className="mt-1 space-y-0.5 text-[10px] text-muted-foreground">
+                              {mission.platforms.map((platform) => (
+                                <p key={platform.platform} className="whitespace-nowrap">
+                                  {platformLabel(platform.platform)} {platform.records}/
+                                  {platform.target}
+                                  {" · "}
+                                  {missionPlatformStage(platform)}
+                                  {platform.etaSeconds > 0
+                                    ? ` · ${missionEta(platform.etaSeconds)}`
+                                    : ""}
+                                </p>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="border-t border-border pt-4">
+              <Pagination
+                page={normalizedReportPage}
+                totalPages={reportPages}
+                onPageChange={setReportPage}
+                label="Pagination Schedule Report"
+                totalItems={reportItems.length}
+                itemLabel="laporan"
+                pageSize={reportPageSize}
+                pageSizeOptions={REPORT_PAGE_SIZE_OPTIONS}
+                onPageSizeChange={(nextPageSize) => {
+                  setReportPageSize(nextPageSize);
+                  setReportPage(1);
+                }}
+              />
+            </div>
+          </section>
+
+          <section className="space-y-4 rounded-xl border border-border bg-card text-card-foreground p-6 shadow-xs">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="h-5 w-5 text-primary" />
+                <div>
+                  <h2 className="font-mono text-sm font-bold uppercase tracking-wider text-foreground">
+                    DAFTAR LAPORAN HARIAN ({filtered.length})
+                  </h2>
+                  <p className="font-sans text-xs text-muted-foreground">
+                    Daftar misi scraping terjadwal, status cron, dan riwayat laporan tersimpan
+                  </p>
+                </div>
+              </div>
+
+              <Badge variant="outline" className="font-mono text-xs">
+                {filtered.length} Scheduler Terdaftar
+              </Badge>
+            </div>
+
+            <div className="space-y-4">
+              {visible.length === 0 ? (
+                <EmptyState
+                  icon={<CalendarClock className="h-10 w-10 text-muted-foreground" />}
+                  title="Belum ada pantauan issue harian"
+                  description="Jadwal scraping dan summarize AI akan tampil di sini setelah dibuat pada workspace aktif."
+                />
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {visible.map((item) => {
+                    const hasActiveExecution = ["RUNNING", "QUEUED"].includes(item.status);
+                    const isChangingExecution = actions.run.isPending || actions.stop.isPending;
+                    return (
+                      <article
+                        key={item.id}
+                        className="flex min-h-64 flex-col rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40"
+                      >
+                        <div className="flex flex-1 flex-col gap-4">
+                          <button
+                            type="button"
+                            className="min-w-0 text-left"
+                            onClick={() =>
+                              router.push(`/schedulers/${encodeURIComponent(item.id)}`)
+                            }
+                          >
+                            <div className="mb-3 flex items-start justify-between gap-3">
+                              <CalendarClock className="h-5 w-5 shrink-0 text-primary" />
+                              <Badge
+                                variant={statusVariant(item.status)}
+                                title={statusTitle(item.status)}
+                              >
+                                {statusLabel(item.status)}
+                              </Badge>
+                            </div>
+                            <p className="text-sm font-bold text-foreground">{item.name}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">Workspace aktif</p>
+                            <p className="mt-2 font-mono text-[11px] text-primary">
+                              {scheduleLabel(item)}
+                            </p>
+                            {item.dataFilter ? (
+                              <Badge variant="outline" className="mt-2">
+                                Filter: {item.dataFilter.label}
+                              </Badge>
+                            ) : null}
+                          </button>
+                          <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs">
+                            <p className="font-semibold uppercase text-foreground">
+                              {item.triggerType}
+                            </p>
+                            <p className="text-muted-foreground">
+                              {item.cronExpression
+                                ? cronDetail(item.cronExpression, item.configuration)
+                                : item.intervalSeconds
+                                  ? `${item.intervalSeconds / 60} menit`
+                                  : "Eksekusi Manual"}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">
+                              {nextRunLabel(item)}
+                            </p>
                           </div>
-                          <div className="flex items-center justify-between font-mono">
-                            <span>{missionTaskLabel(item.activeMission.currentTask)}</span>
-                            <strong>{item.activeMission.progress}%</strong>
-                          </div>
-                          <Progress value={item.activeMission.progress} />
-                          <div className="grid grid-cols-2 gap-1 text-muted-foreground">
-                            <span>Platform: {item.activeMission.currentPlatform ?? "-"}</span>
-                            <span>ETA: {missionEta(item.activeMission.etaSeconds)}</span>
-                            <span className="col-span-2 truncate">
-                              Worker: {item.activeMission.worker ?? "Menunggu worker"}
-                            </span>
+                          {item.activeMission ? (
+                            <div className="space-y-2 rounded-md border border-border bg-muted/10 p-3 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold uppercase">
+                                  {item.activeMission.type.replaceAll("_", " ")}
+                                </span>
+                                <Badge variant={statusVariant(item.activeMission.status)}>
+                                  {item.activeMission.priority}
+                                </Badge>
+                              </div>
+                              <div className="flex items-center justify-between font-mono">
+                                <span>{missionTaskLabel(item.activeMission.currentTask)}</span>
+                                <strong>{item.activeMission.progress}%</strong>
+                              </div>
+                              <Progress value={item.activeMission.progress} />
+                              <div className="grid grid-cols-2 gap-1 text-muted-foreground">
+                                <span>Platform: {item.activeMission.currentPlatform ?? "-"}</span>
+                                <span>ETA: {missionEta(item.activeMission.etaSeconds)}</span>
+                                <span className="col-span-2 truncate">
+                                  Worker: {item.activeMission.worker ?? "Menunggu worker"}
+                                </span>
+                              </div>
+                            </div>
+                          ) : null}
+                          <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 flex-1 gap-1 font-mono text-xs"
+                              onClick={() =>
+                                router.push(`/schedulers/${encodeURIComponent(item.id)}`)
+                              }
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              Detail & Hasil
+                            </Button>
+
+                            {can("scheduler.run") && (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title={
+                                  hasActiveExecution
+                                    ? "Hentikan scraping aktif sebelum menjalankan ulang"
+                                    : "Jalankan Sekarang"
+                                }
+                                disabled={hasActiveExecution || isChangingExecution}
+                                onClick={() => setConfirmation({ kind: "run", item })}
+                              >
+                                <Play className="h-3.5 w-3.5 text-primary" />
+                              </Button>
+                            )}
+
+                            {(can("scheduler.update") || can("scheduler.manage")) &&
+                            !hasActiveExecution ? (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Edit"
+                                onClick={() => editSchedule(item)}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                            ) : null}
+
+                            {can("scheduler.run") && (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Refresh Dataset"
+                                disabled={hasActiveExecution || actions.refresh.isPending}
+                                onClick={() => actions.refresh.mutate(item.id)}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+
+                            {item.status === "PAUSED" ? (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Resume"
+                                onClick={() => actions.resume.mutate(item.id)}
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                              </Button>
+                            ) : !hasActiveExecution ? (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Pause"
+                                onClick={() => actions.pause.mutate(item.id)}
+                              >
+                                <PauseCircle className="h-3.5 w-3.5" />
+                              </Button>
+                            ) : null}
+
+                            {hasActiveExecution && can("scheduler.pause") ? (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Hentikan scraping aktif"
+                                disabled={actions.stop.isPending}
+                                onClick={() => setConfirmation({ kind: "stop", item })}
+                              >
+                                <Square className="h-3.5 w-3.5 text-destructive" />
+                              </Button>
+                            ) : null}
+                            {(can("scheduler.delete") || can("scheduler.manage")) && (
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                className="h-8 w-8"
+                                title="Hapus pantauan harian"
+                                disabled={actions.remove.isPending || isChangingExecution}
+                                onClick={() => setConfirmation({ kind: "delete", item })}
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                              </Button>
+                            )}
                           </div>
                         </div>
-                      ) : null}
-                      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-8 flex-1 gap-1 font-mono text-xs"
-                          onClick={() => router.push(`/schedulers/${encodeURIComponent(item.id)}`)}
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          Detail & Hasil
-                        </Button>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
 
-                        {can("scheduler.run") && (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title={
-                              hasActiveExecution
-                                ? "Hentikan scraping aktif sebelum menjalankan ulang"
-                                : "Jalankan Sekarang"
-                            }
-                            disabled={hasActiveExecution || isChangingExecution}
-                            onClick={() => setConfirmation({ kind: "run", item })}
-                          >
-                            <Play className="h-3.5 w-3.5 text-primary" />
-                          </Button>
-                        )}
-
-                        {(can("scheduler.update") || can("scheduler.manage")) &&
-                        !hasActiveExecution ? (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Edit"
-                            onClick={() => editSchedule(item)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                        ) : null}
-
-                        {can("scheduler.run") && (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Refresh Dataset"
-                            disabled={hasActiveExecution || actions.refresh.isPending}
-                            onClick={() => actions.refresh.mutate(item.id)}
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-
-                        {item.status === "PAUSED" ? (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Resume"
-                            onClick={() => actions.resume.mutate(item.id)}
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                          </Button>
-                        ) : !hasActiveExecution ? (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Pause"
-                            onClick={() => actions.pause.mutate(item.id)}
-                          >
-                            <PauseCircle className="h-3.5 w-3.5" />
-                          </Button>
-                        ) : null}
-
-                        {hasActiveExecution && can("scheduler.pause") ? (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Hentikan scraping aktif"
-                            disabled={actions.stop.isPending}
-                            onClick={() => setConfirmation({ kind: "stop", item })}
-                          >
-                            <Square className="h-3.5 w-3.5 text-destructive" />
-                          </Button>
-                        ) : null}
-                        {(can("scheduler.delete") || can("scheduler.manage")) && (
-                          <Button
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8"
-                            title="Hapus pantauan harian"
-                            disabled={actions.remove.isPending || isChangingExecution}
-                            onClick={() => setConfirmation({ kind: "delete", item })}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+              <Pagination
+                page={Math.min(page, pages)}
+                totalPages={pages}
+                onPageChange={setPage}
+                label="Daftar pantauan issue harian"
+              />
             </div>
-          )}
-
-          <Pagination
-            page={Math.min(page, pages)}
-            totalPages={pages}
-            onPageChange={setPage}
-            label="Daftar pantauan issue harian"
-          />
-        </div>
-      </section>
+          </section>
+        </>
+      ) : null}
       <AlertDialog
         open={Boolean(confirmation)}
         title={confirmationContent.title}
@@ -3077,6 +3159,9 @@ export function SchedulerDetail({
   workspaceId: string;
   readOnly?: boolean;
 }) {
+  const [detailTab, setDetailTab] = useState<"configuration" | "history" | "result">(
+    "configuration",
+  );
   const configuration = item.configuration;
   if (!configuration) {
     return <p className="text-xs font-mono text-muted-foreground">Konfigurasi belum tersedia.</p>;
@@ -3121,124 +3206,174 @@ export function SchedulerDetail({
   };
 
   return (
-    <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
-      <div>
-        <div className="grid gap-3 font-mono text-xs md:grid-cols-3 xl:grid-cols-6">
-          <div>
-            <p className="text-muted-foreground">Cron Expression</p>
-            <p className="mt-1 font-bold text-foreground">{item.cronExpression ?? "-"}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Detail Jadwal</p>
-            <p className="mt-1 text-foreground">
-              {cronDetail(item.cronExpression, item.configuration)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Target Query</p>
-            <p className="mt-1 font-bold text-foreground">{query}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Platform</p>
-            <p className="mt-1 text-foreground uppercase">{platforms.join(", ")}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Rentang Waktu</p>
-            <p className="mt-1 font-bold text-foreground">
-              {configuration.type === "engine_actor_group"
-                ? configuration.dateRangeMode === "custom"
-                  ? `${configuration.lookbackDays} hari terakhir (durasi custom)`
-                  : `${configuration.lookbackDays} hari terakhir`
-                : "Parameter actor"}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Filter Data</p>
-            <p className="mt-1 font-bold text-foreground">
-              {item.dataFilter?.label ?? "Tidak teridentifikasi"}
-            </p>
-          </div>
-        </div>
-        <div className="mt-4 grid gap-2 lg:grid-cols-2">
-          {tasks.map((task, index) => (
-            <div
-              key={`${task.platform}-${task.actor}-${String(
-                task.params.keyword ?? task.params.hashtag ?? index,
-              )}`}
-              className="rounded-lg border border-border bg-card p-3"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <p className="font-mono text-xs font-bold uppercase text-foreground">
-                  {task.platform}
-                </p>
-                <div className="flex items-center gap-2">
-                  {item.dataFilter?.platforms?.[task.platform] ? (
-                    <Badge variant="outline">
-                      Filter: {item.dataFilter.platforms[task.platform]?.label}
-                    </Badge>
-                  ) : null}
-                  {item.datasetPreview ? (
-                    <Badge
-                      variant={
-                        item.datasetPreview.status === "SOURCE_ERROR" ? "destructive" : "success"
-                      }
-                    >
-                      {(() => {
-                        const finalCount = missionFinalCount(task.platform);
-                        if (finalCount !== undefined) return finalCount;
-                        const query = String(task.params.keyword ?? task.params.hashtag ?? "");
-                        const exactQuery = Object.keys(item.datasetPreview.queryCounts).find(
-                          (candidate) => candidate.toLowerCase() === query.toLowerCase(),
-                        );
-                        return exactQuery
-                          ? (item.datasetPreview.queryCounts[exactQuery]?.[task.platform] ?? 0)
-                          : (item.datasetPreview.counts[task.platform] ?? 0);
-                      })()}{" "}
-                      {missionFinalCount(task.platform) !== undefined ? "hasil final" : "tersedia"}
-                    </Badge>
-                  ) : null}
-                  <Badge variant="info">{task.actor}</Badge>
-                </div>
-              </div>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {task.params.keyword
-                  ? `Kata kunci: ${String(task.params.keyword)}`
-                  : task.params.hashtag
-                    ? `Hashtag: #${String(task.params.hashtag).replace(/^#/, "")}`
-                    : "Parameter pencarian tersimpan"}
+    <div className="space-y-4">
+      <CompactTabs
+        value={detailTab}
+        ariaLabel="Navigasi detail laporan harian"
+        items={[
+          {
+            value: "configuration",
+            label: "Detail Jadwal",
+            icon: <CalendarClock className="h-4 w-4" />,
+          },
+          {
+            value: "history",
+            label: "Riwayat Eksekusi",
+            icon: <History className="h-4 w-4" />,
+            badge: item._count?.executions ?? 0,
+          },
+          {
+            value: "result",
+            label: "Hasil Laporan",
+            icon: <FileText className="h-4 w-4" />,
+          },
+        ]}
+        onValueChange={(value) => {
+          if (value === "history" || value === "result") {
+            setDetailTab(value);
+            return;
+          }
+          setDetailTab("configuration");
+        }}
+      />
+
+      <section
+        className={
+          detailTab === "configuration"
+            ? "space-y-4 rounded-xl border border-border bg-muted/20 p-4"
+            : "hidden"
+        }
+      >
+        <div>
+          <div className="grid gap-3 font-mono text-xs md:grid-cols-3 xl:grid-cols-6">
+            <div>
+              <p className="text-muted-foreground">Cron Expression</p>
+              <p className="mt-1 font-bold text-foreground">{item.cronExpression ?? "-"}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Detail Jadwal</p>
+              <p className="mt-1 text-foreground">
+                {cronDetail(item.cronExpression, item.configuration)}
               </p>
             </div>
-          ))}
+            <div>
+              <p className="text-muted-foreground">Target Query</p>
+              <p className="mt-1 font-bold text-foreground">{query}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Platform</p>
+              <p className="mt-1 text-foreground uppercase">{platforms.join(", ")}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Rentang Waktu</p>
+              <p className="mt-1 font-bold text-foreground">
+                {configuration.type === "engine_actor_group"
+                  ? configuration.dateRangeMode === "custom"
+                    ? `${configuration.lookbackDays} hari terakhir (durasi custom)`
+                    : `${configuration.lookbackDays} hari terakhir`
+                  : "Parameter actor"}
+              </p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Filter Data</p>
+              <p className="mt-1 font-bold text-foreground">
+                {item.dataFilter?.label ?? "Tidak teridentifikasi"}
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-2 lg:grid-cols-2">
+            {tasks.map((task, index) => (
+              <div
+                key={`${task.platform}-${task.actor}-${String(
+                  task.params.keyword ?? task.params.hashtag ?? index,
+                )}`}
+                className="rounded-lg border border-border bg-card p-3"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <p className="font-mono text-xs font-bold uppercase text-foreground">
+                    {task.platform}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {item.dataFilter?.platforms?.[task.platform] ? (
+                      <Badge variant="outline">
+                        Filter: {item.dataFilter.platforms[task.platform]?.label}
+                      </Badge>
+                    ) : null}
+                    {item.datasetPreview ? (
+                      <Badge
+                        variant={
+                          item.datasetPreview.status === "SOURCE_ERROR" ? "destructive" : "success"
+                        }
+                      >
+                        {(() => {
+                          const finalCount = missionFinalCount(task.platform);
+                          if (finalCount !== undefined) return finalCount;
+                          const query = String(task.params.keyword ?? task.params.hashtag ?? "");
+                          const exactQuery = Object.keys(item.datasetPreview.queryCounts).find(
+                            (candidate) => candidate.toLowerCase() === query.toLowerCase(),
+                          );
+                          return exactQuery
+                            ? (item.datasetPreview.queryCounts[exactQuery]?.[task.platform] ?? 0)
+                            : (item.datasetPreview.counts[task.platform] ?? 0);
+                        })()}{" "}
+                        {missionFinalCount(task.platform) !== undefined
+                          ? "hasil final"
+                          : "tersedia"}
+                      </Badge>
+                    ) : null}
+                    <Badge variant="info">{task.actor}</Badge>
+                  </div>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {task.params.keyword
+                    ? `Kata kunci: ${String(task.params.keyword)}`
+                    : task.params.hashtag
+                      ? `Hashtag: #${String(task.params.hashtag).replace(/^#/, "")}`
+                      : "Parameter pencarian tersimpan"}
+                </p>
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
-      {item.datasetPreview?.status === "SOURCE_ERROR" ? (
-        <DatasetFirstPreview preview={item.datasetPreview} />
-      ) : null}
-      <SchedulerExecutionResults
-        workspaceId={workspaceId}
-        schedulerId={item.id}
-        readOnly={readOnly}
-        configuredQuery={query}
-        {...(configuration.type === "engine_actor_group" && configuration.queryMode
-          ? { queryMode: configuration.queryMode }
-          : {})}
-        maxPostsPerPlatform={maxPostsPerPlatform}
-        topCommentsLimit={displayedTopCommentsLimit}
-        {...(configuration.type === "engine_actor_group"
-          ? {
-              scheduleDateFrom: configuration.dateFrom,
-              scheduleDateTo: configuration.dateTo,
-              scheduleLookbackDays: configuration.lookbackDays,
-              scheduleDateRangeMode: configuration.dateRangeMode,
-            }
-          : {})}
-        {...(configuration.type === "engine_actor_group" && configuration.displayFilters
-          ? { displayFilters: configuration.displayFilters }
-          : {})}
-        {...(item.datasetPreview?.items?.length
-          ? { preloadedSources: item.datasetPreview.items }
-          : {})}
-      />
+        {item.datasetPreview?.status === "SOURCE_ERROR" ? (
+          <DatasetFirstPreview preview={item.datasetPreview} />
+        ) : null}
+      </section>
+      <section
+        className={
+          detailTab === "history" || detailTab === "result"
+            ? "rounded-xl border border-border bg-muted/20 p-4"
+            : "hidden"
+        }
+      >
+        <SchedulerExecutionResults
+          view={detailTab === "result" ? "result" : "history"}
+          onViewChange={(view) => setDetailTab(view)}
+          workspaceId={workspaceId}
+          schedulerId={item.id}
+          readOnly={readOnly}
+          configuredQuery={query}
+          {...(configuration.type === "engine_actor_group" && configuration.queryMode
+            ? { queryMode: configuration.queryMode }
+            : {})}
+          maxPostsPerPlatform={maxPostsPerPlatform}
+          topCommentsLimit={displayedTopCommentsLimit}
+          {...(configuration.type === "engine_actor_group"
+            ? {
+                scheduleDateFrom: configuration.dateFrom,
+                scheduleDateTo: configuration.dateTo,
+                scheduleLookbackDays: configuration.lookbackDays,
+                scheduleDateRangeMode: configuration.dateRangeMode,
+              }
+            : {})}
+          {...(configuration.type === "engine_actor_group" && configuration.displayFilters
+            ? { displayFilters: configuration.displayFilters }
+            : {})}
+          {...(item.datasetPreview?.items?.length
+            ? { preloadedSources: item.datasetPreview.items }
+            : {})}
+        />
+      </section>
     </div>
   );
 }
@@ -3381,6 +3516,8 @@ function compactDatasetMetric(value: number) {
 }
 
 function SchedulerExecutionResults({
+  view,
+  onViewChange,
   workspaceId,
   schedulerId,
   readOnly,
@@ -3395,6 +3532,8 @@ function SchedulerExecutionResults({
   scheduleLookbackDays,
   scheduleDateRangeMode,
 }: {
+  view: "history" | "result";
+  onViewChange: (view: "history" | "result") => void;
   workspaceId: string;
   schedulerId: string;
   readOnly: boolean;
@@ -3515,8 +3654,12 @@ function SchedulerExecutionResults({
   const selectedPlatformJobs = selectedPlatformGroup?.jobs ?? [];
 
   return (
-    <section className="space-y-4 border-t border-border pt-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-4">
+      <div
+        className={
+          view === "history" ? "flex flex-wrap items-center justify-between gap-3" : "hidden"
+        }
+      >
         <div>
           <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
             RIWAYAT HASIL EKSEKUSI LAPORAN HARIAN
@@ -3542,7 +3685,11 @@ function SchedulerExecutionResults({
         </p>
       ) : (
         <>
-          <div className="overflow-x-auto rounded-lg border border-border">
+          <div
+            className={
+              view === "history" ? "overflow-x-auto rounded-lg border border-border" : "hidden"
+            }
+          >
             <table className="w-full min-w-[620px] text-left text-xs">
               <thead className="border-b border-border bg-muted/30 text-muted-foreground">
                 <tr>
@@ -3587,6 +3734,7 @@ function SchedulerExecutionResults({
                           onClick={() => {
                             setSelectedExecutionId(execution.id);
                             setSelectedJobPlatform("");
+                            onViewChange("result");
                           }}
                           aria-current={active ? "true" : undefined}
                           className="font-mono font-semibold text-foreground hover:text-primary hover:underline"
@@ -3629,7 +3777,7 @@ function SchedulerExecutionResults({
             </table>
           </div>
 
-          <div className="border-t border-border pt-4">
+          <div className={view === "history" ? "border-t border-border pt-4" : "hidden"}>
             <Pagination
               page={normalizedExecutionPage}
               totalPages={executionPages}
@@ -3653,244 +3801,250 @@ function SchedulerExecutionResults({
             />
           </div>
 
-          {deleteExecution.isError ? (
+          {view === "history" && deleteExecution.isError ? (
             <ErrorAlert
               title="Riwayat canceled tidak dapat dihapus"
               message={deleteExecution.error.message}
             />
           ) : null}
 
-          {detailQuery.isError ? (
-            <ErrorAlert
-              title="Detail eksekusi tidak dapat dimuat"
-              message={detailQuery.error.message}
-              onRetry={() => detailQuery.refetch()}
-            />
-          ) : detailQuery.isLoading ? (
-            <LoadingState />
-          ) : displayedDetail ? (
-            <div className="space-y-4">
-              <MissionTransparency mission={displayedDetail.mission} />
-              <DailyReportWorkspace
-                key={effectiveExecutionId}
-                detail={displayedDetail}
-                schedulerId={schedulerId}
-                executionId={effectiveExecutionId}
-                {...(configuredQuery ? { configuredQuery } : {})}
-                {...(queryMode ? { queryMode } : {})}
-                maxPostsPerPlatform={maxPostsPerPlatform}
-                topCommentsLimit={topCommentsLimit}
-                {...(displayFilters ? { displayFilters } : {})}
-                {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
-                {...(scheduleDateTo ? { scheduleDateTo } : {})}
-                {...(scheduleLookbackDays ? { scheduleLookbackDays } : {})}
-                {...(scheduleDateRangeMode ? { scheduleDateRangeMode } : {})}
-                {...(preloadedSources?.length ? { preloadedSources } : {})}
+          <div className={view === "result" ? "space-y-4" : "hidden"}>
+            {detailQuery.isError ? (
+              <ErrorAlert
+                title="Detail eksekusi tidak dapat dimuat"
+                message={detailQuery.error.message}
+                onRetry={() => detailQuery.refetch()}
               />
-            </div>
-          ) : (
-            (() => {
-              const legacyDetail = readLegacyDetail();
-              if (!legacyDetail || !selectedPlatformGroup) return null;
-              const detailQuery = { data: legacyDetail };
-              return (
-                <div className="space-y-4 rounded-xl border border-border bg-card p-4">
-                  {detailQuery.data.dailyReport ? (
-                    <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                        <div>
-                          <h5 className="font-mono text-xs font-bold text-foreground">
-                            {detailQuery.data.dailyReport.title}
-                          </h5>
-                          <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                            {new Intl.DateTimeFormat("id-ID", {
-                              dateStyle: "medium",
-                              timeStyle: "short",
-                              timeZone: "Asia/Jakarta",
-                            }).format(new Date(detailQuery.data.dailyReport.updatedAt))}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 gap-1 font-mono text-xs"
-                            onClick={() => {
-                              const report = detailQuery.data?.dailyReport;
-                              if (!report) return;
-                              saveSchedulerExecutivePdf(report);
-                              setPdfAlertOpen(true);
-                            }}
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            Simpan PDF
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 gap-1 font-mono text-xs"
-                            onClick={() => {
-                              const report = detailQuery.data?.dailyReport;
-                              if (!report) return;
-                              const date = new Intl.DateTimeFormat("en-CA", {
+            ) : detailQuery.isLoading ? (
+              <LoadingState />
+            ) : displayedDetail ? (
+              <div className="space-y-4">
+                <MissionTransparency mission={displayedDetail.mission} />
+                <DailyReportWorkspace
+                  key={effectiveExecutionId}
+                  detail={displayedDetail}
+                  schedulerId={schedulerId}
+                  executionId={effectiveExecutionId}
+                  {...(configuredQuery ? { configuredQuery } : {})}
+                  {...(queryMode ? { queryMode } : {})}
+                  maxPostsPerPlatform={maxPostsPerPlatform}
+                  topCommentsLimit={topCommentsLimit}
+                  {...(displayFilters ? { displayFilters } : {})}
+                  {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
+                  {...(scheduleDateTo ? { scheduleDateTo } : {})}
+                  {...(scheduleLookbackDays ? { scheduleLookbackDays } : {})}
+                  {...(scheduleDateRangeMode ? { scheduleDateRangeMode } : {})}
+                  {...(preloadedSources?.length ? { preloadedSources } : {})}
+                />
+              </div>
+            ) : (
+              (() => {
+                const legacyDetail = readLegacyDetail();
+                if (!legacyDetail || !selectedPlatformGroup) return null;
+                const detailQuery = { data: legacyDetail };
+                return (
+                  <div className="space-y-4 rounded-xl border border-border bg-card p-4">
+                    {detailQuery.data.dailyReport ? (
+                      <div className="space-y-3 rounded-lg border border-primary/20 bg-primary/5 p-4">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                          <div>
+                            <h5 className="font-mono text-xs font-bold text-foreground">
+                              {detailQuery.data.dailyReport.title}
+                            </h5>
+                            <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                              {new Intl.DateTimeFormat("id-ID", {
+                                dateStyle: "medium",
+                                timeStyle: "short",
                                 timeZone: "Asia/Jakarta",
-                                year: "numeric",
-                                month: "2-digit",
-                                day: "2-digit",
-                              }).format(new Date(report.updatedAt));
-                              router.push(
-                                `/monitoring?tab=daily-analysis&mode=${report.mode}&date=${date}`,
-                              );
-                            }}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            Buka di Monitoring
-                          </Button>
-                          {!isExtractiveFallbackSentiment(
-                            detailQuery.data.dailyReport.sentiment,
-                          ) ? (
-                            <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
-                          ) : null}
-                          <Badge variant="outline">
-                            {detailQuery.data.dailyReport.sourceCount} posting
-                          </Badge>
-                          {detailQuery.data.dailyReport.failedJobs > 0 ? (
-                            <Badge variant="warning">
-                              {detailQuery.data.dailyReport.failedJobs} job gagal
-                            </Badge>
-                          ) : null}
-                          {detailQuery.data.dailyReport.executiveSummary ? (
+                              }).format(new Date(detailQuery.data.dailyReport.updatedAt))}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
                             <Button
                               size="sm"
                               variant="outline"
                               className="h-7 gap-1 font-mono text-xs"
-                              onClick={async () => {
+                              onClick={() => {
                                 const report = detailQuery.data?.dailyReport;
                                 if (!report) return;
-                                await copyText(
-                                  buildSchedulerWhatsAppBrief(report, {
-                                    schedulerId,
-                                    executionId: effectiveExecutionId,
-                                    origin: window.location.origin,
-                                  }),
-                                );
-                                setCopyAlertOpen(true);
+                                saveSchedulerExecutivePdf(report);
+                                setPdfAlertOpen(true);
                               }}
                             >
-                              <Copy className="h-3.5 w-3.5" />
-                              Salin Format WA
+                              <Download className="h-3.5 w-3.5" />
+                              Simpan PDF
                             </Button>
-                          ) : null}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 gap-1 font-mono text-xs"
+                              onClick={() => {
+                                const report = detailQuery.data?.dailyReport;
+                                if (!report) return;
+                                const date = new Intl.DateTimeFormat("en-CA", {
+                                  timeZone: "Asia/Jakarta",
+                                  year: "numeric",
+                                  month: "2-digit",
+                                  day: "2-digit",
+                                }).format(new Date(report.updatedAt));
+                                router.push(
+                                  `/monitoring?tab=daily-analysis&mode=${report.mode}&date=${date}`,
+                                );
+                              }}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              Buka di Monitoring
+                            </Button>
+                            {!isExtractiveFallbackSentiment(
+                              detailQuery.data.dailyReport.sentiment,
+                            ) ? (
+                              <Badge variant="info">{detailQuery.data.dailyReport.sentiment}</Badge>
+                            ) : null}
+                            <Badge variant="outline">
+                              {detailQuery.data.dailyReport.sourceCount} posting
+                            </Badge>
+                            {detailQuery.data.dailyReport.failedJobs > 0 ? (
+                              <Badge variant="warning">
+                                {detailQuery.data.dailyReport.failedJobs} job gagal
+                              </Badge>
+                            ) : null}
+                            {detailQuery.data.dailyReport.executiveSummary ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 font-mono text-xs"
+                                onClick={async () => {
+                                  const report = detailQuery.data?.dailyReport;
+                                  if (!report) return;
+                                  await copyText(
+                                    buildSchedulerWhatsAppBrief(report, {
+                                      schedulerId,
+                                      executionId: effectiveExecutionId,
+                                      origin: window.location.origin,
+                                    }),
+                                  );
+                                  setCopyAlertOpen(true);
+                                }}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                                Salin Format WA
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div>
+                          <p className="font-mono text-[11px] font-bold text-foreground">Konteks</p>
+                          <p className="mt-1 font-sans text-xs text-muted-foreground">
+                            {detailQuery.data.dailyReport.context}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="font-mono text-[11px] font-bold text-foreground">
+                            Ringkasan AI
+                          </p>
+                          <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">
+                            {detailQuery.data.dailyReport.summary}
+                          </p>
+                        </div>
+                        <div className="grid gap-3 md:grid-cols-3">
+                          <DailyReportList
+                            title="Isu"
+                            items={detailQuery.data.dailyReport.issues}
+                          />
+                          <DailyReportList
+                            title="Temuan"
+                            items={detailQuery.data.dailyReport.findings}
+                          />
+                          <DailyReportList
+                            title="Rekomendasi"
+                            items={detailQuery.data.dailyReport.recommendations}
+                          />
                         </div>
                       </div>
-                      <div>
-                        <p className="font-mono text-[11px] font-bold text-foreground">Konteks</p>
-                        <p className="mt-1 font-sans text-xs text-muted-foreground">
-                          {detailQuery.data.dailyReport.context}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="font-mono text-[11px] font-bold text-foreground">
-                          Ringkasan AI
-                        </p>
-                        <p className="mt-1 font-sans text-xs leading-relaxed text-foreground">
-                          {detailQuery.data.dailyReport.summary}
-                        </p>
-                      </div>
-                      <div className="grid gap-3 md:grid-cols-3">
-                        <DailyReportList title="Isu" items={detailQuery.data.dailyReport.issues} />
-                        <DailyReportList
-                          title="Temuan"
-                          items={detailQuery.data.dailyReport.findings}
-                        />
-                        <DailyReportList
-                          title="Rekomendasi"
-                          items={detailQuery.data.dailyReport.recommendations}
-                        />
-                      </div>
+                    ) : null}
+
+                    {scheduledCommentGroups.length > 0 ? (
+                      <section className="space-y-3 border-t border-border pt-4">
+                        <div>
+                          <h5 className="font-mono text-xs font-bold uppercase text-foreground">
+                            Posting dan komentar teratas
+                          </h5>
+                          <p className="mt-1 font-sans text-xs text-muted-foreground">
+                            Hasil tersimpan dari eksekusi ini, dikelompokkan per platform dan
+                            posting.
+                          </p>
+                        </div>
+                        <CommentPostResults groups={scheduledCommentGroups} />
+                      </section>
+                    ) : null}
+
+                    <SocialTopPostsPanel
+                      results={detailQuery.data.jobs}
+                      title="Top 10 postingan pantauan harian"
+                    />
+
+                    <div className="flex flex-wrap gap-2">
+                      {jobPlatformGroups.map((group) => (
+                        <Button
+                          key={group.platform}
+                          type="button"
+                          size="sm"
+                          variant={effectiveJobPlatform === group.platform ? "default" : "outline"}
+                          className="gap-2 font-mono text-xs capitalize"
+                          onClick={() => {
+                            setSelectedJobPlatform(group.platform);
+                          }}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          {platformLabel(group.platform)}
+                          <span className="tabular-nums">{group.records}</span>
+                        </Button>
+                      ))}
                     </div>
-                  ) : null}
 
-                  {scheduledCommentGroups.length > 0 ? (
-                    <section className="space-y-3 border-t border-border pt-4">
-                      <div>
-                        <h5 className="font-mono text-xs font-bold uppercase text-foreground">
-                          Posting dan komentar teratas
-                        </h5>
-                        <p className="mt-1 font-sans text-xs text-muted-foreground">
-                          Hasil tersimpan dari eksekusi ini, dikelompokkan per platform dan posting.
-                        </p>
-                      </div>
-                      <CommentPostResults groups={scheduledCommentGroups} />
-                    </section>
-                  ) : null}
-
-                  <SocialTopPostsPanel
-                    results={detailQuery.data.jobs}
-                    title="Top 10 postingan pantauan harian"
-                  />
-
-                  <div className="flex flex-wrap gap-2">
-                    {jobPlatformGroups.map((group) => (
-                      <Button
-                        key={group.platform}
-                        type="button"
-                        size="sm"
-                        variant={effectiveJobPlatform === group.platform ? "default" : "outline"}
-                        className="gap-2 font-mono text-xs capitalize"
-                        onClick={() => {
-                          setSelectedJobPlatform(group.platform);
-                        }}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        {platformLabel(group.platform)}
-                        <span className="tabular-nums">{group.records}</span>
-                      </Button>
-                    ))}
-                  </div>
-
-                  {selectedPlatformGroup ? (
-                    <div className="space-y-4">
-                      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
-                        <h5 className="font-mono text-xs font-bold capitalize text-foreground">
-                          {platformLabel(selectedPlatformGroup.platform)}
-                        </h5>
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {selectedPlatformGroup.jobs.length} jobs • {selectedPlatformGroup.records}{" "}
-                          records
-                        </span>
-                      </div>
+                    {selectedPlatformGroup ? (
                       <div className="space-y-4">
-                        {selectedPlatformJobs.map((job) => (
-                          <div key={job.id} className="space-y-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge
-                                variant={statusVariant(job.status)}
-                                title={statusTitle(job.status)}
-                              >
-                                {statusLabel(job.status)}
-                              </Badge>
-                              <span className="font-mono text-xs text-muted-foreground">
-                                {job.records} hasil untuk {job.target}
-                              </span>
+                        <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+                          <h5 className="font-mono text-xs font-bold capitalize text-foreground">
+                            {platformLabel(selectedPlatformGroup.platform)}
+                          </h5>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {selectedPlatformGroup.jobs.length} jobs •{" "}
+                            {selectedPlatformGroup.records} records
+                          </span>
+                        </div>
+                        <div className="space-y-4">
+                          {selectedPlatformJobs.map((job) => (
+                            <div key={job.id} className="space-y-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge
+                                  variant={statusVariant(job.status)}
+                                  title={statusTitle(job.status)}
+                                >
+                                  {statusLabel(job.status)}
+                                </Badge>
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {job.records} hasil untuk {job.target}
+                                </span>
+                              </div>
+                              {job.status === "completed" && job.records > 0 ? (
+                                <EngineResultView result={job} />
+                              ) : (
+                                <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
+                                  {job.errorMessage ??
+                                    "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
+                                </p>
+                              )}
                             </div>
-                            {job.status === "completed" && job.records > 0 ? (
-                              <EngineResultView result={job} />
-                            ) : (
-                              <p className="rounded-lg border border-dashed border-border p-5 font-mono text-xs text-muted-foreground">
-                                {job.errorMessage ??
-                                  "Engine selesai tetapi tidak menemukan postingan untuk kata kunci ini."}
-                              </p>
-                            )}
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })()
-          )}
+                    ) : null}
+                  </div>
+                );
+              })()
+            )}
+          </div>
         </>
       )}
       <AlertDialog
@@ -3941,19 +4095,6 @@ function SchedulerExecutionResults({
   );
 }
 
-function funnelShortfallLabel(reason: string): string {
-  const labels: Record<string, string> = {
-    source_empty: "Tidak ada kandidat dari sumber",
-    outside_date_window: "Tidak ada kandidat dalam rentang tanggal",
-    required_concepts_missing: "Kandidat tidak memenuhi kata kunci",
-    metric_hydration_unavailable: "Metrik yang diperlukan belum tersedia",
-    source_lane_failed: "Sebagian jalur pengumpulan gagal",
-    below_engagement_threshold: "Kandidat di bawah ambang engagement",
-    qualified_supply_exhausted: "Kandidat yang lolos belum cukup untuk target",
-  };
-  return labels[reason] ?? reason;
-}
-
 function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["mission"] }) {
   return (
     <section className="space-y-4 rounded-lg border border-border bg-card p-4">
@@ -3962,8 +4103,8 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           <h4 className="font-mono text-sm font-bold">Live Collection Status</h4>
           <p className="text-xs text-muted-foreground">{missionTaskLabel(mission.currentTask)}</p>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Jumlah platform adalah hasil final setelah tanggal, Natural AND, deduplikasi, dan filter
-            engagement. Kandidat mentah engine tetap dicatat terpisah di funnel seleksi.
+            Jumlah platform menampilkan hasil final yang sudah melewati tanggal, relevansi,
+            deduplikasi, dan filter engagement.
           </p>
         </div>
         <Badge variant={statusVariant(mission.status)} title={statusTitle(mission.status)}>
@@ -4005,65 +4146,6 @@ function MissionTransparency({ mission }: { mission: SchedulerExecutionDetail["m
           </div>
         ))}
       </div>
-      {mission.selectionFunnel && Object.keys(mission.selectionFunnel).length > 0 ? (
-        <div className="space-y-2 border-t border-border pt-3">
-          <p className="font-mono text-xs font-bold">Funnel Seleksi Postingan</p>
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer text-primary">Arti angka pada funnel</summary>
-            <p className="mt-2 leading-5">
-              Mentah adalah jumlah hasil job pengumpulan, termasuk hasil berulang. Cache adalah
-              postingan yang sudah tersimpan di Dataset Center dan cocok dengan keyword. Baru adalah
-              kandidat unik yang tidak ada dalam cache tersebut; unik adalah seluruh kandidat
-              setelah deduplikasi. Terlewati adalah selisih mentah dan baru, sehingga mencakup hasil
-              berulang maupun yang sudah ada di cache.
-            </p>
-            <p className="mt-2 leading-5">
-              Tanggal berarti kandidat dalam rentang waktu schedule; relevan berarti cocok dengan
-              kata kunci; metrik lengkap berarti angka engagement yang disyaratkan tersedia.
-              Hydration adalah percobaan melengkapi metrik postingan dari detail sumber (berhasil/
-              dicoba). Lane adalah jumlah jalur/job pengumpulan yang dicoba. Lolos engagement
-              berarti memenuhi ambang metrik; final adalah postingan terpilih dari target.
-            </p>
-          </details>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {mission.platforms.map((platform) => {
-              const funnel = mission.selectionFunnel?.[platform.platform];
-              if (!funnel) return null;
-              return (
-                <div
-                  key={platform.platform}
-                  className="rounded-md border border-border p-3 text-xs"
-                >
-                  <p className="font-semibold">{platformLabel(platform.platform)}</p>
-                  <p className="mt-1 text-muted-foreground">
-                    Cache {funnel.cached} · baru {funnel.new ?? 0} · unik {funnel.unique}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    Terlewati (duplikat/cache) {funnel.duplicateSkipped ?? 0} · mentah {funnel.raw}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    Tanggal {funnel.inDate} · relevan {funnel.relevant} · metrik lengkap{" "}
-                    {funnel.metricsComplete}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    Hydration {funnel.hydrationSucceeded}/{funnel.hydrationAttempted} · lane{" "}
-                    {funnel.attemptedLanes}
-                  </p>
-                  <p className="mt-1 font-semibold text-foreground">
-                    Lolos engagement {funnel.engagementQualified} · final {funnel.final}/
-                    {funnel.desired}
-                  </p>
-                  {funnel.shortfallReason && funnel.final < funnel.desired ? (
-                    <p className="mt-1 break-words font-mono text-[10px] text-muted-foreground">
-                      {funnelShortfallLabel(funnel.shortfallReason)}
-                    </p>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
       <div className="space-y-2 border-t border-border pt-3">
         <p className="font-mono text-xs font-bold">Collection Timeline · UTC+7</p>
         {mission.timeline.map((event, index) => (

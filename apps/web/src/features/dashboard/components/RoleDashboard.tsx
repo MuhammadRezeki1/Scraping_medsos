@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useMemo, useState } from "react";
 import { Activity, Monitor, Search } from "lucide-react";
 import { EmptyState } from "../../../components/common/EmptyState";
 import { ErrorAlert } from "../../../components/common/ErrorAlert";
@@ -34,29 +33,49 @@ export function RoleDashboard() {
 
   const [mode, setMode] = useState<VisualizationMode>("Overview");
 
-  // Fetch Live Workspace Data from Services via React Query
+  // Load the compact overview first. Supplemental telemetry is deliberately
+  // deferred so it cannot compete with the dashboard's critical request.
   const dashboardQuery = useDashboard(activeWorkspaceId);
-  const monitoringQuery = useMonitoring(activeWorkspaceId);
-
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Jakarta",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-  const scrapingAnalysisQuery = useScrapingAnalysis(activeWorkspaceId, {
-    mode: "keyword",
-    date: today,
-    page: 1,
-    pageSize: 10,
+  const dashboardReady = Boolean(dashboardQuery.data);
+  const monitoringQuery = useMonitoring(activeWorkspaceId, {
+    enabled: dashboardReady && (mode === "Overview" || mode === "Runtime"),
   });
 
-  const scrapingRunsQuery = useScrapingRuns(activeWorkspaceId, {
-    date: today,
-    page: 1,
-    pageSize: 200,
-  });
+  const today = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Jakarta",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date()),
+    [],
+  );
+
+  const scrapingAnalysisQuery = useScrapingAnalysis(
+    activeWorkspaceId,
+    {
+      mode: "keyword",
+      date: today,
+      page: 1,
+      pageSize: 10,
+    },
+    {
+      enabled: dashboardReady && (mode === "Overview" || mode === "Sentiment Intelligence"),
+    },
+  );
+
+  const scrapingRunsQuery = useScrapingRuns(
+    activeWorkspaceId,
+    {
+      date: today,
+      page: 1,
+      pageSize: 200,
+    },
+    {
+      enabled: dashboardReady && !dashboardQuery.data?.dataset,
+    },
+  );
 
   if (!activeWorkspaceId || dashboardQuery.isLoading) {
     return <LoadingState />;
@@ -138,79 +157,25 @@ export function RoleDashboard() {
       {/* 3. Visualization Mode Switcher Bar */}
       <VisualizationSwitcher currentMode={mode} onModeChange={setMode} />
 
-      {/* 4. Intelligence Analytics Canvas with Animated Transitions */}
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={mode}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.3 }}
-          className="w-full"
-        >
-          {mode === "Overview" && (
-            <div className="space-y-6">
-              {/* FIRST ROW: Social Intelligence Pulse (Full Width) */}
-              <IntelligenceCard
-                title="Social Intelligence Pulse"
-                subtitle="Telemetry aktivitas scraping real-time dari kanal platform media sosial aktif"
-                badgeText="PRIMARY PULSE"
-                statusLight="healthy"
-              >
-                <SocialIntelligencePulse platforms={platformPulseData} />
-              </IntelligenceCard>
-
-              {/* SECOND ROW: Sentiment Intelligence + Platform Distribution */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <IntelligenceCard
-                  title="Sentiment Intelligence Analysis"
-                  subtitle="Distribusi sentimen publik dan klasifikasi kecerdasan AI"
-                  badgeText="GRAPH RAG"
-                  statusLight="healthy"
-                >
-                  <SentimentIntelligencePanel data={sentimentData} summary={aiSummaryText} />
-                </IntelligenceCard>
-
-                <IntelligenceCard
-                  title="Platform Intelligence & Cross-Channel Volume"
-                  subtitle="Distribusi posting berdasarkan kanal media sosial terdeteksi"
-                  badgeText="MULTI-CHANNEL"
-                  statusLight="healthy"
-                >
-                  <PlatformDistributionChart data={platformData} />
-                </IntelligenceCard>
-              </div>
-
-              {/* THIRD ROW: Runtime Telemetry */}
-              <div>
-                <IntelligenceCard
-                  title="Engine Runtime & Microservices Health"
-                  subtitle="Telemetri kesehatan layanan dan latency waktu respon broker/scrapers"
-                  badgeText="TELEMETRY"
-                  statusLight="healthy"
-                >
-                  <SystemHealth services={systemHealthData} />
-                </IntelligenceCard>
-              </div>
-            </div>
-          )}
-
-          {mode === "Social Pulse" && (
+      {/* 4. Intelligence Analytics Canvas */}
+      <div key={mode} className="w-full">
+        {mode === "Overview" && (
+          <div className="space-y-6">
+            {/* FIRST ROW: Social Intelligence Pulse (Full Width) */}
             <IntelligenceCard
-              title="Social Pulse & Timeline Analytics"
-              subtitle="Analisis volume mention kata kunci dan tagar publik secara real-time"
-              badgeText="REAL-TIME PULSE"
+              title="Social Intelligence Pulse"
+              subtitle="Telemetry aktivitas scraping real-time dari kanal platform media sosial aktif"
+              badgeText="PRIMARY PULSE"
               statusLight="healthy"
             >
               <SocialIntelligencePulse platforms={platformPulseData} />
             </IntelligenceCard>
-          )}
 
-          {mode === "Sentiment Intelligence" && (
+            {/* SECOND ROW: Sentiment Intelligence + Platform Distribution */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <IntelligenceCard
-                title="Sentimen Publik & Persepsi"
-                subtitle="Klasifikasi sentimen otomatis oleh GraphRAG v3.0"
+                title="Sentiment Intelligence Analysis"
+                subtitle="Distribusi sentimen publik dan klasifikasi kecerdasan AI"
                 badgeText="GRAPH RAG"
                 statusLight="healthy"
               >
@@ -218,65 +183,110 @@ export function RoleDashboard() {
               </IntelligenceCard>
 
               <IntelligenceCard
-                title="Ringkasan Sorotan Sentimen"
-                subtitle="Karakteristik opini publik terkini"
-                badgeText="ANALYSIS FEED"
+                title="Platform Intelligence & Cross-Channel Volume"
+                subtitle="Distribusi posting berdasarkan kanal media sosial terdeteksi"
+                badgeText="MULTI-CHANNEL"
                 statusLight="healthy"
               >
-                <div className="space-y-3 py-2 text-xs font-mono">
-                  {aiSummaryText ? (
-                    <p
-                      className="p-3 rounded-lg border leading-relaxed"
-                      style={{
-                        backgroundColor: "var(--surface-elevated-card)",
-                        borderColor: "var(--border-default)",
-                        color: "var(--text-primary-token)",
-                      }}
-                    >
-                      {aiSummaryText}
-                    </p>
-                  ) : (
-                    <p
-                      className="p-3 rounded-lg border leading-relaxed"
-                      style={{
-                        backgroundColor: "var(--surface-elevated-card)",
-                        borderColor: "var(--border-default)",
-                        color: "var(--text-primary-token)",
-                      }}
-                    >
-                      Sentimen umum mayoritas berada pada kategori <strong>Kritis-Ambigu</strong>{" "}
-                      dengan perhatian khusus pada akuntabilitas anggaran MBG dan tata kelola
-                      program BGN.
-                    </p>
-                  )}
-                </div>
+                <PlatformDistributionChart data={platformData} />
               </IntelligenceCard>
             </div>
-          )}
 
-          {mode === "Platform Intelligence" && (
+            {/* THIRD ROW: Runtime Telemetry */}
+            <div>
+              <IntelligenceCard
+                title="Engine Runtime & Microservices Health"
+                subtitle="Telemetri kesehatan layanan dan latency waktu respon broker/scrapers"
+                badgeText="TELEMETRY"
+                statusLight="healthy"
+              >
+                <SystemHealth services={systemHealthData} />
+              </IntelligenceCard>
+            </div>
+          </div>
+        )}
+
+        {mode === "Social Pulse" && (
+          <IntelligenceCard
+            title="Social Pulse & Timeline Analytics"
+            subtitle="Analisis volume mention kata kunci dan tagar publik secara real-time"
+            badgeText="REAL-TIME PULSE"
+            statusLight="healthy"
+          >
+            <SocialIntelligencePulse platforms={platformPulseData} />
+          </IntelligenceCard>
+        )}
+
+        {mode === "Sentiment Intelligence" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <IntelligenceCard
-              title="Platform Intelligence & Cross-Channel Volume"
-              subtitle="Distribusi volume posting berdasarkan media sosial"
-              badgeText="MULTI-CHANNEL"
+              title="Sentimen Publik & Persepsi"
+              subtitle="Klasifikasi sentimen otomatis oleh GraphRAG v3.0"
+              badgeText="GRAPH RAG"
               statusLight="healthy"
             >
-              <PlatformDistributionChart data={platformData} />
+              <SentimentIntelligencePanel data={sentimentData} summary={aiSummaryText} />
             </IntelligenceCard>
-          )}
 
-          {mode === "Runtime" && (
             <IntelligenceCard
-              title="Engine Runtime & Microservices Health"
-              subtitle="Telemetri kesehatan layanan dan latency waktu respon broker/scrapers"
-              badgeText="TELEMETRY"
+              title="Ringkasan Sorotan Sentimen"
+              subtitle="Karakteristik opini publik terkini"
+              badgeText="ANALYSIS FEED"
               statusLight="healthy"
             >
-              <SystemHealth services={systemHealthData} />
+              <div className="space-y-3 py-2 text-xs font-mono">
+                {aiSummaryText ? (
+                  <p
+                    className="p-3 rounded-lg border leading-relaxed"
+                    style={{
+                      backgroundColor: "var(--surface-elevated-card)",
+                      borderColor: "var(--border-default)",
+                      color: "var(--text-primary-token)",
+                    }}
+                  >
+                    {aiSummaryText}
+                  </p>
+                ) : (
+                  <p
+                    className="p-3 rounded-lg border leading-relaxed"
+                    style={{
+                      backgroundColor: "var(--surface-elevated-card)",
+                      borderColor: "var(--border-default)",
+                      color: "var(--text-primary-token)",
+                    }}
+                  >
+                    Sentimen umum mayoritas berada pada kategori <strong>Kritis-Ambigu</strong>{" "}
+                    dengan perhatian khusus pada akuntabilitas anggaran MBG dan tata kelola program
+                    BGN.
+                  </p>
+                )}
+              </div>
             </IntelligenceCard>
-          )}
-        </motion.div>
-      </AnimatePresence>
+          </div>
+        )}
+
+        {mode === "Platform Intelligence" && (
+          <IntelligenceCard
+            title="Platform Intelligence & Cross-Channel Volume"
+            subtitle="Distribusi volume posting berdasarkan media sosial"
+            badgeText="MULTI-CHANNEL"
+            statusLight="healthy"
+          >
+            <PlatformDistributionChart data={platformData} />
+          </IntelligenceCard>
+        )}
+
+        {mode === "Runtime" && (
+          <IntelligenceCard
+            title="Engine Runtime & Microservices Health"
+            subtitle="Telemetri kesehatan layanan dan latency waktu respon broker/scrapers"
+            badgeText="TELEMETRY"
+            statusLight="healthy"
+          >
+            <SystemHealth services={systemHealthData} />
+          </IntelligenceCard>
+        )}
+      </div>
 
       {/* 5. Real-Time Operational Feed & System Capabilities */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

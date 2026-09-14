@@ -76,7 +76,7 @@ export class DashboardService {
           platform,
           count: platformCounts.get(platform) ?? 0,
         })),
-        hourly: this.hourlyTelemetry(data.hourlyPosts, data.hourlyJobs),
+        hourly: this.hourlyTelemetry(data.hourlyPostCounts, data.hourlyJobCounts),
         topics: data.topicCounts.map((topic) => ({
           id: topic.id,
           name: topic.name,
@@ -189,8 +189,8 @@ export class DashboardService {
   }
 
   private hourlyTelemetry(
-    posts: Array<{ platform: string; postedAt: Date | null; createdAt: Date }>,
-    jobs: Array<{ status: string; createdAt: Date; engine: { platform: string } }>,
+    posts: Array<{ platform: string; hour: number; records: number }>,
+    jobs: Array<{ platform: string; hour: number; jobs: number; failures: number }>,
   ) {
     const hourly = new Map<
       DashboardPlatform,
@@ -206,17 +206,17 @@ export class DashboardService {
     for (const post of posts) {
       const platform = this.normalizePlatform(post.platform);
       if (!platform) continue;
-      const bucket = hourly.get(platform)?.get(this.hourBucket(post.postedAt ?? post.createdAt));
-      if (bucket) bucket.records += 1;
+      const bucket = hourly.get(platform)?.get(this.hourBucketLabel(post.hour));
+      if (bucket) bucket.records += this.nonNegativeInteger(post.records);
     }
 
     for (const job of jobs) {
-      const platform = this.normalizePlatform(job.engine.platform);
+      const platform = this.normalizePlatform(job.platform);
       if (!platform) continue;
-      const bucket = hourly.get(platform)?.get(this.hourBucket(job.createdAt));
+      const bucket = hourly.get(platform)?.get(this.hourBucketLabel(job.hour));
       if (!bucket) continue;
-      bucket.jobs += 1;
-      if (job.status === "FAILED") bucket.failures += 1;
+      bucket.jobs += this.nonNegativeInteger(job.jobs);
+      bucket.failures += this.nonNegativeInteger(job.failures);
     }
 
     return PLATFORM_ORDER.map((platform) => ({
@@ -225,14 +225,14 @@ export class DashboardService {
     }));
   }
 
-  private hourBucket(value: Date) {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Jakarta",
-      hour: "2-digit",
-      hour12: false,
-    }).formatToParts(value);
-    const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+  private hourBucketLabel(value: number) {
+    const hour = Math.min(23, this.nonNegativeInteger(value));
     return `${String(Math.floor(hour / 4) * 4).padStart(2, "0")}:00`;
+  }
+
+  private nonNegativeInteger(value: number) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
   }
 
   private normalizePlatform(value: string): DashboardPlatform | null {
