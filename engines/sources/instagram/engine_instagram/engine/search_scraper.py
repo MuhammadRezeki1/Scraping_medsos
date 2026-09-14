@@ -37,6 +37,8 @@ from ig_fast_config import (
     goto_timeout_ms,
     goto_wait_until,
     homepage_sleep,
+    is_transient_navigation_error,
+    navigate_instagram_home,
     page_gap_sleep,
     rate_limit_wait,
     profile_nav_sleep,
@@ -308,13 +310,9 @@ class InstagramSearchScraper:
 
         page.route("**/*", block_heavy_resources)
         try:
-            page.goto(
-                "https://www.instagram.com/",
-                wait_until=goto_wait_until(),
-                timeout=goto_timeout_ms(),
-            )
+            navigate_instagram_home(page)
         except Exception as error:
-            recoverable = "ERR_CONNECTION_REFUSED" in str(error)
+            recoverable = is_transient_navigation_error(error)
             if recoverable and not self.profile_recovery_attempted:
                 self.profile_recovery_attempted = True
                 self.close()

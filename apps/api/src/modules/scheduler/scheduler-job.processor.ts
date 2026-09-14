@@ -5678,13 +5678,23 @@ export class SchedulerJobProcessor {
               const platformCandidates = rankingCandidates.filter(
                 (candidate) => candidate.platform === platform,
               );
+              // Natural AND is a hard eligibility rule, even when discovery is
+              // broad. Rank only candidates that already satisfy every required
+              // term; otherwise high-engagement single-term posts can consume
+              // the per-platform cap and leave valid cached posts behind.
+              const eligiblePlatformCandidates =
+                this.queryMode(message) === "all_terms"
+                  ? platformCandidates.filter((candidate) =>
+                      this.sourceMatchesScheduledQuery(candidate, searchTerm, "all_terms"),
+                    )
+                  : platformCandidates;
               const ranking = rankGeneralSearchCandidatesWithDiagnostics(
-                platformCandidates,
+                eligiblePlatformCandidates,
                 searchTerm,
                 // Keep the complete relevant ordering here. The display cap
                 // is enforced only after the cross-query URL map below has
                 // skipped records already selected for another keyword.
-                Math.max(maximumPerKeywordPerPlatform, platformCandidates.length),
+                Math.max(maximumPerKeywordPerPlatform, eligiblePlatformCandidates.length),
                 [],
                 { selectionPolicy: "inclusive" },
               );
@@ -5721,7 +5731,7 @@ export class SchedulerJobProcessor {
                   duplicate_removed: ranking.diagnostics.rejectedDuplicateCount,
                   zero_engagement_removed_from_display:
                     ranking.diagnostics.zeroEngagementRemovedFromDisplayCount,
-                  sourceAccepted: platformCandidates.length,
+                  sourceAccepted: eligiblePlatformCandidates.length,
                   final_selected: ranking.diagnostics.finalSelectedCount,
                   expansion_rounds: ranking.diagnostics.expansionRounds,
                   display_filter_stage: message.configuration.displayFilters?.[

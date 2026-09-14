@@ -242,14 +242,41 @@ def should_stop_adaptive(
     *,
     confidence_threshold: float,
     batch_count: int,
+    stable_batch_count: int = 0,
 ) -> bool:
-    """Stop only after a real second-batch stability comparison is trustworthy."""
+    """Stop after high confidence or sustained top-10 stability.
+
+    TikTok's declared comment count can be much larger than the sampling budget,
+    which keeps the coverage component low even when the representative top-10
+    has stopped changing.  Requiring two consecutive stable comparisons and a
+    minimum coverage floor avoids fetching all 100 candidates for the common
+    stable case without trusting a single lucky batch.
+    """
     threshold = max(0.5, min(1.0, float(confidence_threshold)))
+    sustained_minimum = max(
+        0.5,
+        min(1.0, _env_float("TIKTOK_ADAPTIVE_SUSTAINED_CONFIDENCE", 0.84)),
+    )
+    minimum_coverage = max(
+        0.0,
+        min(1.0, _env_float("TIKTOK_ADAPTIVE_MIN_COVERAGE", 0.55)),
+    )
+    required_stable_batches = max(
+        2,
+        int(_env_float("TIKTOK_ADAPTIVE_STABLE_BATCHES", 2)),
+    )
+    confidence = float(state.get("confidence_score", 0) or 0)
+    strict_confidence_reached = confidence >= threshold
+    sustained_stability_reached = (
+        stable_batch_count >= required_stable_batches
+        and float(state.get("coverage", 0) or 0) >= minimum_coverage
+        and confidence >= sustained_minimum
+    )
     return (
         batch_count >= 2
         and int(state.get("quality_count", 0) or 0) >= FINAL_TOP_COMMENT_LIMIT
         and bool(state.get("is_stable", False))
-        and float(state.get("confidence_score", 0) or 0) >= threshold
+        and (strict_confidence_reached or sustained_stability_reached)
     )
 
 

@@ -61,6 +61,12 @@ function jsonRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+export function hasEngineResultPayload(output: Prisma.JsonValue | null): boolean {
+  if (typeof output !== "object" || output === null || Array.isArray(output)) return false;
+  if ("retrievedAt" in output) return true;
+  return "result" in output && output.result !== null;
+}
+
 @Injectable()
 export class EngineService {
   private readonly logger = new Logger(EngineService.name);
@@ -161,7 +167,7 @@ export class EngineService {
         if (
           persisted.externalJobId &&
           persisted.status === JobStatus.COMPLETED &&
-          (!this.hasResultPayload(persisted.output) ||
+          (!hasEngineResultPayload(persisted.output) ||
             !this.hasCurrentNormalizerVersion(persisted.output))
         ) {
           try {
@@ -783,8 +789,25 @@ export class EngineService {
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
     if (this.isTerminal(job.status)) {
-      await this.ingestTerminalResult(workspaceId, platform, job);
-      return this.serializeJob(job, platform);
+      let terminalJob = job;
+      if (
+        job.status === JobStatus.COMPLETED &&
+        job.externalJobId &&
+        !hasEngineResultPayload(job.output)
+      ) {
+        try {
+          const payload = await this.orchestrator.result(platform, job.externalJobId);
+          const normalized = normalizeEngineResult(payload, job.input) as Prisma.JsonValue;
+          await this.repository.updateJob(job.id, {
+            output: normalized as Prisma.InputJsonValue,
+          });
+          terminalJob = { ...job, output: normalized };
+        } catch {
+          // A later status/result request or the queue processor can retry.
+        }
+      }
+      await this.ingestTerminalResult(workspaceId, platform, terminalJob);
+      return this.serializeJob(terminalJob, platform);
     }
     if (!job.externalJobId) return this.serializeJob(job, platform);
 
@@ -816,7 +839,7 @@ export class EngineService {
     if (
       job.externalJobId &&
       status === JobStatus.COMPLETED &&
-      !this.hasResultPayload(updated.output)
+      !hasEngineResultPayload(updated.output)
     ) {
       try {
         const payload = await this.orchestrator.result(platform, job.externalJobId);
@@ -847,11 +870,11 @@ export class EngineService {
     const job = await this.repository.findJob(workspaceId, engine.id, jobId);
     if (!job) throw new NotFoundException("Engine job not found");
     this.assertJobActor(job.input, expectedActorId);
-    await this.ingestTerminalResult(workspaceId, platform, job);
     if (job.status !== JobStatus.COMPLETED) {
       throw new ConflictException("Engine result is available after the job completes");
     }
-    if (job.output !== null) {
+    if (hasEngineResultPayload(job.output)) {
+      await this.ingestTerminalResult(workspaceId, platform, job);
       return normalizeEngineResult(job.output, job.input);
     }
     if (!job.externalJobId) {
@@ -861,10 +884,11 @@ export class EngineService {
     const result = normalizeEngineResult(
       await this.orchestrator.result(platform, job.externalJobId),
       job.input,
-    );
+    ) as Prisma.JsonValue;
     await this.repository.updateJob(job.id, {
       output: result as Prisma.InputJsonValue,
     });
+    await this.ingestTerminalResult(workspaceId, platform, { ...job, output: result });
     return result;
   }
 
@@ -1026,15 +1050,6 @@ export class EngineService {
     );
   }
 
-  private hasResultPayload(output: Prisma.JsonValue | null): boolean {
-    return (
-      typeof output === "object" &&
-      output !== null &&
-      !Array.isArray(output) &&
-      ("result" in output || "retrievedAt" in output)
-    );
-  }
-
   private hasCurrentNormalizerVersion(output: Prisma.JsonValue | null): boolean {
     return (
       typeof output === "object" &&
@@ -1123,7 +1138,7 @@ export class EngineService {
       output: Prisma.JsonValue | null;
     },
   ): Promise<void> {
-    if (job.status !== JobStatus.COMPLETED || !job.output) return;
+    if (job.status !== JobStatus.COMPLETED || !hasEngineResultPayload(job.output)) return;
     await this.dataset?.ingestCompleted({
       workspaceId,
       platform,

@@ -20,6 +20,14 @@ from typing import Callable, Optional
 REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}
 RATE_LIMIT_MARKERS = ("rate_limit", "rate limit", "too many requests", "429")
 AUTH_MARKERS = ("session unhealthy", "authentication", "login", "cookie", "unauthorized")
+CHALLENGE_MARKERS = (
+    "captcha",
+    "captcha_unresolved",
+    "challenge",
+    "challenge required",
+    "verification required",
+    "verify to continue",
+)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -31,9 +39,9 @@ def _env_float(name: str, default: float) -> float:
 
 def _env_workers() -> int:
     try:
-        return min(2, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "1"))))
+        return min(2, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "2"))))
     except (TypeError, ValueError):
-        return 1
+        return 2
 
 
 def _safe_name(value: str) -> str:
@@ -95,7 +103,9 @@ class CommentLaneManager:
         self.profile_root = os.getenv("TIKTOK_COMMENT_BROWSER_PROFILE_DIR", "").strip() or os.path.join(
             engine_dir, "session", "comment-browser-profiles"
         )
-        self.worker_count = _env_workers()
+        self.requested_worker_count = _env_workers()
+        self.session_capacity = self._session_capacity()
+        self.worker_count = min(self.requested_worker_count, self.session_capacity)
         self.start_stagger = _env_float("TIKTOK_COMMENT_START_STAGGER_SECONDS", 5)
         self.cooldown_seconds = _env_float("TIKTOK_COMMENT_RATE_LIMIT_COOLDOWN_SECONDS", 900)
         self._lanes = [Lane(index=index) for index in range(self.worker_count)]
@@ -106,10 +116,55 @@ class CommentLaneManager:
         self._first_dispatch = 0.0
         self._circuit_open_until = 0.0
         self._logger = logger or (lambda line: print(line, file=sys.stderr, flush=True))
+        self._log(
+            "manager_initialized",
+            requested_workers=self.requested_worker_count,
+            effective_workers=self.worker_count,
+            session_capacity=self.session_capacity,
+        )
 
     @property
     def lanes(self) -> tuple[Lane, ...]:
         return tuple(self._lanes)
+
+    def _refresh_worker_capacity(self) -> None:
+        """Keep effective lanes synchronized with the verified session pool.
+
+        Sessions can be added, re-verified, cooled down, or quarantined while
+        the backend remains online.  Capacity therefore cannot be treated as a
+        startup-only value. Busy lanes are allowed to drain before shrinking;
+        idle lanes outside the safe capacity are stopped and release their
+        session claim immediately.
+        """
+        session_capacity = self._session_capacity()
+        desired = min(self.requested_worker_count, session_capacity)
+        while len(self._lanes) < desired:
+            self._lanes.append(Lane(index=len(self._lanes)))
+
+        effective = desired
+        for lane in self._lanes[desired:]:
+            if lane.busy:
+                effective = max(effective, lane.index + 1)
+                continue
+            self._stop_lane(lane)
+            if lane.session_id:
+                self._clear_assignment(lane)
+
+        previous = self.worker_count
+        self.session_capacity = session_capacity
+        self.worker_count = effective
+        if self.worker_count > previous:
+            # A newly verified session must be usable immediately even if the
+            # previous single lane was in provider cooldown.
+            self._circuit_open_until = 0.0
+        if previous != self.worker_count:
+            self._log(
+                "worker_capacity_changed",
+                requested_workers=self.requested_worker_count,
+                previous_workers=previous,
+                effective_workers=self.worker_count,
+                session_capacity=self.session_capacity,
+            )
 
     def _log(self, event: str, lane: Optional[Lane] = None, **fields) -> None:
         record = {"event": event, "component": "tiktok_comment_lanes", **fields}
@@ -127,6 +182,42 @@ class CommentLaneManager:
         except (OSError, json.JSONDecodeError):
             pass
         return {"version": 1, "active_session_id": None, "sessions": []}
+
+    def _session_capacity(self) -> int:
+        pool = self._read_pool()
+        ready_session_ids = {
+            str(entry.get("id") or "")
+            for entry in pool.get("sessions", [])
+            if isinstance(entry, dict)
+            and str(entry.get("id") or "")
+            and self._capacity_ready(entry)
+        }
+        if ready_session_ids:
+            return min(2, len(ready_session_ids))
+        # Keep one lane available during initial setup so callers receive the
+        # normal actionable "session required" error. Never create a second
+        # lane unless two distinct verified sessions are actually available.
+        return 1
+
+    @classmethod
+    def _capacity_ready(cls, entry: dict) -> bool:
+        if cls._ready(entry):
+            return True
+        if entry.get("status") != "cooldown" or entry.get("verification_status") != "verified":
+            return False
+        cookies = entry.get("cookies")
+        if not isinstance(cookies, list):
+            return False
+        names = {item.get("name") for item in cookies if isinstance(item, dict)}
+        if not REQUIRED_COOKIES.issubset(names):
+            return False
+        try:
+            until = datetime.fromisoformat(str(entry.get("cooldown_until") or "").replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            return until <= datetime.now(timezone.utc)
+        except (TypeError, ValueError):
+            return False
 
     def _write_pool(self, pool: dict) -> None:
         os.makedirs(os.path.dirname(self.pool_file), exist_ok=True)
@@ -205,14 +296,11 @@ class CommentLaneManager:
         if lane.session_id and not replace:
             return
         if replace and lane.session_id:
-            with self._pool_lock:
-                self._session_claims.discard(lane.session_id)
-            lane.session_id = ""
-            lane.session_file = ""
-            lane.profile_dir = ""
+            self._clear_assignment(lane)
         entry = self._select_session(assigned)
         if entry is None:
-            if self.worker_count == 1 and os.path.isfile(self.legacy_file):
+            pool_has_sessions = bool(self._read_pool().get("sessions"))
+            if self.worker_count == 1 and not pool_has_sessions and os.path.isfile(self.legacy_file):
                 lane.session_id = "legacy-active"
                 lane.session_file = self.legacy_file
                 lane.profile_dir = os.path.join(self.profile_root, "lane-1-legacy")
@@ -221,6 +309,13 @@ class CommentLaneManager:
                 "Session TikTok terverifikasi tidak cukup untuk menjalankan lane komentar."
             )
         self._materialize_session(lane, entry)
+
+    def _clear_assignment(self, lane: Lane) -> None:
+        with self._pool_lock:
+            self._session_claims.discard(lane.session_id)
+        lane.session_id = ""
+        lane.session_file = ""
+        lane.profile_dir = ""
 
     def _reader(self, lane: Lane, process: subprocess.Popen, responses: queue.Queue) -> None:
         if process.stdout is None:
@@ -290,6 +385,7 @@ class CommentLaneManager:
         queued_at = time.monotonic()
         with self._condition:
             while True:
+                self._refresh_worker_capacity()
                 now = time.monotonic()
                 if self._circuit_open_until > now:
                     raise RuntimeError(
@@ -298,7 +394,11 @@ class CommentLaneManager:
                     )
                 if self._circuit_open_until > 0:
                     self._circuit_open_until = 0.0
-                candidates = [lane for lane in self._lanes if not lane.busy and lane.available_after <= now]
+                candidates = [
+                    lane
+                    for lane in self._lanes[: self.worker_count]
+                    if not lane.busy and lane.available_after <= now
+                ]
                 if not self._paused and candidates:
                     candidates.sort(key=lambda lane: (lane.last_finished, lane.index))
                     lane = candidates[0]
@@ -403,12 +503,17 @@ class CommentLaneManager:
                     response = self._send(lane, payload, remaining)
                     error_text = self._response_error(response)
                     rate_limited = any(marker in error_text for marker in RATE_LIMIT_MARKERS)
+                    challenged = any(marker in error_text for marker in CHALLENGE_MARKERS)
                     auth_failed = any(marker in error_text for marker in AUTH_MARKERS)
                     if rate_limited:
                         self._mark_session(lane, rate_limited=True)
                         self._stop_lane(lane)
                         self._log("lane_rate_limited", lane, cooldown_seconds=self.cooldown_seconds)
-                        active = [item for item in self._lanes if item.available_after <= time.monotonic()]
+                        active = [
+                            item
+                            for item in self._lanes[: self.worker_count]
+                            if item.available_after <= time.monotonic()
+                        ]
                         if not active:
                             self._circuit_open_until = min(item.available_after for item in self._lanes)
                             self._log("circuit_open", lane, cooldown_seconds=self.cooldown_seconds)
@@ -417,7 +522,21 @@ class CommentLaneManager:
                                     "PROVIDER_COOLDOWN: semua lane TikTok sedang dibatasi; "
                                     "hasil yang sudah ada tetap dipakai"
                                 )
-                    if auth_failed and recovery < 1:
+                    if challenged:
+                        self._mark_session(lane, rate_limited=False)
+                        self._stop_lane(lane)
+                        self._log("lane_challenged", lane, recovery=recovery)
+                        # Drop the in-memory claim immediately. This prevents a
+                        # later job from restarting a worker with a session that
+                        # has just been quarantined, including after the final
+                        # permitted recovery attempt.
+                        self._clear_assignment(lane)
+                        if int(response.get("comments_count") or 0) <= 0 and recovery < 1:
+                            recovery += 1
+                            self._assign(lane)
+                            self._log("session_rotated", lane, recovery=recovery, reason="challenge")
+                            continue
+                    if auth_failed and not challenged and recovery < 1:
                         recovery += 1
                         self._mark_session(lane, rate_limited=False)
                         self._stop_lane(lane)

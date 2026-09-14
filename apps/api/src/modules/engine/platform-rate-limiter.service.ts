@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 
 type SupportedPlatform = "instagram" | "tiktok" | "twitter" | "news" | "legacy";
+type RateLimitScope = SupportedPlatform | "tiktok-comments";
 
 interface LimitConfiguration {
   concurrency: number;
@@ -22,6 +23,8 @@ interface PlatformState {
 
 const DEFAULT_LIMITS: Record<SupportedPlatform, LimitConfiguration> = {
   instagram: { concurrency: 1, minimumIntervalMs: 5_000 },
+  // Post discovery/search stays serial. Comment enrichment has its own scope
+  // below and may use two distinct verified browser sessions.
   tiktok: { concurrency: 1, minimumIntervalMs: 3_000 },
   twitter: { concurrency: 2, minimumIntervalMs: 1_000 },
   news: { concurrency: 1, minimumIntervalMs: 1_000 },
@@ -30,7 +33,8 @@ const DEFAULT_LIMITS: Record<SupportedPlatform, LimitConfiguration> = {
 
 const MAX_CONCURRENCY: Record<SupportedPlatform, number> = {
   instagram: 2,
-  tiktok: 2,
+  // Never allow post discovery/search to consume the second comment lane.
+  tiktok: 1,
   twitter: 4,
   news: 2,
   legacy: 1,
@@ -46,16 +50,26 @@ export function normalizedRateLimitPlatform(platform: string): SupportedPlatform
     : "legacy";
 }
 
-export function platformLimitConfiguration(platform: string): LimitConfiguration {
-  const normalized = normalizedRateLimitPlatform(platform);
-  const prefix = `ENGINE_${normalized.toUpperCase()}`;
-  const concurrencyValue = Number(process.env[`${prefix}_CONCURRENCY`]);
-  const intervalValue = Number(process.env[`${prefix}_MIN_INTERVAL_MS`]);
-  const defaults = DEFAULT_LIMITS[normalized];
+export function isCommentActor(actor: string | undefined): boolean {
+  return typeof actor === "string" && /comments|replies/i.test(actor);
+}
+
+function configuredLimit(
+  defaults: LimitConfiguration,
+  maximumConcurrency: number,
+  concurrencyEnvironment: string,
+  intervalEnvironment: string,
+  fallbackIntervalEnvironment?: string,
+): LimitConfiguration {
+  const concurrencyValue = Number(process.env[concurrencyEnvironment]);
+  const intervalValue = Number(
+    process.env[intervalEnvironment] ??
+      (fallbackIntervalEnvironment ? process.env[fallbackIntervalEnvironment] : undefined),
+  );
   return {
     concurrency:
       Number.isInteger(concurrencyValue) && concurrencyValue > 0
-        ? Math.min(concurrencyValue, MAX_CONCURRENCY[normalized])
+        ? Math.min(concurrencyValue, maximumConcurrency)
         : defaults.concurrency,
     minimumIntervalMs: Number.isFinite(intervalValue)
       ? Math.max(0, Math.min(Math.trunc(intervalValue), 60_000))
@@ -63,20 +77,51 @@ export function platformLimitConfiguration(platform: string): LimitConfiguration
   };
 }
 
+export function platformLimitConfiguration(platform: string, actor?: string): LimitConfiguration {
+  const normalized = normalizedRateLimitPlatform(platform);
+  if (normalized === "tiktok" && isCommentActor(actor)) {
+    return configuredLimit(
+      { concurrency: 2, minimumIntervalMs: DEFAULT_LIMITS.tiktok.minimumIntervalMs },
+      2,
+      "ENGINE_TIKTOK_COMMENT_CONCURRENCY",
+      "ENGINE_TIKTOK_COMMENT_MIN_INTERVAL_MS",
+      "ENGINE_TIKTOK_MIN_INTERVAL_MS",
+    );
+  }
+  const prefix = `ENGINE_${normalized.toUpperCase()}`;
+  return configuredLimit(
+    DEFAULT_LIMITS[normalized],
+    MAX_CONCURRENCY[normalized],
+    `${prefix}_CONCURRENCY`,
+    `${prefix}_MIN_INTERVAL_MS`,
+  );
+}
+
+export function platformQueueConcurrency(platform: string): number {
+  const normalized = normalizedRateLimitPlatform(platform);
+  if (normalized !== "tiktok") return platformLimitConfiguration(normalized).concurrency;
+  return Math.max(
+    platformLimitConfiguration(normalized).concurrency,
+    platformLimitConfiguration(normalized, "video_comments").concurrency,
+  );
+}
+
 @Injectable()
 export class PlatformRateLimiterService implements OnModuleDestroy {
   private readonly logger = new Logger(PlatformRateLimiterService.name);
-  private readonly states = new Map<SupportedPlatform, PlatformState>();
+  private readonly states = new Map<RateLimitScope, PlatformState>();
   private shuttingDown = false;
 
-  run<T>(platform: string, operation: () => Promise<T>): Promise<T> {
+  run<T>(platform: string, operation: () => Promise<T>, actor?: string): Promise<T> {
     if (this.shuttingDown)
       return Promise.reject(new Error("Platform rate limiter is shutting down"));
     const normalized = normalizedRateLimitPlatform(platform);
-    const state = this.state(normalized);
+    const scope: RateLimitScope =
+      normalized === "tiktok" && isCommentActor(actor) ? "tiktok-comments" : normalized;
+    const state = this.state(scope);
     return new Promise<T>((resolve, reject) => {
       state.queue.push({ operation, resolve, reject } as WaitingOperation);
-      this.pump(normalized);
+      this.pump(scope);
     });
   }
 
@@ -89,18 +134,21 @@ export class PlatformRateLimiterService implements OnModuleDestroy {
     }
   }
 
-  private state(platform: SupportedPlatform): PlatformState {
-    const existing = this.states.get(platform);
+  private state(scope: RateLimitScope): PlatformState {
+    const existing = this.states.get(scope);
     if (existing) return existing;
     const created: PlatformState = { active: 0, lastStartedAt: 0, queue: [], timer: undefined };
-    this.states.set(platform, created);
+    this.states.set(scope, created);
     return created;
   }
 
-  private pump(platform: SupportedPlatform): void {
+  private pump(scope: RateLimitScope): void {
     if (this.shuttingDown) return;
-    const state = this.state(platform);
-    const configuration = platformLimitConfiguration(platform);
+    const state = this.state(scope);
+    const configuration =
+      scope === "tiktok-comments"
+        ? platformLimitConfiguration("tiktok", "video_comments")
+        : platformLimitConfiguration(scope);
     if (state.active >= configuration.concurrency || state.queue.length === 0) return;
 
     const waitMs = Math.max(0, state.lastStartedAt + configuration.minimumIntervalMs - Date.now());
@@ -108,7 +156,7 @@ export class PlatformRateLimiterService implements OnModuleDestroy {
       if (!state.timer) {
         state.timer = setTimeout(() => {
           state.timer = undefined;
-          this.pump(platform);
+          this.pump(scope);
         }, waitMs);
         state.timer.unref();
       }
@@ -120,18 +168,18 @@ export class PlatformRateLimiterService implements OnModuleDestroy {
     state.active += 1;
     state.lastStartedAt = Date.now();
     this.logger.debug(
-      `${platform} token diberikan (${state.active}/${configuration.concurrency} aktif, ${state.queue.length} menunggu)`,
+      `${scope} token diberikan (${state.active}/${configuration.concurrency} aktif, ${state.queue.length} menunggu)`,
     );
     void waiting
       .operation()
       .then(waiting.resolve, waiting.reject)
       .finally(() => {
         state.active = Math.max(0, state.active - 1);
-        this.pump(platform);
+        this.pump(scope);
       });
 
     // A platform with concurrency > 1 may start another operation once its own
     // minimum start interval has elapsed, without blocking another platform.
-    this.pump(platform);
+    this.pump(scope);
   }
 }

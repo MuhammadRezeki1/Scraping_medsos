@@ -92,6 +92,39 @@ class EmptyDeadlineScraper(TikTokCheckpointMixin):
         return [], None, True
 
 
+class StableCheckpointScraper(EmptyDeadlineScraper):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fetch_calls = 0
+
+    def _resolve_metadata(self, parsed: dict) -> dict:
+        return {**parsed, "comment_count": 100}
+
+    def _fetch_batch_cdp_tiktok(
+        self,
+        _video_id: str,
+        _batch_size: int,
+        _start_cursor: int | None,
+        _sort_type: int,
+        _request_deadline: float | None = None,
+    ) -> tuple[list[dict], int | None, bool]:
+        self.fetch_calls += 1
+        offset = (self.fetch_calls - 1) * 20
+        comments = [
+            {
+                "comment_id": f"comment-{offset + index:03d}",
+                "username": f"user-{offset + index:03d}",
+                "text": f"Komentar substantif nomor {offset + index}",
+                "like_count": 0,
+                "reply_count": 0,
+                "created_at": 10_000 - offset - index,
+            }
+            for index in range(20)
+        ]
+        self._checkpoint_interrupted_reason = None
+        return comments, self.fetch_calls * 20, True
+
+
 class RetryingRequestPage:
     def __init__(self, responses: list[dict]) -> None:
         self.responses = list(responses)
@@ -200,6 +233,17 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
         )
 
         self.assertEqual(fake.page.calls[0][0], "about:blank")
+
+    def test_headless_captcha_fails_fast_without_waiting_for_operator(self) -> None:
+        import tiktok_scraper
+
+        scraper = tiktok_scraper.TikTokScraperV58.__new__(tiktok_scraper.TikTokScraperV58)
+        with patch.dict(os.environ, {"TIKTOK_HEADLESS": "True"}), patch("builtins.print"):
+            started = time.monotonic()
+            solved = scraper._wait_for_captcha_solve(timeout_seconds=180)
+
+        self.assertFalse(solved)
+        self.assertLess(time.monotonic() - started, 1)
 
 
 class CommentBridgeConfigurationTests(unittest.TestCase):
@@ -404,6 +448,70 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
         self.assertTrue(result["retrieval"]["complete"])
         self.assertFalse(result["retrieval"]["partial"])
         self.assertNotIn("error", result)
+
+    def test_checkpoint_stops_after_two_consecutive_stable_comparisons(self) -> None:
+        scraper = StableCheckpointScraper()
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=100,
+                analyze_sentiment=False,
+                adaptive=True,
+                confidence_threshold=0.92,
+                cooldown_min=0,
+                cooldown_max=0,
+                soft_timeout_seconds=55,
+                hard_timeout_seconds=75,
+            )
+
+        self.assertEqual(scraper.fetch_calls, 3)
+        self.assertEqual(result["comments_count"], 10)
+        self.assertEqual(result["retrieval"]["stop_reason"], "CONFIDENCE_REACHED")
+        self.assertEqual(result["adaptive_retrieval"]["candidate_count"], 60)
+        self.assertEqual(result["adaptive_retrieval"]["stable_batch_count"], 2)
+
+    def test_sustained_stability_can_stop_before_full_candidate_budget(self) -> None:
+        state = {
+            "quality_count": 60,
+            "is_stable": True,
+            "confidence_score": 0.86,
+            "coverage": 0.60,
+        }
+        self.assertFalse(
+            should_stop_adaptive(
+                state,
+                confidence_threshold=0.92,
+                batch_count=3,
+                stable_batch_count=1,
+            )
+        )
+        self.assertTrue(
+            should_stop_adaptive(
+                state,
+                confidence_threshold=0.92,
+                batch_count=3,
+                stable_batch_count=2,
+            )
+        )
+
+    def test_sustained_stability_still_requires_minimum_coverage(self) -> None:
+        state = {
+            "quality_count": 40,
+            "is_stable": True,
+            "confidence_score": 0.86,
+            "coverage": 0.40,
+        }
+        self.assertFalse(
+            should_stop_adaptive(
+                state,
+                confidence_threshold=0.92,
+                batch_count=2,
+                stable_batch_count=2,
+            )
+        )
 
 
 if __name__ == "__main__":

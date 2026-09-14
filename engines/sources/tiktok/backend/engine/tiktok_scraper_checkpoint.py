@@ -425,6 +425,7 @@ class TikTokCheckpointMixin:
                 all_comments.append(dict(previous))
         fetched_this_run = 0
         adaptive_state: Dict = {}
+        stable_batch_count = 0
         stop_reason = "SOURCE_EXHAUSTED"
 
         try:
@@ -529,6 +530,10 @@ class TikTokCheckpointMixin:
                     )
                     previous_top_keys = list(adaptive_state.get("top_keys") or [])
                     confidence = float(adaptive_state.get("confidence_score", 0) or 0)
+                    if batch_idx >= 2 and bool(adaptive_state.get("is_stable", False)):
+                        stable_batch_count += 1
+                    else:
+                        stable_batch_count = 0
                     print(
                         Fore.CYAN
                         + f"   Adaptive confidence={confidence:.3f} "
@@ -536,6 +541,7 @@ class TikTokCheckpointMixin:
                         f"overlap={adaptive_state.get('membership_overlap', 0)} "
                         f"rank_movement={adaptive_state.get('rank_movement', 1)} "
                         f"new_entrants={adaptive_state.get('new_entrant_ratio', 1)} "
+                        f"stable_batches={stable_batch_count} "
                         f"candidates={len(all_comments)}/{max_total}"
                     )
                     save_snapshot(
@@ -554,6 +560,7 @@ class TikTokCheckpointMixin:
                         adaptive_state,
                         confidence_threshold=confidence_threshold,
                         batch_count=batch_idx,
+                        stable_batch_count=stable_batch_count,
                     ):
                         stop_reason = "CONFIDENCE_REACHED"
                         break
@@ -686,6 +693,7 @@ class TikTokCheckpointMixin:
                 "like_distribution": adaptive_state.get("like_distribution", 0),
                 "retrieval_stage": batch_idx,
                 "batch_count": batch_idx,
+                "stable_batch_count": stable_batch_count,
                 "batch_size": batch_size,
                 "maximum": max_total,
                 "fetched_this_run": fetched_this_run,

@@ -11,7 +11,7 @@ import { EngineExecutionGateService } from "./engine-execution-gate.service";
 import { EngineRepository } from "./engine.repository";
 import {
   normalizedRateLimitPlatform,
-  platformLimitConfiguration,
+  platformQueueConcurrency,
   PlatformRateLimiterService,
 } from "./platform-rate-limiter.service";
 
@@ -89,7 +89,7 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
     this.consumerChannels.set(platform, channel);
     try {
       const queue = this.queueName(platform);
-      const concurrency = platformLimitConfiguration(platform).concurrency;
+      const concurrency = platformQueueConcurrency(platform);
       await channel.assertQueue(queue, { durable: true, maxPriority: 5 });
       await channel.prefetch(concurrency);
       await channel.consume(queue, (message) => void this.consume(platform, channel, message), {
@@ -158,7 +158,12 @@ export class EngineQueueService implements OnApplicationBootstrap, OnModuleDestr
       await this.executionGate.run(
         payload.platform,
         this.priority(message.properties.priority),
-        () => this.rateLimiter.run(payload!.platform, () => this.processor.process(payload!)),
+        () =>
+          this.rateLimiter.run(
+            payload!.platform,
+            () => this.processor.process(payload!),
+            payload!.request.actor,
+          ),
       );
       this.safeAck(channel, message);
     } catch (error) {

@@ -993,7 +993,7 @@ describe("SchedulerJobProcessor", () => {
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/source/status/${index}`,
         authorUsername: `source-${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -1003,7 +1003,7 @@ describe("SchedulerJobProcessor", () => {
         platform: "news",
         text: `Prabowo membahas kebijakan publik dalam berita ${index}`,
         url: `https://example.com/news/${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
       })),
     ];
     internals.datasetSourcesForSchedule = jest
@@ -1098,7 +1098,7 @@ describe("SchedulerJobProcessor", () => {
         text: `Prabowo membahas kebijakan publik nasional secara substantif ${index}`,
         url: `https://x.com/quality/status/${index}`,
         authorUsername: `quality-${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         likesCount: 1_000 - index,
         commentsCount: 100 - index,
         viewsCount: 10_000 - index,
@@ -1111,7 +1111,7 @@ describe("SchedulerJobProcessor", () => {
         externalId: `quality-${index}`,
         text: `Prabowo membahas kebijakan publik ${index}`,
         url: `https://x.com/quality/status/${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         matchedQueries: ["Prabowo"],
       })),
     );
@@ -1185,7 +1185,7 @@ describe("SchedulerJobProcessor", () => {
         platform: "twitter",
         text: `Jokowi dan Gibran dalam agenda nasional ${index}`,
         url: `https://x.com/coverage/status/${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         matchedQueries: ["Jokowi Gibran"],
         metricAvailability: ["likes", "comments"],
         likesCount: 99,
@@ -1198,7 +1198,7 @@ describe("SchedulerJobProcessor", () => {
         externalId: `coverage-${index}`,
         text: `Jokowi dan Gibran dalam agenda nasional ${index}`,
         url: `https://x.com/coverage/status/${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         matchedQueries: ["Jokowi Gibran"],
       }));
     internals.datasetCandidatePoolForSchedule = jest
@@ -1319,7 +1319,7 @@ describe("SchedulerJobProcessor", () => {
       text: `Prabowo membahas kebijakan publik substantif nomor ${index}`,
       url: `https://x.com/qualified/status/${index}`,
       authorUsername: `qualified-${index}`,
-      postedAt: "2026-09-08T03:00:00.000Z",
+      postedAt: message.queuedAt,
       likesCount: 100 - index,
       commentsCount: 10 - index,
       viewsCount: 1_000 - index,
@@ -1332,7 +1332,7 @@ describe("SchedulerJobProcessor", () => {
         text: "Prabowo",
         url: `https://x.com/low-value/status/${size}-${index}`,
         authorUsername: `low-value-${size}-${index}`,
-        postedAt: "2026-09-08T03:00:00.000Z",
+        postedAt: message.queuedAt,
         likesCount: 0,
         commentsCount: 0,
         viewsCount: 1,
@@ -1465,6 +1465,79 @@ describe("SchedulerJobProcessor", () => {
     expect(sources).toHaveLength(10);
     expect(sources.filter((source) => source.platform === "instagram")).toHaveLength(5);
     expect(sources.filter((source) => source.platform === "news")).toHaveLength(5);
+  });
+
+  it("applies Natural AND before the broad Dataset Center target cap", async () => {
+    const makePost = (id: string, text: string, engagement: number) => ({
+      id,
+      platform: "instagram",
+      text,
+      normalizedCaption: text.toLocaleLowerCase("id-ID"),
+      aiTopic: null,
+      metadata: {},
+      sourceUrl: `https://www.instagram.com/p/${id}/`,
+      authorDisplayName: `Media ${id}`,
+      authorUsername: `media-${id}`,
+      thumbnailUrl: null,
+      postedAt: new Date(),
+      likeCount: BigInt(engagement),
+      viewCount: BigInt(engagement),
+      commentCount: BigInt(engagement),
+      shareCount: BigInt(0),
+      keyword: { keyword: "Gempa Bumi" },
+      comments: [],
+    });
+    const valid = Array.from({ length: 22 }, (_, index) =>
+      makePost(`valid-${index}`, `Gempa Bumi terkini ${index}`, 100 - index),
+    );
+    const noisy = Array.from({ length: 25 }, (_, index) =>
+      makePost(`noise-${index}`, `Gempa terkini ${index}`, 100_000 - index),
+    );
+    const prisma = {
+      datasetPost: {
+        findMany: jest.fn(
+          async (args: { where?: { platform?: string; OR?: Array<Record<string, unknown>> } }) => {
+            if (args.where?.platform !== "instagram") return [];
+            const expanded = (args.where.OR ?? []).some((clause) =>
+              Object.prototype.hasOwnProperty.call(clause, "authorDisplayName"),
+            );
+            return expanded ? [...valid, ...noisy] : valid;
+          },
+        ),
+      },
+    };
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      prisma as never,
+    );
+    const internals = processor as unknown as {
+      datasetSourcesForSchedule(
+        value: SchedulerQueueMessage,
+        queries: string[],
+      ): Promise<Array<Record<string, unknown>>>;
+    };
+
+    const sources = await internals.datasetSourcesForSchedule(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          query: "Gempa Bumi",
+          queries: ["Gempa Bumi"],
+          queryMode: "all_terms",
+          relevanceMode: "broad",
+          targetPerPlatform: 20,
+          tasks: [],
+        },
+      },
+      ["Gempa Bumi"],
+    );
+
+    expect(sources).toHaveLength(20);
+    expect(sources.every((source) => String(source.caption).includes("Gempa Bumi"))).toBe(true);
+    expect(sources.some((source) => String(source.datasetPostId).startsWith("noise-"))).toBe(false);
   });
 
   it("queries Dataset Center with the current custom-duration date range", async () => {
@@ -3314,6 +3387,7 @@ describe("SchedulerJobProcessor", () => {
     ).selectionFunnelForSchedule.bind(processor);
     const value: SchedulerQueueMessage = {
       ...message,
+      queuedAt: "2026-09-02T03:00:00.000Z",
       configuration: {
         type: "engine_actor_group",
         query: "Jokowi Gibran",

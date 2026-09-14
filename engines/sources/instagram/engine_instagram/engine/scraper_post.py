@@ -15,6 +15,7 @@ from ig_fast_config import (
     goto_timeout_ms,
     goto_wait_until,
     homepage_sleep,
+    navigate_instagram_home,
     likers_page_delay,
 )
 from scraper_checkpoint import CheckpointMixin
@@ -265,11 +266,7 @@ class InstagramScraperV16(CheckpointMixin):
 
         page.route("**/*", block_heavy_resources)
 
-        page.goto(
-            "https://www.instagram.com/",
-            wait_until=goto_wait_until(),
-            timeout=goto_timeout_ms(),
-        )
+        navigate_instagram_home(page)
         time.sleep(homepage_sleep())
         self._close_popups()
 

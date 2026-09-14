@@ -307,6 +307,19 @@ class TikTokScraperV58(TikTokCheckpointMixin):
 
     def _wait_for_captcha_solve(self, timeout_seconds: int = 180) -> bool:
         """Minta user menyelesaikan CAPTCHA secara manual di browser."""
+        headless = os.getenv("TIKTOK_HEADLESS", "True").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        if headless:
+            # A production/headless worker has no operator who can solve the
+            # challenge. Waiting here only holds the authenticated lane until
+            # its hard deadline. Return immediately so the lane manager can
+            # quarantine/rotate the affected session.
+            print(Fore.RED + "\nCAPTCHA terdeteksi pada worker headless; session perlu diverifikasi ulang.")
+            return False
         prev_blocking = self._block_images_enabled
         self._block_images_enabled = False
         print(Fore.RED + "\n" + "=" * 70)
