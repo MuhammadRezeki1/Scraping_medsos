@@ -846,7 +846,7 @@ describe("EngineDatasetIngestionService", () => {
     );
   });
 
-  it("persists all 100 comments while marking only the ranked report subset", async () => {
+  it("persists the complete bounded pool of 50 comments for every social platform", async () => {
     const upsert = jest.fn().mockResolvedValue({ id: "comment" });
     const deleteMany = jest.fn().mockResolvedValue({ count: 2 });
     const service = new EngineDatasetIngestionService({
@@ -859,40 +859,39 @@ describe("EngineDatasetIngestionService", () => {
       username: `user-${index + 1}`,
     }));
 
-    await (
+    const ingestComments = (
       service as unknown as {
-        ingestComments(postId: string, values: Array<Record<string, unknown>>): Promise<void>;
+        ingestComments(
+          postId: string,
+          values: Array<Record<string, unknown>>,
+          selection: { strategy: "top_engagement"; keyword: string; maxCandidates: number },
+          platform: string,
+        ): Promise<void>;
       }
-    ).ingestComments("post-1", records);
+    ).ingestComments.bind(service);
 
-    expect(upsert).toHaveBeenCalledTimes(100);
-    expect(upsert.mock.calls[99]?.[0]).toEqual(
-      expect.objectContaining({
-        create: expect.objectContaining({ externalId: "comment-100", likeCount: 100n }),
-      }),
-    );
-    const selectedRows = upsert.mock.calls.filter(
-      (call) => call[0].create.metadata.commentSelection.selected === true,
-    );
-    expect(selectedRows).toHaveLength(10);
+    for (const platform of ["instagram", "tiktok", "twitter"]) {
+      upsert.mockClear();
+      await ingestComments(
+        `post-${platform}`,
+        records,
+        { strategy: "top_engagement", keyword: "uji", maxCandidates: 50 },
+        platform,
+      );
+
+      expect(upsert).toHaveBeenCalledTimes(50);
+      expect(upsert.mock.calls[49]?.[0]).toEqual(
+        expect.objectContaining({
+          create: expect.objectContaining({ externalId: "comment-50", likeCount: 50n }),
+        }),
+      );
+      expect(
+        upsert.mock.calls.filter(
+          (call) => call[0].create.metadata.commentSelection.selected === true,
+        ),
+      ).toHaveLength(10);
+    }
     expect(deleteMany).not.toHaveBeenCalled();
-
-    upsert.mockClear();
-    await (
-      service as unknown as {
-        ingestComments(postId: string, values: Array<Record<string, unknown>>): Promise<void>;
-      }
-    ).ingestComments(
-      "post-2",
-      Array.from({ length: 100 }, (_, index) => ({
-        id: `other-${index + 1}`,
-        text: `Komentar posting kedua ${index + 1}`,
-        like_count: 1_000 - index,
-      })),
-    );
-
-    expect(upsert).toHaveBeenCalledTimes(100);
-    expect(upsert.mock.calls.every((call) => call[0].create.datasetPostId === "post-2")).toBe(true);
   });
 
   it("persists all zero-like comments without marking any as Top Comment", async () => {

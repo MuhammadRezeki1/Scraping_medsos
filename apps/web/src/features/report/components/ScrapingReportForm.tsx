@@ -48,13 +48,11 @@ const DEFAULT_LIMITS: Record<ScrapingPlatform, number> = {
 
 type SocialPlatform = Exclude<ScrapingPlatform, "news">;
 
-const DEFAULT_COMMENT_CANDIDATE_LIMITS: Record<SocialPlatform, number> = {
-  instagram: 100,
-  tiktok: 100,
-  twitter: 100,
+const DEFAULT_COMMENT_LIMITS: Record<SocialPlatform, number> = {
+  instagram: 10,
+  tiktok: 10,
+  twitter: 10,
 };
-
-const COMMENT_CANDIDATE_LIMIT = 200;
 
 function parseQueries(value: string) {
   return [
@@ -141,10 +139,8 @@ export function ScrapingReportForm({
   const [dateTo, setDateTo] = useState(defaultDateWindow.to);
   const [platforms, setPlatforms] = useState<ScrapingPlatform[]>(["instagram"]);
   const [limits, setLimits] = useState<Record<ScrapingPlatform, number>>(DEFAULT_LIMITS);
-  const [commentCandidateLimits, setCommentCandidateLimits] = useState<
-    Record<SocialPlatform, number>
-  >(DEFAULT_COMMENT_CANDIDATE_LIMITS);
   const [includeTopComments, setIncludeTopComments] = useState(canEnrichComments);
+  const [commentLimits, setCommentLimits] = useState(DEFAULT_COMMENT_LIMITS);
   const [validationMessage, setValidationMessage] = useState("");
   const [showUrlRecommendation, setShowUrlRecommendation] = useState(false);
   const [sourceUrl, setSourceUrl] = useState("");
@@ -240,7 +236,7 @@ export function ScrapingReportForm({
             commentLimits: Object.fromEntries(
               platforms
                 .filter((platform) => platform !== "news")
-                .map((platform) => [platform, commentCandidateLimits[platform]]),
+                .map((platform) => [platform, commentLimits[platform]]),
             ),
           }
         : {}),
@@ -665,57 +661,49 @@ export function ScrapingReportForm({
                     Ambil komentar dengan like tertinggi
                   </span>
                   <span className="mt-1 block text-xs text-muted-foreground">
-                    Setiap posting menyimpan 10 komentar dengan like tertinggi.
+                    Atur jumlah komentar per platform, maksimal 100 per posting.
                   </span>
                 </span>
               </label>
               {includeTopComments ? (
-                <div className="space-y-3">
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Jumlah kandidat adalah batas maksimal komentar yang dikumpulkan dari setiap
-                    posting. Sistem otomatis memvalidasi, menghapus duplikasi, dan memilih maksimal
-                    10 komentar dengan engagement tertinggi untuk analisis.
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    {PLATFORM_OPTIONS.filter(
-                      (
-                        platform,
-                      ): platform is (typeof PLATFORM_OPTIONS)[number] & {
-                        id: SocialPlatform;
-                      } => platform.id !== "news" && platforms.includes(platform.id),
-                    ).map((platform) => (
-                      <div key={platform.id} className="space-y-2 rounded-md border p-3 text-xs">
-                        <Label
-                          htmlFor={`search-comment-candidates-${platform.id}`}
-                          className="font-semibold"
-                        >
-                          {platform.label}
-                        </Label>
-                        <div className="flex items-center gap-2">
-                          <input
-                            id={`search-comment-candidates-${platform.id}`}
-                            type="number"
-                            min={1}
-                            max={COMMENT_CANDIDATE_LIMIT}
-                            step={10}
-                            value={commentCandidateLimits[platform.id]}
-                            onChange={(event) => {
-                              const value = Number(event.target.value);
-                              setCommentCandidateLimits((current) => ({
-                                ...current,
-                                [platform.id]: Math.min(
-                                  COMMENT_CANDIDATE_LIMIT,
-                                  Math.max(1, Number.isFinite(value) ? Math.trunc(value) : 1),
-                                ),
-                              }));
-                            }}
-                            className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 font-mono text-xs tabular-nums"
-                          />
-                          <span className="whitespace-nowrap text-muted-foreground">/ post</span>
-                        </div>
-                      </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      { platform: "instagram", label: "Instagram" },
+                      { platform: "tiktok", label: "TikTok" },
+                      { platform: "twitter", label: "X / Twitter" },
+                    ] as const
+                  )
+                    .filter(({ platform }) => platforms.includes(platform))
+                    .map(({ platform, label }) => (
+                      <label
+                        key={platform}
+                        className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+                      >
+                        <span className="block text-xs font-semibold">{label}</span>
+                        <input
+                          aria-label={`Jumlah komentar ${label}`}
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={commentLimits[platform]}
+                          onChange={(event) =>
+                            setCommentLimits((current) => ({
+                              ...current,
+                              [platform]: Math.min(
+                                100,
+                                Math.max(1, Math.trunc(Number(event.target.value) || 1)),
+                              ),
+                            }))
+                          }
+                          className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-sm"
+                        />
+                      </label>
                     ))}
-                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground sm:col-span-3">
+                    Engine mengambil sesuai angka di atas. Seluruh hasil unik disimpan di Dataset
+                    Center dan diurutkan berdasarkan like terbanyak.
+                  </p>
                 </div>
               ) : null}
             </div>

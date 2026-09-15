@@ -8,7 +8,8 @@ export const COMMENT_SELECTION_STRATEGIES = [
 export type CommentSelectionStrategy = (typeof COMMENT_SELECTION_STRATEGIES)[number];
 
 export const FINAL_TOP_COMMENT_LIMIT = 10;
-export const MAX_TOP_COMMENT_LIMIT = 50;
+export const MAX_TOP_COMMENT_LIMIT = 100;
+export const COMMENT_CANDIDATE_LIMIT = 100;
 
 export interface RankedComment {
   externalId: string;
@@ -82,7 +83,10 @@ export function selectComments(
   } = {},
 ): CommentSelectionResult {
   const strategy = normalizeStrategy(options.strategy);
-  const maximum = Math.max(1, Math.min(200, Math.trunc(options.maxCandidates ?? 100)));
+  const maximum = Math.max(
+    1,
+    Math.min(COMMENT_CANDIDATE_LIMIT, Math.trunc(options.maxCandidates ?? COMMENT_CANDIDATE_LIMIT)),
+  );
   const selectedLimit = Math.max(
     1,
     Math.min(MAX_TOP_COMMENT_LIMIT, Math.trunc(options.selectedLimit ?? FINAL_TOP_COMMENT_LIMIT)),

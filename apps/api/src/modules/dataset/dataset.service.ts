@@ -21,7 +21,11 @@ import { EngineService } from "../engine/engine.service";
 import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import { ReportAiService } from "../report/report-ai.service";
 import { ReportService } from "../report/report.service";
-import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "../report/comment-selection";
+import {
+  COMMENT_CANDIDATE_LIMIT,
+  FINAL_TOP_COMMENT_LIMIT,
+  selectComments,
+} from "../report/comment-selection";
 import { DatasetReadCacheService } from "./dataset-read-cache.service";
 import type {
   CreateDatasetAnalysisDto,
@@ -3330,7 +3334,7 @@ export class DatasetService {
           : [];
         const comments = selectComments(candidates, {
           strategy: "top_engagement",
-          maxCandidates: 200,
+          maxCandidates: COMMENT_CANDIDATE_LIMIT,
           selectedLimit: FINAL_TOP_COMMENT_LIMIT,
         }).selected.map((comment) => ({
           ...comment.raw,

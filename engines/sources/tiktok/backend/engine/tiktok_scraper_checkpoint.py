@@ -625,15 +625,20 @@ class TikTokCheckpointMixin:
                 batch_count=batch_idx,
             )
         candidate_count = len(all_comments)
+        representative_comments = list(adaptive_state.get("top_comments") or [])[:10]
         if adaptive:
-            all_comments = list(adaptive_state.get("top_comments") or [])[:10]
+            # Return the complete bounded ranked pool to the API. The previous
+            # implementation returned only Top 10, so a schedule configured to
+            # display 11-50 comments could never be satisfied even when those
+            # candidates had already been fetched.
+            all_comments = list(adaptive_state.get("ranked") or [])[:max_total]
             save_snapshot(
                 snapshot_directory,
                 "tiktok",
                 post_url,
                 {
                     "top_keys": adaptive_state.get("top_keys", []),
-                    "representative_comments": all_comments,
+                    "representative_comments": representative_comments,
                     "confidence_score": adaptive_state.get("confidence_score", 0),
                     "coverage": adaptive_state.get("coverage", 0),
                     "retrieval_stage": batch_idx,
@@ -715,8 +720,8 @@ class TikTokCheckpointMixin:
                 "formula": "likes_desc,replies_desc,posted_at_desc,comment_id_asc",
                 "top10": adaptive_state.get("top_comments", []),
             }
-            result["representative_comments"] = all_comments
-            result["ai_sentiment_ready"] = len(all_comments) > 0
+            result["representative_comments"] = representative_comments
+            result["ai_sentiment_ready"] = len(representative_comments) > 0
 
         if run_error:
             if all_comments:

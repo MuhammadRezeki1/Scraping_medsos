@@ -718,7 +718,7 @@ describe("SchedulerService", () => {
       engineConfiguration({ ...base, scheduleTimes: [{ hour: 25, minute: 0 }] }),
     ).toThrow("Waktu jadwal harian tidak valid");
     expect(() => engineConfiguration({ ...base, commentLimits: { instagram: 0 } })).toThrow(
-      "Batas kandidat komentar harus bilangan 1-200",
+      "Jumlah komentar per platform harus bilangan 1-100",
     );
     expect(() =>
       engineConfiguration({
@@ -817,8 +817,8 @@ describe("SchedulerService", () => {
         keyword: "Prabowo Keracunan Program MBG",
         schedule_query: "Prabowo Keracunan Program MBG",
         dataset_keyword: "Prabowo Keracunan Program MBG",
-        session_concurrency: 5,
-        use_all_sessions: true,
+        session_concurrency: 1,
+        use_all_sessions: false,
       },
     });
     expect(andMode.tasks[0]?.params).not.toHaveProperty("hashtag");
@@ -999,7 +999,7 @@ describe("SchedulerService", () => {
     ).toBe("latest_activity");
   });
 
-  it("accepts up to 50 displayed comments per post and caps larger values", () => {
+  it("accepts up to 100 displayed comments per post and caps larger values", () => {
     const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
     const engineConfiguration = (
       service as unknown as {
@@ -1021,7 +1021,34 @@ describe("SchedulerService", () => {
 
     expect(engineConfiguration({ ...base, topCommentsLimit: 37 }).topCommentsLimit).toBe(37);
     expect(engineConfiguration({ ...base, topCommentsLimit: 50 }).topCommentsLimit).toBe(50);
-    expect(engineConfiguration({ ...base, topCommentsLimit: 999 }).topCommentsLimit).toBe(50);
+    expect(engineConfiguration({ ...base, topCommentsLimit: 100 }).topCommentsLimit).toBe(100);
+    expect(engineConfiguration({ ...base, topCommentsLimit: 999 }).topCommentsLimit).toBe(100);
+  });
+
+  it("preserves custom comment amounts independently for each social platform", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const engineConfiguration = (
+      service as unknown as {
+        engineConfiguration: (input: unknown) => {
+          commentLimits?: Record<string, number>;
+        };
+      }
+    ).engineConfiguration.bind(service);
+    const configuration = engineConfiguration({
+      type: "engine_actor_group",
+      tasks: [
+        {
+          type: "engine_actor",
+          platform: "instagram",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "gibran", max_posts: 5 },
+        },
+      ],
+      commentLimits: { instagram: 25, tiktok: 60, twitter: 100 },
+    });
+
+    expect(configuration.commentLimits).toEqual({ instagram: 25, tiktok: 60, twitter: 100 });
   });
 
   it("keeps every platform including News broad in general mode", () => {
@@ -1063,6 +1090,9 @@ describe("SchedulerService", () => {
             official_media_source_ids: ["detik"],
             official_media_accounts: ["detikcom"],
             official_media_domains: ["detik.com"],
+            official_media_account: "detikcom",
+            official_accounts: ["detikcom"],
+            official_domains: ["detik.com"],
           },
         },
         {
@@ -1114,6 +1144,9 @@ describe("SchedulerService", () => {
       expect(task.params).not.toHaveProperty("official_media_source_ids");
       expect(task.params).not.toHaveProperty("official_media_accounts");
       expect(task.params).not.toHaveProperty("official_media_domains");
+      expect(task.params).not.toHaveProperty("official_media_account");
+      expect(task.params).not.toHaveProperty("official_accounts");
+      expect(task.params).not.toHaveProperty("official_domains");
     }
     expect(configuration.tasks[3]?.params).toMatchObject({
       keyword: "gibran",

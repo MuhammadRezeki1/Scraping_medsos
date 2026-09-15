@@ -10,6 +10,7 @@ describe("PlatformRateLimiterService", () => {
 
   beforeEach(() => {
     process.env.ENGINE_INSTAGRAM_CONCURRENCY = "1";
+    delete process.env.ENGINE_INSTAGRAM_COMMENT_CONCURRENCY;
     process.env.ENGINE_INSTAGRAM_MIN_INTERVAL_MS = "0";
     delete process.env.ENGINE_TIKTOK_CONCURRENCY;
     delete process.env.ENGINE_TIKTOK_COMMENT_CONCURRENCY;
@@ -31,7 +32,7 @@ describe("PlatformRateLimiterService", () => {
   it("clamps concurrency to a safe per-platform maximum", () => {
     process.env.ENGINE_INSTAGRAM_CONCURRENCY = "99";
     process.env.ENGINE_TWITTER_CONCURRENCY = "99";
-    expect(platformLimitConfiguration("instagram").concurrency).toBe(2);
+    expect(platformLimitConfiguration("instagram").concurrency).toBe(1);
     expect(platformLimitConfiguration("twitter").concurrency).toBe(4);
   });
 
@@ -43,6 +44,16 @@ describe("PlatformRateLimiterService", () => {
     expect(platformLimitConfiguration("tiktok").concurrency).toBe(1);
     process.env.ENGINE_TIKTOK_COMMENT_CONCURRENCY = "99";
     expect(platformLimitConfiguration("tiktok", "video_comments").concurrency).toBe(2);
+  });
+
+  it("keeps Instagram posts serial while allowing two comment jobs", () => {
+    expect(platformLimitConfiguration("instagram", "keyword_search").concurrency).toBe(1);
+    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(2);
+    expect(platformQueueConcurrency("instagram")).toBe(2);
+    process.env.ENGINE_INSTAGRAM_CONCURRENCY = "99";
+    process.env.ENGINE_INSTAGRAM_COMMENT_CONCURRENCY = "99";
+    expect(platformLimitConfiguration("instagram", "keyword_search").concurrency).toBe(1);
+    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(2);
   });
 
   it("uses separate TikTok limits for post and comment actors", async () => {
@@ -110,6 +121,42 @@ describe("PlatformRateLimiterService", () => {
 
     expect(instagramMaximum).toBe(1);
     expect(twitterMaximum).toBe(2);
+    limiter.onModuleDestroy();
+  });
+
+  it("uses separate Instagram limits for post and comment actors", async () => {
+    const limiter = new PlatformRateLimiterService();
+    let postsActive = 0;
+    let postsMaximum = 0;
+    let commentsActive = 0;
+    let commentsMaximum = 0;
+    const operation = (actor: "keyword_search" | "post_comments_only") =>
+      limiter.run(
+        "instagram",
+        async () => {
+          if (actor === "post_comments_only") {
+            commentsActive += 1;
+            commentsMaximum = Math.max(commentsMaximum, commentsActive);
+          } else {
+            postsActive += 1;
+            postsMaximum = Math.max(postsMaximum, postsActive);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (actor === "post_comments_only") commentsActive -= 1;
+          else postsActive -= 1;
+        },
+        actor,
+      );
+
+    await Promise.all([
+      operation("keyword_search"),
+      operation("keyword_search"),
+      operation("post_comments_only"),
+      operation("post_comments_only"),
+    ]);
+
+    expect(postsMaximum).toBe(1);
+    expect(commentsMaximum).toBe(2);
     limiter.onModuleDestroy();
   });
 });

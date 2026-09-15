@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,14 +22,51 @@ from app.scraping.instagram.engine import instagram_scraping_engine
 
 
 class PublicApiService:
+    _COMMENT_ACTORS = {
+        "post_comments", "post_comments_only", "post_comments_with_replies",
+        "reels_comments", "reels_comments_with_replies",
+    }
+
     def __init__(self) -> None:
         self.jobs = InstagramJobRepository()
         self.results = InstagramResultRepository()
         self.webhooks = InstagramWebhookRepository()
-        # Playwright uses a persistent profile and the legacy scraper changes cwd.
-        # Serializing local executions prevents profile locks and cross-job state leaks.
-        self._execution_lock = asyncio.Lock()
+        # Search/profile actors remain exclusive. Comment jobs may occupy two
+        # slots because the scraping engine leases a different verified cookie
+        # session and browser profile to each process.
+        self._execution_condition = asyncio.Condition()
+        self._exclusive_execution = False
+        self._active_comment_executions = 0
+        self._comment_concurrency = 2
         self._background_tasks: dict[str, asyncio.Task[None]] = {}
+
+    @asynccontextmanager
+    async def _execution_slot(self, actor: str):
+        is_comment = actor in self._COMMENT_ACTORS
+        async with self._execution_condition:
+            if is_comment:
+                await self._execution_condition.wait_for(
+                    lambda: not self._exclusive_execution
+                    and self._active_comment_executions < self._comment_concurrency
+                )
+                self._active_comment_executions += 1
+            else:
+                await self._execution_condition.wait_for(
+                    lambda: not self._exclusive_execution
+                    and self._active_comment_executions == 0
+                )
+                self._exclusive_execution = True
+        try:
+            yield
+        finally:
+            async with self._execution_condition:
+                if is_comment:
+                    self._active_comment_executions = max(
+                        0, self._active_comment_executions - 1
+                    )
+                else:
+                    self._exclusive_execution = False
+                self._execution_condition.notify_all()
 
     async def list_actors(self, db: AsyncSession) -> list[dict]:
         return await actor_service.list_catalog(db)
@@ -66,7 +104,7 @@ class PublicApiService:
 
         settings = get_settings()
         if payload.mode == "sync":
-            async with self._execution_lock:
+            async with self._execution_slot(job.canonical_actor):
                 await self._execute_inline(db, job, endpoint, payload.callback_url)
         elif settings.instagram_public_job_dispatch_mode == "inline":
             # "async" actor requests must return immediately. The previous implementation
@@ -93,7 +131,12 @@ class PublicApiService:
         endpoint_id: int | None,
         callback_url: str | None,
     ) -> None:
-        async with self._execution_lock:
+        async with AsyncSessionLocal() as db:
+            job = await self.jobs.get_by_uid(db, job_uid)
+            if not job or job.status != "queued":
+                return
+            actor = job.canonical_actor
+        async with self._execution_slot(actor):
             async with AsyncSessionLocal() as db:
                 try:
                     job = await self.jobs.get_by_uid(db, job_uid)

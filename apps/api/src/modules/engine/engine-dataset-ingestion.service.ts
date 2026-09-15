@@ -13,6 +13,7 @@ import { matchMasterTopic } from "../dataset/topic-classifier";
 import { ThumbnailCacheService } from "../media/thumbnail-cache.service";
 import { normalizedSimilarity } from "../adaptive-reliability/adaptive-planner";
 import {
+  COMMENT_CANDIDATE_LIMIT,
   normalizeStrategy,
   selectComments,
   type CommentSelectionStrategy,
@@ -99,8 +100,8 @@ export class EngineDatasetIngestionService {
       strategy: normalizeStrategy(selectionRecord?.strategy),
       keyword: this.text(selectionRecord?.keyword) ?? "",
       maxCandidates: Math.min(
-        400,
-        Math.max(1, Math.trunc(Number(selectionRecord?.maxCandidates ?? 100))),
+        COMMENT_CANDIDATE_LIMIT,
+        Math.max(1, Math.trunc(Number(selectionRecord?.maxCandidates ?? COMMENT_CANDIDATE_LIMIT))),
       ),
     };
 
@@ -709,7 +710,11 @@ export class EngineDatasetIngestionService {
       strategy: CommentSelectionStrategy;
       keyword: string;
       maxCandidates: number;
-    } = { strategy: "representative", keyword: "", maxCandidates: 100 },
+    } = {
+      strategy: "representative",
+      keyword: "",
+      maxCandidates: COMMENT_CANDIDATE_LIMIT,
+    },
     platform = "unknown",
     retrieval: JsonRecord = {},
   ): Promise<void> {
@@ -768,7 +773,7 @@ export class EngineDatasetIngestionService {
       string,
       { record: JsonRecord; externalId: string; engagement: bigint }
     >();
-    for (const record of records) {
+    for (const record of records.slice(0, selection.maxCandidates)) {
       const text = this.pickText(record, ["text", "comment", "content", "body"]);
       if (!text) continue;
       const externalId =
@@ -794,9 +799,9 @@ export class EngineDatasetIngestionService {
       }
     }
 
-    // Persist the complete valid scraper response. Ranking is report metadata,
-    // not a retention rule: the former implementation saved only ten selected
-    // rows and then deleted every other valid comment for the post.
+    // Persist the complete bounded scraper response for every social platform.
+    // Ranking is report metadata, not a retention rule: selecting Top 10 (or a
+    // larger display count later) must not delete the rest of the requested pool.
     for (const candidate of candidates.values()) {
       const { record, externalId } = candidate;
       const text = this.pickText(record, ["text", "comment", "content", "body"]);

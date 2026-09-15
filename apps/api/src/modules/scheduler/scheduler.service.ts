@@ -3031,11 +3031,19 @@ export class SchedulerService {
           normalized.platform === "tiktok" ||
           normalized.platform === "twitter"
         ) {
-          params.session_concurrency =
-            normalized.platform === "tiktok" ? 1 : SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
-          // TikTok still runs one browser at a time. All sessions are supplied
-          // only as ordered failover candidates when the active cookie fails.
-          params.use_all_sessions = true;
+          if (normalized.platform === "instagram") {
+            // Scheduler discovery stays on one authenticated account. The
+            // separate comment scope leases two sessions later, after the
+            // selected post snapshot has been persisted.
+            params.session_concurrency = 1;
+            params.use_all_sessions = false;
+          } else {
+            params.session_concurrency =
+              normalized.platform === "tiktok" ? 1 : SCHEDULER_SOCIAL_SESSION_CONCURRENCY;
+            // TikTok still runs one browser at a time. All sessions are supplied
+            // only as ordered failover candidates when the active cookie fails.
+            params.use_all_sessions = true;
+          }
         }
         params.relevance_mode = relevanceMode;
         params.media_only = officialOnly;
@@ -3048,6 +3056,8 @@ export class SchedulerService {
             "official_media_source_id",
             "official_media_account",
             "official_media_domain",
+            "official_accounts",
+            "official_domains",
           ]) {
             delete params[key];
           }
@@ -3186,7 +3196,7 @@ export class SchedulerService {
         ...(dateRange ? { dateFrom: dateRange.from, dateTo: dateRange.to } : {}),
         includeTopComments: value.includeTopComments === true,
         topCommentsLimit: Math.min(
-          50,
+          100,
           Math.max(1, Math.trunc(Number(value.topCommentsLimit) || 10)),
         ),
         commentLimits: this.commentLimits(value.commentLimits),
@@ -3347,11 +3357,11 @@ export class SchedulerService {
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
     const record = this.jsonRecord(value);
     if (value === undefined) return {};
-    if (!record) throw new BadRequestException("Batas kandidat komentar tidak valid");
+    if (!record) throw new BadRequestException("Jumlah komentar per platform tidak valid");
     const result = Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
         const limit = Number(record[platform]);
-        return Number.isInteger(limit) && limit >= 1 && limit <= 200 ? [[platform, limit]] : [];
+        return Number.isInteger(limit) && limit >= 1 && limit <= 100 ? [[platform, limit]] : [];
       }),
     );
     const suppliedPlatforms = Object.keys(record);
@@ -3361,7 +3371,7 @@ export class SchedulerService {
           !["instagram", "tiktok", "twitter"].includes(platform) || !(platform in result),
       )
     ) {
-      throw new BadRequestException("Batas kandidat komentar harus bilangan 1-200");
+      throw new BadRequestException("Jumlah komentar per platform harus bilangan 1-100");
     }
     return result;
   }

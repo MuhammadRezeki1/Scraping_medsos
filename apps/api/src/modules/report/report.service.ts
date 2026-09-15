@@ -33,14 +33,18 @@ import {
   type WhatsappBrief,
 } from "./report-ai.service";
 import { ReportRepository } from "./report.repository";
-import { FINAL_TOP_COMMENT_LIMIT, selectComments } from "./comment-selection";
+import {
+  COMMENT_CANDIDATE_LIMIT,
+  FINAL_TOP_COMMENT_LIMIT,
+  selectComments,
+} from "./comment-selection";
 import {
   ReportAnalysisPlannerService,
   type ReportAnalysisPlan,
 } from "./report-analysis-planner.service";
 
 type SocialCommentPlatform = "instagram" | "tiktok" | "twitter";
-const COMMENT_CANDIDATE_LIMIT = 200;
+const MAX_COMMENT_POSTS_PER_PLATFORM = 200;
 
 interface CommentEnrichmentContext {
   schedulerExecutionId?: string;
@@ -416,22 +420,14 @@ export class ReportService {
           return [];
         }
 
-        // The existing commentLimits field is mapped internally to the
-        // candidate ceiling per post. Search jobs already enforce their own
-        // post limit, so comment collection must not derive a second post cap
-        // from the comment budget.
+        // Search jobs enforce their own post limit. commentLimits controls the
+        // exact per-post acquisition and retention ceiling for this platform.
         const scheduledPostLimit = Number(context?.maxPostsPerPlatform?.[platform]);
-        const scheduledCommentBudget = Number(context?.commentBudgetsPerPost?.[platform]);
         const maxPosts =
           Number.isInteger(scheduledPostLimit) && scheduledPostLimit > 0
-            ? Math.min(COMMENT_CANDIDATE_LIMIT, scheduledPostLimit)
-            : COMMENT_CANDIDATE_LIMIT;
-        const commentBudget =
-          Number.isInteger(scheduledCommentBudget) &&
-          scheduledCommentBudget >= 1 &&
-          scheduledCommentBudget <= COMMENT_CANDIDATE_LIMIT
-            ? scheduledCommentBudget
-            : requestedComments;
+            ? Math.min(MAX_COMMENT_POSTS_PER_PLATFORM, scheduledPostLimit)
+            : MAX_COMMENT_POSTS_PER_PLATFORM;
+        const commentBudget = requestedComments;
         return targets
           .filter((target) => target.platform === platform)
           .sort(
@@ -473,8 +469,8 @@ export class ReportService {
     // Keep one bounded job per stored social post. The previous cap of 40 was
     // lower than valid schedule datasets and silently skipped comment coverage.
     const maximum = Math.min(
-      COMMENT_CANDIDATE_LIMIT,
-      Math.max(1, Math.trunc(input.maxPostsPerPlatform ?? COMMENT_CANDIDATE_LIMIT)),
+      MAX_COMMENT_POSTS_PER_PLATFORM,
+      Math.max(1, Math.trunc(input.maxPostsPerPlatform ?? MAX_COMMENT_POSTS_PER_PLATFORM)),
     );
     const seen = new Set<string>();
     const targets = input.sources
@@ -502,10 +498,6 @@ export class ReportService {
         if (seen.has(key)) return [];
         seen.add(key);
         const datasetPostId = String(source.datasetPostId ?? source.id ?? "").trim();
-        const defaultBudget = 100;
-        const configuredBudget = Number(
-          input.commentBudgetsPerPost?.[socialPlatform] ?? defaultBudget,
-        );
         const expectedComments = this.datasetSourceCommentCount(source);
         return [
           {
@@ -518,9 +510,19 @@ export class ReportService {
               expectedComments +
               Number(source.viewsCount ?? 0) +
               Number(source.sharesCount ?? 0),
-            maxComments: Number.isFinite(configuredBudget)
-              ? Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(configuredBudget)))
-              : defaultBudget,
+            maxComments: Math.min(
+              COMMENT_CANDIDATE_LIMIT,
+              Math.max(
+                1,
+                Math.trunc(
+                  Number(
+                    input.commentBudgetsPerPost?.[socialPlatform] ??
+                      context?.commentBudgetsPerPost?.[socialPlatform] ??
+                      FINAL_TOP_COMMENT_LIMIT,
+                  ),
+                ),
+              ),
+            ),
             expectedComments,
           },
         ];
@@ -1976,12 +1978,15 @@ export class ReportService {
     expectedComments = 0,
     finalRecovery = false,
   ): Record<string, unknown> {
+    // A custom amount is authoritative: each engine must attempt exactly that
+    // bounded amount instead of stopping early on ranking confidence.
+    const adaptive = false;
     if (platform === "instagram") {
       const budget = Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, Math.trunc(maxComments)));
       return {
         ...(/\/(?:reel|reels)\//i.test(url) ? { reel_url: url } : { post_url: url }),
         max_comments: budget,
-        adaptive: true,
+        adaptive,
         batch_size: 20,
         confidence_threshold: 0.92,
         // Instagram's public comment count includes comments that may already
@@ -1999,7 +2004,7 @@ export class ReportService {
         post_url: url,
         max_comments: budget,
         adaptive_maximum: budget,
-        adaptive: true,
+        adaptive,
         batch_size: 20,
         confidence_threshold: 0.92,
         // The TikTok page can expose a valid video id while the comment API is
@@ -2016,7 +2021,7 @@ export class ReportService {
       tweet_id: tweetId,
       tweet_url: url,
       limit: budget,
-      adaptive: true,
+      adaptive,
       batch_size: 20,
       confidence_threshold: 0.92,
     };

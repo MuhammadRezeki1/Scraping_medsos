@@ -39,12 +39,12 @@ const message: SchedulerQueueMessage = {
 };
 
 describe("SchedulerJobProcessor", () => {
-  it("allows four adaptive recovery rounds until qualified coverage is reached", () => {
-    expect(schedulerAdaptiveRecoveryRounds(false)).toBe(4);
-    expect(schedulerAdaptiveRecoveryRounds(true)).toBe(4);
+  it("uses fixed recovery budgets for new and existing keywords", () => {
+    expect(schedulerAdaptiveRecoveryRounds(false)).toBe(2);
+    expect(schedulerAdaptiveRecoveryRounds(true)).toBe(1);
   });
 
-  it("caps the configured displayed comments per post at 50", () => {
+  it("caps the configured displayed comments per post at 100", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const scheduledTopCommentsLimit = (
       processor as unknown as {
@@ -63,7 +63,7 @@ describe("SchedulerJobProcessor", () => {
         ...message,
         configuration: { ...message.configuration, topCommentsLimit: 500 },
       }),
-    ).toBe(50);
+    ).toBe(100);
   });
 
   it("keeps short retries automatic without blocking the scheduler for a day", () => {
@@ -267,6 +267,8 @@ describe("SchedulerJobProcessor", () => {
             keyword: "purbaya",
             media_only: true,
             official_media_accounts: ["detikcom"],
+            official_media_account: "detikcom",
+            official_accounts: ["detikcom"],
           },
         },
         {
@@ -295,6 +297,8 @@ describe("SchedulerJobProcessor", () => {
     });
     expect(tasks[0]?.params).not.toHaveProperty("exclude_official_media");
     expect(tasks[0]?.params).not.toHaveProperty("official_media_accounts");
+    expect(tasks[0]?.params).not.toHaveProperty("official_media_account");
+    expect(tasks[0]?.params).not.toHaveProperty("official_accounts");
     expect(tasks[1]?.params).toMatchObject({
       relevance_mode: "broad",
       media_only: false,
@@ -562,11 +566,17 @@ describe("SchedulerJobProcessor", () => {
         createdAt: new Date("2026-09-01T00:00:00.000Z"),
       },
     ]);
+    const findRelevantPosts = jest
+      .fn()
+      .mockResolvedValue([{ keywordId: "keyword-gempa", platform: "instagram" }]);
     const processor = new SchedulerJobProcessor(
       {} as never,
       {} as never,
       {} as never,
-      { datasetKeyword: { findMany } } as never,
+      {
+        datasetKeyword: { findMany },
+        datasetPost: { findMany: findRelevantPosts },
+      } as never,
     );
     const linked = await (
       processor as unknown as {
@@ -607,9 +617,77 @@ describe("SchedulerJobProcessor", () => {
       dataset_keyword: "Gempa NTT",
       dataset_keyword_id: "keyword-gempa",
       dataset_keyword_preexisting: true,
+      dataset_keyword_has_relevant_posts: true,
       master_topic_id: "topic-bencana",
       crawl_mode: "SCHEDULE_REFRESH",
       dataset_cycle_day: `schedule-${message.executionId}`,
+    });
+    expect(findRelevantPosts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: message.workspaceId,
+          keywordId: { in: ["keyword-gempa"] },
+          platform: { in: ["instagram"] },
+          archivedAt: null,
+          duplicateOfId: null,
+        }),
+      }),
+    );
+  });
+
+  it("does not shorten recovery for a queued keyword without relevant in-window posts", async () => {
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        datasetKeyword: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: "keyword-empty",
+              keyword: "Keyword Kosong",
+              masterTopicId: "topic-empty",
+              createdAt: new Date("2026-09-01T00:00:00.000Z"),
+            },
+          ]),
+        },
+        datasetPost: { findMany: jest.fn().mockResolvedValue([]) },
+      } as never,
+    );
+    const [linked] = await (
+      processor as unknown as {
+        withDatasetKeywordContext(
+          value: SchedulerQueueMessage,
+          tasks: Array<{
+            type: "engine_actor";
+            platform: "tiktok";
+            actor: string;
+            mode: "async";
+            params: Record<string, unknown>;
+          }>,
+        ): Promise<Array<{ params: Record<string, unknown> }>>;
+      }
+    ).withDatasetKeywordContext(
+      {
+        ...message,
+        schedulerCreatedAt: "2026-09-02T00:00:00.000Z",
+        configuration: { type: "engine_actor_group", tasks: [] },
+      },
+      [
+        {
+          type: "engine_actor",
+          platform: "tiktok",
+          actor: "keyword_search",
+          mode: "async",
+          params: { keyword: "Keyword Kosong", dataset_keyword: "Keyword Kosong" },
+        },
+      ],
+    );
+
+    expect(linked?.params).toMatchObject({
+      dataset_keyword_id: "keyword-empty",
+      dataset_keyword_preexisting: false,
+      dataset_keyword_has_relevant_posts: false,
     });
   });
 
@@ -952,7 +1030,7 @@ describe("SchedulerJobProcessor", () => {
     expect(twitterCalls[0]?.[1].params.new_candidate_target).toBeGreaterThan(0);
   });
 
-  it("requests a second bounded Twitter candidate batch when the first pool yields only five valid posts", async () => {
+  it("runs all fixed Twitter recovery batches even when coverage reaches the target", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -1043,7 +1121,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(2);
+    expect(twitterCalls).toHaveLength(3);
     expect(twitterCalls[0]?.[1].params).toMatchObject({
       limit: 300,
       asre_requested_output: 10,
@@ -1054,10 +1132,15 @@ describe("SchedulerJobProcessor", () => {
       asre_adaptive_recovery: true,
       asre_candidate_pool_round: 2,
     });
-    expect(twitterCalls[1]?.[0]).toMatchObject({ maxRetries: message.maxRetries });
+    expect(twitterCalls.slice(1).map((call) => call[1].params.asre_candidate_pool_round)).toEqual([
+      2, 3,
+    ]);
+    for (const call of twitterCalls.slice(1)) {
+      expect(call[0]).toMatchObject({ maxRetries: message.maxRetries });
+    }
   });
 
-  it("does not repeat Twitter search when the primary lane has a healthy buffer", async () => {
+  it("keeps the fixed Twitter recovery budget when the primary lane has a healthy buffer", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -1143,8 +1226,9 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(1);
+    expect(twitterCalls).toHaveLength(3);
     expect(twitterCalls[0]?.[1].params.limit).toBe(300);
+    expect(twitterCalls.slice(1).map((call) => call[1].params.asre_recovery_round)).toEqual([1, 2]);
   });
 
   it("keeps recovering an existing Dataset Center keyword while qualified coverage is short", async () => {
@@ -1242,12 +1326,9 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls).toHaveLength(5);
+    expect(twitterCalls).toHaveLength(2);
     expect(twitterCalls.slice(1).map((call) => call[1].params.schedule_query_variant)).toEqual([
       "twitter-coverage-lane-1",
-      "twitter-coverage-lane-2",
-      "twitter-coverage-lane-3",
-      "twitter-coverage-lane-4",
     ]);
     for (const call of twitterCalls) {
       expect(call[1].params).not.toHaveProperty("minLikes");
@@ -1300,7 +1381,7 @@ describe("SchedulerJobProcessor", () => {
     });
   });
 
-  it("stops Twitter expansion at 350 and ranks low-engagement relevant posts after strong posts", async () => {
+  it("keeps fixed Twitter rounds capped at 350 and ranks relevant posts", async () => {
     const repository = {
       findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })),
     };
@@ -1400,7 +1481,7 @@ describe("SchedulerJobProcessor", () => {
     const twitterCalls = internals.executeTask.mock.calls.filter(
       (call) => call[1].platform === "twitter",
     );
-    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([300, 350]);
+    expect(twitterCalls.map((call) => call[1].params.limit)).toEqual([300, 350, 350]);
     const selected = internals.limitSourcesForSchedule(twitterMessage, ["Prabowo"], pool(250));
     expect(selected).toHaveLength(10);
     expect(selected.slice(0, 6).map((source) => source.url)).toEqual(
@@ -4303,14 +4384,14 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
-  it("caps the configured per-post retrieval budget at 200 for each social platform", () => {
+  it("retrieves at least 50 comment candidates and scales to the custom display limit", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const threeQueryMessage: SchedulerQueueMessage = {
       ...message,
       configuration: {
         type: "engine_actor_group",
         includeTopComments: true,
-        commentLimits: { instagram: 400, tiktok: 400, twitter: 400 },
+        commentLimits: { instagram: 10, tiktok: 70, twitter: 100 },
         tasks: ["prabowo", "gibran", "jampidsus"].flatMap((query) =>
           (["instagram", "tiktok", "twitter"] as const).map((platform) => ({
             type: "engine_actor" as const,
@@ -4334,7 +4415,15 @@ describe("SchedulerJobProcessor", () => {
       }
     ).scheduledCommentLimits(threeQueryMessage);
 
-    expect(limits).toEqual({ instagram: 200, tiktok: 200, twitter: 200 });
+    expect(limits).toEqual({ instagram: 50, tiktok: 70, twitter: 100 });
+    const displayLimit = (
+      processor as unknown as {
+        scheduledTopCommentsLimit(value: SchedulerQueueMessage, platform: string): number;
+      }
+    ).scheduledTopCommentsLimit.bind(processor);
+    expect(displayLimit(threeQueryMessage, "instagram")).toBe(10);
+    expect(displayLimit(threeQueryMessage, "tiktok")).toBe(70);
+    expect(displayLimit(threeQueryMessage, "twitter")).toBe(100);
   });
 
   it("continues a scheduled report when a comment job cannot be queued", async () => {
@@ -5385,7 +5474,7 @@ describe("SchedulerJobProcessor", () => {
         queries: ["prabowo"],
         context: "Analisis percakapan dan komentar publik.",
         includeTopComments: true,
-        commentLimits: { tiktok: 20 },
+        commentLimits: { tiktok: 50 },
         commentSelectionStrategy: "latest_activity",
       },
     };
@@ -5498,12 +5587,12 @@ describe("SchedulerJobProcessor", () => {
       "user-1",
       expect.objectContaining({
         investigationId: "investigation-1",
-        commentLimits: { tiktok: 20 },
+        commentLimits: { tiktok: 50 },
       }),
       expect.objectContaining({
         schedulerExecutionId: "execution-1",
         maxPostsPerPlatform: { tiktok: 5 },
-        commentBudgetsPerPost: { tiktok: 20 },
+        commentBudgetsPerPost: { tiktok: 50 },
         commentSelectionStrategy: "latest_activity",
       }),
     );
@@ -5951,7 +6040,7 @@ describe("SchedulerJobProcessor", () => {
     expect(sources.map((source) => source.url)).toEqual(posts.map((post) => post.url));
   });
 
-  it("keeps the complete schedule comment corpus while exposing only the top 10 by likes", () => {
+  it("keeps the complete bounded schedule comment corpus before configured display slicing", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
     const extractSources = (
       processor as unknown as {
@@ -5981,10 +6070,10 @@ describe("SchedulerJobProcessor", () => {
     ]);
 
     expect(source?.analysisComments).toHaveLength(18);
-    expect(source?.topComments).toHaveLength(10);
+    expect(source?.topComments).toHaveLength(18);
     expect(
       (source?.topComments as Array<{ likes: number }>).map((comment) => comment.likes),
-    ).toEqual([17, 16, 15, 14, 13, 12, 11, 10, 9, 8]);
+    ).toEqual([17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
   });
 
   it("does not replace the schedule comment snapshot with Dataset Center comments", async () => {

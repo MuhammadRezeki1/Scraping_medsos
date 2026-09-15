@@ -43,6 +43,12 @@ class InstagramScrapingEngine:
         self._shutting_down = False
         self._process_lock = Lock()
         self._active_processes: dict[str, BaseProcess] = {}
+        # Comment jobs may run in parallel, but a cookie/session file may only
+        # be leased by one Playwright process at a time. Search actors keep
+        # their existing single-session path.
+        self._comment_session_condition = asyncio.Condition()
+        self._leased_comment_sessions: set[str] = set()
+        self._comment_session_cursor = 0
 
     async def run(
         self,
@@ -67,6 +73,8 @@ class InstagramScrapingEngine:
         except (TypeError, ValueError):
             concurrency = 1
         use_all_sessions = params.get("use_all_sessions") is True
+        if actor in self._COMMENT_ACTORS:
+            return await self._run_comment_with_session(actor, params, job_uid=job_uid)
         if actor in {"hashtag_search", "keyword_search"} and (
             concurrency > 1 or use_all_sessions
         ):
@@ -84,6 +92,60 @@ class InstagramScrapingEngine:
             if actor in {"hashtag_search", "keyword_search"}
             else result
         )
+
+    async def _run_comment_with_session(
+        self,
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None,
+    ) -> dict[str, Any]:
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        session = await self._acquire_comment_session()
+        lane_params = dict(params)
+        lane_params["session_concurrency"] = 1
+        lane_params["use_all_sessions"] = False
+        lane_params["_session_file"] = session["path"]
+        lane_params["_session_lane"] = session["id"]
+        try:
+            result = await self._run_process(actor, lane_params, job_uid=job_uid)
+            cookie_session_service.mark_session_verified(
+                session["id"],
+                "Lane komentar Instagram berhasil.",
+            )
+            return result
+        except BaseException as exc:
+            if self._is_session_failure(str(exc)):
+                cookie_session_service.mark_session_blocked(session["id"], str(exc))
+            raise
+        finally:
+            await self._release_comment_session(session["id"])
+
+    async def _acquire_comment_session(self) -> dict[str, str]:
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        async with self._comment_session_condition:
+            while True:
+                sessions = cookie_session_service.prepare_parallel_sessions(2)
+                if not sessions:
+                    raise RuntimeError("Session Instagram aktif tidak tersedia untuk komentar")
+                session_count = len(sessions)
+                for offset in range(session_count):
+                    index = (self._comment_session_cursor + offset) % session_count
+                    session = sessions[index]
+                    session_id = str(session["id"])
+                    if session_id in self._leased_comment_sessions:
+                        continue
+                    self._leased_comment_sessions.add(session_id)
+                    self._comment_session_cursor = (index + 1) % session_count
+                    return session
+                await self._comment_session_condition.wait()
+
+    async def _release_comment_session(self, session_id: str) -> None:
+        async with self._comment_session_condition:
+            self._leased_comment_sessions.discard(session_id)
+            self._comment_session_condition.notify_all()
 
     async def _run_process(
         self,
@@ -900,10 +962,7 @@ class InstagramScrapingEngine:
         }
 
 
-def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None:
-    """Entry point yang picklable untuk multiprocessing mode spawn."""
-    if os.name == "posix":
-        os.setsid()
+def _configure_isolated_session_environment(params: dict[str, Any]) -> None:
     session_file = str(params.pop("_session_file", "") or "").strip()
     session_lane = str(params.pop("_session_lane", "") or "").strip()
     if session_file:
@@ -911,6 +970,17 @@ def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None
         os.environ["SESSION_DIR"] = str(Path(session_file).resolve().parent)
     if session_lane:
         os.environ["SEARCH_PROFILE_DIR"] = f"chrome_profile_search_lane_{session_lane}"
+        # `InstagramScraperV16` (comments/posts) reads PROFILE_DIR, while the
+        # search scraper reads SEARCH_PROFILE_DIR. Set both so two comment
+        # processes never contend for the same persistent Chromium profile.
+        os.environ["PROFILE_DIR"] = f"chrome_profile_comment_lane_{session_lane}"
+
+
+def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None:
+    """Entry point yang picklable untuk multiprocessing mode spawn."""
+    if os.name == "posix":
+        os.setsid()
+    _configure_isolated_session_environment(params)
     engine = InstagramScrapingEngine()
     try:
         outcome: tuple[str, Any] = ("ok", engine._run_sync(actor, params))

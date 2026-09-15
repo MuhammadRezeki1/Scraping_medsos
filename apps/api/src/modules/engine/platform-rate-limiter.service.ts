@@ -1,7 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy } from "@nestjs/common";
 
 type SupportedPlatform = "instagram" | "tiktok" | "twitter" | "news" | "legacy";
-type RateLimitScope = SupportedPlatform | "tiktok-comments";
+type RateLimitScope = SupportedPlatform | "instagram-comments" | "tiktok-comments";
 
 interface LimitConfiguration {
   concurrency: number;
@@ -32,7 +32,8 @@ const DEFAULT_LIMITS: Record<SupportedPlatform, LimitConfiguration> = {
 };
 
 const MAX_CONCURRENCY: Record<SupportedPlatform, number> = {
-  instagram: 2,
+  // Discovery/search must keep using exactly one authenticated session.
+  instagram: 1,
   // Never allow post discovery/search to consume the second comment lane.
   tiktok: 1,
   twitter: 4,
@@ -79,6 +80,15 @@ function configuredLimit(
 
 export function platformLimitConfiguration(platform: string, actor?: string): LimitConfiguration {
   const normalized = normalizedRateLimitPlatform(platform);
+  if (normalized === "instagram" && isCommentActor(actor)) {
+    return configuredLimit(
+      { concurrency: 2, minimumIntervalMs: DEFAULT_LIMITS.instagram.minimumIntervalMs },
+      2,
+      "ENGINE_INSTAGRAM_COMMENT_CONCURRENCY",
+      "ENGINE_INSTAGRAM_COMMENT_MIN_INTERVAL_MS",
+      "ENGINE_INSTAGRAM_MIN_INTERVAL_MS",
+    );
+  }
   if (normalized === "tiktok" && isCommentActor(actor)) {
     return configuredLimit(
       { concurrency: 2, minimumIntervalMs: DEFAULT_LIMITS.tiktok.minimumIntervalMs },
@@ -99,10 +109,15 @@ export function platformLimitConfiguration(platform: string, actor?: string): Li
 
 export function platformQueueConcurrency(platform: string): number {
   const normalized = normalizedRateLimitPlatform(platform);
-  if (normalized !== "tiktok") return platformLimitConfiguration(normalized).concurrency;
+  if (normalized !== "instagram" && normalized !== "tiktok") {
+    return platformLimitConfiguration(normalized).concurrency;
+  }
   return Math.max(
     platformLimitConfiguration(normalized).concurrency,
-    platformLimitConfiguration(normalized, "video_comments").concurrency,
+    platformLimitConfiguration(
+      normalized,
+      normalized === "instagram" ? "post_comments_only" : "video_comments",
+    ).concurrency,
   );
 }
 
@@ -116,8 +131,13 @@ export class PlatformRateLimiterService implements OnModuleDestroy {
     if (this.shuttingDown)
       return Promise.reject(new Error("Platform rate limiter is shutting down"));
     const normalized = normalizedRateLimitPlatform(platform);
-    const scope: RateLimitScope =
-      normalized === "tiktok" && isCommentActor(actor) ? "tiktok-comments" : normalized;
+    const scope: RateLimitScope = isCommentActor(actor)
+      ? normalized === "instagram"
+        ? "instagram-comments"
+        : normalized === "tiktok"
+          ? "tiktok-comments"
+          : normalized
+      : normalized;
     const state = this.state(scope);
     return new Promise<T>((resolve, reject) => {
       state.queue.push({ operation, resolve, reject } as WaitingOperation);
@@ -146,9 +166,11 @@ export class PlatformRateLimiterService implements OnModuleDestroy {
     if (this.shuttingDown) return;
     const state = this.state(scope);
     const configuration =
-      scope === "tiktok-comments"
-        ? platformLimitConfiguration("tiktok", "video_comments")
-        : platformLimitConfiguration(scope);
+      scope === "instagram-comments"
+        ? platformLimitConfiguration("instagram", "post_comments_only")
+        : scope === "tiktok-comments"
+          ? platformLimitConfiguration("tiktok", "video_comments")
+          : platformLimitConfiguration(scope);
     if (state.active >= configuration.concurrency || state.queue.length === 0) return;
 
     const waitMs = Math.max(0, state.lastStartedAt + configuration.minimumIntervalMs - Date.now());

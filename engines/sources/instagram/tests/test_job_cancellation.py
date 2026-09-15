@@ -13,7 +13,10 @@ SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
 
 from app.application.instagram.public_api import PublicApiService  # noqa: E402
-from app.scraping.instagram.engine import InstagramScrapingEngine  # noqa: E402
+from app.scraping.instagram.engine import (  # noqa: E402
+    InstagramScrapingEngine,
+    _configure_isolated_session_environment,
+)
 
 
 def _sleeping_scraper_process() -> None:
@@ -21,6 +24,93 @@ def _sleeping_scraper_process() -> None:
 
 
 class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comment_lane_uses_isolated_cookie_and_browser_profile(self) -> None:
+        params = {
+            "_session_file": "C:/sessions/ig-2/ig_session.json",
+            "_session_lane": "ig-2",
+        }
+        with patch.dict(os.environ, {}, clear=False):
+            _configure_isolated_session_environment(params)
+            self.assertEqual(os.environ["SESSION_FILE"], "C:/sessions/ig-2/ig_session.json")
+            self.assertTrue(os.environ["SESSION_DIR"].replace("\\", "/").endswith("/sessions/ig-2"))
+            self.assertEqual(os.environ["PROFILE_DIR"], "chrome_profile_comment_lane_ig-2")
+            self.assertEqual(os.environ["SEARCH_PROFILE_DIR"], "chrome_profile_search_lane_ig-2")
+        self.assertNotIn("_session_file", params)
+        self.assertNotIn("_session_lane", params)
+
+    async def test_comment_jobs_lease_two_distinct_sessions(self) -> None:
+        engine = InstagramScrapingEngine()
+        active_sessions: set[str] = set()
+        observed_sessions: list[str] = []
+        both_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run_process(_actor, params, **_kwargs):
+            session_id = params["_session_lane"]
+            active_sessions.add(session_id)
+            observed_sessions.append(session_id)
+            if len(active_sessions) == 2:
+                both_started.set()
+            await release.wait()
+            active_sessions.discard(session_id)
+            return {"comments": [{"text": "ok"}]}
+
+        engine._run_process = AsyncMock(side_effect=run_process)
+        sessions = [
+            {"id": "ig-1", "path": "session-1.json"},
+            {"id": "ig-2", "path": "session-2.json"},
+        ]
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=sessions,
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_session_verified"
+        ):
+            jobs = [
+                asyncio.create_task(
+                    engine._run_comment_with_session(
+                        "post_comments_only", {"post_url": f"post-{index}"}, job_uid=f"job-{index}"
+                    )
+                )
+                for index in range(2)
+            ]
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+            self.assertEqual(active_sessions, {"ig-1", "ig-2"})
+            release.set()
+            await asyncio.gather(*jobs)
+
+        self.assertEqual(set(observed_sessions), {"ig-1", "ig-2"})
+
+    async def test_public_api_allows_two_comments_but_search_waits(self) -> None:
+        service = PublicApiService()
+        release_comments = asyncio.Event()
+        both_comments_started = asyncio.Event()
+        active_comments = 0
+        search_started = False
+
+        async def comment_slot() -> None:
+            nonlocal active_comments
+            async with service._execution_slot("post_comments_only"):
+                active_comments += 1
+                if active_comments == 2:
+                    both_comments_started.set()
+                await release_comments.wait()
+                active_comments -= 1
+
+        async def search_slot() -> None:
+            nonlocal search_started
+            async with service._execution_slot("keyword_search"):
+                search_started = True
+
+        comments = [asyncio.create_task(comment_slot()) for _ in range(2)]
+        await asyncio.wait_for(both_comments_started.wait(), timeout=1)
+        search = asyncio.create_task(search_slot())
+        await asyncio.sleep(0)
+        self.assertFalse(search_started)
+        release_comments.set()
+        await asyncio.gather(*comments, search)
+        self.assertTrue(search_started)
+
     async def test_second_hashtag_lane_uses_expanded_alias_query(self) -> None:
         engine = InstagramScrapingEngine()
         engine._run_process = AsyncMock(return_value={"posts": []})

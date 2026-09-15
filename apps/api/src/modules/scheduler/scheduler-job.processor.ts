@@ -18,6 +18,7 @@ import { normalizePlatformSearchQuery } from "../engine/engine-search-query";
 import { resolveEvidenceQuery } from "../engine/evidence-query-resolution";
 import type { ScrapingJobReferenceDto } from "../report/dto/report.dto";
 import {
+  COMMENT_CANDIDATE_LIMIT,
   FINAL_TOP_COMMENT_LIMIT,
   MAX_TOP_COMMENT_LIMIT,
   selectComments,
@@ -37,12 +38,15 @@ import {
 } from "./scheduler-query";
 import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
 
-const COMMENT_CANDIDATE_LIMIT = 200;
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
+const SCHEDULER_MIN_COMMENT_CANDIDATES = 50;
 export const SCHEDULER_UNIQUE_CANDIDATE_TARGET = 300;
 const SCHEDULER_EXCLUDED_ID_LIMIT = 1_000;
-const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 4;
-const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 4;
+// A new keyword gets one primary acquisition plus two recovery passes. A
+// keyword with reusable in-window Dataset Center posts gets one primary plus
+// one recovery pass. Merely existing in Keyword Queue is not enough.
+const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 2;
+const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 1;
 const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 2 * 60_000;
 const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
@@ -421,7 +425,7 @@ export class SchedulerJobProcessor {
               message.configuration.includeTopComments === true,
             limits:
               message.configuration.type === "engine_actor_group"
-                ? (message.configuration.commentLimits ?? {})
+                ? this.scheduledCommentLimits(message)
                 : {},
           },
           selectionWindow: {
@@ -939,43 +943,9 @@ export class SchedulerJobProcessor {
     // One keyword completes two balanced acquisition waves before the worker
     // moves to the next keyword. Each platform remains serial inside its lane.
     for (const query of queryOrder) {
-      const requiredPlatforms = [
-        ...new Set(
-          tasks
-            .filter(
-              (task) =>
-                String(
-                  task.params.schedule_query ??
-                    task.params.keyword ??
-                    task.params.hashtag ??
-                    task.params.query ??
-                    task.params.target ??
-                    "",
-                ).trim() === query,
-            )
-            .map((task) => task.platform),
-        ),
-      ];
-      const queryHasReusableCoverage = requiredPlatforms.every((platform) => {
-        const target = this.discoveryTarget(platform, message);
-        const candidates = this.scheduledCandidateCoverage(
-          message,
-          candidateStored,
-          platform,
-          query,
-        );
-        const qualified = this.scheduledQualifiedCoverage(
-          message,
-          candidateStored,
-          platform,
-          query,
-        );
-        return candidates >= target && qualified >= this.scheduledQueryTarget(message);
-      });
-      const reuseCachedQuery = queryHasReusableCoverage;
-      if (!reuseCachedQuery) {
-        refreshedQueries.add(query);
-      }
+      // Cached candidates are still supplied as exclusions/dedupe context,
+      // but never suppress the fixed primary acquisition requested per run.
+      refreshedQueries.add(query);
       for (const wave of SCHEDULER_ACQUISITION_WAVES) {
         const waveResults = await Promise.all(
           wave.map(async (platform) => {
@@ -1007,13 +977,13 @@ export class SchedulerJobProcessor {
                 query,
               );
               const desired = this.scheduledQueryTarget(message);
-              const reuseCache = cached >= target && qualified >= desired;
               const cacheDecision = {
                 candidates: cached,
                 candidateTarget: target,
                 qualified,
                 desired,
-                decision: reuseCache ? "reuse_cache" : "dispatch_engine",
+                cacheSatisfied: cached >= target && qualified >= desired,
+                decision: "dispatch_engine_fixed_run",
               };
               this.logger.log(
                 JSON.stringify({
@@ -1033,23 +1003,10 @@ export class SchedulerJobProcessor {
                   platform,
                   keyword: query,
                   event: "SCHEDULER_ACQUISITION_CACHE_DECISION",
-                  status: reuseCache ? "completed" : "running",
+                  status: "running",
                   detail: cacheDecision,
                 })
                 .catch(() => undefined);
-              if (reuseCache) {
-                dedupeDiagnostics.set(`${platform}|${normalizeEntityText(query)}`, {
-                  target,
-                  qualifiedTarget: desired,
-                  cached,
-                  new: 0,
-                  duplicateSkipped: 0,
-                  unique: cached,
-                  qualified,
-                  stopReason: "cache_target_reached",
-                });
-                continue;
-              }
               if (await this.isExecutionCancelled(message)) {
                 return platformJobs;
               }
@@ -1218,16 +1175,6 @@ export class SchedulerJobProcessor {
                   normalizeEntityText(logicalQuery),
             ),
           );
-          if (
-            configuredQueryPlatforms.length > 0 &&
-            configuredQueryPlatforms.every(
-              (platform) =>
-                Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message) &&
-                Number(qualifiedCounts[platform] ?? 0) >= this.scheduledQueryTarget(message),
-            )
-          ) {
-            break;
-          }
           const reportAdditions = redistributeAdaptiveTarget(
             counts,
             configuredTarget,
@@ -1247,7 +1194,9 @@ export class SchedulerJobProcessor {
               0,
               this.scheduledQueryTarget(message) - Number(qualifiedCounts[platform] ?? 0),
             );
-            if (shortfall > 0) additions[platform] = Math.max(additions[platform] ?? 0, shortfall);
+            // Target coverage controls the requested batch size, never whether
+            // this platform receives its fixed recovery pass.
+            additions[platform] = Math.max(additions[platform] ?? 0, shortfall, 1);
           }
           if (
             message.configuration.relevanceMode === "broad" &&
@@ -1297,13 +1246,6 @@ export class SchedulerJobProcessor {
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
-            if ((noNewRounds[platform] ?? 0) >= 2) continue;
-            if (
-              Number(counts[platform] ?? 0) >= this.discoveryTarget(platform, message) &&
-              Number(qualifiedCounts[platform] ?? 0) >= this.scheduledQueryTarget(message)
-            ) {
-              continue;
-            }
             const sourceTask = tasks.find(
               (task) =>
                 task.platform === platform &&
@@ -1461,15 +1403,13 @@ export class SchedulerJobProcessor {
               unique: current,
               qualified,
               stopReason:
-                current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET && qualified >= qualifiedTarget
-                  ? "target_reached"
-                  : (noNewRounds[platform] ?? 0) >= 2
-                    ? "source_exhausted_no_new_unique"
-                    : recoveryRound >= maximumRecoveryRounds
-                      ? qualified < qualifiedTarget
-                        ? "qualified_target_not_reached_after_recovery"
-                        : "candidate_target_not_reached_after_recovery"
-                      : null,
+                recoveryRound >= maximumRecoveryRounds
+                  ? current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET && qualified >= qualifiedTarget
+                    ? "fixed_recovery_budget_completed_target_reached"
+                    : qualified < qualifiedTarget
+                      ? "qualified_target_not_reached_after_recovery"
+                      : "candidate_target_not_reached_after_recovery"
+                  : null,
             });
           }
           await this.updateMissionProgress(message.workspaceId, message.executionId, {
@@ -1702,6 +1642,9 @@ export class SchedulerJobProcessor {
         delete params.official_media_source_ids;
         delete params.official_media_accounts;
         delete params.official_media_domains;
+        delete params.official_media_source_id;
+        delete params.official_media_account;
+        delete params.official_media_domain;
         delete params.official_accounts;
         delete params.official_domains;
       }
@@ -1790,6 +1733,48 @@ export class SchedulerJobProcessor {
     const byKeyword = new Map(
       keywords.map((keyword) => [normalizeEntityText(keyword.keyword), keyword]),
     );
+    const datasetPostRepository = (
+      this.prisma as unknown as {
+        datasetPost?: {
+          findMany?: (
+            input: Parameters<PrismaService["datasetPost"]["findMany"]>[0],
+          ) => Promise<Array<{ keywordId: string | null; platform: string }>>;
+        };
+      }
+    ).datasetPost;
+    const reusableDatasetPairs = new Set<string>();
+    if (typeof datasetPostRepository?.findMany === "function" && keywords.length > 0) {
+      const dateBounds = this.scheduledSourceDateBounds(message);
+      const configuredPlatforms = [...new Set(tasks.map((task) => task.platform))];
+      try {
+        const reusablePosts = await datasetPostRepository.findMany({
+          where: {
+            workspaceId: message.workspaceId,
+            keywordId: { in: keywords.map((keyword) => keyword.id) },
+            platform: { in: configuredPlatforms },
+            postedAt: { gte: dateBounds.from, lte: dateBounds.to },
+            archivedAt: null,
+            duplicateOfId: null,
+          },
+          select: { keywordId: true, platform: true },
+          distinct: ["keywordId", "platform"],
+        });
+        for (const post of reusablePosts) {
+          if (!post.keywordId) continue;
+          reusableDatasetPairs.add(
+            `${post.keywordId}|${String(post.platform).toLocaleLowerCase()}`,
+          );
+        }
+      } catch (error) {
+        // This optimization must never block a schedule. On lookup failure the
+        // safer fallback is the longer new-keyword recovery budget.
+        this.logger.warn(
+          `Dataset keyword coverage lookup failed; using new-keyword recovery budget: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
     return tasks.map((task) => {
       const query = String(task.params.dataset_keyword ?? this.queryFromParams(task.params)).trim();
       const keyword = byKeyword.get(normalizeEntityText(query));
@@ -1800,13 +1785,18 @@ export class SchedulerJobProcessor {
         Number.isFinite(schedulerCreatedAt) &&
         Number.isFinite(keywordCreatedAt) &&
         keywordCreatedAt <= schedulerCreatedAt;
+      const hasReusableDatasetPosts = reusableDatasetPairs.has(
+        `${keyword.id}|${task.platform.toLocaleLowerCase()}`,
+      );
       return {
         ...task,
         params: {
           ...task.params,
           dataset_keyword_id: keyword.id,
           dataset_keyword_preexisting:
-            message.hasPriorExecutions === true || existedBeforeScheduler,
+            (message.hasPriorExecutions === true || existedBeforeScheduler) &&
+            hasReusableDatasetPosts,
+          dataset_keyword_has_relevant_posts: hasReusableDatasetPosts,
           master_topic_id: keyword.masterTopicId,
           crawl_mode: "SCHEDULE_REFRESH",
           dataset_cycle_day: `schedule-${message.executionId}`,
@@ -2767,10 +2757,11 @@ export class SchedulerJobProcessor {
         String(source.url ?? ""),
       )}`;
       const analysisComments = this.rankScheduleComments(scheduleCommentsBySource.get(key) ?? []);
+      const platform = String(source.platform ?? "").toLocaleLowerCase();
       return {
         ...source,
         analysisComments,
-        topComments: analysisComments.slice(0, FINAL_TOP_COMMENT_LIMIT),
+        topComments: analysisComments.slice(0, this.scheduledTopCommentsLimit(message, platform)),
       };
     });
     const sources = await this.withDatasetPostIds(message.workspaceId, scheduleScopedSources);
@@ -2837,7 +2828,7 @@ export class SchedulerJobProcessor {
       const displaySource = { ...source };
       delete displaySource.analysisComments;
       displaySource.topComments = Array.isArray(source.topComments)
-        ? source.topComments.slice(0, FINAL_TOP_COMMENT_LIMIT)
+        ? source.topComments.slice(0, MAX_TOP_COMMENT_LIMIT)
         : [];
       return displaySource;
     });
@@ -4427,7 +4418,6 @@ export class SchedulerJobProcessor {
   private scheduledCommentLimits(
     message: SchedulerQueueMessage,
   ): Partial<Record<"instagram" | "tiktok" | "twitter", number>> {
-    const configured = message.configuration.commentLimits ?? {};
     const enabledPlatforms = new Set<"instagram" | "tiktok" | "twitter">();
     for (const task of message.configuration.tasks ?? []) {
       if (
@@ -4440,14 +4430,24 @@ export class SchedulerJobProcessor {
       enabledPlatforms.add(task.platform);
     }
 
-    // commentLimits is the per-post candidate ceiling. Endpoint actors remain
-    // unchanged; selection and ranking happen only after results are returned.
+    const configured = message.configuration.commentLimits ?? {};
     return Object.fromEntries(
       (["instagram", "tiktok", "twitter"] as const).flatMap((platform) => {
-        const configuredComments = Number(configured[platform] ?? 0);
         if (!enabledPlatforms.has(platform)) return [];
+        const requested = Number(configured[platform]);
+        const fallback = this.scheduledTopCommentsLimit(message);
+        const displayLimit = Math.min(
+          MAX_TOP_COMMENT_LIMIT,
+          Math.max(1, Math.trunc(Number.isFinite(requested) ? requested : fallback)),
+        );
         return [
-          [platform, Math.min(COMMENT_CANDIDATE_LIMIT, Math.max(1, configuredComments || 100))],
+          [
+            platform,
+            Math.min(
+              COMMENT_CANDIDATE_LIMIT,
+              Math.max(SCHEDULER_MIN_COMMENT_CANDIDATES, displayLimit),
+            ),
+          ],
         ];
       }),
     );
@@ -5206,7 +5206,7 @@ export class SchedulerJobProcessor {
             ...(embedded.viewsCount > 0 ? ["views"] : []),
             ...(embedded.sharesCount > 0 ? ["shares"] : []),
           ].filter((value, index, values) => values.indexOf(value) === index),
-          topComments: analysisComments.slice(0, FINAL_TOP_COMMENT_LIMIT),
+          topComments: analysisComments.slice(0, MAX_TOP_COMMENT_LIMIT),
           analysisComments,
         });
       }
@@ -5831,7 +5831,7 @@ export class SchedulerJobProcessor {
           topComments: this.finalTopComments(
             post.comments,
             commentSelectionStrategy,
-            this.scheduledTopCommentsLimit(message),
+            this.scheduledTopCommentsLimit(message, post.platform),
           ),
         });
       }
@@ -5965,7 +5965,7 @@ export class SchedulerJobProcessor {
         // scheduler execution. Dataset Center is used only for post identity
         // and engagement enrichment, never to widen the analysis corpus.
         topComments: Array.isArray(source.topComments)
-          ? source.topComments.slice(0, FINAL_TOP_COMMENT_LIMIT)
+          ? source.topComments.slice(0, MAX_TOP_COMMENT_LIMIT)
           : [],
         analysisComments: Array.isArray(source.analysisComments) ? source.analysisComments : [],
       };
@@ -6063,12 +6063,20 @@ export class SchedulerJobProcessor {
     }));
   }
 
-  private scheduledTopCommentsLimit(message: SchedulerQueueMessage): number {
+  private scheduledTopCommentsLimit(message: SchedulerQueueMessage, platform?: string): number {
+    const perPlatform =
+      platform === "instagram" || platform === "tiktok" || platform === "twitter"
+        ? Number(message.configuration.commentLimits?.[platform])
+        : Number.NaN;
     return Math.min(
       MAX_TOP_COMMENT_LIMIT,
       Math.max(
         1,
-        Math.trunc(Number(message.configuration.topCommentsLimit) || FINAL_TOP_COMMENT_LIMIT),
+        Math.trunc(
+          (Number.isFinite(perPlatform)
+            ? perPlatform
+            : Number(message.configuration.topCommentsLimit)) || FINAL_TOP_COMMENT_LIMIT,
+        ),
       ),
     );
   }

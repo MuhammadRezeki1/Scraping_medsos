@@ -63,7 +63,7 @@ describe("comment selection strategy", () => {
     expect(result.selected).toHaveLength(1);
   });
 
-  it("caps candidates internally at 200 and never returns the full pool to AI", () => {
+  it("caps candidates internally at 100 and never returns more than requested", () => {
     const records = Array.from({ length: 450 }, (_, index) => ({
       id: `comment-${index}`,
       author: `user-${index}`,
@@ -72,8 +72,8 @@ describe("comment selection strategy", () => {
     }));
     const result = selectComments(records, { maxCandidates: 999, selectedLimit: 10 });
 
-    expect(result.candidateCount).toBe(200);
-    expect(result.validCandidateCount).toBe(200);
+    expect(result.candidateCount).toBe(100);
+    expect(result.validCandidateCount).toBe(100);
     expect(result.selected).toHaveLength(10);
   });
 
@@ -87,13 +87,13 @@ describe("comment selection strategy", () => {
 
     const result = selectComments(records, {
       strategy: "top_engagement",
-      maxCandidates: 200,
+      maxCandidates: 50,
       selectedLimit: 50,
     });
 
     expect(result.selected).toHaveLength(50);
     expect(result.selected.map((comment) => comment.likes)).toEqual(
-      Array.from({ length: 50 }, (_, index) => 75 - index),
+      Array.from({ length: 50 }, (_, index) => 50 - index),
     );
   });
 

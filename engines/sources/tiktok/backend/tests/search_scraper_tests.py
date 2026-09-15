@@ -106,6 +106,70 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertIn("offset=20", calls[1])
         self.assertIn("search_id=search-token", calls[1])
 
+    def test_search_pagination_resumes_from_saved_nested_cursor(self) -> None:
+        calls = []
+        state = {"offset": 40, "search_id": "saved-token", "pages": 2}
+        pages = [
+            {
+                "item_list": [{"id": "video-41", "author": {}, "stats": {}}],
+                "extra": {
+                    "has_more": 1,
+                    "cursor": 60,
+                    "search_id": "next-token",
+                },
+            },
+            {
+                "item_list": [{"id": "video-61", "author": {}, "stats": {}}],
+                "pagination": {"hasMore": 0, "cursor": 80},
+            },
+        ]
+
+        def fetch(path, deadline=None):
+            calls.append(path)
+            return pages.pop(0)
+
+        self.scraper._cdp_get_with_retry = fetch
+        with patch("builtins.print"):
+            posts = self.scraper._fetch_via_search_api(
+                "KKB Papua",
+                20,
+                continuation_state=state,
+            )
+
+        self.assertIn("offset=40", calls[0])
+        self.assertIn("search_id=saved-token", calls[0])
+        self.assertIn("offset=60", calls[1])
+        self.assertEqual([post["video_id"] for post in posts], ["video-41", "video-61"])
+        self.assertEqual(state["offset"], 80)
+        self.assertEqual(state["search_id"], "next-token")
+        self.assertEqual(state["pages"], 4)
+        self.assertTrue(state["exhausted"])
+
+    def test_search_without_has_more_metadata_probes_the_next_offset(self) -> None:
+        calls = []
+        pages = [
+            {"item_list": [{"id": "video-1", "author": {}, "stats": {}}]},
+            {"item_list": []},
+        ]
+
+        def fetch(path, deadline=None):
+            calls.append(path)
+            return pages.pop(0)
+
+        self.scraper._cdp_get_with_retry = fetch
+        state = {}
+        with patch("builtins.print"):
+            posts = self.scraper._fetch_via_search_api(
+                "KKB Papua",
+                20,
+                continuation_state=state,
+            )
+
+        self.assertEqual([post["video_id"] for post in posts], ["video-1"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("offset=1", calls[1])
+        self.assertTrue(state["exhausted"])
+
     def test_cdp_fetch_has_a_browser_side_abort_timeout(self) -> None:
         calls = []
 
@@ -151,6 +215,47 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertEqual(result["posts"][0]["video_id"], "video-checkpoint")
         self.assertGreaterEqual(checkpoint.call_count, 2)
         self.assertTrue(checkpoint.call_args.args[0]["success"])
+
+    def test_general_keyword_search_does_not_filter_public_accounts(self) -> None:
+        self.scraper.initialize_browser = lambda: None
+
+        def fetch(_query, _limit, **kwargs):
+            kwargs["continuation_state"].update(
+                {"offset": 20, "search_id": "next", "exhausted": True, "pages": 1}
+            )
+            return [
+                {
+                    "video_id": "public-video",
+                    "username": "warga_biasa",
+                    "create_time": 1,
+                    "play_count": 1,
+                    "comment_count": 1,
+                    "like_count": 1,
+                }
+            ]
+
+        self.scraper._fetch_via_search_api = fetch
+        self.scraper._discover_hashtags = lambda _query: {"hashtags": []}
+        self.scraper._collect_hashtag_posts = lambda *_args: {"posts": []}
+
+        with (
+            patch("tiktok_search_scraper._write_search_checkpoint"),
+            patch("tiktok_search_scraper.time.sleep"),
+            patch("builtins.print"),
+        ):
+            result = self.scraper.search_keyword(
+                "KKB Papua",
+                max_posts=1,
+                media_only=False,
+                official_media_accounts=["detikcom"],
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["posts"][0]["username"], "warga_biasa")
+        self.assertEqual(
+            result["search_diagnostics"]["cursor_watermarks"]["KKB Papua"]["offset"],
+            20,
+        )
 
 
 if __name__ == "__main__":

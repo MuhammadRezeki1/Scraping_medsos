@@ -9,6 +9,7 @@ FIX: sys.path.insert(0, ENGINE_DIR) ditambahkan ke SEMUA generated script
 
 import io
 import csv
+import hashlib
 import os
 import signal
 import subprocess
@@ -87,6 +88,71 @@ def _failure(message: str, data: Optional[dict] = None):
 def _sanitize(name: str) -> str:
     import re
     return re.sub(r'[^A-Za-z0-9._-]', '_', name) or "unknown"
+
+
+def _continuation_file(continuation: dict[str, Any] | None) -> str | None:
+    if not isinstance(continuation, dict):
+        return None
+    execution_id = str(continuation.get("execution_id") or "").strip()
+    query = str(continuation.get("query") or "").strip().casefold()
+    if not execution_id or not query:
+        return None
+    identity = hashlib.sha256(f"{execution_id}\n{query}".encode("utf-8")).hexdigest()
+    directory = os.path.join(ENGINE_DIR, "session", "search_continuations")
+    os.makedirs(directory, exist_ok=True)
+    return os.path.join(directory, f"{identity}.json")
+
+
+def _load_search_continuation(continuation: dict[str, Any] | None) -> dict[str, Any]:
+    current = dict(continuation or {})
+    path = _continuation_file(current)
+    if not path or not os.path.isfile(path):
+        return current
+    try:
+        with open(path, "r", encoding="utf-8") as source:
+            saved = json.load(source)
+    except (OSError, json.JSONDecodeError):
+        return current
+    saved_watermarks = saved.get("cursor_watermarks", {}) if isinstance(saved, dict) else {}
+    current_watermarks = current.get("cursor_watermarks", {})
+    if isinstance(saved_watermarks, dict):
+        current["cursor_watermarks"] = {
+            **saved_watermarks,
+            **(current_watermarks if isinstance(current_watermarks, dict) else {}),
+        }
+    return current
+
+
+def _save_search_continuation(
+    continuation: dict[str, Any] | None,
+    result: dict[str, Any],
+) -> None:
+    path = _continuation_file(continuation)
+    diagnostics = result.get("search_diagnostics", {})
+    watermarks = (
+        diagnostics.get("cursor_watermarks", {})
+        if isinstance(diagnostics, dict)
+        else {}
+    )
+    if not path or not isinstance(watermarks, dict) or not watermarks:
+        return
+    payload = {
+        "version": 1,
+        "execution_id": str((continuation or {}).get("execution_id") or ""),
+        "query": str((continuation or {}).get("query") or ""),
+        "updated_at": datetime.now().isoformat(),
+        "cursor_watermarks": watermarks,
+    }
+    temporary_path = f"{path}.partial"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as output:
+            json.dump(payload, output, ensure_ascii=False, indent=2, default=str)
+        os.replace(temporary_path, path)
+    except OSError:
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
 
 # ============================================================================
 # REQUEST MODELS
@@ -386,6 +452,7 @@ def _run_search_keyword(
     env_overrides: Optional[dict[str, str]] = None,
     require_all_terms: bool = False,
     timeout_cap_seconds: Optional[int] = None,
+    continuation: Optional[dict[str, Any]] = None,
 ) -> dict:
     script = f"""
 import json
@@ -397,6 +464,7 @@ with TikTokSearchScraper() as scraper:
         media_only={bool(media_only)},
         official_media_accounts={json.dumps(official_media_accounts or [])},
         require_all_terms={bool(require_all_terms)},
+        continuation=json.loads({json.dumps(json.dumps(continuation or {}, ensure_ascii=False))}),
     )
     payload = json.dumps(result, ensure_ascii=False, default=str)
     with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
@@ -675,6 +743,16 @@ def _merge_parallel_results(
         if isinstance(result.get("search_diagnostics"), dict)
     ]
     if diagnostics:
+        cursor_watermarks = {
+            str(query): state
+            for diagnostic in diagnostics
+            for query, state in (
+                diagnostic.get("cursor_watermarks", {}).items()
+                if isinstance(diagnostic.get("cursor_watermarks"), dict)
+                else []
+            )
+            if isinstance(state, dict)
+        }
         planned_queries = list(
             dict.fromkeys(
                 str(query)
@@ -708,6 +786,7 @@ def _merge_parallel_results(
                 for diagnostic in diagnostics
             ),
             "deadline_reached": deadline_reached,
+            "cursor_watermarks": cursor_watermarks,
             "stop_reason": (
                 "target_reached"
                 if len(posts) >= limit
@@ -792,6 +871,7 @@ def _run_parallel_search(
                 official_media_accounts,
                 require_all_terms=require_all_terms,
                 timeout_cap_seconds=timeout_cap,
+                continuation=continuation,
             )
         )
         return _merge_parallel_results(
@@ -834,6 +914,7 @@ def _run_parallel_search(
             env,
             require_all_terms,
             timeout_cap_seconds=timeout_cap,
+            continuation=continuation,
         )
 
     # TikTok uses one browser/session at a time. A successful lane completes
@@ -1004,6 +1085,7 @@ def search_hashtag_endpoint(req: SearchHashtagRequest):
 def search_keyword_endpoint(req: SearchKeywordRequest):
     max_posts = max(1, min(req.max_posts, 500))
     request_deadline = time.monotonic() + TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS
+    continuation = _load_search_continuation(req.continuation)
     try:
         with exclusive_browser_execution():
             result = _run_parallel_search(
@@ -1019,9 +1101,10 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 exclude_post_ids=req.exclude_post_ids[:1000],
                 unique_candidate_target=req.unique_candidate_target,
                 new_candidate_target=req.new_candidate_target,
-                continuation=req.continuation,
+                continuation=continuation,
                 request_deadline_monotonic=request_deadline,
             )
+        _save_search_continuation(continuation, result)
         diagnostics = result.get("search_diagnostics", {})
         print(
             "[tiktok-search-diagnostics] "

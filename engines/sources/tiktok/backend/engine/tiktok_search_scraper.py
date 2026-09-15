@@ -557,6 +557,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         max_posts: int,
         search_type: str = "general",
         deadline: Optional[float] = None,
+        continuation_state: Optional[Dict] = None,
     ) -> List[Dict]:
         """
         Fetch via TikTok search API.
@@ -565,8 +566,18 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         print(Fore.CYAN + f"   📡 [Strategy 2: Search API] '{query}'")
         posts:   List[Dict] = []
         seen:    set        = set()
-        offset:  int        = 0
-        search_id           = ""
+        state = continuation_state if isinstance(continuation_state, dict) else {}
+        if state.get("exhausted") is True:
+            return posts
+        try:
+            offset = max(0, int(state.get("offset", 0) or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        search_id = str(state.get("search_id", "") or "").strip()
+        try:
+            starting_pages = max(0, int(state.get("pages", 0) or 0))
+        except (TypeError, ValueError):
+            starting_pages = 0
         page_num             = 0
         max_pages            = min(50, (max_posts // 10) + 5)
 
@@ -598,6 +609,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 if not data:
                     break
 
+            current_offset = offset
+            current_search_id = search_id
+
             # Bisa ada di item_list atau data
             items = (
                 data.get("item_list", [])
@@ -616,6 +630,12 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
             if not actual_items:
                 print(Fore.GREEN + f"   ✅ Search API: halaman terakhir ({len(posts)} posts)")
+                state.update({
+                    "offset": current_offset,
+                    "search_id": current_search_id,
+                    "exhausted": True,
+                    "pages": starting_pages + page_num,
+                })
                 break
 
             added = 0
@@ -634,16 +654,23 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
             print(Fore.CYAN + f"   📡 Search API page {page_num}: +{added} (total {len(posts)})")
 
-            has_more_value = data.get("has_more", data.get("hasMore", False))
-            has_more = (
-                has_more_value is True
-                or str(has_more_value).strip().lower() in {"1", "true", "yes"}
+            # TikTok has returned pagination metadata at several nesting
+            # levels over time. Read all known envelopes before deciding that
+            # a one-page response is exhausted.
+            pagination_sources = [data]
+            for key in ("extra", "log_pb", "pagination", "cursor_info", "data"):
+                value = data.get(key)
+                if isinstance(value, dict):
+                    pagination_sources.append(value)
+            has_more_value = next(
+                (
+                    source.get(key)
+                    for source in pagination_sources
+                    for key in ("has_more", "hasMore", "has_next", "hasNext")
+                    if source.get(key) is not None
+                ),
+                None,
             )
-            pagination_sources = [
-                data,
-                data.get("extra") if isinstance(data.get("extra"), dict) else {},
-                data.get("log_pb") if isinstance(data.get("log_pb"), dict) else {},
-            ]
             next_search_id = next(
                 (
                     str(source.get(key)).strip()
@@ -657,9 +684,10 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 search_id = next_search_id
             cursor_value = next(
                 (
-                    source.get("cursor")
+                    source.get(key)
                     for source in pagination_sources
-                    if source.get("cursor") is not None
+                    for key in ("cursor", "next_cursor", "nextCursor")
+                    if source.get(key) is not None
                 ),
                 None,
             )
@@ -677,7 +705,23 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             except (TypeError, ValueError):
                 next_offset = 0
             offset = next_offset if next_offset > offset else offset + len(actual_items)
-            if not has_more or added == 0:
+            has_more = (
+                has_more_value is True
+                or str(has_more_value).strip().lower() in {"1", "true", "yes"}
+            )
+            if has_more_value is None:
+                has_more = (
+                    offset > current_offset
+                    or (bool(search_id) and search_id != current_search_id)
+                )
+            exhausted = not has_more or added == 0
+            state.update({
+                "offset": offset,
+                "search_id": search_id,
+                "exhausted": exhausted,
+                "pages": starting_pages + page_num,
+            })
+            if exhausted:
                 break
 
             time.sleep(random.uniform(1.5, 2.5))
@@ -1252,6 +1296,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         media_only: bool = True,
         official_media_accounts: Optional[List[str]] = None,
         require_all_terms: bool = False,
+        continuation: Optional[Dict] = None,
     ) -> Dict:
         """
         Temukan kandidat melalui keyword, hashtag, dan related hashtag yang
@@ -1286,6 +1331,16 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             normalized_query = " ".join(re.findall(r"[A-Za-z0-9]+", kw)).lower()
             seen: set  = set()
             agg:  List[Dict] = []
+            raw_watermarks = (
+                continuation.get("cursor_watermarks", {})
+                if isinstance(continuation, dict)
+                else {}
+            )
+            cursor_watermarks: Dict[str, Dict] = {
+                str(query)[:200]: dict(state)
+                for query, state in raw_watermarks.items()
+                if isinstance(query, str) and isinstance(state, dict)
+            }
 
             def _add(posts_list: List[Dict], source_tag: str):
                 count = 0
@@ -1319,6 +1374,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 "planned_queries": direct_queries,
                 "executed_queries": 0,
                 "budget_seconds": KEYWORD_SEARCH_BUDGET_SECONDS,
+                "cursor_watermarks": cursor_watermarks,
             }
 
             def _checkpoint(stop_reason: str = "in_progress") -> None:
@@ -1372,6 +1428,23 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 )
                 if media_only and trusted_count >= max_posts:
                     break
+                query_state = cursor_watermarks.setdefault(direct_query, {})
+                if query_state.get("exhausted") is True:
+                    result["searched_sources"].append({
+                        "query": direct_query[:80],
+                        "method": "search_api_cursor",
+                        "fetched": 0,
+                        "requested_limit": 0,
+                        "duration_ms": 0,
+                        "resumed": True,
+                        "exhausted": True,
+                    })
+                    continue
+                resumed_from_cursor = bool(
+                    query_state.get("offset")
+                    or query_state.get("search_id")
+                    or query_state.get("pages")
+                )
                 print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
                 remaining = max(5, max_posts - trusted_count)
                 query_limit = remaining
@@ -1389,6 +1462,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     direct_query,
                     query_limit,
                     deadline=query_deadline,
+                    continuation_state=query_state,
                 )
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
                 result["searched_sources"].append({
@@ -1397,6 +1471,9 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     "fetched": added_direct,
                     "requested_limit": query_limit,
                     "duration_ms": round((time.monotonic() - query_started_at) * 1000),
+                    "resumed": resumed_from_cursor,
+                    "next_offset": int(query_state.get("offset", 0) or 0),
+                    "exhausted": query_state.get("exhausted") is True,
                 })
                 result["search_diagnostics"]["executed_queries"] += 1
                 _checkpoint()

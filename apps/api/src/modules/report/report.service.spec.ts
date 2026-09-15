@@ -570,6 +570,7 @@ describe("ReportService scraping", () => {
           likesCount: 100,
         },
       ],
+      commentBudgetsPerPost: { instagram: 50 },
     });
 
     expect(engines.crawl).toHaveBeenCalledWith(
@@ -580,8 +581,8 @@ describe("ReportService scraping", () => {
         actor: "reels_comments",
         params: {
           reel_url: "https://www.instagram.com/reel/Example123/",
-          max_comments: 100,
-          adaptive: true,
+          max_comments: 50,
+          adaptive: false,
           allow_partial_results: true,
           batch_size: 20,
           confidence_threshold: 0.92,
@@ -591,7 +592,7 @@ describe("ReportService scraping", () => {
         commentSelection: {
           strategy: "representative",
           keyword: "Prabowo Subianto",
-          maxCandidates: 100,
+          maxCandidates: 50,
         },
       }),
     );
@@ -609,6 +610,7 @@ describe("ReportService scraping", () => {
           commentsCount: 436,
         },
       ],
+      commentBudgetsPerPost: { instagram: 50 },
     });
 
     expect(engines.crawl).toHaveBeenCalledWith(
@@ -619,7 +621,7 @@ describe("ReportService scraping", () => {
         actor: "post_comments_only",
         params: expect.objectContaining({
           post_url: "https://www.instagram.com/p/ExamplePost/",
-          max_comments: 100,
+          max_comments: 50,
           allow_partial_results: true,
           expected_comment_count: 436,
         }),
@@ -678,6 +680,7 @@ describe("ReportService scraping", () => {
             commentsCount: 305,
           },
         ],
+        commentBudgetsPerPost: { instagram: 50 },
       },
       { retryCount: 3, finalRecovery: true },
     );
@@ -688,7 +691,7 @@ describe("ReportService scraping", () => {
       "instagram",
       expect.objectContaining({
         params: expect.objectContaining({
-          adaptive: true,
+          adaptive: false,
           allow_partial_results: true,
           exhaustive_fallback: true,
           expected_comment_count: 305,
@@ -710,6 +713,7 @@ describe("ReportService scraping", () => {
           commentsCount: 275,
         },
       ],
+      commentBudgetsPerPost: { tiktok: 50 },
     });
 
     expect(engines.crawl).toHaveBeenCalledWith(
@@ -719,9 +723,9 @@ describe("ReportService scraping", () => {
       expect.objectContaining({
         actor: "video_comments",
         params: expect.objectContaining({
-          max_comments: 100,
-          adaptive_maximum: 100,
-          adaptive: true,
+          max_comments: 50,
+          adaptive_maximum: 50,
+          adaptive: false,
           expected_comment_count: 275,
         }),
       }),
@@ -729,10 +733,43 @@ describe("ReportService scraping", () => {
         commentSelection: {
           strategy: "representative",
           keyword: "Bahlil",
-          maxCandidates: 100,
+          maxCandidates: 50,
         },
       }),
     );
+  });
+
+  it("forwards a custom 100-comment pool to every social engine", async () => {
+    await service.enrichDatasetComments("workspace-1", "user-1", {
+      investigationId: "investigation-1",
+      sources: [
+        {
+          platform: "instagram",
+          url: "https://www.instagram.com/p/FullPool/",
+          query: "Bahlil",
+        },
+        {
+          platform: "tiktok",
+          url: "https://www.tiktok.com/@omega/video/456",
+          query: "Bahlil",
+        },
+        {
+          platform: "twitter",
+          url: "https://x.com/omega/status/456",
+          query: "Bahlil",
+        },
+      ],
+      commentBudgetsPerPost: { instagram: 100, tiktok: 100, twitter: 100 },
+    });
+
+    expect(engines.crawl).toHaveBeenCalledTimes(3);
+    for (const call of engines.crawl.mock.calls) {
+      expect(call[3].params).toEqual(expect.objectContaining({ adaptive: false }));
+      expect(call[4].commentSelection).toEqual(expect.objectContaining({ maxCandidates: 100 }));
+    }
+    expect(engines.crawl.mock.calls[0]?.[3].params.max_comments).toBe(100);
+    expect(engines.crawl.mock.calls[1]?.[3].params.adaptive_maximum).toBe(100);
+    expect(engines.crawl.mock.calls[2]?.[3].params.limit).toBe(100);
   });
 
   it("carries the Dataset post identity and canonical tweet URL into comment jobs", async () => {
@@ -746,6 +783,7 @@ describe("ReportService scraping", () => {
           query: "Prabowo Subianto",
         },
       ],
+      commentBudgetsPerPost: { twitter: 50 },
     });
 
     expect(engines.crawl).toHaveBeenCalledWith(
@@ -758,14 +796,14 @@ describe("ReportService scraping", () => {
           dataset_post_id: "dataset-tweet-1",
           tweet_id: "123456789",
           tweet_url: "https://x.com/omega/status/123456789",
-          adaptive: true,
+          adaptive: false,
         }),
       }),
       expect.objectContaining({
         commentSelection: {
           strategy: "representative",
           keyword: "Prabowo Subianto",
-          maxCandidates: 100,
+          maxCandidates: 50,
         },
       }),
     );

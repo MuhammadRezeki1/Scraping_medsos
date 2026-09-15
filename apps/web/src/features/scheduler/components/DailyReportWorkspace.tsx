@@ -41,6 +41,7 @@ import {
 
 type DailySource = NonNullable<SchedulerExecutionDetail["dailyReport"]>["sources"][number];
 type PlatformFilter = "all" | "instagram" | "tiktok" | "twitter" | "news";
+type SocialCommentLimits = Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
 type SubjectFilter = "all" | string;
 type PeriodFilter = "7d" | "14d" | "30d" | "all";
 type SortField = "engagementCount" | "likesCount" | "commentsCount" | "viewsCount" | "sharesCount";
@@ -64,6 +65,7 @@ export function DailyReportWorkspace({
   preloadedSources,
   maxPostsPerPlatform = 50,
   topCommentsLimit = 10,
+  commentLimits,
   displayFilters,
   scheduleDateFrom,
   scheduleDateTo,
@@ -79,6 +81,7 @@ export function DailyReportWorkspace({
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   topCommentsLimit?: number | undefined;
+  commentLimits?: SocialCommentLimits;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
@@ -86,7 +89,7 @@ export function DailyReportWorkspace({
   scheduleDateRangeMode?: "rolling" | "custom";
 }) {
   const displayedTopCommentsLimit = Math.min(
-    10,
+    100,
     Math.max(1, Math.trunc(Number(topCommentsLimit) || 10)),
   );
   const report = selectedReport ?? detail.dailyReport;
@@ -130,13 +133,22 @@ export function DailyReportWorkspace({
   );
 
   const sourceSets = useMemo(() => {
+    // `liveSources` is the persisted selection snapshot produced by the API.
+    // While an execution is active we may also merge raw job/preload rows for
+    // progressive rendering, but those raw rows still need the client-side
+    // guard. Never re-filter an API-selected row: doing so made e.g. a
+    // `#gempabumi` TikTok row disappear because the UI expected two separate
+    // tokens (`gempa` + `bumi`) even though the backend had already accepted it.
+    const authoritativeLiveSourceKeys = new Set(
+      (detail.liveSources ?? []).flatMap(dailySourceKeys),
+    );
     const searchSources = detail.jobs
       .filter((job) => !isCommentJob(job))
       .flatMap((job) => jobSources(job, configuredQuery));
     const finalReportSources = report?.sources ?? [];
     const hasFinalSnapshot = !executionActive && Boolean(report);
     const availableSources = hasFinalSnapshot
-      ? mergeDailySources(finalReportSources, displayedTopCommentsLimit)
+      ? mergeDailySources(finalReportSources, commentLimits, displayedTopCommentsLimit)
       : mergeDailySources(
           [
             ...(preloadedSources ?? []),
@@ -144,13 +156,15 @@ export function DailyReportWorkspace({
             ...(detail.liveSources ?? []),
             ...finalReportSources,
           ],
+          commentLimits,
           displayedTopCommentsLimit,
         );
     const normalizedSources = mergeLiveComments(
       availableSources,
       detail.jobs,
+      commentLimits,
       displayedTopCommentsLimit,
-    ).map((source) => normalizeSource(source, displayedTopCommentsLimit));
+    ).map((source) => normalizeSource(source, commentLimits, displayedTopCommentsLimit));
     // Completed reports are already selected by the API. Applying the current
     // scheduler filters again can discard evidence from an older execution.
     const eligibleSources = hasFinalSnapshot
@@ -161,7 +175,8 @@ export function DailyReportWorkspace({
           )
           .filter((source) =>
             queryMode === "all_terms" && configuredQuery
-              ? sourceContainsAllTerms(source, configuredQuery)
+              ? dailySourceKeys(source).some((key) => authoritativeLiveSourceKeys.has(key)) ||
+                sourceContainsAllTerms(source, configuredQuery)
               : true,
           );
     const allSources = eligibleSources;
@@ -191,6 +206,7 @@ export function DailyReportWorkspace({
     };
   }, [
     configuredQuery,
+    commentLimits,
     detail.jobs,
     detail.liveSources,
     displayedTopCommentsLimit,
@@ -861,11 +877,47 @@ function canonicalSourceUrl(value: string): string {
     .toLocaleLowerCase();
 }
 
-function mergeDailySources(sources: DailySource[], topCommentsLimit: number): DailySource[] {
+function dailySourceKey(source: Pick<DailySource, "platform" | "url" | "datasetPostId">): string {
+  return dailySourceKeys(source)[0] ?? "";
+}
+
+function dailySourceKeys(
+  source: Pick<DailySource, "platform" | "url" | "datasetPostId">,
+): string[] {
+  const prefix = `${normalizePlatform(source.platform)}|`;
+  const identities = [
+    canonicalSourceUrl(source.url),
+    String(source.datasetPostId ?? "")
+      .trim()
+      .toLocaleLowerCase(),
+  ].filter(Boolean);
+  return [...new Set(identities.map((identity) => `${prefix}${identity}`))];
+}
+
+function commentLimitForPlatform(
+  platform: string,
+  commentLimits: SocialCommentLimits | undefined,
+  fallback: number,
+): number {
+  const normalized = normalizePlatform(platform);
+  const configured =
+    normalized === "instagram" || normalized === "tiktok" || normalized === "twitter"
+      ? Number(commentLimits?.[normalized])
+      : Number.NaN;
+  return Math.min(
+    100,
+    Math.max(1, Math.trunc((Number.isFinite(configured) ? configured : fallback) || 10)),
+  );
+}
+
+function mergeDailySources(
+  sources: DailySource[],
+  commentLimits: SocialCommentLimits | undefined,
+  topCommentsLimit: number,
+): DailySource[] {
   const merged = new Map<string, DailySource>();
   for (const [index, source] of sources.entries()) {
-    const identity = canonicalSourceUrl(source.url) || String(source.datasetPostId ?? "").trim();
-    const key = identity ? `${normalizePlatform(source.platform)}|${identity}` : `source:${index}`;
+    const key = dailySourceKey(source) || `source:${index}`;
     const current = merged.get(key);
     if (!current) {
       merged.set(key, {
@@ -902,7 +954,7 @@ function mergeDailySources(sources: DailySource[], topCommentsLimit: number): Da
           return true;
         })
         .sort((left, right) => right.likes - left.likes)
-        .slice(0, topCommentsLimit),
+        .slice(0, commentLimitForPlatform(source.platform, commentLimits, topCommentsLimit)),
     });
   }
   return [...merged.values()];
@@ -911,6 +963,7 @@ function mergeDailySources(sources: DailySource[], topCommentsLimit: number): Da
 function mergeLiveComments(
   sources: DailySource[],
   jobs: SchedulerExecutionDetail["jobs"],
+  commentLimits: SocialCommentLimits | undefined,
   topCommentsLimit: number,
 ): DailySource[] {
   const merged = sources.map((source) => ({
@@ -971,7 +1024,7 @@ function mergeLiveComments(
       ...comments.filter((comment) => !existing.has(`${comment.author}|${comment.text}`)),
     ]
       .sort((left, right) => right.likes - left.likes)
-      .slice(0, topCommentsLimit);
+      .slice(0, commentLimitForPlatform(source.platform, commentLimits, topCommentsLimit));
     source.commentsCount = Math.max(source.commentsCount, records.length);
   }
   return merged;
@@ -1123,7 +1176,11 @@ function jobSources(
   });
 }
 
-function normalizeSource(source: DailySource, topCommentsLimit: number) {
+function normalizeSource(
+  source: DailySource,
+  commentLimits: SocialCommentLimits | undefined,
+  topCommentsLimit: number,
+) {
   const platform = normalizePlatform(source.platform);
   const embedded = embeddedEngagement(source.caption || "");
   const likesCount = numericMetric(source.likesCount);
@@ -1153,7 +1210,7 @@ function normalizeSource(source: DailySource, topCommentsLimit: number) {
     topComments: Array.isArray(source.topComments)
       ? [...source.topComments]
           .sort((left, right) => right.likes - left.likes)
-          .slice(0, topCommentsLimit)
+          .slice(0, commentLimitForPlatform(platform, commentLimits, topCommentsLimit))
       : [],
   };
 }

@@ -275,7 +275,7 @@ export class IpoleksosbudhankamScheduleService implements OnApplicationBootstrap
       context: `[IPOLEKSOSBUDHANKAM:${gatra.key}] ${gatra.context}`,
       excludedTerms: gatra.excludedTerms,
       includeTopComments: true,
-      commentLimits: { instagram: 100, tiktok: 100, twitter: 100 },
+      commentLimits: { instagram: 50, tiktok: 50, twitter: 50 },
       scheduleTimes: [{ hour, minute }],
       tasks,
       timezone,

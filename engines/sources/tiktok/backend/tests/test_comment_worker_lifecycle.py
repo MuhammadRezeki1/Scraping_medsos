@@ -378,8 +378,8 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
         self.assertEqual(captured["max_total"], 100)
         self.assertEqual(captured["confidence_threshold"], 0.92)
         self.assertEqual(captured["soft_timeout_seconds"], 55)
-        self.assertEqual(captured["hard_timeout_seconds"], 75)
-        self.assertEqual(captured["bridge_timeout"], 95)
+        self.assertEqual(captured["hard_timeout_seconds"], 240)
+        self.assertEqual(captured["bridge_timeout"], 260)
 
     def test_fifty_candidates_can_finish_at_high_confidence_and_publish_top_ten(self) -> None:
         first_batch = [
@@ -396,7 +396,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             first_batch,
             previous_top_keys=None,
             declared_total=100,
-            max_total=100,
+            max_total=50,
             batch_count=1,
         )
         low_engagement = [
@@ -413,7 +413,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             first_batch + low_engagement,
             previous_top_keys=first["top_keys"],
             declared_total=100,
-            max_total=100,
+            max_total=50,
             batch_count=2,
         )
 
@@ -449,7 +449,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
         self.assertFalse(result["retrieval"]["partial"])
         self.assertNotIn("error", result)
 
-    def test_checkpoint_stops_after_two_consecutive_stable_comparisons(self) -> None:
+    def test_checkpoint_stops_after_two_batches_when_top_ten_is_stable(self) -> None:
         scraper = StableCheckpointScraper()
         with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
             "tiktok_scraper_checkpoint.load_snapshot", return_value={}
@@ -457,7 +457,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             result = scraper.scrape_all_checkpointed(
                 "https://www.tiktok.com/@example/video/123",
                 batch_size=20,
-                max_total=100,
+                max_total=50,
                 analyze_sentiment=False,
                 adaptive=True,
                 confidence_threshold=0.92,
@@ -467,11 +467,12 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
                 hard_timeout_seconds=75,
             )
 
-        self.assertEqual(scraper.fetch_calls, 3)
-        self.assertEqual(result["comments_count"], 10)
+        self.assertEqual(scraper.fetch_calls, 2)
+        self.assertEqual(result["comments_count"], 40)
+        self.assertEqual(len(result["representative_comments"]), 10)
         self.assertEqual(result["retrieval"]["stop_reason"], "CONFIDENCE_REACHED")
-        self.assertEqual(result["adaptive_retrieval"]["candidate_count"], 60)
-        self.assertEqual(result["adaptive_retrieval"]["stable_batch_count"], 2)
+        self.assertEqual(result["adaptive_retrieval"]["candidate_count"], 40)
+        self.assertEqual(result["adaptive_retrieval"]["stable_batch_count"], 1)
 
     def test_sustained_stability_can_stop_before_full_candidate_budget(self) -> None:
         state = {
@@ -480,7 +481,7 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             "confidence_score": 0.86,
             "coverage": 0.60,
         }
-        self.assertFalse(
+        self.assertTrue(
             should_stop_adaptive(
                 state,
                 confidence_threshold=0.92,
@@ -488,12 +489,12 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
                 stable_batch_count=1,
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             should_stop_adaptive(
-                state,
+                {**state, "quality_count": 39},
                 confidence_threshold=0.92,
                 batch_count=3,
-                stable_batch_count=2,
+                stable_batch_count=1,
             )
         )
 

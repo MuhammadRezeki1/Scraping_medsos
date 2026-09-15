@@ -243,7 +243,7 @@ class UnifiedVideoScrapeRequest(BaseModel):
 class CheckpointVideoScrapeRequest(BaseModel):
     url: str
     batch_size: int = Field(default=300, ge=20, le=1000)
-    max_total: int = Field(default=2000, ge=20, le=20000)
+    max_total: int = Field(default=10, ge=1, le=100)
     sort_type: int = Field(default=0, ge=0, le=5)
     cooldown_min: int = Field(default=10, ge=0, le=300)
     cooldown_max: int = Field(default=20, ge=0, le=600)
@@ -685,7 +685,15 @@ def _scrape_video_checkpoint_engine(
         cooldown_min = 0
         cooldown_max = 0
     soft_timeout = max(1, int(os.environ.get("TIKTOK_COMMENT_SOFT_TIMEOUT_SECONDS", "150")))
-    hard_timeout = max(soft_timeout, int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "180")))
+    # A deployment override previously reduced the bridge deadline to 143s,
+    # killing a healthy lane before the scraper could serialize its soft-
+    # deadline/partial result. Keep enough room below the API's 300s per-job
+    # limit for orderly completion and cancellation.
+    hard_timeout = max(
+        240,
+        soft_timeout,
+        int(os.environ.get("TIKTOK_COMMENT_HARD_TIMEOUT_SECONDS", "240")),
+    )
     # Worker startup and IPC begin before the scraper starts its own deadline.
     # Leave a grace window so the scraper can serialize a confidence, soft-
     # deadline, or empty result instead of being killed while returning it.
@@ -697,7 +705,7 @@ def _scrape_video_checkpoint_engine(
         {
             "url": url,
             "batch_size": 20,
-            # Collect at most 100 candidates, then publish only the stable Top 10.
+            # The API owns the requested per-platform count (1-100).
             "max_total": min(100, max(1, int(max_total))),
             "sort_type": int(sort_type),
             "cooldown_min": int(cooldown_min),

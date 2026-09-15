@@ -104,7 +104,7 @@ const DailyReportWorkspace = dynamic(
 const SEARCH_PLATFORM_OPTIONS: SourcePlatform[] = ["instagram", "tiktok", "twitter", "news"];
 const SCHEDULER_POST_MIN = 1;
 const SCHEDULER_POST_MAX = 50;
-const TOP_COMMENTS_MAX = 50;
+const TOP_COMMENTS_MAX = 100;
 const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
 const SCHEDULER_DRAFT_VERSION = 4;
 const SCHEDULER_TODAY_LIMIT_ERROR = "Tanggal selesai tidak boleh melewati hari ini";
@@ -147,7 +147,7 @@ function CompactTabs({
             >
               {item.icon ? <span className={active ? "text-primary" : ""}>{item.icon}</span> : null}
               <span>{item.label}</span>
-              {typeof item.badge === "number" ? (
+              {typeof item.badge === "number" && item.badge > 0 ? (
                 <span
                   className={`rounded-full px-2 py-0.5 font-mono text-[10px] tabular-nums ${
                     active ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
@@ -271,20 +271,26 @@ type CommentSelectionStrategy =
   "representative" | "top_engagement" | "latest_activity" | "deep_investigation";
 type CommentBudgets = Record<SocialPlatform, number>;
 const DEFAULT_COMMENT_BUDGETS: CommentBudgets = {
-  instagram: 100,
-  tiktok: 100,
-  twitter: 100,
+  instagram: 10,
+  tiktok: 10,
+  twitter: 10,
 };
-const COMMENT_BUDGET_CAPS: CommentBudgets = {
-  instagram: 200,
-  tiktok: 200,
-  twitter: 200,
-};
-const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
-  instagram: "Instagram",
-  tiktok: "TikTok",
-  twitter: "X / Twitter",
-};
+
+function normalizedCommentBudgets(
+  value?: Partial<CommentBudgets>,
+  fallback = DEFAULT_COMMENT_BUDGETS.instagram,
+): CommentBudgets {
+  return Object.fromEntries(
+    (["instagram", "tiktok", "twitter"] as const).map((platform) => [
+      platform,
+      Math.min(TOP_COMMENTS_MAX, Math.max(1, Math.trunc(Number(value?.[platform]) || fallback))),
+    ]),
+  ) as CommentBudgets;
+}
+
+function maximumCommentBudget(value: CommentBudgets): number {
+  return Math.max(value.instagram, value.tiktok, value.twitter);
+}
 
 function schedulerCommentStrategy(value: unknown): CommentSelectionStrategy {
   return value === "latest_activity" ? "latest_activity" : "top_engagement";
@@ -1118,10 +1124,12 @@ export function SchedulerView() {
         setDateFrom(fallbackWindow.from);
         setDateTo(fallbackWindow.to);
         setIncludeTopComments(draft.includeTopComments !== false);
-        setTopCommentsLimit(
-          Math.min(TOP_COMMENTS_MAX, Math.max(1, Math.trunc(Number(draft.topCommentsLimit) || 10))),
+        const restoredCommentLimits = normalizedCommentBudgets(
+          draft.commentLimits,
+          Number(draft.topCommentsLimit) || 10,
         );
-        setCommentLimits({ ...DEFAULT_COMMENT_BUDGETS, ...draft.commentLimits });
+        setTopCommentsLimit(maximumCommentBudget(restoredCommentLimits));
+        setCommentLimits(restoredCommentLimits);
         setCommentSelectionStrategy(schedulerCommentStrategy(draft.commentSelectionStrategy));
         setScheduleTimes(
           Array.isArray(draft.scheduleTimes) && draft.scheduleTimes.length > 0
@@ -1394,26 +1402,14 @@ export function SchedulerView() {
     setDateFrom(configuration.dateFrom);
     setDateTo(configuration.dateTo);
     setIncludeTopComments(configuration.includeTopComments === true);
-    setTopCommentsLimit(
-      Math.min(
-        TOP_COMMENTS_MAX,
-        Math.max(1, Math.trunc(Number(configuration.topCommentsLimit) || 10)),
-      ),
+    const restoredCommentLimits = normalizedCommentBudgets(
+      configuration.type === "engine_actor_group" ? configuration.commentLimits : undefined,
+      configuration.type === "engine_actor_group"
+        ? Number(configuration.topCommentsLimit) || 10
+        : 10,
     );
-    setCommentLimits({
-      instagram: Math.min(
-        COMMENT_BUDGET_CAPS.instagram,
-        Math.max(1, Math.trunc(Number(configuration.commentLimits?.instagram ?? 100))),
-      ),
-      tiktok: Math.min(
-        COMMENT_BUDGET_CAPS.tiktok,
-        Math.max(1, Math.trunc(Number(configuration.commentLimits?.tiktok ?? 100))),
-      ),
-      twitter: Math.min(
-        COMMENT_BUDGET_CAPS.twitter,
-        Math.max(1, Math.trunc(Number(configuration.commentLimits?.twitter ?? 100))),
-      ),
-    });
+    setTopCommentsLimit(maximumCommentBudget(restoredCommentLimits));
+    setCommentLimits(restoredCommentLimits);
     setCommentSelectionStrategy(schedulerCommentStrategy(configuration.commentSelectionStrategy));
     setScheduleTimes((configuration.scheduleTimes ?? []).slice(0, 2));
     setFrequencyMode(configuration.recurrenceMode ?? "daily");
@@ -1477,7 +1473,7 @@ export function SchedulerView() {
       effectiveDateWindow.to,
       analysisContext,
       can("report.comments.enrich") && includeTopComments,
-      topCommentsLimit,
+      maximumCommentBudget(commentLimits),
       commentLimits,
       commentSelectionStrategy,
       scheduleTimes,
@@ -2357,24 +2353,52 @@ export function SchedulerView() {
 
                   {includeTopComments && (
                     <div className="space-y-4 border-t border-border pt-4">
-                      <label className="flex items-center gap-3 text-xs text-muted-foreground">
-                        <span>Jumlah komentar ditampilkan per posting</span>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={TOP_COMMENTS_MAX}
-                          value={topCommentsLimit}
-                          onChange={(event) =>
-                            setTopCommentsLimit(
-                              Math.min(
-                                TOP_COMMENTS_MAX,
-                                Math.max(1, Math.trunc(Number(event.target.value) || 1)),
-                              ),
-                            )
-                          }
-                          className="h-9 w-20 font-mono"
-                        />
-                      </label>
+                      <fieldset className="space-y-2">
+                        <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
+                          Jumlah komentar per platform
+                        </legend>
+                        <p className="text-[10px] leading-relaxed text-muted-foreground">
+                          Angka ini menentukan jumlah komentar yang ditampilkan per posting. Untuk
+                          input di bawah 50, engine tetap mengambil maksimal 50 kandidat lalu
+                          memilih komentar terbaik. Input 50-100 memakai angka tersebut sebagai
+                          batas pengambilan dan tampilan.
+                        </p>
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          {(
+                            [
+                              { platform: "instagram", label: "Instagram" },
+                              { platform: "tiktok", label: "TikTok" },
+                              { platform: "twitter", label: "X / Twitter" },
+                            ] as const
+                          )
+                            .filter(({ platform }) => selectedPlatforms.includes(platform))
+                            .map(({ platform, label }) => (
+                              <label
+                                key={platform}
+                                className="space-y-2 rounded-lg border border-border bg-background p-3 text-xs text-muted-foreground"
+                              >
+                                <span className="block font-semibold text-foreground">{label}</span>
+                                <Input
+                                  aria-label={`Jumlah komentar ${label}`}
+                                  type="number"
+                                  min={1}
+                                  max={TOP_COMMENTS_MAX}
+                                  value={commentLimits[platform]}
+                                  onChange={(event) => {
+                                    const nextValue = Math.min(
+                                      TOP_COMMENTS_MAX,
+                                      Math.max(1, Math.trunc(Number(event.target.value) || 1)),
+                                    );
+                                    const next = { ...commentLimits, [platform]: nextValue };
+                                    setCommentLimits(next);
+                                    setTopCommentsLimit(maximumCommentBudget(next));
+                                  }}
+                                  className="h-9 font-mono"
+                                />
+                              </label>
+                            ))}
+                        </div>
+                      </fieldset>
                       <fieldset className="space-y-2">
                         <legend className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
                           Strategi Pemilihan
@@ -2426,65 +2450,10 @@ export function SchedulerView() {
                           ))}
                         </div>
                       </fieldset>
-                      <div className="space-y-2">
-                        <p className="font-mono text-xs font-bold uppercase tracking-wider text-foreground">
-                          Jumlah Maksimal Kandidat
-                        </p>
-                        <p className="text-[10px] leading-relaxed text-muted-foreground">
-                          Batas ini berlaku per posting. Sistem otomatis memvalidasi, menghapus
-                          duplikasi, lalu menampilkan sebanyak angka yang dipilih (maksimal 50)
-                          sesuai strategi di atas untuk analisis.
-                        </p>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                          {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
-                            const enabled = selectedPlatforms.includes(platform);
-                            const cap = COMMENT_BUDGET_CAPS[platform];
-                            return (
-                              <div
-                                key={platform}
-                                className={`space-y-2 rounded-md border border-border p-3 text-xs ${
-                                  enabled ? "" : "opacity-45"
-                                }`}
-                              >
-                                <Label
-                                  htmlFor={`scheduler-comment-budget-${platform}`}
-                                  className="font-mono text-xs font-semibold"
-                                >
-                                  {SOCIAL_PLATFORM_LABELS[platform]}
-                                </Label>
-                                <div className="flex items-center gap-2">
-                                  <Input
-                                    id={`scheduler-comment-budget-${platform}`}
-                                    type="number"
-                                    min={1}
-                                    max={cap}
-                                    step={10}
-                                    disabled={!enabled}
-                                    value={commentLimits[platform]}
-                                    onChange={(event) => {
-                                      const value = Number(event.target.value);
-                                      setCommentLimits((current) => ({
-                                        ...current,
-                                        [platform]: Math.min(
-                                          cap,
-                                          Math.max(
-                                            1,
-                                            Number.isFinite(value) ? Math.trunc(value) : 1,
-                                          ),
-                                        ),
-                                      }));
-                                    }}
-                                    className="h-9 font-mono text-xs tabular-nums"
-                                  />
-                                  <span className="whitespace-nowrap text-muted-foreground">
-                                    / post
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      <p className="text-[10px] leading-relaxed text-muted-foreground">
+                        Sistem mengurutkan komentar sesuai strategi, menghapus duplikasi, dan
+                        mempertahankan seluruh hasil unik sampai batas masing-masing platform.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -2588,7 +2557,6 @@ export function SchedulerView() {
               lookbackDays={lookbackDays}
               maxItems={maxItems}
               includeTopComments={includeTopComments}
-              topCommentsLimit={topCommentsLimit}
               commentLimits={commentLimits}
               commentSelectionStrategy={commentSelectionStrategy}
               triggerType={triggerType}
@@ -3193,6 +3161,13 @@ export function SchedulerDetail({
           Math.max(1, Math.trunc(Number(configuration.topCommentsLimit) || 10)),
         )
       : TOP_COMMENTS_MAX;
+  const displayedCommentLimits =
+    configuration.type === "engine_actor_group"
+      ? normalizedCommentBudgets(
+          configuration.commentLimits,
+          Number(configuration.topCommentsLimit) || 10,
+        )
+      : undefined;
   const missionFinalCount = (platform: string): number | undefined => {
     if (!item.activeMission) return undefined;
     const funnelFinal = Number(item.activeMission.selectionFunnel?.[platform]?.final);
@@ -3358,6 +3333,7 @@ export function SchedulerDetail({
             : {})}
           maxPostsPerPlatform={maxPostsPerPlatform}
           topCommentsLimit={displayedTopCommentsLimit}
+          {...(displayedCommentLimits ? { commentLimits: displayedCommentLimits } : {})}
           {...(configuration.type === "engine_actor_group"
             ? {
                 scheduleDateFrom: configuration.dateFrom,
@@ -3526,6 +3502,7 @@ function SchedulerExecutionResults({
   preloadedSources,
   maxPostsPerPlatform,
   topCommentsLimit,
+  commentLimits,
   displayFilters,
   scheduleDateFrom,
   scheduleDateTo,
@@ -3542,6 +3519,7 @@ function SchedulerExecutionResults({
   preloadedSources?: SchedulerExecutionDetail["liveSources"];
   maxPostsPerPlatform?: number | undefined;
   topCommentsLimit?: number | undefined;
+  commentLimits?: Partial<Record<"instagram" | "tiktok" | "twitter", number>>;
   displayFilters?: Partial<Record<string, SchedulerDisplayFilter>>;
   scheduleDateFrom?: string;
   scheduleDateTo?: string;
@@ -3829,6 +3807,7 @@ function SchedulerExecutionResults({
                   {...(queryMode ? { queryMode } : {})}
                   maxPostsPerPlatform={maxPostsPerPlatform}
                   topCommentsLimit={topCommentsLimit}
+                  {...(commentLimits ? { commentLimits } : {})}
                   {...(displayFilters ? { displayFilters } : {})}
                   {...(scheduleDateFrom ? { scheduleDateFrom } : {})}
                   {...(scheduleDateTo ? { scheduleDateTo } : {})}

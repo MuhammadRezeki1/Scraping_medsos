@@ -15,8 +15,7 @@ interface ExecutionPreviewCardProps {
   lookbackDays: number;
   maxItems: number;
   includeTopComments: boolean;
-  topCommentsLimit: number;
-  commentLimits: Record<string, number>;
+  commentLimits: Record<"instagram" | "tiktok" | "twitter", number>;
   commentSelectionStrategy:
     "top_engagement" | "latest_activity" | "representative" | "deep_investigation";
   triggerType: "CRON" | "INTERVAL" | "MANUAL";
@@ -42,7 +41,6 @@ export function ExecutionPreviewCard({
   lookbackDays,
   maxItems,
   includeTopComments,
-  topCommentsLimit,
   commentLimits,
   commentSelectionStrategy,
   triggerType,
@@ -67,12 +65,6 @@ export function ExecutionPreviewCard({
 
   const estimatedJobsPerRun = queryCount * selectedPlatforms.length;
   const estimatedPostsPerRun = queryCount * selectedPlatforms.length * maxItems;
-  const estimatedCommentsPerRun = selectedPlatforms.reduce(
-    (total, platform) =>
-      total + (platform === "news" ? 0 : (commentLimits[platform] ?? 0) * maxItems * queryCount),
-    0,
-  );
-
   let scheduleSummary = "Hanya Eksekusi Manual";
   if (triggerType === "CRON") {
     if (selectedSlots.length === 24 && selectedSlots.every((slot) => slot.minute === 0)) {
@@ -259,7 +251,7 @@ export function ExecutionPreviewCard({
             Analisis Komentar:{" "}
             <strong className="text-foreground">
               {includeTopComments
-                ? `AKTIF (${commentSelectionStrategy === "latest_activity" ? "komentar terbaru" : "like terbanyak"}; hingga ${estimatedCommentsPerRun.toLocaleString("id-ID")} kandidat; menampilkan ${topCommentsLimit}/post)`
+                ? `AKTIF (${commentSelectionStrategy === "latest_activity" ? "komentar terbaru" : "like terbanyak"}; tampil IG ${commentLimits.instagram}, TikTok ${commentLimits.tiktok}, X ${commentLimits.twitter}/post; kandidat min. 50)`
                 : "NONAKTIF"}
             </strong>
           </span>

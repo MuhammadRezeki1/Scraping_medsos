@@ -99,7 +99,7 @@ const ACTORS = {
     body: (params) => ({
       url: requiredText(params, "post_url"),
       batch_size: 20,
-      max_total: boundedNumber(params.adaptive_maximum ?? params.max_comments, 100, 20, 500),
+      max_total: boundedNumber(params.adaptive_maximum ?? params.max_comments, 10, 1, 100),
       sort_type: 0,
       cooldown_min: boundedNumber(params.cooldown_min, 4, 3, 30),
       cooldown_max: boundedNumber(params.cooldown_max, 8, 4, 45),

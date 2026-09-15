@@ -32,6 +32,42 @@ def session(session_id: str) -> dict:
 
 
 class TikTokSessionRollingTests(unittest.TestCase):
+    def test_search_cursor_is_persisted_and_loaded_per_execution_query(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="omega-tiktok-cursor-") as directory:
+            continuation = {
+                "execution_id": "execution-1",
+                "query": "KKB Papua",
+                "round": 0,
+            }
+            result = {
+                "search_diagnostics": {
+                    "cursor_watermarks": {
+                        "KKB Papua": {
+                            "offset": 80,
+                            "search_id": "token-80",
+                            "pages": 4,
+                            "exhausted": False,
+                        }
+                    }
+                }
+            }
+
+            with patch.object(search, "ENGINE_DIR", directory):
+                search._save_search_continuation(continuation, result)
+                resumed = search._load_search_continuation(
+                    {**continuation, "round": 1}
+                )
+
+            self.assertEqual(resumed["round"], 1)
+            self.assertEqual(
+                resumed["cursor_watermarks"]["KKB Papua"]["offset"],
+                80,
+            )
+            self.assertEqual(
+                resumed["cursor_watermarks"]["KKB Papua"]["search_id"],
+                "token-80",
+            )
+
     def test_prepares_all_isolated_lanes_and_rolls_invalid_default_slot(self) -> None:
         with tempfile.TemporaryDirectory(prefix="omega-tiktok-lanes-") as directory:
             engine_dir = Path(directory)
