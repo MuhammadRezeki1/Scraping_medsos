@@ -1336,6 +1336,83 @@ describe("SchedulerJobProcessor", () => {
     }
   });
 
+  it("budgets recovery per platform when only Instagram has reusable keyword posts", async () => {
+    const processor = new SchedulerJobProcessor(
+      { findExecution: jest.fn(async () => ({ status: JobStatus.RUNNING })) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { currentHealth: jest.fn(async () => []) } as never,
+    );
+    const internals = processor as unknown as {
+      executeEngineJobs(value: SchedulerQueueMessage, jobs: []): Promise<unknown>;
+      executeTask: jest.Mock;
+      datasetSourcesForSchedule: jest.Mock;
+      datasetCandidatePoolForSchedule: jest.Mock;
+      enrichScheduledComments: jest.Mock;
+    };
+    internals.executeTask = jest.fn(async (_value, task) => ({
+      jobId: `job-${internals.executeTask.mock.calls.length}`,
+      registryJobId: `registry-${internals.executeTask.mock.calls.length}`,
+      platform: task.platform,
+      actor: task.actor,
+      query: "Gempa Bumi",
+      status: "completed",
+      records: 10,
+    }));
+    internals.datasetSourcesForSchedule = jest.fn(async () => []);
+    internals.datasetCandidatePoolForSchedule = jest.fn(async () => []);
+    internals.enrichScheduledComments = jest.fn(async () => []);
+
+    await internals.executeEngineJobs(
+      {
+        ...message,
+        configuration: {
+          type: "engine_actor_group",
+          relevanceMode: "broad",
+          queryMode: "all_terms",
+          query: "Gempa Bumi",
+          queries: ["Gempa Bumi"],
+          targetPerPlatform: 10,
+          tasks: [
+            {
+              type: "engine_actor",
+              platform: "instagram",
+              actor: "keyword_search",
+              mode: "async",
+              params: {
+                keyword: "Gempa Bumi",
+                max_posts: 10,
+                dataset_keyword_preexisting: true,
+              },
+            },
+            {
+              type: "engine_actor",
+              platform: "news",
+              actor: "keyword_search",
+              mode: "async",
+              params: {
+                keyword: "Gempa Bumi",
+                max_articles: 10,
+                dataset_keyword_preexisting: false,
+              },
+            },
+          ],
+        },
+      },
+      [],
+    );
+
+    const instagramRounds = internals.executeTask.mock.calls
+      .filter((call) => call[1].platform === "instagram")
+      .map((call) => call[1].params.asre_recovery_round ?? 0);
+    const newsRounds = internals.executeTask.mock.calls
+      .filter((call) => call[1].platform === "news")
+      .map((call) => call[1].params.asre_recovery_round ?? 0);
+    expect(instagramRounds).toEqual([0, 1]);
+    expect(newsRounds).toEqual([0, 1, 2]);
+  });
+
   it("continues expansion for material improvement and stops for diminishing returns", () => {
     expect(
       twitterGeneralExpansionDecision({
@@ -1379,6 +1456,55 @@ describe("SchedulerJobProcessor", () => {
       forceContinue: true,
       reason: "insufficient_engagement_coverage",
     });
+  });
+
+  it("keeps the frozen post selection while accepting late enrichment for the same URL", () => {
+    const processor = new SchedulerJobProcessor(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const reconcile = (
+      processor as unknown as {
+        reconcileFrozenReportSources(
+          selected: Array<Record<string, unknown>>,
+          candidates: Array<Record<string, unknown>>,
+        ): Array<Record<string, unknown>>;
+      }
+    ).reconcileFrozenReportSources.bind(processor);
+
+    expect(
+      reconcile(
+        [
+          {
+            platform: "instagram",
+            url: "https://www.instagram.com/p/selected/",
+            caption: "snapshot",
+          },
+        ],
+        [
+          {
+            platform: "instagram",
+            url: "https://instagram.com/p/selected/?utm_source=test",
+            caption: "enriched",
+            commentsCount: 12,
+          },
+          {
+            platform: "instagram",
+            url: "https://www.instagram.com/p/late-post/",
+            commentsCount: 99,
+          },
+        ],
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        url: "https://instagram.com/p/selected/?utm_source=test",
+        caption: "enriched",
+        commentsCount: 12,
+      }),
+    ]);
   });
 
   it("keeps fixed Twitter rounds capped at 350 and ranks relevant posts", async () => {

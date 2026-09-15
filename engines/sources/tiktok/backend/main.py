@@ -676,7 +676,7 @@ def _estimate_checkpoint_timeout(max_total: int, batch_size: int) -> int:
 def _scrape_video_checkpoint_engine(
     url: str, batch_size: int, max_total: int, sort_type: int,
     cooldown_min: int, cooldown_max: int, analyze_sentiment: bool,
-    adaptive: bool, confidence_threshold: float,
+    adaptive: bool, confidence_threshold: float, expected_comment_count: int = 0,
 ) -> dict:
     # Dokploy already enables this switch. Honour it in code by removing only
     # the redundant outer checkpoint cooldown. Per-page pacing and rate-limit
@@ -715,6 +715,7 @@ def _scrape_video_checkpoint_engine(
             "confidence_threshold": 0.92,
             "soft_timeout_seconds": soft_timeout,
             "hard_timeout_seconds": hard_timeout,
+            "expected_comment_count": max(0, int(expected_comment_count or 0)),
         },
         hard_timeout + bridge_grace,
     )
@@ -857,7 +858,7 @@ def _job_scrape_video_checkpoint(
     result = _scrape_video_checkpoint_engine(
         url, batch_size, max_total, sort_type,
         cooldown_min, cooldown_max, bool(analyze_sentiment),
-        bool(adaptive), confidence_threshold,
+        bool(adaptive), confidence_threshold, int(expected_comment_count or 0),
     )
     retrieval = result.get("retrieval") or {}
     has_valid_partial = (
@@ -876,8 +877,12 @@ def _job_scrape_video_checkpoint(
         )
     if not bool(adaptive) and not retrieval.get("complete", False) and not has_valid_partial:
         reason = retrieval.get("interrupted_reason") or retrieval.get("stop_reason") or "unknown"
+        saved_count = int(result.get("comments_count") or 0)
+        resume_cursor = retrieval.get("resume_cursor")
         raise RuntimeError(
-            f"Pengambilan komentar TikTok tidak lengkap ({reason}); hasil parsial tidak diterima"
+            f"Pengambilan komentar TikTok tidak lengkap ({reason}); "
+            f"{saved_count} kandidat parsial tersimpan untuk retry post ini "
+            f"dari cursor {resume_cursor}; hasil belum dianggap selesai"
         )
     is_valid, reason = _is_valid_scrape_result(result)
     if not is_valid:

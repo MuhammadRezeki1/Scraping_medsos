@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -47,7 +48,14 @@ class FakeScraper:
 
 
 class FakePage:
+    def __init__(self, url: str = "about:blank") -> None:
+        self.url = url
+        self.goto_calls: list[str] = []
+
     def goto(self, *_args, **_kwargs) -> None:
+        if _args:
+            self.url = str(_args[0])
+            self.goto_calls.append(self.url)
         return None
 
     def evaluate(self, *_args, **_kwargs) -> None:
@@ -87,6 +95,7 @@ class EmptyDeadlineScraper(TikTokCheckpointMixin):
         _start_cursor: int | None,
         _sort_type: int,
         _request_deadline: float | None = None,
+        _page_limit: int = 200,
     ) -> tuple[list[dict], int | None, bool]:
         self._checkpoint_interrupted_reason = "request_deadline"
         return [], None, True
@@ -107,6 +116,7 @@ class StableCheckpointScraper(EmptyDeadlineScraper):
         _start_cursor: int | None,
         _sort_type: int,
         _request_deadline: float | None = None,
+        _page_limit: int = 200,
     ) -> tuple[list[dict], int | None, bool]:
         self.fetch_calls += 1
         offset = (self.fetch_calls - 1) * 20
@@ -123,6 +133,96 @@ class StableCheckpointScraper(EmptyDeadlineScraper):
         ]
         self._checkpoint_interrupted_reason = None
         return comments, self.fetch_calls * 20, True
+
+
+class DirectCheckpointScraper(StableCheckpointScraper):
+    def __init__(
+        self,
+        *,
+        fail_direct_once: bool = False,
+        direct_failure_reason: str = "request_timeout_exhausted",
+    ) -> None:
+        super().__init__()
+        self.page = FakePage("https://www.tiktok.com/")
+        self.fail_direct_once = fail_direct_once
+        self.direct_failure_reason = direct_failure_reason
+        self.navigation_calls = 0
+        self.request_deadlines: list[float | None] = []
+
+    def _warm_up_session(self) -> None:
+        self.navigation_calls += 1
+
+    def _fetch_batch_cdp_tiktok(
+        self,
+        video_id: str,
+        batch_size: int,
+        start_cursor: int | None,
+        sort_type: int,
+        request_deadline: float | None = None,
+        page_limit: int = 200,
+    ) -> tuple[list[dict], int | None, bool]:
+        self.request_deadlines.append(request_deadline)
+        if self.fail_direct_once and self.fetch_calls == 0:
+            self.fetch_calls += 1
+            self._checkpoint_interrupted_reason = self.direct_failure_reason
+            return [], None, True
+        return super()._fetch_batch_cdp_tiktok(
+            video_id,
+            batch_size,
+            start_cursor,
+            sort_type,
+            request_deadline,
+            page_limit,
+        )
+
+
+class ShortFirstPageScraper(DirectCheckpointScraper):
+    def __init__(self) -> None:
+        super().__init__()
+        self.page_limits: list[int] = []
+        self.cursors: list[int | None] = []
+
+    def _fetch_batch_cdp_tiktok(
+        self,
+        _video_id: str,
+        _batch_size: int,
+        start_cursor: int | None,
+        _sort_type: int,
+        _request_deadline: float | None = None,
+        page_limit: int = 200,
+    ) -> tuple[list[dict], int | None, bool]:
+        self.page_limits.append(page_limit)
+        self.cursors.append(start_cursor)
+        count = 18 if not start_cursor else 20
+        comments = [
+            {
+                "comment_id": f"short-{(start_cursor or 0) + index}",
+                "username": f"user-{index}",
+                "text": f"Komentar valid nomor {index}",
+                "like_count": index,
+            }
+            for index in range(count)
+        ]
+        self._checkpoint_interrupted_reason = None
+        return comments, (start_cursor or 0) + 20, True
+
+
+class InterruptedAfterPageScraper(ShortFirstPageScraper):
+    def _fetch_batch_cdp_tiktok(
+        self,
+        video_id: str,
+        batch_size: int,
+        start_cursor: int | None,
+        sort_type: int,
+        request_deadline: float | None = None,
+        page_limit: int = 200,
+    ) -> tuple[list[dict], int | None, bool]:
+        if start_cursor:
+            self._checkpoint_interrupted_reason = "request_timeout_exhausted"
+            return [], start_cursor, True
+        return super()._fetch_batch_cdp_tiktok(
+            video_id, batch_size, start_cursor, sort_type, request_deadline, page_limit
+        )
 
 
 class RetryingRequestPage:
@@ -234,6 +334,40 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
 
         self.assertEqual(fake.page.calls[0][0], "about:blank")
 
+    def test_completed_job_retains_tiktok_origin_for_next_direct_fetch(self) -> None:
+        class TikTokPage:
+            url = "https://www.tiktok.com/@example/video/1"
+
+            def __init__(self) -> None:
+                self.goto_calls = []
+                self.evaluate_calls = 0
+
+            def goto(self, url: str, **_kwargs) -> None:
+                self.goto_calls.append(url)
+
+            def evaluate(self, *_args, **_kwargs) -> None:
+                self.evaluate_calls += 1
+
+        fake = FakeScraper(healthy=True)
+        fake.page = TikTokPage()
+        worker._scraper = fake
+        worker._session_ready = True
+
+        with patch.dict(os.environ, {"TIKTOK_COMMENT_DIRECT_FETCH": "True"}):
+            worker._handle(
+                {
+                    "url": "https://www.tiktok.com/@example/video/1",
+                    "batch_size": 20,
+                    "max_total": 100,
+                    "expected_comment_count": 50,
+                }
+            )
+
+        self.assertEqual(fake.page.goto_calls, [])
+        self.assertEqual(fake.page.evaluate_calls, 1)
+        self.assertTrue(fake.last_kwargs["prefer_direct_fetch"])
+        self.assertEqual(fake.last_kwargs["expected_comment_count"], 50)
+
     def test_headless_captcha_fails_fast_without_waiting_for_operator(self) -> None:
         import tiktok_scraper
 
@@ -318,6 +452,50 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
             "request_timeout_exhausted",
         )
 
+    def test_one_page_probe_keeps_short_valid_page_and_cursor(self) -> None:
+        first_page = {
+            "comments": [
+                {
+                    "cid": f"comment-{index}",
+                    "text": f"Komentar valid nomor {index}",
+                    "digg_count": index,
+                    "user": {"unique_id": f"user-{index}"},
+                }
+                for index in range(18)
+            ],
+            "cursor": 20,
+            "has_more": True,
+        }
+        scraper = RequestRetryScraper([first_page, {"error": "request_timeout"}])
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"):
+            comments, cursor, has_more = scraper._fetch_batch_cdp_tiktok(
+                "123", 20, 0, 0, time.monotonic() + 15, page_limit=1
+            )
+
+        self.assertEqual(len(comments), 18)
+        self.assertEqual(cursor, 20)
+        self.assertTrue(has_more)
+        self.assertEqual(len(scraper.page.responses), 1)
+        self.assertIsNone(scraper._checkpoint_interrupted_reason)
+
+    def test_direct_cdp_rate_limit_and_challenge_are_guarded(self) -> None:
+        for response, expected_reason in (
+            ({"error": "rate_limit", "raw": "Too Many Requests"}, "rate_limit_guard"),
+            ({"error": "not_json", "raw": "captcha challenge required"}, "captcha_unresolved"),
+        ):
+            with self.subTest(expected_reason=expected_reason):
+                scraper = RequestRetryScraper([response])
+                with patch("builtins.print"):
+                    comments, _, _ = scraper._fetch_batch_cdp_tiktok(
+                        "123",
+                        20,
+                        0,
+                        0,
+                        time.monotonic() + 30,
+                    )
+                self.assertEqual(comments, [])
+                self.assertEqual(scraper._checkpoint_interrupted_reason, expected_reason)
+
     def test_expected_comments_turn_false_empty_deadline_into_retryable_failure(self) -> None:
         result = {
             "video_id": "123",
@@ -344,6 +522,27 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
                     True,
                     0.92,
                     250,
+                )
+
+    def test_interrupted_partial_is_retryable_with_saved_cursor_not_complete(self) -> None:
+        result = {
+            "video_id": "123",
+            "username": "example",
+            "comment_count": 80,
+            "comments_count": 18,
+            "comments": [{"text": "valid"}] * 18,
+            "retrieval": {
+                "complete": False,
+                "stop_reason": "SOURCE_INTERRUPTED",
+                "interrupted_reason": "request_timeout_exhausted",
+                "resume_cursor": 20,
+            },
+        }
+        with patch.object(bridge, "_scrape_video_checkpoint_engine", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "18 kandidat parsial.*cursor 20"):
+                bridge._job_scrape_video_checkpoint(
+                    "https://www.tiktok.com/@example/video/123",
+                    20, 50, 0, 0, 0, False, False, 0.92, 80,
                 )
 
     def test_checkpoint_uses_safe_fixed_batch_confidence_and_deadlines(self) -> None:
@@ -380,6 +579,134 @@ class CommentBridgeConfigurationTests(unittest.TestCase):
         self.assertEqual(captured["soft_timeout_seconds"], 55)
         self.assertEqual(captured["hard_timeout_seconds"], 240)
         self.assertEqual(captured["bridge_timeout"], 260)
+        self.assertEqual(captured["expected_comment_count"], 0)
+
+    def test_direct_fetch_skips_per_video_navigation(self) -> None:
+        scraper = DirectCheckpointScraper()
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=20,
+                analyze_sentiment=False,
+                cooldown_min=0,
+                cooldown_max=0,
+                prefer_direct_fetch=True,
+                expected_comment_count=80,
+            )
+
+        self.assertEqual(scraper.navigation_calls, 0)
+        self.assertEqual(scraper.page.goto_calls, [])
+        self.assertTrue(result["retrieval"]["direct_fetch_attempted"])
+        self.assertTrue(result["retrieval"]["direct_fetch_succeeded"])
+        self.assertFalse(result["retrieval"]["navigation_fallback_used"])
+        self.assertEqual(result["comment_count"], 80)
+
+    def test_short_first_page_continues_with_full_deadline_from_cursor(self) -> None:
+        scraper = ShortFirstPageScraper()
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=38,
+                analyze_sentiment=False,
+                cooldown_min=0,
+                cooldown_max=0,
+                prefer_direct_fetch=True,
+            )
+
+        self.assertEqual(scraper.page_limits[:2], [1, 200])
+        self.assertEqual(scraper.cursors[:2], [0, 20])
+        self.assertEqual(scraper.page.goto_calls, [])
+        self.assertEqual(result["comments_count"], 38)
+        self.assertTrue(result["retrieval"]["complete"])
+
+    def test_interrupted_post_retry_resumes_only_from_saved_cursor(self) -> None:
+        url = "https://www.tiktok.com/@example/video/123"
+        with TemporaryDirectory() as snapshots, patch("builtins.print"), patch(
+            "tiktok_scraper_checkpoint.time.sleep"
+        ):
+            first = InterruptedAfterPageScraper()
+            interrupted = first.scrape_all_checkpointed(
+                url,
+                batch_size=20,
+                max_total=38,
+                analyze_sentiment=False,
+                cooldown_min=0,
+                cooldown_max=0,
+                prefer_direct_fetch=True,
+                snapshot_dir=snapshots,
+            )
+            second = ShortFirstPageScraper()
+            completed = second.scrape_all_checkpointed(
+                url,
+                batch_size=20,
+                max_total=38,
+                analyze_sentiment=False,
+                cooldown_min=0,
+                cooldown_max=0,
+                prefer_direct_fetch=True,
+                snapshot_dir=snapshots,
+            )
+
+        self.assertEqual(interrupted["comments_count"], 18)
+        self.assertTrue(completed["retrieval"]["resumed_from_cursor"])
+        self.assertEqual(second.cursors[0], 20)
+        self.assertEqual(completed["comments_count"], 38)
+
+    def test_invalid_direct_fetch_falls_back_to_one_navigation(self) -> None:
+        scraper = DirectCheckpointScraper(fail_direct_once=True)
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=20,
+                analyze_sentiment=False,
+                cooldown_min=0,
+                cooldown_max=0,
+                prefer_direct_fetch=True,
+            )
+
+        self.assertEqual(scraper.navigation_calls, 1)
+        self.assertEqual(
+            scraper.page.goto_calls,
+            ["https://www.tiktok.com/@example/video/123"],
+        )
+        self.assertTrue(result["retrieval"]["direct_fetch_attempted"])
+        self.assertFalse(result["retrieval"]["direct_fetch_succeeded"])
+        self.assertTrue(result["retrieval"]["navigation_fallback_used"])
+        self.assertGreater(result["comments_count"], 0)
+        self.assertGreater(
+            float(scraper.request_deadlines[1] or 0)
+            - float(scraper.request_deadlines[0] or 0),
+            20,
+        )
+
+    def test_rate_limited_direct_fetch_never_navigates_to_bypass_guard(self) -> None:
+        scraper = DirectCheckpointScraper(
+            fail_direct_once=True,
+            direct_failure_reason="rate_limit_guard",
+        )
+        with patch("builtins.print"), patch("tiktok_scraper_checkpoint.time.sleep"), patch(
+            "tiktok_scraper_checkpoint.load_snapshot", return_value={}
+        ), patch("tiktok_scraper_checkpoint.save_snapshot", return_value="snapshot.json"):
+            result = scraper.scrape_all_checkpointed(
+                "https://www.tiktok.com/@example/video/123",
+                batch_size=20,
+                max_total=20,
+                analyze_sentiment=False,
+                prefer_direct_fetch=True,
+            )
+
+        self.assertEqual(scraper.page.goto_calls, [])
+        self.assertFalse(result["retrieval"]["navigation_fallback_used"])
+        self.assertEqual(result["retrieval"]["interrupted_reason"], "rate_limit_guard")
 
     def test_fifty_candidates_can_finish_at_high_confidence_and_publish_top_ten(self) -> None:
         first_batch = [

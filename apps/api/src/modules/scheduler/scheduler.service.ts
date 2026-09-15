@@ -1040,9 +1040,10 @@ export class SchedulerService {
       .filter((source): source is Record<string, unknown> => Boolean(source))
       .map((source) => {
         const comments = this.scheduleCommentsForSource(source, scheduleCorpus);
+        const displayLimit = this.scheduleSourceCommentLimit(source);
         return {
           ...source,
-          topComments: comments.slice(0, 10),
+          topComments: comments.slice(0, displayLimit),
           analysisComments: comments,
         };
       });
@@ -1262,12 +1263,16 @@ export class SchedulerService {
           const source = this.jsonRecord(value);
           if (!source) return [];
           const stance = this.reportSourceStance(source, sourceStanceIndex);
+          const displayLimit = this.scheduleSourceCommentLimit(source, scraping);
           return [
             {
               ...source,
               stance: stance.value,
               stanceBasis: stance.basis,
-              topComments: Array.isArray(source.topComments) ? source.topComments.slice(0, 10) : [],
+              topComments: Array.isArray(source.topComments)
+                ? source.topComments.slice(0, displayLimit)
+                : [],
+              topCommentsLimit: displayLimit,
             },
           ];
         })
@@ -1565,17 +1570,42 @@ export class SchedulerService {
       scope: "schedule" as const,
       capturedCount,
       uniqueCount: fingerprints.size,
-      displayedLimitPerPost: 10,
+      displayedLimitPerPost: Math.max(
+        1,
+        ...sources.map((source) => this.scheduleSourceCommentLimit(source)),
+      ),
       platformCounts,
     };
+  }
+
+  private scheduleSourceCommentLimit(
+    source: Record<string, unknown>,
+    scraping: Record<string, unknown> | null = null,
+  ): number {
+    const platform = String(source.platform ?? "").toLocaleLowerCase("id-ID");
+    const configuredLimits = this.jsonRecord(scraping?.commentLimits);
+    const perSource = Number(source.topCommentsLimit);
+    const perPlatform = Number(configuredLimits?.[platform]);
+    const fallback = Number(scraping?.topCommentsLimit);
+    const requested = Number.isFinite(perSource)
+      ? perSource
+      : Number.isFinite(perPlatform)
+        ? perPlatform
+        : Number.isFinite(fallback)
+          ? fallback
+          : 10;
+    return Math.min(100, Math.max(1, Math.trunc(requested)));
   }
 
   private async hydrateDailyReportSources<T extends { sources: unknown[] }>(
     workspaceId: string,
     report: T,
-    includeUnlikedComments = false,
+    _includeUnlikedComments = false,
     resolveThumbnails = true,
   ): Promise<T> {
+    // Kept in the private signature for legacy/live callers. Both paths now
+    // expose valid zero-like comments, so this flag no longer changes data.
+    void _includeUnlikedComments;
     const sources = report.sources
       .map((source) => this.jsonRecord(source))
       .filter((source): source is Record<string, unknown> => Boolean(source));
@@ -1662,9 +1692,11 @@ export class SchedulerService {
             ) === index
           );
         });
-        const likedStoredComments = post.comments
-          .filter((comment) => includeUnlikedComments || Number(comment.likeCount) > 0)
-          .slice(0, 10);
+        // Zero-like comments are still real comments. Dataset Center already
+        // orders by likes descending; keep them to fill the requested Top 10
+        // rather than showing a false empty state for Twitter/TikTok posts.
+        const displayLimit = this.scheduleSourceCommentLimit(source);
+        const storedComments = post.comments.slice(0, displayLimit);
         return {
           ...source,
           datasetPostId: post.id,
@@ -1739,16 +1771,16 @@ export class SchedulerService {
               ? source.topComments
                   .map((comment) => this.jsonRecord(comment))
                   .filter((comment): comment is Record<string, unknown> => Boolean(comment))
-                  .filter((comment) => includeUnlikedComments || Number(comment.likes ?? 0) > 0)
               : [];
-            if (snapshotComments.length > 0) {
-              return this.rankedScheduleComments(snapshotComments).slice(0, 10);
-            }
-            return likedStoredComments.map((comment) => ({
+            const persistedComments = storedComments.map((comment) => ({
               author: comment.authorDisplayName ?? comment.authorUsername ?? "pengguna",
               text: comment.text,
               likes: Number(comment.likeCount),
             }));
+            return this.rankedScheduleComments([...snapshotComments, ...persistedComments]).slice(
+              0,
+              displayLimit,
+            );
           })(),
         };
       }),

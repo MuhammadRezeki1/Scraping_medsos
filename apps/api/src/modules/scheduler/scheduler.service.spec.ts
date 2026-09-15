@@ -238,7 +238,7 @@ describe("SchedulerService", () => {
     );
   });
 
-  it("hides zero-like comments from the public scheduler report", async () => {
+  it("shows real zero-like comments after liked comments in the scheduler report", async () => {
     const repository = {
       dailySourceDatasetPosts: jest.fn(async () => [
         {
@@ -294,14 +294,25 @@ describe("SchedulerService", () => {
         {
           platform: "twitter",
           url: "https://x.com/public/status/1",
-          topComments: [{ author: "fallback", text: "nol", likes: 0 }],
+          topComments: [],
         },
       ],
     });
 
     expect(report.sources[0]).toEqual(
       expect.objectContaining({
-        topComments: [{ author: "Komentator Satu", text: "Komentar disukai", likes: 7 }],
+        topComments: [
+          expect.objectContaining({
+            author: "Komentator Satu",
+            text: "Komentar disukai",
+            likes: 7,
+          }),
+          expect.objectContaining({
+            author: "Komentator Dua",
+            text: "Komentar tanpa like",
+            likes: 0,
+          }),
+        ],
       }),
     );
   });
@@ -473,6 +484,50 @@ describe("SchedulerService", () => {
       expect.objectContaining({ capturedCount: 12, uniqueCount: 12, displayedLimitPerPost: 10 }),
     );
     expect(report.sources[0]?.topComments).toHaveLength(10);
+  });
+
+  it("preserves a custom per-platform comment display limit above 10", () => {
+    const service = new SchedulerService({} as never, {} as never, {} as never, {} as never);
+    const serialize = (
+      service as unknown as {
+        serializeDailyReport(report: {
+          id: string;
+          title: string;
+          status: ReportStatus;
+          content: Record<string, unknown>;
+          updatedAt: Date;
+        }): {
+          commentCorpus: { displayedLimitPerPost: number };
+          sources: Array<{ topComments: unknown[] }>;
+        };
+      }
+    ).serializeDailyReport.bind(service);
+    const comments = Array.from({ length: 80 }, (_, index) => ({
+      id: `custom-comment-${index}`,
+      author: `user-${index}`,
+      text: `Komentar ${index}`,
+      likes: 80 - index,
+    }));
+
+    const report = serialize({
+      id: "report-custom-limit",
+      title: "Custom comments",
+      status: ReportStatus.PUBLISHED,
+      updatedAt: new Date("2026-09-15T05:30:00.000Z"),
+      content: {
+        scraping: { commentLimits: { tiktok: 70 }, topCommentsLimit: 10 },
+        sources: [
+          {
+            platform: "tiktok",
+            url: "https://www.tiktok.com/@media/video/custom",
+            topComments: comments,
+          },
+        ],
+      },
+    });
+
+    expect(report.commentCorpus.displayedLimitPerPost).toBe(70);
+    expect(report.sources[0]?.topComments).toHaveLength(70);
   });
 
   it("validates the end-date boundary using the WIB calendar day", () => {

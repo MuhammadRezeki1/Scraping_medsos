@@ -679,7 +679,11 @@ function DailySourceCard({ source }: { source: ReturnType<typeof normalizeSource
             </div>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">Komentar teratas belum tersedia.</p>
+          <p className="text-xs text-muted-foreground">
+            {source.commentsCount > 0
+              ? `Postingan mencatat ${source.commentsCount} komentar, tetapi komentar valid belum berhasil diambil atau disinkronkan.`
+              : "Postingan ini belum memiliki komentar yang tersedia."}
+          </p>
         )}
         <div className="grid gap-2 sm:grid-cols-2">
           {source.datasetPostId ? (

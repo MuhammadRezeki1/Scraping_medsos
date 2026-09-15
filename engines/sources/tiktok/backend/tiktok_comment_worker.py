@@ -115,6 +115,22 @@ def _park_browser(scraper: Any) -> None:
     page = getattr(scraper, "page", None)
     if page is None:
         return
+    direct_fetch_enabled = (
+        os.getenv("TIKTOK_COMMENT_DIRECT_FETCH", "True").lower() == "true"
+    )
+    current_url = str(getattr(page, "url", "") or "")
+    if direct_fetch_enabled and current_url.lower().startswith(
+        ("https://www.tiktok.com/", "https://tiktok.com/")
+    ):
+        with contextlib.suppress(Exception):
+            page.evaluate(
+                """() => {
+                    window.stop();
+                    document.querySelectorAll('video').forEach((video) => video.pause());
+                }"""
+            )
+        _log("browser_origin_retained")
+        return
     with contextlib.suppress(Exception):
         page.goto("about:blank", wait_until="commit", timeout=5_000)
         _log("browser_parked")
@@ -150,6 +166,10 @@ def _handle(payload: Dict[str, Any]) -> Dict[str, Any]:
         confidence_threshold=float(payload.get("confidence_threshold", 0.92)),
         soft_timeout_seconds=float(payload.get("soft_timeout_seconds", 150)),
         hard_timeout_seconds=float(payload.get("hard_timeout_seconds", 180)),
+        prefer_direct_fetch=(
+            os.getenv("TIKTOK_COMMENT_DIRECT_FETCH", "True").lower() == "true"
+        ),
+        expected_comment_count=int(payload.get("expected_comment_count", 0) or 0),
     )
     _log(
         "job complete; "

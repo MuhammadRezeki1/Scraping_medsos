@@ -632,6 +632,7 @@ export class SchedulerJobProcessor {
         jobs,
         outcome.commentReferences,
         operationalFailedJobs,
+        reconciledSources,
       );
       if (await this.isExecutionCancelled(message)) return;
       const finalSources = reportSources.length > 0 ? reportSources : reconciledSources;
@@ -1095,24 +1096,57 @@ export class SchedulerJobProcessor {
         (await this.datasetCandidatePoolForSchedule(message, queryOrder)) ?? candidateStored;
       for (const logicalQuery of queryOrder) {
         if (!refreshedQueries.has(logicalQuery)) continue;
-        const maximumRecoveryRounds = schedulerAdaptiveRecoveryRounds(
+        const recoveryRoundsByPlatform = Object.fromEntries(
+          (["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]).map((platform) => [
+            platform,
+            schedulerAdaptiveRecoveryRounds(
+              tasks.some(
+                (task) =>
+                  task.platform === platform &&
+                  normalizeEntityText(this.queryFromParams(task.params)) ===
+                    normalizeEntityText(logicalQuery) &&
+                  task.params.dataset_keyword_preexisting === true,
+              ),
+            ),
+          ]),
+        ) as Record<SourcePlatform, number>;
+        const configuredRecoveryPlatforms = (
+          ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]
+        ).filter((platform) =>
           tasks.some(
             (task) =>
+              task.platform === platform &&
               normalizeEntityText(this.queryFromParams(task.params)) ===
-                normalizeEntityText(logicalQuery) &&
-              task.params.dataset_keyword_preexisting === true,
+                normalizeEntityText(logicalQuery),
           ),
+        );
+        const maximumRecoveryRounds = Math.max(
+          0,
+          ...configuredRecoveryPlatforms.map((platform) => recoveryRoundsByPlatform[platform]),
         );
         this.logger.log(
           JSON.stringify({
             event: "scheduler_adaptive_recovery_budget",
             executionId: message.executionId,
             keyword: logicalQuery,
-            keywordQueueState:
-              maximumRecoveryRounds === SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS
-                ? "existing"
-                : "new",
+            keywordQueueState: configuredRecoveryPlatforms.every(
+              (platform) =>
+                recoveryRoundsByPlatform[platform] === SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS,
+            )
+              ? "existing"
+              : configuredRecoveryPlatforms.every(
+                    (platform) =>
+                      recoveryRoundsByPlatform[platform] === SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS,
+                  )
+                ? "new"
+                : "mixed",
             maximumRecoveryRounds,
+            recoveryRoundsByPlatform: Object.fromEntries(
+              configuredRecoveryPlatforms.map((platform) => [
+                platform,
+                recoveryRoundsByPlatform[platform],
+              ]),
+            ),
           }),
         );
         let forceTwitterExpansion = false;
@@ -1167,13 +1201,15 @@ export class SchedulerJobProcessor {
           );
           const configuredQueryPlatforms = (
             ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]
-          ).filter((platform) =>
-            tasks.some(
-              (task) =>
-                task.platform === platform &&
-                normalizeEntityText(this.queryFromParams(task.params)) ===
-                  normalizeEntityText(logicalQuery),
-            ),
+          ).filter(
+            (platform) =>
+              recoveryRound <= recoveryRoundsByPlatform[platform] &&
+              tasks.some(
+                (task) =>
+                  task.platform === platform &&
+                  normalizeEntityText(this.queryFromParams(task.params)) ===
+                    normalizeEntityText(logicalQuery),
+              ),
           );
           const reportAdditions = redistributeAdaptiveTarget(
             counts,
@@ -1244,6 +1280,7 @@ export class SchedulerJobProcessor {
             task: SchedulerActorTask;
           }> = [];
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+            if (recoveryRound > recoveryRoundsByPlatform[platform]) continue;
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             const sourceTask = tasks.find(
@@ -1370,6 +1407,7 @@ export class SchedulerJobProcessor {
             ]),
           );
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+            if (recoveryRound > recoveryRoundsByPlatform[platform]) continue;
             if (!tasks.some((task) => task.platform === platform)) continue;
             const previous = Number(previousCandidateCounts[platform] ?? 0);
             const current = Number(expandedCounts[platform] ?? 0);
@@ -1403,7 +1441,7 @@ export class SchedulerJobProcessor {
               unique: current,
               qualified,
               stopReason:
-                recoveryRound >= maximumRecoveryRounds
+                recoveryRound >= recoveryRoundsByPlatform[platform]
                   ? current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET && qualified >= qualifiedTarget
                     ? "fixed_recovery_budget_completed_target_reached"
                     : qualified < qualifiedTarget
@@ -1473,6 +1511,7 @@ export class SchedulerJobProcessor {
             twitterExpansionComplete = twitterExpansionDecision.shouldStop;
           }
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
+            if (recoveryRound > recoveryRoundsByPlatform[platform]) continue;
             if (!tasks.some((task) => task.platform === platform)) continue;
             this.logger.debug(
               JSON.stringify({
@@ -2679,6 +2718,7 @@ export class SchedulerJobProcessor {
     jobs: SchedulerManagedJob[],
     commentReferences: ScrapingJobReferenceDto[],
     operationalFailedJobs = 0,
+    selectedSourceSnapshot: Array<Record<string, unknown>> = [],
   ): Promise<Array<Record<string, unknown>>> {
     if (await this.isExecutionCancelled(message)) return [];
     const completedJobs = jobs.filter(
@@ -2748,20 +2788,29 @@ export class SchedulerJobProcessor {
           Array.isArray(source.analysisComments) ? source.analysisComments : [],
         ]),
     );
-    const scheduleScopedSources = this.limitSourcesForSchedule(
-      message,
-      queries,
-      this.mergeReportSources(freshSources, storedSources),
-    ).map((source) => {
+    const reconciledCandidates = this.mergeReportSources(freshSources, storedSources);
+    const scopedSources =
+      selectedSourceSnapshot.length > 0
+        ? this.reconcileFrozenReportSources(selectedSourceSnapshot, reconciledCandidates)
+        : this.limitSourcesForSchedule(message, queries, reconciledCandidates);
+    // Comment jobs were created for the frozen selection. A late Dataset
+    // Center update may enrich those posts, but must not swap in an unqueued
+    // post after comment collection and leave a false empty comment card.
+    const scheduleScopedSources = scopedSources.map((source) => {
       const key = `${String(source.platform ?? "").toLocaleLowerCase()}|${this.normalizedSourceUrl(
         String(source.url ?? ""),
       )}`;
       const analysisComments = this.rankScheduleComments(scheduleCommentsBySource.get(key) ?? []);
       const platform = String(source.platform ?? "").toLocaleLowerCase();
+      const topCommentsLimit = this.scheduledTopCommentsLimit(message, platform);
       return {
         ...source,
         analysisComments,
-        topComments: analysisComments.slice(0, this.scheduledTopCommentsLimit(message, platform)),
+        // Persist the applied limit with every source. The history endpoint can
+        // then hydrate fresh Dataset Center comments without falling back to a
+        // hard-coded Top 10 and silently truncating per-platform custom limits.
+        topCommentsLimit,
+        topComments: analysisComments.slice(0, topCommentsLimit),
       };
     });
     const sources = await this.withDatasetPostIds(message.workspaceId, scheduleScopedSources);
@@ -2869,6 +2918,8 @@ export class SchedulerJobProcessor {
           mode: searchType,
           queries,
           context,
+          topCommentsLimit: this.scheduledTopCommentsLimit(message),
+          commentLimits: this.scheduledCommentLimits(message),
           jobs: references,
           generatedBy: "scheduler",
         },
@@ -3783,6 +3834,27 @@ export class SchedulerJobProcessor {
       sharesCount: Math.max(0, Number(source.sharesCount ?? 0) || 0),
       topComments: [],
     })) as Prisma.InputJsonArray;
+  }
+
+  private reconcileFrozenReportSources(
+    selectedSources: Array<Record<string, unknown>>,
+    candidates: Array<Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    const candidatesByIdentity = new Map(
+      candidates.map((candidate) => [
+        `${String(candidate.platform ?? "").toLocaleLowerCase()}|${this.normalizedSourceUrl(
+          String(candidate.url ?? candidate.sourceUrl ?? ""),
+        )}`,
+        candidate,
+      ]),
+    );
+    return selectedSources.map((selected) => {
+      const identity = `${String(selected.platform ?? "").toLocaleLowerCase()}|${this.normalizedSourceUrl(
+        String(selected.url ?? selected.sourceUrl ?? ""),
+      )}`;
+      const enriched = candidatesByIdentity.get(identity);
+      return enriched ? { ...selected, ...enriched } : selected;
+    });
   }
 
   private scheduledSourceCommentCount(source: Record<string, unknown>): number {
