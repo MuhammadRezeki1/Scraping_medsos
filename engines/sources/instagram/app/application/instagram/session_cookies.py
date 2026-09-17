@@ -3,6 +3,7 @@ import hashlib
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 import requests
@@ -12,6 +13,8 @@ from app.core.config import get_settings
 REQUIRED_COOKIES = {"sessionid", "ds_user_id", "csrftoken"}
 VERIFY_URL = "https://www.instagram.com/accounts/edit/"
 MAX_SESSION_SLOTS = 5
+SESSION_REJECTION_THRESHOLD = 3
+SESSION_REJECTION_COOLDOWN_MINUTES = 15
 
 
 class SessionCapacityError(ValueError):
@@ -19,6 +22,12 @@ class SessionCapacityError(ValueError):
 
 
 class CookieSessionService:
+    def __init__(self) -> None:
+        # Session search and comment jobs finish on different worker threads.
+        # Keep every read-modify-write transaction atomic so a successful
+        # comment cannot accidentally overwrite a concurrent search cooldown.
+        self._pool_lock = RLock()
+
     def session_path(self) -> Path:
         return Path(get_settings().instagram_session_file).resolve()
 
@@ -112,6 +121,10 @@ class CookieSessionService:
             "verification_status": "unchecked",
             "verified_at": None,
             "verification_message": "Session lama belum diverifikasi langsung.",
+            "search_status": "ready",
+            "search_failure_count": 0,
+            "search_cooldown_until": None,
+            "search_verification_message": "Pencarian belum diuji.",
         }
 
     def _load_pool(self) -> dict[str, Any]:
@@ -136,11 +149,111 @@ class CookieSessionService:
         path.write_text(json.dumps(pool, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _entry_ready(self, entry: dict[str, Any]) -> bool:
+        self._release_expired_cooldown(entry)
         cookies = entry.get("cookies")
         if not isinstance(cookies, list):
             return False
         missing, _, expired = self.validate(cookies)
         return not missing and not expired and entry.get("status") not in {"invalid", "cooldown"}
+
+    def _entry_search_ready(self, entry: dict[str, Any]) -> bool:
+        self._release_expired_search_cooldown(entry)
+        return self._entry_ready(entry) and entry.get("search_status", "ready") not in {
+            "invalid",
+            "cooldown",
+        }
+
+    @staticmethod
+    def _release_expired_cooldown(entry: dict[str, Any]) -> bool:
+        if entry.get("status") != "cooldown":
+            return False
+        raw_until = str(entry.get("cooldown_until") or "").strip()
+        if not raw_until:
+            return False
+        try:
+            until = datetime.fromisoformat(raw_until.replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        if datetime.now(timezone.utc) < until:
+            return False
+        entry["status"] = "ready"
+        entry["verification_status"] = "unchecked"
+        entry["verification_message"] = "Cooldown selesai; siap diverifikasi saat digunakan."
+        entry["cooldown_until"] = None
+        return True
+
+    @staticmethod
+    def _release_expired_search_cooldown(entry: dict[str, Any]) -> bool:
+        if entry.get("search_status") != "cooldown":
+            return False
+        raw_until = str(entry.get("search_cooldown_until") or "").strip()
+        if not raw_until:
+            return False
+        try:
+            until = datetime.fromisoformat(raw_until.replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        if datetime.now(timezone.utc) < until:
+            return False
+        entry["search_status"] = "ready"
+        entry["search_cooldown_until"] = None
+        entry["search_verification_message"] = (
+            "Cooldown pencarian selesai; siap diuji saat pencarian berikutnya."
+        )
+        return True
+
+    @staticmethod
+    def _definitive_session_failure(message: str) -> bool:
+        normalized = message.lower()
+        return any(
+            marker in normalized
+            for marker in (
+                "session expired",
+                "cookie session sudah kedaluwarsa",
+                "cookie wajib tidak lengkap",
+                "redirect login",
+                "redirect ke login",
+            )
+        )
+
+    def _apply_session_rejection(self, entry: dict[str, Any], message: str) -> None:
+        failure_count = int(entry.get("failure_count") or 0) + 1
+        entry["failure_count"] = failure_count
+        entry["last_error"] = message
+        entry["verification_status"] = "failed"
+        entry["verification_message"] = message
+        if self._definitive_session_failure(message) or failure_count >= SESSION_REJECTION_THRESHOLD:
+            entry["status"] = "invalid"
+            entry["invalidated_at"] = datetime.now(timezone.utc).isoformat()
+            entry["cooldown_until"] = None
+            return
+        cooldown_minutes = SESSION_REJECTION_COOLDOWN_MINUTES * (2 ** (failure_count - 1))
+        entry["status"] = "cooldown"
+        entry["cooldown_until"] = (
+            datetime.now(timezone.utc) + timedelta(minutes=cooldown_minutes)
+        ).isoformat()
+        entry.pop("invalidated_at", None)
+
+    def _apply_search_rejection(self, entry: dict[str, Any], message: str) -> None:
+        failure_count = int(entry.get("search_failure_count") or 0) + 1
+        entry["search_failure_count"] = failure_count
+        entry["search_last_error"] = message
+        entry["search_verification_message"] = message
+        if self._definitive_session_failure(message) or failure_count >= SESSION_REJECTION_THRESHOLD:
+            entry["search_status"] = "invalid"
+            entry["search_invalidated_at"] = datetime.now(timezone.utc).isoformat()
+            entry["search_cooldown_until"] = None
+            return
+        cooldown_minutes = SESSION_REJECTION_COOLDOWN_MINUTES * (2 ** (failure_count - 1))
+        entry["search_status"] = "cooldown"
+        entry["search_cooldown_until"] = (
+            datetime.now(timezone.utc) + timedelta(minutes=cooldown_minutes)
+        ).isoformat()
+        entry.pop("search_invalidated_at", None)
 
     def _activate(self, pool: dict[str, Any], session_id: str) -> bool:
         entry = next(
@@ -223,6 +336,10 @@ class CookieSessionService:
             "verification_status": "unchecked",
             "verified_at": None,
             "verification_message": "Menunggu verifikasi langsung.",
+            "search_status": "ready",
+            "search_failure_count": 0,
+            "search_cooldown_until": None,
+            "search_verification_message": "Pencarian belum diuji.",
         }
         sessions = [
             item
@@ -242,21 +359,17 @@ class CookieSessionService:
         return self.mark_session_blocked(str(active_id) if active_id else None, message)
 
     def mark_session_blocked(self, session_id: str | None, message: str) -> bool:
-        pool = self._load_pool()
-        active_id = pool.get("active_session_id")
-        for entry in pool.get("sessions", []):
-            if isinstance(entry, dict) and entry.get("id") == session_id:
-                entry["status"] = "invalid"
-                entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
-                entry["last_error"] = message
-                entry["invalidated_at"] = datetime.now().isoformat()
-                entry["verification_status"] = "failed"
-                entry["verification_message"] = message
-                break
-        rotated = True
-        if session_id == active_id:
-            rotated = self._activate_next(pool, session_id)
-        self._save_pool(pool)
+        with self._pool_lock:
+            pool = self._load_pool()
+            active_id = pool.get("active_session_id")
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and entry.get("id") == session_id:
+                    self._apply_session_rejection(entry, message)
+                    break
+            rotated = True
+            if session_id == active_id:
+                rotated = self._activate_next(pool, session_id)
+            self._save_pool(pool)
         if rotated:
             self.clear_health()
             return True
@@ -276,25 +389,67 @@ class CookieSessionService:
         )
         return False
 
+    def mark_search_session_blocked(self, session_id: str | None, message: str) -> bool:
+        if not session_id:
+            return False
+        with self._pool_lock:
+            pool = self._load_pool()
+            found = False
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and entry.get("id") == session_id:
+                    self._apply_search_rejection(entry, message)
+                    found = True
+                    break
+            if found:
+                self._save_pool(pool)
+            return found
+
     def mark_session_verified(self, session_id: str | None, message: str = "Autentikasi berhasil.") -> bool:
         if not session_id:
             return False
-        pool = self._load_pool()
-        verified_at = datetime.now(timezone.utc).isoformat()
-        found = False
-        for entry in pool.get("sessions", []):
-            if isinstance(entry, dict) and entry.get("id") == session_id:
-                entry["status"] = "ready"
-                entry["verification_status"] = "verified"
-                entry["verified_at"] = verified_at
-                entry["verification_message"] = message
-                entry["cooldown_until"] = None
-                entry.pop("last_error", None)
-                found = True
-                break
-        if found:
-            self._save_pool(pool)
-        return found
+        with self._pool_lock:
+            pool = self._load_pool()
+            verified_at = datetime.now(timezone.utc).isoformat()
+            found = False
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and entry.get("id") == session_id:
+                    entry["status"] = "ready"
+                    entry["verification_status"] = "verified"
+                    entry["verified_at"] = verified_at
+                    entry["verification_message"] = message
+                    entry["cooldown_until"] = None
+                    entry["failure_count"] = 0
+                    entry.pop("last_error", None)
+                    entry.pop("invalidated_at", None)
+                    found = True
+                    break
+            if found:
+                self._save_pool(pool)
+            return found
+
+    def mark_search_session_verified(
+        self,
+        session_id: str | None,
+        message: str = "Pencarian Instagram berhasil.",
+    ) -> bool:
+        if not session_id:
+            return False
+        with self._pool_lock:
+            pool = self._load_pool()
+            found = False
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and entry.get("id") == session_id:
+                    entry["search_status"] = "ready"
+                    entry["search_failure_count"] = 0
+                    entry["search_cooldown_until"] = None
+                    entry["search_verification_message"] = message
+                    entry.pop("search_last_error", None)
+                    entry.pop("search_invalidated_at", None)
+                    found = True
+                    break
+            if found:
+                self._save_pool(pool)
+            return found
 
     def mark_active_verified(self, message: str = "Autentikasi berhasil.") -> bool:
         pool = self._load_pool()
@@ -397,7 +552,7 @@ class CookieSessionService:
             marker in f"{location} {body}"
             for marker in ("/accounts/login", "challenge_required", "checkpoint_required", "login_required")
         ):
-            self._set_verification(entry, "failed", "Session Instagram ditolak.", "invalid")
+            self._apply_session_rejection(entry, "Session Instagram ditolak.")
             return
         if response.ok and not location:
             self._set_verification(entry, "verified", "Autentikasi Instagram berhasil.", "ready")
@@ -432,46 +587,61 @@ class CookieSessionService:
         )
 
     def prepare_parallel_sessions(self, limit: int | None = None) -> list[dict[str, str]]:
-        pool = self._load_pool()
-        active_id = pool.get("active_session_id")
-        sessions = [
-            entry
-            for entry in pool.get("sessions", [])
-            if isinstance(entry, dict) and self._entry_ready(entry)
-        ]
-        sessions.sort(
-            key=lambda entry: (
-                0 if entry.get("id") == active_id else 1,
-                str(entry.get("last_used_at") or ""),
+        return self._prepare_sessions(limit, search_only=False)
+
+    def prepare_search_sessions(self, limit: int | None = None) -> list[dict[str, str]]:
+        return self._prepare_sessions(limit, search_only=True)
+
+    def _prepare_sessions(
+        self,
+        limit: int | None,
+        *,
+        search_only: bool,
+    ) -> list[dict[str, str]]:
+        with self._pool_lock:
+            pool = self._load_pool()
+            active_id = pool.get("active_session_id")
+            predicate = self._entry_search_ready if search_only else self._entry_ready
+            sessions = [
+                entry
+                for entry in pool.get("sessions", [])
+                if isinstance(entry, dict) and predicate(entry)
+            ]
+            sessions.sort(
+                key=lambda entry: (
+                    0 if entry.get("id") == active_id else 1,
+                    str(entry.get("last_used_at") or ""),
+                )
             )
-        )
-        prepared: list[dict[str, str]] = []
-        used_at = datetime.now().isoformat()
-        selected = sessions if limit is None else sessions[: max(1, int(limit))]
-        for entry in selected:
-            session_id = str(entry.get("id"))
-            lane_dir = self.session_path().parent / "lanes" / session_id
-            lane_dir.mkdir(parents=True, exist_ok=True)
-            lane_file = lane_dir / "ig_session.json"
-            lane_file.write_text(
-                json.dumps(
-                    {
-                        "saved_at": entry.get("saved_at"),
-                        "username": entry.get("username") or entry.get("label") or entry.get("user_id"),
-                        "session_id": session_id,
-                        "user_id": entry.get("user_id"),
-                        "cookie_count": len(entry.get("cookies") or []),
-                        "cookies": entry.get("cookies") or [],
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            entry["last_used_at"] = used_at
-            prepared.append({"id": session_id, "path": str(lane_file)})
-        self._save_pool(pool)
-        return prepared
+            prepared: list[dict[str, str]] = []
+            used_at = datetime.now().isoformat()
+            selected = sessions if limit is None else sessions[: max(1, int(limit))]
+            for entry in selected:
+                session_id = str(entry.get("id"))
+                lane_dir = self.session_path().parent / "lanes" / session_id
+                lane_dir.mkdir(parents=True, exist_ok=True)
+                lane_file = lane_dir / "ig_session.json"
+                lane_file.write_text(
+                    json.dumps(
+                        {
+                            "saved_at": entry.get("saved_at"),
+                            "username": entry.get("username")
+                            or entry.get("label")
+                            or entry.get("user_id"),
+                            "session_id": session_id,
+                            "user_id": entry.get("user_id"),
+                            "cookie_count": len(entry.get("cookies") or []),
+                            "cookies": entry.get("cookies") or [],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                entry["last_used_at"] = used_at
+                prepared.append({"id": session_id, "path": str(lane_file)})
+            self._save_pool(pool)
+            return prepared
 
     def clear_health(self) -> None:
         path = self.health_path()
@@ -479,24 +649,29 @@ class CookieSessionService:
             path.unlink()
 
     def status(self, include_cookie_names: bool = False) -> dict[str, Any]:
-        pool = self._load_pool()
-        sessions = [item for item in pool.get("sessions", []) if isinstance(item, dict)]
-        changed = False
-        for entry in sessions:
-            if entry.get("status") not in {"invalid", "cooldown"} and not self._entry_ready(entry):
-                entry["status"] = "invalid"
-                changed = True
-        active_id = pool.get("active_session_id")
-        active = next((item for item in sessions if item.get("id") == active_id), None)
-        if not active or not self._entry_ready(active):
-            if self._activate_next(pool, str(active_id) if active_id else None):
-                active_id = pool.get("active_session_id")
-                active = next((item for item in sessions if item.get("id") == active_id), None)
-                changed = True
-            else:
-                active = None
-        if changed:
-            self._save_pool(pool)
+        with self._pool_lock:
+            pool = self._load_pool()
+            sessions = [item for item in pool.get("sessions", []) if isinstance(item, dict)]
+            changed = False
+            for entry in sessions:
+                if self._release_expired_cooldown(entry):
+                    changed = True
+                if self._release_expired_search_cooldown(entry):
+                    changed = True
+                if entry.get("status") not in {"invalid", "cooldown"} and not self._entry_ready(entry):
+                    entry["status"] = "invalid"
+                    changed = True
+            active_id = pool.get("active_session_id")
+            active = next((item for item in sessions if item.get("id") == active_id), None)
+            if not active or not self._entry_ready(active):
+                if self._activate_next(pool, str(active_id) if active_id else None):
+                    active_id = pool.get("active_session_id")
+                    active = next((item for item in sessions if item.get("id") == active_id), None)
+                    changed = True
+                else:
+                    active = None
+            if changed:
+                self._save_pool(pool)
         if not active:
             return {
                 "session_active": False,
@@ -507,6 +682,9 @@ class CookieSessionService:
                 "expired": None,
                 "active_session_id": None,
                 "sessions": self._public_sessions(sessions, None),
+                "search_healthy_session_count": sum(
+                    1 for entry in sessions if self._entry_search_ready(entry)
+                ),
                 "slot_limit": MAX_SESSION_SLOTS,
             }
         cookies = active.get("cookies") or []
@@ -521,6 +699,9 @@ class CookieSessionService:
             "expired": expired,
             "active_session_id": active_id,
             "sessions": self._public_sessions(sessions, str(active_id)),
+            "search_healthy_session_count": sum(
+                1 for entry in sessions if self._entry_search_ready(entry)
+            ),
             "slot_limit": MAX_SESSION_SLOTS,
         }
         health_path = self.health_path()
@@ -575,6 +756,11 @@ class CookieSessionService:
                 "verified_at": entry.get("verified_at"),
                 "verification_message": entry.get("verification_message")
                 or "Session belum diverifikasi langsung.",
+                "search_status": entry.get("search_status") or "ready",
+                "search_failure_count": int(entry.get("search_failure_count") or 0),
+                "search_cooldown_until": entry.get("search_cooldown_until"),
+                "search_verification_message": entry.get("search_verification_message")
+                or "Pencarian belum diuji.",
             }
             for entry in sessions
         ]

@@ -47,6 +47,7 @@ RUN playwright install-deps chromium chrome \
 
 # ── Source code ───────────────────────────────────────────────────────────
 COPY . .
+RUN chmod +x /app/docker-entrypoint.sh
 
 # ── Direktori data (akan di-mount oleh volumes di production) ─────────────
 RUN mkdir -p \
@@ -75,4 +76,4 @@ EXPOSE 8001
 
 # Jalankan sebagai root agar Chrome bisa berjalan tanpa sandbox di Docker
 # (Docker sendiri sudah menyediakan isolasi di level container)
-CMD ["sh", "-c", "Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp & exec uvicorn main:app --host 0.0.0.0 --port 8001 --workers 1"]
+CMD ["/app/docker-entrypoint.sh"]

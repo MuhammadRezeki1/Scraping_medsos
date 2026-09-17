@@ -3072,10 +3072,9 @@ export class SchedulerService {
           normalized.platform === "twitter"
         ) {
           if (normalized.platform === "instagram") {
-            // Scheduler discovery stays on one authenticated account. The
-            // separate comment scope leases two sessions later, after the
-            // selected post snapshot has been persisted.
-            params.session_concurrency = 1;
+            // Discovery uses at most two authenticated accounts. The engine
+            // automatically falls back to one when only one session is ready.
+            params.session_concurrency = 2;
             params.use_all_sessions = false;
           } else {
             params.session_concurrency =

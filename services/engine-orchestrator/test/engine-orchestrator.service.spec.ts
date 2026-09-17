@@ -593,6 +593,10 @@ describe("EngineOrchestratorService", () => {
               active: true,
               verification_status: "verified",
               verified_at: "2026-09-06T00:00:00Z",
+              search_status: "cooldown",
+              search_failure_count: 1,
+              search_cooldown_until: "2026-09-17T08:00:00Z",
+              search_verification_message: "Session Instagram ditolak saat pencarian.",
             },
             {
               id: "ig-rejected",
@@ -619,6 +623,9 @@ describe("EngineOrchestratorService", () => {
       assert.equal(status.totalSessionCount, 2);
       assert.equal(status.slotLimit, 5);
       assert.equal(status.sessions?.[0]?.verificationStatus, "verified");
+      assert.equal(status.sessions?.[0]?.searchStatus, "cooldown");
+      assert.equal(status.sessions?.[0]?.searchFailureCount, 1);
+      assert.equal(status.sessions?.[0]?.searchCooldownUntil, "2026-09-17T08:00:00Z");
       assert.equal(status.sessions?.[1]?.verificationStatus, "failed");
     } finally {
       globalThis.fetch = originalFetch;

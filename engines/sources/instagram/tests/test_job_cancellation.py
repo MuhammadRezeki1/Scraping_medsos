@@ -45,7 +45,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         both_started = asyncio.Event()
         release = asyncio.Event()
 
-        async def run_process(_actor, params, **_kwargs):
+        async def run_process(_session, _actor, params, **_kwargs):
             session_id = params["_session_lane"]
             active_sessions.add(session_id)
             observed_sessions.append(session_id)
@@ -55,7 +55,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             active_sessions.discard(session_id)
             return {"comments": [{"text": "ok"}]}
 
-        engine._run_process = AsyncMock(side_effect=run_process)
+        engine._run_persistent_comment_process = AsyncMock(side_effect=run_process)
         sessions = [
             {"id": "ig-1", "path": "session-1.json"},
             {"id": "ig-2", "path": "session-2.json"},
@@ -87,7 +87,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         all_started = asyncio.Event()
         release = asyncio.Event()
 
-        async def run_process(_actor, params, **_kwargs):
+        async def run_process(_session, _actor, params, **_kwargs):
             session_id = params["_session_lane"]
             active_sessions.add(session_id)
             if len(active_sessions) == 3:
@@ -96,7 +96,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             active_sessions.discard(session_id)
             return {"comments": [{"text": "ok"}]}
 
-        engine._run_process = AsyncMock(side_effect=run_process)
+        engine._run_persistent_comment_process = AsyncMock(side_effect=run_process)
         sessions = [
             {"id": f"ig-{index}", "path": f"session-{index}.json"}
             for index in range(1, 4)
@@ -122,7 +122,9 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_comment_job_runs_with_only_one_usable_session(self) -> None:
         engine = InstagramScrapingEngine()
-        engine._run_process = AsyncMock(return_value={"comments": [{"text": "ok"}]})
+        engine._run_persistent_comment_process = AsyncMock(
+            return_value={"comments": [{"text": "ok"}]}
+        )
         with patch(
             "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
             return_value=[{"id": "ig-1", "path": "session-1.json"}],
@@ -134,7 +136,10 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(len(result["comments"]), 1)
-        self.assertEqual(engine._run_process.call_args.args[1]["_session_lane"], "ig-1")
+        self.assertEqual(
+            engine._run_persistent_comment_process.call_args.args[2]["_session_lane"],
+            "ig-1",
+        )
 
     async def test_public_api_allows_two_comments_but_search_waits(self) -> None:
         service = PublicApiService()
@@ -196,105 +201,85 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await asyncio.gather(*jobs)
 
-    async def test_second_hashtag_lane_uses_expanded_alias_query(self) -> None:
+    async def test_search_caps_active_sessions_at_two(self) -> None:
         engine = InstagramScrapingEngine()
-        engine._run_process = AsyncMock(return_value={"posts": []})
+        engine._run_process = AsyncMock(return_value={"posts": [{"id": "post-1"}]})
         sessions = [
             {"id": "ig-1", "path": "session-1.json"},
             {"id": "ig-2", "path": "session-2.json"},
+            {"id": "ig-3", "path": "session-3.json"},
         ]
 
         with patch(
-            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_search_sessions",
             return_value=sessions,
-        ):
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_search_session_verified"
+        ) as verified:
             result = await engine._run_parallel_search(
-                "hashtag_search",
-                {
-                    "hashtag": "demonstrasijakarta",
-                    "dataset_keyword": "demonstrasi jakarta",
-                    "expanded_terms": ["demo jakarta"],
-                    "max_posts": 20,
-                },
-                job_uid="ig-demo",
+                "keyword_search",
+                {"keyword": "Gempa NTT", "max_posts": 60},
+                job_uid="ig-serial",
+                concurrency=5,
+                use_all_sessions=True,
             )
 
-        second_call = engine._run_process.await_args_list[1]
-        self.assertEqual(second_call.args[0], "keyword_search")
-        self.assertEqual(second_call.args[1]["keyword"], "demo jakarta")
-        self.assertEqual(result["session_parallel"]["successful_lanes"], 2)
+        self.assertEqual(engine._run_process.await_count, 2)
+        self.assertEqual(result["session_parallel"]["requested_lanes"], 2)
+        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 2)
+        self.assertEqual(verified.call_count, 2)
 
-    async def test_all_sessions_run_in_waves_of_five(self) -> None:
+    async def test_search_runs_with_one_session_when_only_one_is_healthy(self) -> None:
         engine = InstagramScrapingEngine()
-        active = 0
-        maximum_active = 0
-
-        async def run_process(*_args, **_kwargs):
-            nonlocal active, maximum_active
-            active += 1
-            maximum_active = max(maximum_active, active)
-            await asyncio.sleep(0.01)
-            active -= 1
-            return {"posts": []}
-
-        engine._run_process = AsyncMock(side_effect=run_process)
-        sessions = [
-            {"id": f"ig-{index}", "path": f"session-{index}.json"}
-            for index in range(6)
-        ]
+        engine._run_process = AsyncMock(return_value={"posts": [{"id": "post-1"}]})
         with patch(
-            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
-            return_value=sessions,
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_search_sessions",
+            return_value=[{"id": "ig-1", "path": "session-1.json"}],
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_search_session_verified"
         ):
             result = await engine._run_parallel_search(
                 "keyword_search",
                 {"keyword": "Gempa NTT", "max_posts": 60},
-                job_uid="ig-all",
-                concurrency=5,
-                use_all_sessions=True,
+                job_uid="ig-one",
+                concurrency=2,
+                use_all_sessions=False,
             )
 
-        self.assertEqual(engine._run_process.await_count, 6)
-        self.assertEqual(maximum_active, 5)
-        self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
-        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 5)
+        self.assertEqual(engine._run_process.await_count, 1)
+        self.assertEqual(result["session_parallel"]["requested_lanes"], 1)
 
-    async def test_candidate_limit_is_applied_per_ready_session(self) -> None:
+    async def test_search_fails_over_serially_after_session_rejection(self) -> None:
         engine = InstagramScrapingEngine()
-
-        async def run_process(*_args, **kwargs):
-            lane = kwargs["job_uid"]
-            return {
-                "posts": [
-                    {"id": f"{lane}-{index}", "url": f"https://instagram.com/p/{lane}-{index}"}
-                    for index in range(3)
-                ]
-            }
-
-        engine._run_process = AsyncMock(side_effect=run_process)
+        engine._run_process = AsyncMock(
+            side_effect=[
+                RuntimeError("Session Instagram ditolak."),
+                {"posts": [{"id": "post-2"}]},
+            ]
+        )
         sessions = [
             {"id": "ig-1", "path": "session-1.json"},
             {"id": "ig-2", "path": "session-2.json"},
         ]
+
         with patch(
-            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_search_sessions",
             return_value=sessions,
-        ):
-            result = await engine._run_parallel_search(
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_search_session_blocked"
+        ) as blocked, patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_search_session_verified"
+        ) as verified:
+            result = await engine._run_serial_search_with_failover(
                 "keyword_search",
-                {"keyword": "Jokowi Gibran", "max_posts": 300},
-                job_uid="ig-candidates",
-                concurrency=5,
-                use_all_sessions=True,
+                {"keyword": "Gempa NTT", "max_posts": 60},
+                job_uid="ig-failover",
             )
 
-        self.assertEqual(
-            [call.args[1]["max_posts"] for call in engine._run_process.await_args_list],
-            [300, 300],
-        )
-        self.assertEqual(len(result["posts"]), 6)
-        self.assertEqual(result["session_parallel"]["per_session_limit"], 300)
-        self.assertEqual(result["session_parallel"]["aggregate_candidate_limit"], 600)
+        self.assertEqual(engine._run_process.await_count, 2)
+        blocked.assert_called_once_with("ig-1", "Session Instagram ditolak.")
+        verified.assert_called_once_with("ig-2", "Lane pencarian Instagram berhasil.")
+        self.assertEqual(result["session_failover"]["attempted_sessions"], 2)
 
     def test_historical_and_lane_duplicates_do_not_consume_new_target(self) -> None:
         result = InstagramScrapingEngine._apply_dedupe_contract(

@@ -872,7 +872,7 @@ describe("SchedulerService", () => {
         keyword: "Prabowo Keracunan Program MBG",
         schedule_query: "Prabowo Keracunan Program MBG",
         dataset_keyword: "Prabowo Keracunan Program MBG",
-        session_concurrency: 1,
+        session_concurrency: 2,
         use_all_sessions: false,
       },
     });

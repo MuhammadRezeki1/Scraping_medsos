@@ -1525,8 +1525,11 @@ export class DatasetService {
         ...(platform === "news"
           ? {}
           : {
-              session_concurrency: DATASET_SOCIAL_SESSION_CONCURRENCY,
-              use_all_sessions: true,
+              // Instagram discovery uses at most two healthy sessions and
+              // falls back to one. It never fans out across the whole pool.
+              session_concurrency:
+                platform === "instagram" ? 2 : DATASET_SOCIAL_SESSION_CONCURRENCY,
+              use_all_sessions: platform !== "instagram",
             }),
         // Relevance and source ownership are separate concerns. Strict social
         // searches still collect public creators; the required term groups

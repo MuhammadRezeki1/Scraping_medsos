@@ -125,7 +125,7 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             settings=settings,
         )
 
-    def test_multiple_cookie_slots_roll_when_default_session_is_blocked(self) -> None:
+    def test_multiple_cookie_slots_roll_when_default_session_enters_cooldown(self) -> None:
         service = CookieSessionService()
         with tempfile.TemporaryDirectory(prefix="omega-instagram-pool-") as directory:
             session_file = Path(directory) / "ig_session.json"
@@ -154,8 +154,45 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             )
             self.assertEqual(
                 next(item["status"] for item in rolled["sessions"] if item["label"] == "IG dua"),
-                "invalid",
+                "cooldown",
             )
+
+    def test_repeated_session_rejection_becomes_invalid_on_third_failure(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-rejection-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            saved = service.save_raw_cookies({"cookies": exported_cookies(), "label": "IG satu"})
+            session_id = saved["active_session_id"]
+
+            service.mark_session_blocked(session_id, "Session Instagram ditolak.")
+            self.assertEqual(service.status()["sessions"][0]["status"], "cooldown")
+            service.mark_session_blocked(session_id, "Session Instagram ditolak.")
+            self.assertEqual(service.status()["sessions"][0]["status"], "cooldown")
+            service.mark_session_blocked(session_id, "Session Instagram ditolak.")
+
+            final = service.status()["sessions"][0]
+            self.assertEqual(final["status"], "invalid")
+            self.assertEqual(final["failure_count"], 3)
+
+    def test_comment_success_does_not_clear_search_cooldown(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-search-health-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            saved = service.save_raw_cookies({"cookies": exported_cookies(), "label": "IG satu"})
+            session_id = saved["active_session_id"]
+
+            service.mark_search_session_blocked(session_id, "Session Instagram ditolak.")
+            service.mark_session_verified(session_id, "Lane komentar Instagram berhasil.")
+
+            status = service.status()
+            entry = status["sessions"][0]
+            self.assertEqual(entry["status"], "ready")
+            self.assertEqual(entry["verification_status"], "verified")
+            self.assertEqual(entry["search_status"], "cooldown")
+            self.assertEqual(entry["search_failure_count"], 1)
+            self.assertEqual(status["search_healthy_session_count"], 0)
+            self.assertEqual(service.prepare_parallel_sessions()[0]["id"], session_id)
+            self.assertEqual(service.prepare_search_sessions(), [])
 
     def test_all_parallel_slots_get_isolated_session_files(self) -> None:
         service = CookieSessionService()
@@ -246,6 +283,10 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             self.assertEqual(
                 [item["verification_status"] for item in status["sessions"]],
                 ["verified", "failed"],
+            )
+            self.assertEqual(
+                [item["status"] for item in status["sessions"]],
+                ["ready", "cooldown"],
             )
 
 

@@ -264,10 +264,13 @@ class CookieSaveRequest(BaseModel):
 _jobs: Dict[str, Dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
 _cancelled_jobs: set[str] = set()
+_job_cancel_events: Dict[str, threading.Event] = {}
+_job_context = threading.local()
 
 def _new_job(kind: str, label: str) -> str:
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
+        _job_cancel_events[job_id] = threading.Event()
         _jobs[job_id] = {
             "job_id":      job_id,
             "kind":        kind,
@@ -310,6 +313,7 @@ def _cleanup_old_jobs():
         for jid in to_del:
             del _jobs[jid]
             _cancelled_jobs.discard(jid)
+            _job_cancel_events.pop(jid, None)
 
 
 def _run_job(job_id: str, kind: str, fn, *args):
@@ -323,8 +327,10 @@ def _run_job(job_id: str, kind: str, fn, *args):
         with _jobs_lock:
             if job_id in _cancelled_jobs:
                 return
+            cancel_event = _job_cancel_events.get(job_id)
         _update_job(job_id, status="running", started_at=datetime.now().isoformat())
         dbg(f"[job {job_id}] mulai eksekusi")
+        _job_context.cancel_event = cancel_event
         try:
             result = _without_sentiment(fn(*args))
             with _jobs_lock:
@@ -354,6 +360,8 @@ def _run_job(job_id: str, kind: str, fn, *args):
                 error=str(e),
             )
             err(f"[job {job_id}] gagal: {e}\n{tb}")
+        finally:
+            _job_context.cancel_event = None
 
     if kind == "checkpoint":
         execute()
@@ -499,7 +507,12 @@ _comment_lanes = CommentLaneManager(
 
 
 def _run_persistent_comment_worker(payload: dict, timeout: int) -> dict:
-    return _comment_lanes.run(payload, timeout)
+    cancel_event = getattr(_job_context, "cancel_event", None)
+    return _comment_lanes.run(
+        payload,
+        timeout,
+        cancel_check=cancel_event.is_set if cancel_event is not None else None,
+    )
 
 
 def _stop_comment_worker() -> None:
@@ -1027,16 +1040,18 @@ def cancel_job(job_id: str):
         return success(job, "Job sudah terminal")
     with _jobs_lock:
         _cancelled_jobs.add(job_id)
+        cancel_event = _job_cancel_events.get(job_id)
+        if cancel_event is not None:
+            cancel_event.set()
     _update_job(
         job_id,
         status="cancelled",
         finished_at=datetime.now().isoformat(),
         error="Job dibatalkan",
     )
-    # Checkpoint comments run in the dedicated child process. Terminating that
-    # process releases a hung Playwright page; the next job recreates it cleanly.
-    if job.get("kind") == "checkpoint" and job.get("status") == "running":
-        _stop_comment_worker()
+    # The per-job event interrupts only the lane owned by this job. Stopping
+    # the whole pool here used to let other already-waiting calls recreate
+    # workers after cancellation and continue scraping in the background.
     return success(_get_job(job_id), "Job dibatalkan")
 
 

@@ -170,20 +170,11 @@ class PublicApiService:
             await db.refresh(job)
             if job.status == "cancelled":
                 return
-            try:
-                self._raise_for_scraper_error(raw)
-            except RuntimeError as first_error:
-                if not self._is_session_error(str(first_error)) or not cookie_session_service.mark_blocked(str(first_error)):
-                    raise
-                raw = await instagram_scraping_engine.run(
-                    job.canonical_actor,
-                    job.params,
-                    job_uid=job.job_uid,
+            self._raise_for_scraper_error(raw)
+            if job.canonical_actor not in self._COMMENT_ACTORS:
+                cookie_session_service.mark_active_verified(
+                    "Job Instagram terautentikasi berhasil.",
                 )
-                self._raise_for_scraper_error(raw)
-            cookie_session_service.mark_active_verified(
-                "Job Instagram terautentikasi berhasil.",
-            )
             mapped = self._map_result(job.actor, raw)
             await self.results.create(
                 db,

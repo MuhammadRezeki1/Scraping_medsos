@@ -356,6 +356,11 @@ export class EngineService {
       typeof metadata?.healthySessionCount === "number"
         ? metadata.healthySessionCount
         : (sessions?.filter((session) => session.verificationStatus === "verified").length ?? 0);
+    const searchHealthySessionCount =
+      typeof metadata?.searchHealthySessionCount === "number"
+        ? metadata.searchHealthySessionCount
+        : (sessions?.filter((session) => (session.searchStatus ?? "ready") === "ready").length ??
+          0);
     const totalSessionCount =
       typeof metadata?.totalSessionCount === "number"
         ? metadata.totalSessionCount
@@ -372,7 +377,7 @@ export class EngineService {
       message: invalid
         ? "Session terakhir terdeteksi tidak valid. Perbarui session sebelum engine digunakan kembali."
         : degraded
-          ? "Sebagian session terakhir gagal diverifikasi. Perbarui slot yang invalid atau cooldown."
+          ? "Sebagian session terakhir gagal diverifikasi. Slot cooldown akan dicoba otomatis; perbarui hanya slot invalid."
           : configured
             ? "Session tersimpan. Engine sedang tidur untuk menghemat RAM; validasi akan dilakukan otomatis saat engine dipakai."
             : "Session belum tersimpan. Menyimpan session akan menyalakan engine ini secara otomatis untuk validasi.",
@@ -380,6 +385,7 @@ export class EngineService {
       activeSessionId,
       ...(sessions ? { sessions } : {}),
       healthySessionCount,
+      searchHealthySessionCount,
       totalSessionCount,
       slotLimit: ENGINE_SESSION_SLOT_LIMIT,
       details: {
@@ -445,7 +451,7 @@ export class EngineService {
     return this.alerts.notifyEngineAction({
       workspaceId,
       platform,
-      message: `${platform} belum aman: ${healthy}/${total} sesi lolos verifikasi. Perbarui sesi yang invalid atau masih belum terverifikasi.`,
+      message: `${platform} belum aman: ${healthy}/${total} sesi lolos verifikasi. Cooldown dipulihkan otomatis; perbarui sesi hanya jika berstatus invalid.`,
       rateLimited: status.sessions?.some((session) => session.status === "cooldown") ?? false,
     });
   }
@@ -485,6 +491,7 @@ export class EngineService {
         activeSessionId: status.activeSessionId ?? null,
         sessions: status.sessions ?? [],
         healthySessionCount: status.healthySessionCount ?? 0,
+        searchHealthySessionCount: status.searchHealthySessionCount ?? 0,
         totalSessionCount: status.totalSessionCount ?? status.sessions?.length ?? 0,
         ...(LIMITED_SESSION_PLATFORMS.has(status.platform)
           ? { slotLimit: status.slotLimit ?? ENGINE_SESSION_SLOT_LIMIT }

@@ -21,6 +21,7 @@ from app.core.config import get_settings
 
 
 MAX_PARALLEL_SESSION_WORKERS = 5
+MAX_SEARCH_SESSION_WORKERS = 2
 
 
 class InstagramScrapingEngine:
@@ -43,6 +44,8 @@ class InstagramScrapingEngine:
         self._shutting_down = False
         self._process_lock = Lock()
         self._active_processes: dict[str, BaseProcess] = {}
+        self._comment_worker_lock = Lock()
+        self._comment_workers: dict[str, dict[str, Any]] = {}
         # Comment jobs may run in parallel, but a cookie/session file may only
         # be leased by one Playwright process at a time. Search actors keep
         # their existing single-session path.
@@ -62,28 +65,21 @@ class InstagramScrapingEngine:
             return self._placeholder(actor, params)
         if self._shutting_down:
             raise RuntimeError("Instagram scraping engine is shutting down")
-        try:
-            concurrency = max(
-                1,
-                min(
-                    MAX_PARALLEL_SESSION_WORKERS,
-                    int(params.get("session_concurrency") or 1),
-                ),
-            )
-        except (TypeError, ValueError):
-            concurrency = 1
-        use_all_sessions = params.get("use_all_sessions") is True
         if actor in self._COMMENT_ACTORS:
             return await self._run_comment_with_session(actor, params, job_uid=job_uid)
-        if actor in {"hashtag_search", "keyword_search"} and (
-            concurrency > 1 or use_all_sessions
-        ):
+        if actor in {"hashtag_search", "keyword_search"}:
+            try:
+                requested_search_workers = int(
+                    params.get("session_concurrency") or MAX_SEARCH_SESSION_WORKERS
+                )
+            except (TypeError, ValueError):
+                requested_search_workers = MAX_SEARCH_SESSION_WORKERS
             result = await self._run_parallel_search(
                 actor,
                 params,
                 job_uid=job_uid,
-                concurrency=concurrency,
-                use_all_sessions=use_all_sessions,
+                concurrency=max(1, min(MAX_SEARCH_SESSION_WORKERS, requested_search_workers)),
+                use_all_sessions=False,
             )
             return self._apply_dedupe_contract(result, params)
         result = await self._run_process(actor, params, job_uid=job_uid)
@@ -109,7 +105,12 @@ class InstagramScrapingEngine:
         lane_params["_session_file"] = session["path"]
         lane_params["_session_lane"] = session["id"]
         try:
-            result = await self._run_process(actor, lane_params, job_uid=job_uid)
+            result = await self._run_persistent_comment_process(
+                session,
+                actor,
+                lane_params,
+                job_uid=job_uid,
+            )
             cookie_session_service.mark_session_verified(
                 session["id"],
                 "Lane komentar Instagram berhasil.",
@@ -148,6 +149,92 @@ class InstagramScrapingEngine:
         async with self._comment_session_condition:
             self._leased_comment_sessions.discard(session_id)
             self._comment_session_condition.notify_all()
+
+    async def _run_persistent_comment_process(
+        self,
+        session: dict[str, str],
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None,
+    ) -> dict[str, Any]:
+        key = job_uid or f"instagram-comment-{uuid.uuid4()}"
+        worker = self._ensure_comment_worker(session)
+        process: BaseProcess = worker["process"]
+        task_queue = worker["task_queue"]
+        result_queue = worker["result_queue"]
+        with self._process_lock:
+            self._active_processes[key] = process
+        try:
+            await asyncio.to_thread(task_queue.put, (key, actor, params), True, 5)
+            while True:
+                try:
+                    result_key, outcome, payload = await asyncio.to_thread(
+                        result_queue.get, True, 0.1
+                    )
+                except Empty:
+                    if not process.is_alive():
+                        raise RuntimeError(
+                            f"Instagram persistent comment worker stopped unexpectedly "
+                            f"(exit {process.exitcode})"
+                        )
+                    continue
+                if result_key != key:
+                    raise RuntimeError(
+                        "Instagram persistent comment worker returned an unexpected job result"
+                    )
+                if outcome == "error":
+                    raise RuntimeError(str(payload))
+                return payload
+        except asyncio.CancelledError:
+            await self._terminate_process(key, process)
+            raise
+        finally:
+            with self._process_lock:
+                if self._active_processes.get(key) is process:
+                    self._active_processes.pop(key, None)
+
+    def _ensure_comment_worker(self, session: dict[str, str]) -> dict[str, Any]:
+        import multiprocessing
+
+        session_id = str(session["id"])
+        with self._comment_worker_lock:
+            existing = self._comment_workers.get(session_id)
+            if existing and existing["process"].is_alive():
+                return existing
+            if existing:
+                self._close_worker_queues(existing)
+                self._comment_workers.pop(session_id, None)
+
+            context: BaseContext = multiprocessing.get_context("spawn")
+            task_queue = context.Queue(maxsize=1)
+            result_queue = context.Queue(maxsize=1)
+            process = context.Process(
+                target=_run_persistent_comment_worker,
+                args=(session_id, str(session["path"]), task_queue, result_queue),
+                name=f"instagram-comment-lane-{session_id}",
+                daemon=True,
+            )
+            process.start()
+            worker = {
+                "process": process,
+                "task_queue": task_queue,
+                "result_queue": result_queue,
+            }
+            self._comment_workers[session_id] = worker
+            return worker
+
+    @staticmethod
+    def _close_worker_queues(worker: dict[str, Any]) -> None:
+        for key in ("task_queue", "result_queue"):
+            queue = worker.get(key)
+            if queue is None:
+                continue
+            try:
+                queue.cancel_join_thread()
+                queue.close()
+            except (OSError, ValueError):
+                pass
 
     async def _run_process(
         self,
@@ -219,6 +306,55 @@ class InstagramScrapingEngine:
         )
         return True
 
+    async def _run_serial_search_with_failover(
+        self,
+        actor: str,
+        params: dict[str, Any],
+        *,
+        job_uid: str | None,
+    ) -> dict[str, Any]:
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        sessions = cookie_session_service.prepare_search_sessions(
+            MAX_PARALLEL_SESSION_WORKERS
+        )
+        if not sessions:
+            raise RuntimeError("Session Instagram aktif tidak tersedia untuk pencarian")
+
+        errors: list[str] = []
+        for index, session in enumerate(sessions):
+            lane_params = dict(params)
+            lane_params["session_concurrency"] = 1
+            lane_params["use_all_sessions"] = False
+            lane_params["_session_file"] = session["path"]
+            lane_params["_session_lane"] = session["id"]
+            lane_key = f"{job_uid or 'instagram-search'}:failover-{index + 1}"
+            try:
+                result = await self._run_process(
+                    actor,
+                    lane_params,
+                    job_uid=lane_key,
+                )
+                cookie_session_service.mark_search_session_verified(
+                    session["id"],
+                    "Lane pencarian Instagram berhasil.",
+                )
+                output = dict(result)
+                output["session_failover"] = {
+                    "mode": "serial",
+                    "attempted_sessions": index + 1,
+                    "available_sessions": len(sessions),
+                }
+                return output
+            except BaseException as exc:
+                message = str(exc)
+                errors.append(message)
+                if not self._is_session_failure(message):
+                    raise
+                cookie_session_service.mark_search_session_blocked(session["id"], message)
+
+        raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
+
     async def _run_parallel_search(
         self,
         actor: str,
@@ -230,19 +366,17 @@ class InstagramScrapingEngine:
     ) -> dict[str, Any]:
         from app.application.instagram.session_cookies import cookie_session_service
 
+        # Search may use one or two healthy accounts, never the entire pool.
+        # `use_all_sessions` is intentionally ignored for backward safety.
+        _ = use_all_sessions
         worker_limit = max(
             1,
-            min(MAX_PARALLEL_SESSION_WORKERS, int(concurrency or 1)),
+            min(MAX_SEARCH_SESSION_WORKERS, int(concurrency or MAX_SEARCH_SESSION_WORKERS)),
         )
-        sessions = cookie_session_service.prepare_parallel_sessions(
-            None if use_all_sessions else worker_limit
-        )
-        if len(sessions) < 2:
-            return await self._run_process(actor, params, job_uid=job_uid)
+        sessions = cookie_session_service.prepare_search_sessions(worker_limit)[:worker_limit]
+        if not sessions:
+            raise RuntimeError("Session Instagram aktif tidak tersedia untuk pencarian")
 
-        # max_posts is a candidate budget PER active session.  Two ready
-        # sessions with max_posts=300 may therefore contribute up to 600 raw
-        # candidates before the merged result is deduplicated.
         per_lane = self._bounded_int(
             params.get("max_posts"), default=60, minimum=1, maximum=500
         )
@@ -257,19 +391,12 @@ class InstagramScrapingEngine:
             lane_actor = actor
             lane_params = dict(params)
             lane_params["session_concurrency"] = 1
+            lane_params["use_all_sessions"] = False
             lane_params["max_posts"] = per_lane
             lane_params["issue_requested_results"] = per_lane
             lane_params["_session_file"] = session["path"]
             lane_params["_session_lane"] = session["id"]
             lane_params["_session_lane_index"] = index
-            lane_params["continuation"] = {
-                **(
-                    params.get("continuation")
-                    if isinstance(params.get("continuation"), dict)
-                    else {}
-                ),
-                "session_lane": index,
-            }
             if actor == "hashtag_search" and index > 0:
                 lane_actor = "keyword_search"
                 lane_params["keyword"] = str(
@@ -281,21 +408,24 @@ class InstagramScrapingEngine:
                 ).strip()
             elif actor == "keyword_search" and index < len(expanded):
                 lane_params["keyword"] = expanded[index]
-            lane_key = f"{job_uid or 'instagram-search'}:lane-{index + 1}"
-            calls.append((session["id"], lane_actor, lane_params | {"_job_uid": lane_key}))
+            calls.append((session["id"], lane_actor, lane_params))
 
-        semaphore = asyncio.Semaphore(worker_limit)
-
-        async def run_lane(lane_actor: str, lane_params: dict[str, Any]) -> dict[str, Any]:
-            async with semaphore:
-                return await self._run_process(
-                    lane_actor,
-                    lane_params,
-                    job_uid=str(lane_params.pop("_job_uid")),
-                )
+        async def run_lane(
+            index: int,
+            lane_actor: str,
+            lane_params: dict[str, Any],
+        ) -> dict[str, Any]:
+            return await self._run_process(
+                lane_actor,
+                lane_params,
+                job_uid=f"{job_uid or 'instagram-search'}:lane-{index + 1}",
+            )
 
         outcomes = await asyncio.gather(
-            *(run_lane(lane_actor, lane_params) for _, lane_actor, lane_params in calls),
+            *(
+                run_lane(index, lane_actor, lane_params)
+                for index, (_, lane_actor, lane_params) in enumerate(calls)
+            ),
             return_exceptions=True,
         )
         successful: list[dict[str, Any]] = []
@@ -305,15 +435,15 @@ class InstagramScrapingEngine:
                 message = str(outcome)
                 errors.append(message)
                 if self._is_session_failure(message):
-                    cookie_session_service.mark_session_blocked(session_id, message)
+                    cookie_session_service.mark_search_session_blocked(session_id, message)
             else:
                 successful.append(outcome)
-                cookie_session_service.mark_session_verified(
+                cookie_session_service.mark_search_session_verified(
                     session_id,
                     "Lane pencarian Instagram berhasil.",
                 )
         if not successful:
-            raise RuntimeError(errors[0] if errors else "Semua session Instagram gagal")
+            raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
         return self._merge_parallel_search_results(
             successful,
             aggregate_limit,
@@ -335,6 +465,7 @@ class InstagramScrapingEngine:
                 "redirect ke login",
                 "session expired",
                 "session ditolak",
+                "session instagram ditolak",
                 "sesi ditolak",
                 "session_challenged",
             )
@@ -448,6 +579,18 @@ class InstagramScrapingEngine:
         with self._process_lock:
             if self._active_processes.get(job_uid) is process:
                 self._active_processes.pop(job_uid, None)
+        self._discard_comment_worker(process)
+
+    def _discard_comment_worker(self, process: BaseProcess) -> None:
+        with self._comment_worker_lock:
+            matching = [
+                session_id
+                for session_id, worker in self._comment_workers.items()
+                if worker.get("process") is process
+            ]
+            for session_id in matching:
+                worker = self._comment_workers.pop(session_id)
+                self._close_worker_queues(worker)
 
     def _signal_process_tree(self, process: BaseProcess, *, force: bool) -> None:
         # Child membuat process group sendiri di Linux (target VPS). Membunuh
@@ -475,7 +618,15 @@ class InstagramScrapingEngine:
             self._idle_timer = None
         with self._process_lock:
             active = list(self._active_processes.items())
-        for job_uid, process in active:
+        with self._comment_worker_lock:
+            workers = list(self._comment_workers.items())
+        processes: dict[int, tuple[str, BaseProcess]] = {
+            id(process): (job_uid, process) for job_uid, process in active
+        }
+        for session_id, worker in workers:
+            process = worker["process"]
+            processes.setdefault(id(process), (f"comment-worker:{session_id}", process))
+        for job_uid, process in processes.values():
             await self._terminate_process(job_uid, process)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(self._executor, self._close_comment_scraper, "application shutdown")
@@ -483,6 +634,10 @@ class InstagramScrapingEngine:
 
     def session_health(self) -> dict[str, Any]:
         now = time.monotonic()
+        with self._comment_worker_lock:
+            persistent_workers = sum(
+                1 for worker in self._comment_workers.values() if worker["process"].is_alive()
+            )
         return {
             "state": self._session_state,
             "message": self._session_message,
@@ -491,6 +646,7 @@ class InstagramScrapingEngine:
             "jobs_since_refresh": self._session_jobs,
             "age_seconds": round(now - self._session_created_at, 1) if self._session_created_at else 0,
             "idle_seconds": round(now - self._session_last_used_at, 1) if self._session_last_used_at else 0,
+            "persistent_workers": persistent_workers,
         }
 
     def _run_sync(self, actor: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -685,9 +841,18 @@ class InstagramScrapingEngine:
                         self._schedule_idle_close()
                         return result
                     except BaseException as exc:
-                        self._session_state = "unhealthy"
-                        self._session_message = f"Persistent session reset after error: {exc}"
-                        self._close_comment_scraper("comment scrape failure")
+                        message = str(exc)
+                        if self._is_session_failure(message) or not self._comment_session_healthy():
+                            self._session_state = "unhealthy"
+                            self._session_message = f"Persistent session reset after error: {exc}"
+                            self._close_comment_scraper("comment scrape failure")
+                        else:
+                            # Coverage/empty-result errors do not prove that the
+                            # authenticated browser is unhealthy. Keep it alive
+                            # so the next post reuses the same natural session.
+                            self._session_state = "logged_in"
+                            self._session_message = f"Browser retained after job error: {exc}"
+                            self._session_last_used_at = time.monotonic()
                         if isinstance(exc, Exception):
                             raise
                         raise RuntimeError(str(exc)) from exc
@@ -764,6 +929,11 @@ class InstagramScrapingEngine:
     def _schedule_idle_close(self) -> None:
         if self._idle_timer:
             self._idle_timer.cancel()
+            self._idle_timer = None
+        if os.getenv("INSTAGRAM_PERSISTENT_LANE_WORKER", "false").lower() == "true":
+            # The lane worker performs this check in its own Playwright thread.
+            # A Timer callback would close the sync browser from another thread.
+            return
         idle_seconds = self._environment_int("INSTAGRAM_SESSION_IDLE_SECONDS", 600, 60, 3600)
 
         def submit_close() -> None:
@@ -815,9 +985,11 @@ class InstagramScrapingEngine:
             ).resolve()
         )
         fast_values = {
-            "IG_SKIP_WARMUP": "true",
-            "IG_FAST_SEARCH": "true",
-            "IG_FAST_POST": "true",
+            # Safe mode: retain randomized warm-up and navigation pauses. The
+            # prior forced fast mode generated highly repetitive request bursts.
+            "IG_SKIP_WARMUP": "false",
+            "IG_FAST_SEARCH": "false",
+            "IG_FAST_POST": "false",
             "SESSION_FILE": session_file,
             "SESSION_DIR": str(Path(session_file).parent),
             "SEARCH_PROFILE_DIR": os.getenv("SEARCH_PROFILE_DIR", "chrome_profile_search"),
@@ -976,6 +1148,50 @@ def _configure_isolated_session_environment(params: dict[str, Any]) -> None:
         # search scraper reads SEARCH_PROFILE_DIR. Set both so two comment
         # processes never contend for the same persistent Chromium profile.
         os.environ["PROFILE_DIR"] = f"chrome_profile_comment_lane_{session_lane}"
+
+
+def _run_persistent_comment_worker(
+    session_id: str,
+    session_file: str,
+    task_queue: Any,
+    result_queue: Any,
+) -> None:
+    """Own one authenticated Chromium process for one Instagram session lane."""
+    if os.name == "posix":
+        os.setsid()
+    _configure_isolated_session_environment(
+        {"_session_file": session_file, "_session_lane": session_id}
+    )
+    os.environ["INSTAGRAM_PERSISTENT_LANE_WORKER"] = "true"
+    engine = InstagramScrapingEngine()
+    idle_seconds = engine._environment_int(
+        "INSTAGRAM_SESSION_IDLE_SECONDS", 600, 60, 3600
+    )
+    try:
+        while True:
+            try:
+                task = task_queue.get(timeout=1)
+            except Empty:
+                engine._expire_idle_session(idle_seconds)
+                continue
+            if task is None:
+                break
+            job_uid, actor, params = task
+            try:
+                outcome: tuple[str, Any] = ("ok", engine._run_sync(actor, params))
+            except BaseException as exc:
+                detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+                outcome = ("error", detail)
+            result_queue.put((job_uid, *outcome))
+    finally:
+        if engine._idle_timer:
+            engine._idle_timer.cancel()
+            engine._idle_timer = None
+        try:
+            engine._close_comment_scraper("persistent lane worker stopped")
+        except Exception:
+            pass
+        engine._executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _run_isolated(actor: str, params: dict[str, Any], result_queue: Any) -> None:

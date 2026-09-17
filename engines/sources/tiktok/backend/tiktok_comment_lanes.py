@@ -30,6 +30,10 @@ CHALLENGE_MARKERS = (
 )
 
 
+class CommentJobCancelled(RuntimeError):
+    """Raised when the owning API job is cancelled."""
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return max(0.0, float(os.getenv(name, str(default))))
@@ -111,6 +115,7 @@ class CommentLaneManager:
         self._lanes = [Lane(index=index) for index in range(self.worker_count)]
         self._condition = threading.Condition()
         self._pool_lock = threading.RLock()
+        self._job_context = threading.local()
         self._session_claims: set[str] = set()
         self._paused = False
         self._first_dispatch = 0.0
@@ -388,10 +393,15 @@ class CommentLaneManager:
         self._log("worker_started", lane, pid=process.pid)
         return process, responses
 
-    def _reserve(self) -> tuple[Lane, float]:
+    def _reserve(
+        self,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> tuple[Lane, float]:
         queued_at = time.monotonic()
         with self._condition:
             while True:
+                if cancel_check and cancel_check():
+                    raise CommentJobCancelled("Job komentar TikTok dibatalkan")
                 self._refresh_worker_capacity()
                 now = time.monotonic()
                 if self._circuit_open_until > now:
@@ -421,7 +431,7 @@ class CommentLaneManager:
                     lane.busy = True
                     return lane, time.monotonic() - queued_at
                 wakeups = [lane.available_after - now for lane in self._lanes if lane.available_after > now]
-                self._condition.wait(timeout=min(wakeups) if wakeups else 1.0)
+                self._condition.wait(timeout=min(min(wakeups), 1.0) if wakeups else 1.0)
 
     def _release(self, lane: Lane) -> None:
         with self._condition:
@@ -470,7 +480,13 @@ class CommentLaneManager:
         lane.available_after = 0.0
         self._log("lane_cooldown_finished", lane)
 
-    def _send(self, lane: Lane, payload: dict, timeout: float) -> dict:
+    def _send(
+        self,
+        lane: Lane,
+        payload: dict,
+        timeout: float,
+    ) -> dict:
+        cancel_check = getattr(self._job_context, "cancel_check", None)
         process, responses = self._start_lane(lane)
         if process.stdin is None:
             raise RuntimeError("worker komentar tidak memiliki stdin")
@@ -478,6 +494,9 @@ class CommentLaneManager:
         process.stdin.flush()
         deadline = time.monotonic() + timeout
         while True:
+            if cancel_check and cancel_check():
+                self._stop_lane(lane)
+                raise CommentJobCancelled("Job komentar TikTok dibatalkan")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._stop_lane(lane)
@@ -494,12 +513,19 @@ class CommentLaneManager:
                 raise RuntimeError(str(response["__worker_error__"]))
             return response
 
-    def run(self, payload: dict, timeout: float) -> dict:
-        lane, queue_seconds = self._reserve()
+    def run(
+        self,
+        payload: dict,
+        timeout: float,
+        *,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> dict:
+        lane, queue_seconds = self._reserve(cancel_check)
         url = str(payload.get("url") or "")
         started = time.monotonic()
         hard_deadline = started + timeout
         recovery = 0
+        self._job_context.cancel_check = cancel_check
         self._log("job_started", lane, url=url, queue_ms=int(queue_seconds * 1000))
         try:
             while True:
@@ -564,6 +590,8 @@ class CommentLaneManager:
                         stop_reason=(response.get("retrieval") or {}).get("stop_reason"),
                     )
                     return response
+                except CommentJobCancelled:
+                    raise
                 except Exception as error:
                     text = str(error).lower()
                     if "provider_cooldown" in text or "hard timeout" in text or recovery >= 1:
@@ -571,6 +599,15 @@ class CommentLaneManager:
                     recovery += 1
                     self._stop_lane(lane)
                     self._log("job_recovery", lane, recovery=recovery, reason=str(error)[:180])
+        except CommentJobCancelled:
+            self._log(
+                "job_cancelled",
+                lane,
+                url=url,
+                queue_ms=int(queue_seconds * 1000),
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
         except Exception as error:
             self._log(
                 "job_failed", lane, url=url, queue_ms=int(queue_seconds * 1000),
@@ -580,6 +617,7 @@ class CommentLaneManager:
             )
             raise
         finally:
+            self._job_context.cancel_check = None
             self._release(lane)
 
     def pause_and_drain(self) -> None:

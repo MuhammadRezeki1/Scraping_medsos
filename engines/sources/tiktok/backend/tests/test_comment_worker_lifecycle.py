@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import unittest
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ sys.path.insert(0, BACKEND_DIR)
 import tiktok_comment_worker as worker  # noqa: E402
 import main as bridge  # noqa: E402
 from adaptive_comments import evaluate, should_stop_adaptive  # noqa: E402
+from tiktok_comment_lanes import CommentJobCancelled  # noqa: E402
 from tiktok_scraper_checkpoint import TikTokCheckpointMixin  # noqa: E402
 
 
@@ -381,6 +383,63 @@ class PersistentSessionLifecycleTests(unittest.TestCase):
 
 
 class CommentBridgeConfigurationTests(unittest.TestCase):
+    def test_checkpoint_worker_receives_owning_job_cancel_event(self) -> None:
+        event = threading.Event()
+        bridge._job_context.cancel_event = event
+        try:
+            with patch.object(
+                bridge._comment_lanes,
+                "run",
+                return_value={"comments_count": 1},
+            ) as run:
+                bridge._run_persistent_comment_worker({"url": "video-1"}, 30)
+        finally:
+            bridge._job_context.cancel_event = None
+
+        cancel_check = run.call_args.kwargs["cancel_check"]
+        self.assertFalse(cancel_check())
+        event.set()
+        self.assertTrue(cancel_check())
+
+    def test_cancel_endpoint_sets_event_without_stopping_other_lanes(self) -> None:
+        job_id = "cancel-test-job"
+        event = threading.Event()
+        with bridge._jobs_lock:
+            bridge._jobs[job_id] = {
+                "job_id": job_id,
+                "kind": "checkpoint",
+                "label": "video-1",
+                "status": "running",
+                "created_at": "2026-09-17T00:00:00",
+                "started_at": "2026-09-17T00:00:01",
+                "finished_at": None,
+                "result": None,
+                "error": None,
+                "saved_file": None,
+            }
+            bridge._job_cancel_events[job_id] = event
+        try:
+            with patch.object(bridge, "_stop_comment_worker") as stop_all:
+                bridge.cancel_job(job_id)
+            self.assertTrue(event.is_set())
+            self.assertEqual(bridge._get_job(job_id)["status"], "cancelled")
+            stop_all.assert_not_called()
+        finally:
+            with bridge._jobs_lock:
+                bridge._jobs.pop(job_id, None)
+                bridge._job_cancel_events.pop(job_id, None)
+                bridge._cancelled_jobs.discard(job_id)
+
+    def test_lane_manager_rejects_cancelled_job_before_reservation(self) -> None:
+        event = threading.Event()
+        event.set()
+        with self.assertRaises(CommentJobCancelled):
+            bridge._comment_lanes.run(
+                {"url": "video-1"},
+                30,
+                cancel_check=event.is_set,
+            )
+
     def test_cdp_request_timeout_retries_same_cursor_before_stopping(self) -> None:
         scraper = RequestRetryScraper(
             [

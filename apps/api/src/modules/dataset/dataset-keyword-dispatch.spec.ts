@@ -248,8 +248,8 @@ describe("DatasetService keyword dispatch", () => {
             ]),
             dataset_require_all_terms: true,
             media_only: false,
-            session_concurrency: 5,
-            use_all_sessions: true,
+            session_concurrency: platform === "instagram" ? 2 : 5,
+            use_all_sessions: platform !== "instagram",
           }),
         }),
       );

@@ -246,6 +246,13 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
             : entryStatus === "invalid" || entryStatus === "cooldown"
               ? "failed"
               : undefined;
+        const rawSearchStatus = text(session.search_status ?? session.searchStatus)?.toLowerCase();
+        const searchStatus =
+          rawSearchStatus === "invalid" ||
+          rawSearchStatus === "cooldown" ||
+          rawSearchStatus === "ready"
+            ? rawSearchStatus
+            : undefined;
         return {
           id: text(session.id) ?? "unknown",
           username: text(session.username) ?? text(session.label) ?? "Session",
@@ -260,6 +267,12 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
           verifiedAt: text(session.verified_at ?? session.verifiedAt) ?? null,
           verificationMessage:
             text(session.verification_message ?? session.verificationMessage) ?? null,
+          ...(searchStatus ? { searchStatus } : {}),
+          searchCooldownUntil:
+            text(session.search_cooldown_until ?? session.searchCooldownUntil) ?? null,
+          searchFailureCount: number(session.search_failure_count ?? session.searchFailureCount),
+          searchVerificationMessage:
+            text(session.search_verification_message ?? session.searchVerificationMessage) ?? null,
         };
       })
     : undefined;
@@ -334,6 +347,9 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
       null,
     ...(sessions ? { sessions } : {}),
     healthySessionCount,
+    searchHealthySessionCount: number(
+      nested.search_healthy_session_count ?? nested.searchHealthySessionCount,
+    ),
     totalSessionCount,
     slotLimit: number(nested.slot_limit ?? nested.slotLimit) || ENGINE_SESSION_SLOT_LIMIT,
     details: isRecord(payload) ? payload : { data: payload },

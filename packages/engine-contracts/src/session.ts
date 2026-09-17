@@ -32,6 +32,11 @@ export interface EngineSessionEntry {
   verificationStatus?: EngineSessionVerificationState;
   verifiedAt?: string | null;
   verificationMessage?: string | null;
+  /** Search capability is tracked separately because comments can remain usable. */
+  searchStatus?: "ready" | "invalid" | "cooldown";
+  searchCooldownUntil?: string | null;
+  searchFailureCount?: number;
+  searchVerificationMessage?: string | null;
 }
 
 export interface EngineSessionStatus {
@@ -46,6 +51,7 @@ export interface EngineSessionStatus {
   activeSessionId?: string | null;
   sessions?: EngineSessionEntry[];
   healthySessionCount?: number;
+  searchHealthySessionCount?: number;
   totalSessionCount?: number;
   slotLimit?: number;
   details?: Record<string, unknown>;

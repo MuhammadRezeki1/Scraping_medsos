@@ -454,8 +454,8 @@ export function EngineSessionManagerView() {
                   <div>
                     <p className="text-xs font-semibold text-foreground">Slot session</p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Hanya slot yang lolos verifikasi langsung yang dinyatakan aman. Slot invalid
-                      atau cooldown perlu diperbarui sebelum dipakai kembali.
+                      Hanya slot yang lolos verifikasi langsung yang dinyatakan aman. Slot cooldown
+                      akan dicoba kembali otomatis; hanya slot invalid yang perlu diperbarui.
                     </p>
                   </div>
                   <div className="flex flex-wrap justify-end gap-2">
@@ -463,6 +463,14 @@ export function EngineSessionManagerView() {
                       {session.healthySessionCount ?? 0}/
                       {session.totalSessionCount ?? sessionSlots.length} siap
                     </Badge>
+                    {typeof session.searchHealthySessionCount === "number" ? (
+                      <Badge
+                        variant={session.searchHealthySessionCount > 0 ? "outline" : "warning"}
+                      >
+                        {session.searchHealthySessionCount}/
+                        {session.totalSessionCount ?? sessionSlots.length} siap pencarian
+                      </Badge>
+                    ) : null}
                     <Badge variant={sessionCapacityReached ? "warning" : "outline"}>
                       {sessionSlots.length}/{sessionSlotLimit} slot terisi
                     </Badge>
@@ -494,6 +502,15 @@ export function EngineSessionManagerView() {
                             {usageLabel === "aktif utama" ? (
                               <Badge variant="outline">default</Badge>
                             ) : null}
+                            {entry.searchStatus && entry.searchStatus !== "ready" ? (
+                              <Badge
+                                variant={
+                                  entry.searchStatus === "invalid" ? "destructive" : "warning"
+                                }
+                              >
+                                search {entry.searchStatus}
+                              </Badge>
+                            ) : null}
                           </div>
                           <p className="mt-1 text-[11px] text-muted-foreground">
                             {entry.failureCount ?? 0} kegagalan
@@ -501,6 +518,24 @@ export function EngineSessionManagerView() {
                               ? ` · dipakai ${new Date(entry.lastUsedAt).toLocaleString("id-ID")}`
                               : ""}
                           </p>
+                          {entry.status === "cooldown" && entry.cooldownUntil ? (
+                            <p className="mt-1 text-[11px] text-warning">
+                              Dicoba kembali otomatis setelah{" "}
+                              {new Date(entry.cooldownUntil).toLocaleString("id-ID")}
+                            </p>
+                          ) : null}
+                          {entry.searchStatus === "cooldown" && entry.searchCooldownUntil ? (
+                            <p className="mt-1 text-[11px] text-warning">
+                              Pencarian dicoba kembali setelah{" "}
+                              {new Date(entry.searchCooldownUntil).toLocaleString("id-ID")}
+                              {` · ${entry.searchFailureCount ?? 0} kegagalan search`}
+                            </p>
+                          ) : null}
+                          {entry.searchVerificationMessage && entry.searchStatus !== "ready" ? (
+                            <p className="mt-1 text-[11px] text-muted-foreground">
+                              {entry.searchVerificationMessage}
+                            </p>
+                          ) : null}
                           {entry.verificationMessage ? (
                             <p className="mt-1 text-[11px] text-muted-foreground">
                               {entry.verificationMessage}
