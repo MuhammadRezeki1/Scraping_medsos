@@ -17,6 +17,17 @@ const ACTORS = {
         : {}),
       require_all_terms:
         params.query_mode === "all_terms" || params.dataset_require_all_terms === true,
+      ...(params.tiktok_tiered_keyword_variants === true ? { tiered_keyword_variants: true } : {}),
+      ...(params.tiktok_tiered_keyword_variant_round === undefined
+        ? {}
+        : {
+            tiered_keyword_variant_round: boundedNumber(
+              params.tiktok_tiered_keyword_variant_round,
+              0,
+              0,
+              5,
+            ),
+          }),
       ...(params.session_concurrency === undefined
         ? {}
         : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
@@ -203,6 +214,17 @@ function unwrap(payload) {
   return payload.data ?? payload;
 }
 
+export function isReadySession(session, now = Date.now()) {
+  if (!session || session.verification_status !== "verified") return false;
+  const status = String(session.status ?? "")
+    .trim()
+    .toLowerCase();
+  if (status === "invalid") return false;
+  if (status !== "cooldown") return true;
+  const cooldownUntil = Date.parse(String(session.cooldown_until ?? ""));
+  return Number.isFinite(cooldownUntil) && cooldownUntil <= now;
+}
+
 function errorMessage(payload, fallback) {
   if (!payload || typeof payload !== "object") return fallback;
   return payload.message || payload.detail || payload.error || fallback;
@@ -316,7 +338,10 @@ export class TikTokBridgeRunner {
   async assertReadySession() {
     const payload = await this.sessionStatus();
     const data = unwrap(payload);
-    if (data?.valid === true && data?.active_session_id) return data;
+    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+    if (sessions.some((session) => isReadySession(session))) return data;
+    // Compatibility for an older backend that has no per-session status yet.
+    if (sessions.length === 0 && data?.valid === true && data?.active_session_id) return data;
     throw new Error(
       data?.exists === true
         ? "All TikTok sessions are invalid or expired"
@@ -441,7 +466,10 @@ export class TikTokBridgeRunner {
 
 function sessionFailure(error) {
   const message = error instanceof Error ? error.message : String(error);
-  return /session (?:expired|invalid|unhealthy)|redirect (?:ke |to )?login|login required|captcha|verify|verification/i.test(
+  // CAPTCHA/search verification is an operational challenge, not proof that
+  // the cookie login expired. The backend puts that lane in cooldown; rotating
+  // here would incorrectly invalidate the next healthy account as well.
+  return /session (?:expired|invalid|unhealthy)|redirect (?:ke |to )?login|login required/i.test(
     message,
   );
 }

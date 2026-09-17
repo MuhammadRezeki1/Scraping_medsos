@@ -475,7 +475,13 @@ export function DailyReportWorkspace({
                   {key === "all" ? "Lihat Semua Postingan" : meta.label}
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {key === "all" ? "Lintas seluruh platform" : "Hasil sesuai filter"}
+                  {key === "all"
+                    ? executionActive
+                      ? "Hasil sementara lintas platform"
+                      : "Lintas seluruh platform"
+                    : executionActive
+                      ? "Hasil sementara · pipeline berjalan"
+                      : "Hasil sesuai filter"}
                 </span>
               </span>
               <span className="font-mono text-2xl font-bold tabular-nums">{counts[key]}</span>

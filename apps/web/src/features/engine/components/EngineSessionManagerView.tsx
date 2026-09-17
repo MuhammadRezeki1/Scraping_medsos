@@ -461,7 +461,7 @@ export function EngineSessionManagerView() {
                   <div className="flex flex-wrap justify-end gap-2">
                     <Badge variant="info">
                       {session.healthySessionCount ?? 0}/
-                      {session.totalSessionCount ?? sessionSlots.length} terverifikasi
+                      {session.totalSessionCount ?? sessionSlots.length} siap
                     </Badge>
                     <Badge variant={sessionCapacityReached ? "warning" : "outline"}>
                       {sessionSlots.length}/{sessionSlotLimit} slot terisi

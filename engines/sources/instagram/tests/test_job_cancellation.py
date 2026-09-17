@@ -81,6 +81,61 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(set(observed_sessions), {"ig-1", "ig-2"})
 
+    async def test_three_comment_jobs_lease_three_distinct_sessions(self) -> None:
+        engine = InstagramScrapingEngine()
+        active_sessions: set[str] = set()
+        all_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run_process(_actor, params, **_kwargs):
+            session_id = params["_session_lane"]
+            active_sessions.add(session_id)
+            if len(active_sessions) == 3:
+                all_started.set()
+            await release.wait()
+            active_sessions.discard(session_id)
+            return {"comments": [{"text": "ok"}]}
+
+        engine._run_process = AsyncMock(side_effect=run_process)
+        sessions = [
+            {"id": f"ig-{index}", "path": f"session-{index}.json"}
+            for index in range(1, 4)
+        ]
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=sessions,
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_session_verified"
+        ):
+            jobs = [
+                asyncio.create_task(
+                    engine._run_comment_with_session(
+                        "post_comments_only", {"post_url": f"post-{index}"}, job_uid=f"job-{index}"
+                    )
+                )
+                for index in range(3)
+            ]
+            await asyncio.wait_for(all_started.wait(), timeout=2)
+            self.assertEqual(active_sessions, {"ig-1", "ig-2", "ig-3"})
+            release.set()
+            await asyncio.gather(*jobs)
+
+    async def test_comment_job_runs_with_only_one_usable_session(self) -> None:
+        engine = InstagramScrapingEngine()
+        engine._run_process = AsyncMock(return_value={"comments": [{"text": "ok"}]})
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=[{"id": "ig-1", "path": "session-1.json"}],
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_session_verified"
+        ):
+            result = await engine._run_comment_with_session(
+                "post_comments_only", {"post_url": "post-1"}, job_uid="job-1"
+            )
+
+        self.assertEqual(len(result["comments"]), 1)
+        self.assertEqual(engine._run_process.call_args.args[1]["_session_lane"], "ig-1")
+
     async def test_public_api_allows_two_comments_but_search_waits(self) -> None:
         service = PublicApiService()
         release_comments = asyncio.Event()
@@ -102,14 +157,44 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             async with service._execution_slot("keyword_search"):
                 search_started = True
 
-        comments = [asyncio.create_task(comment_slot()) for _ in range(2)]
-        await asyncio.wait_for(both_comments_started.wait(), timeout=1)
-        search = asyncio.create_task(search_slot())
-        await asyncio.sleep(0)
-        self.assertFalse(search_started)
-        release_comments.set()
-        await asyncio.gather(*comments, search)
-        self.assertTrue(search_started)
+        with patch(
+            "app.application.instagram.public_api.cookie_session_service.available_session_count",
+            return_value=2,
+        ):
+            comments = [asyncio.create_task(comment_slot()) for _ in range(2)]
+            await asyncio.wait_for(both_comments_started.wait(), timeout=1)
+            search = asyncio.create_task(search_slot())
+            await asyncio.sleep(0)
+            self.assertFalse(search_started)
+            release_comments.set()
+            await asyncio.gather(*comments, search)
+            self.assertTrue(search_started)
+
+    async def test_public_api_comment_capacity_tracks_one_or_three_sessions(self) -> None:
+        for session_count in (1, 3):
+            service = PublicApiService()
+            entered = 0
+            release = asyncio.Event()
+            all_started = asyncio.Event()
+
+            async def comment_slot() -> None:
+                nonlocal entered
+                async with service._execution_slot("post_comments_only"):
+                    entered += 1
+                    if entered == session_count:
+                        all_started.set()
+                    await release.wait()
+
+            with patch(
+                "app.application.instagram.public_api.cookie_session_service.available_session_count",
+                return_value=session_count,
+            ):
+                jobs = [asyncio.create_task(comment_slot()) for _ in range(session_count + 1)]
+                await asyncio.wait_for(all_started.wait(), timeout=2)
+                await asyncio.sleep(0)
+                self.assertEqual(entered, session_count)
+                release.set()
+                await asyncio.gather(*jobs)
 
     async def test_second_hashtag_lane_uses_expanded_alias_query(self) -> None:
         engine = InstagramScrapingEngine()

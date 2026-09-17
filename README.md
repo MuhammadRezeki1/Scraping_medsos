@@ -248,6 +248,13 @@ Kalau ingin mode yang lebih aman terhadap port yang sudah terpakai:
 pnpm start:local
 ```
 
+### Reinstall Windows atau pindah komputer
+
+GitHub hanya menyimpan source code. Database, `.env`, Docker volume, session
+Instagram/TikTok, dan credential Cloudflare harus dicadangkan secara privat sebelum
+Windows dihapus. Ikuti [Panduan Reinstall Windows](docs/WINDOWS_REINSTALL.md) untuk
+daftar aplikasi, perintah backup, restore, build, dan pemeriksaan setelah instalasi.
+
 ## Publikasi Windows dengan Cloudflare Tunnel
 
 Instalasi Windows saat ini mempublikasikan O.M.E.G.A melalui:
@@ -359,8 +366,8 @@ clone repo -> periksa env -> RUN_MIGRATIONS=true -> jalankan Compose -> API migr
 
 Hal yang wajib dijaga:
 
-- Repository ini menyertakan environment snapshot sesuai kebutuhan deployment;
-  repository harus privat dan akses anggotanya harus dibatasi.
+- Jangan commit `.env`, cookie/session, dump database, credential tunnel, atau
+  environment snapshot yang berisi secret. Gunakan `.env.example` sebagai template.
 - Jangan menggunakan kembali token, cookie session, JWT secret, atau internal
   key yang telah tersebar di luar pihak berwenang.
 - Rotate semua secret sebelum deployment baru dan setelah akses repository berubah.

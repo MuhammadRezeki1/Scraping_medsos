@@ -11,7 +11,7 @@ import {
 } from "./dataset-crawl-policy";
 
 describe("dataset inter-keyword cooldown", () => {
-  it("waits 2 minutes when the next keyword differs", () => {
+  it("waits 10 minutes when the next keyword differs", () => {
     expect(
       datasetKeywordCooldownRemaining({
         previousKeywordId: "keyword-a",
@@ -19,7 +19,7 @@ describe("dataset inter-keyword cooldown", () => {
         previousFinishedAt: new Date("2026-08-27T00:00:00.000Z"),
         now: new Date("2026-08-27T00:00:12.000Z"),
       }),
-    ).toBe(108_000);
+    ).toBe(588_000);
   });
 
   it("does not delay another platform for the same keyword", () => {
@@ -83,12 +83,23 @@ describe("Dataset today-first crawl policy", () => {
     ).toEqual(expect.objectContaining({ stop: true, stopReason: "SOURCE_EXHAUSTED" }));
   });
 
-  it("treats the safety cap as a bound rather than a target", () => {
-    const cap = DATASET_PLATFORM_SAFETY_CAP.tiktok;
-    expect(harvestRequestForRound("tiktok", 100)).toBe(cap);
+  it("runs at most three bounded TikTok keyword variants", () => {
+    const perRun = harvestRequestForRound("tiktok", 100);
+    expect(perRun).toBe(25);
     expect(
-      adaptiveHarvestDecision("tiktok", [{ requested: cap, fetched: cap, newUnique: cap }]),
+      adaptiveHarvestDecision("tiktok", [
+        { requested: perRun, fetched: perRun, newUnique: perRun },
+        { requested: perRun, fetched: perRun, newUnique: perRun },
+      ]),
+    ).toEqual(expect.objectContaining({ stop: false, nextRequest: perRun }));
+    expect(
+      adaptiveHarvestDecision("tiktok", [
+        { requested: perRun, fetched: perRun, newUnique: perRun },
+        { requested: perRun, fetched: perRun, newUnique: perRun },
+        { requested: perRun, fetched: perRun, newUnique: perRun },
+      ]),
     ).toEqual(expect.objectContaining({ stop: true, stopReason: "SAFETY_CAP" }));
+    expect(DATASET_PLATFORM_SAFETY_CAP.tiktok).toBe(75);
   });
 
   it("prioritizes urgent bootstrap while aging keeps old due work competitive", () => {

@@ -1398,8 +1398,19 @@ def _write_tiktok_pool(pool: dict) -> None:
 
 def _tiktok_entry_ready(entry: dict) -> bool:
     cookies = entry.get("cookies")
-    if not isinstance(cookies, list) or entry.get("status") in {"invalid", "cooldown"}:
+    if not isinstance(cookies, list) or entry.get("status") == "invalid":
         return False
+    if entry.get("status") == "cooldown":
+        try:
+            cooldown_until = datetime.fromisoformat(
+                str(entry.get("cooldown_until") or "").replace("Z", "+00:00")
+            )
+            if cooldown_until.tzinfo is None:
+                cooldown_until = cooldown_until.astimezone()
+            if cooldown_until > datetime.now().astimezone():
+                return False
+        except (TypeError, ValueError):
+            return False
     names = {cookie.get("name") for cookie in cookies if isinstance(cookie, dict)}
     if not REQUIRED_COOKIES.issubset(names):
         return False
@@ -1531,7 +1542,11 @@ def _verify_all_tiktok_sessions(pool: dict) -> dict:
         _verify_tiktok_entry(entry)
         if index + 1 < len(sessions):
             time.sleep(1)
-    verified = [entry for entry in sessions if entry.get("verification_status") == "verified"]
+    verified = [
+        entry
+        for entry in sessions
+        if entry.get("verification_status") == "verified" and _tiktok_entry_ready(entry)
+    ]
     if verified:
         _activate_tiktok_session(pool, str(verified[0].get("id") or ""))
     else:
@@ -1553,6 +1568,9 @@ def _activate_tiktok_session(pool: dict, session_id: str) -> bool:
     )
     if not entry:
         return False
+    if entry.get("status") == "cooldown":
+        entry["status"] = "ready"
+        entry.pop("cooldown_until", None)
     entry["last_used_at"] = datetime.now().isoformat()
     pool["active_session_id"] = session_id
     payload = {
@@ -1592,7 +1610,7 @@ def _public_tiktok_sessions(pool: dict) -> list[dict]:
             "label": str(entry.get("label") or entry.get("username") or "Session"),
             "status": (
                 "cooldown"
-                if entry.get("status") == "cooldown"
+                if entry.get("status") == "cooldown" and not _tiktok_entry_ready(entry)
                 else "ready"
                 if _tiktok_entry_ready(entry)
                 else "invalid"
@@ -1678,7 +1696,10 @@ def save_cookies(req: CookieSaveRequest):
 
     public_sessions = _public_tiktok_sessions(pool)
     healthy_count = sum(
-        1 for item in public_sessions if item.get("verification_status") == "verified"
+        1
+        for item in public_sessions
+        if item.get("verification_status") == "verified"
+        and item.get("status") == "ready"
     )
 
     ok(f"🍪 {len(tiktok_cookies)} cookies tersimpan")
@@ -1721,6 +1742,7 @@ def cookies_status():
                     1
                     for item in public_sessions
                     if item.get("verification_status") == "verified"
+                    and item.get("status") == "ready"
                 ),
                 "total_session_count": len(public_sessions),
                 "slot_limit": MAX_SESSION_SLOTS,
@@ -1738,7 +1760,10 @@ def cookies_status():
 
         public_sessions = _public_tiktok_sessions(pool)
         healthy_count = sum(
-            1 for item in public_sessions if item.get("verification_status") == "verified"
+            1
+            for item in public_sessions
+            if item.get("verification_status") == "verified"
+            and item.get("status") == "ready"
         )
         return success({
             "valid":              REQUIRED_COOKIES.issubset(names),

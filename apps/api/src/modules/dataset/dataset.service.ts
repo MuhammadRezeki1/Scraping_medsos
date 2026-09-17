@@ -50,6 +50,7 @@ import {
   crawlOperationKey,
   datasetKeywordCooldownRemaining,
   DATASET_MANUAL_COLLECTION_POOL,
+  DATASET_TIKTOK_HARVEST_BATCH_SIZE,
   effectivePriority,
   harvestRequestForRound,
   incrementalWatermark,
@@ -1492,6 +1493,10 @@ export class DatasetService {
     }
     try {
       const actor = platform === "twitter" ? "twitter_search_tweets" : "keyword_search";
+      const collectionLimit =
+        platform === "tiktok"
+          ? Math.min(DATASET_TIKTOK_HARVEST_BATCH_SIZE, plannedTask.requested)
+          : plannedTask.requested;
       const searchTerms = schedulerQueryDiscoveryTerms(keyword.keyword, queryMode);
       const requiredTermGroups = schedulerRequiredTermGroups(keyword.keyword, queryMode);
       const params: Record<string, unknown> = {
@@ -1510,7 +1515,7 @@ export class DatasetService {
         dataset_platform: platform,
         crawl_mode: plannedTask.mode,
         harvest_round: plannedTask.round,
-        harvest_budget: plannedTask.requested,
+        harvest_budget: collectionLimit,
         required_term_groups: requiredTermGroups,
         excluded_terms: this.collectorExcludedTerms(keyword.keyword),
         dataset_context_terms: this.collectorContextTerms(keyword.keyword),
@@ -1530,27 +1535,32 @@ export class DatasetService {
         dataset_keyword_id: keyword.id,
         master_topic_id: keyword.masterTopicId,
         master_topic: keyword.masterTopic.name,
-        asre_requested_output: plannedTask.requested,
-        asre_initial_pool_size: plannedTask.requested,
-        asre_candidate_pool_limit: plannedTask.requested,
+        asre_requested_output: collectionLimit,
+        asre_initial_pool_size: collectionLimit,
+        asre_candidate_pool_limit: collectionLimit,
         asre_candidate_pool_round: plannedTask.round,
       };
       if (platform === "twitter") {
         params.keyword = keyword.keyword;
-        params.limit = plannedTask.requested;
+        params.limit = collectionLimit;
         params.lang = "id";
         params.product = "Latest";
       } else if (platform === "news") {
         params.keyword = keyword.keyword.replace(/"/g, " ").trim();
-        params.max_articles = plannedTask.requested;
+        params.max_articles = collectionLimit;
         params.fetch_full_text = false;
         params.use_playwright = false;
       } else {
-        params.max_posts = plannedTask.requested;
+        params.max_posts = collectionLimit;
         // Keep TikTok discovery bounded. Required-concept validation
         // still happens in the shared result normalizer.
         if (platform === "tiktok") {
-          params.discovery_candidate_limit = plannedTask.requested;
+          params.discovery_candidate_limit = collectionLimit;
+          // Keep each authenticated run small and advance exactly one
+          // context-preserving query variant per Dataset harvest round.
+          params.tiktok_tiered_keyword_variants = true;
+          params.tiktok_tiered_keyword_variant_round = Math.max(0, plannedTask.round - 1);
+          delete params.expanded_terms;
         }
       }
       const job = await this.engines.crawl(workspaceId, userId, platform, {
@@ -1585,7 +1595,7 @@ export class DatasetService {
       return {
         keywordId,
         platform,
-        maxPosts: plannedTask.requested,
+        maxPosts: collectionLimit,
         platformProgress: emptyKeywordProgress(),
         job,
       };
@@ -1991,10 +2001,10 @@ export class DatasetService {
       select: { input: true, finishedAt: true },
       orderBy: { finishedAt: "desc" },
     });
-    const configured = Number(process.env.DATASET_INTER_KEYWORD_COOLDOWN_MS ?? 120_000);
+    const configured = Number(process.env.DATASET_INTER_KEYWORD_COOLDOWN_MS ?? 600_000);
     const cooldownMs = Number.isFinite(configured)
-      ? Math.min(5 * 60_000, Math.max(5_000, Math.trunc(configured)))
-      : 120_000;
+      ? Math.min(10 * 60_000, Math.max(5_000, Math.trunc(configured)))
+      : 600_000;
     return datasetKeywordCooldownRemaining({
       previousKeywordId: datasetKeywordId(latest?.input) ?? null,
       nextKeywordId,

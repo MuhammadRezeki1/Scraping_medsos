@@ -41,3 +41,41 @@ test("TikTok session API rejects a sixth session", async () => {
     else process.env.ENGINE_API_KEY = previousKey;
   }
 });
+
+test("TikTok session API stays ready when one of several sessions is healthy", async () => {
+  const previousKey = process.env.ENGINE_API_KEY;
+  process.env.ENGINE_API_KEY = "test-engine-key";
+  const app = Fastify();
+  const runner = {
+    sessionStatus: async () => ({
+      data: {
+        exists: true,
+        valid: false,
+        active_session_id: null,
+        sessions: [
+          { id: "tt-invalid", status: "invalid", verification_status: "failed" },
+          { id: "tt-ready", status: "ready", verification_status: "verified" },
+        ],
+      },
+    }),
+  };
+  registerRoutes(app, {}, runner);
+
+  try {
+    const response = await app.inject({
+      method: "GET",
+      url: "/session",
+      headers: { authorization: "Bearer test-engine-key" },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().ready, true);
+    assert.equal(response.json().status, "degraded");
+    assert.equal(response.json().healthySessionCount, 1);
+    assert.equal(response.json().verifiedSessionCount, 1);
+  } finally {
+    await app.close();
+    if (previousKey === undefined) delete process.env.ENGINE_API_KEY;
+    else process.env.ENGINE_API_KEY = previousKey;
+  }
+});

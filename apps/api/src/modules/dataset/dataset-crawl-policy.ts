@@ -2,20 +2,22 @@ export const DATASET_TIMEZONE = "Asia/Jakarta";
 export const DATASET_INITIAL_BACKFILL_DAYS = 7;
 export const DATASET_INCREMENTAL_OVERLAP_MS = 30 * 60 * 1000;
 export const DATASET_HARVEST_BATCH_SIZE = 50;
+export const DATASET_TIKTOK_HARVEST_BATCH_SIZE = 25;
+export const DATASET_TIKTOK_MAX_HARVEST_ROUNDS = 3;
 export const DATASET_DIMINISHING_RATIO = 0.1;
 export const DATASET_DIMINISHING_ROUNDS = 2;
-export const DATASET_INTER_KEYWORD_COOLDOWN_MS = 2 * 60 * 1000;
+export const DATASET_INTER_KEYWORD_COOLDOWN_MS = 10 * 60 * 1000;
 
 export const DATASET_MANUAL_COLLECTION_POOL = {
   instagram: 200,
-  tiktok: 120,
+  tiktok: DATASET_TIKTOK_HARVEST_BATCH_SIZE,
   twitter: 120,
   news: 120,
 } as const;
 
 export const DATASET_PLATFORM_SAFETY_CAP = {
   instagram: 300,
-  tiktok: 300,
+  tiktok: DATASET_TIKTOK_HARVEST_BATCH_SIZE * DATASET_TIKTOK_MAX_HARVEST_ROUNDS,
   twitter: 500,
   news: 250,
 } as const;
@@ -89,6 +91,7 @@ export function incrementalWatermark(
 }
 
 export function harvestRequestForRound(platform: DatasetCrawlPlatform, round: number): number {
+  if (platform === "tiktok") return DATASET_TIKTOK_HARVEST_BATCH_SIZE;
   return Math.min(
     DATASET_PLATFORM_SAFETY_CAP[platform],
     Math.max(1, Math.trunc(round)) * DATASET_HARVEST_BATCH_SIZE,
@@ -110,6 +113,13 @@ export function adaptiveHarvestDecision(
   }
   if (latest.requested >= cap) {
     return { stop: true, stopReason: "SAFETY_CAP", nextRequest: cap };
+  }
+  if (platform === "tiktok" && rounds.length >= DATASET_TIKTOK_MAX_HARVEST_ROUNDS) {
+    return {
+      stop: true,
+      stopReason: "SAFETY_CAP",
+      nextRequest: DATASET_TIKTOK_HARVEST_BATCH_SIZE,
+    };
   }
 
   const diminishing = rounds

@@ -98,7 +98,13 @@ class TikTokWarmupMixin:
 
         try:
             # ── 1. Buka halaman awal (acak antara FYP atau homepage) ──
-            start_page = random.choice(_WARMUP_PAGES[:2])
+            # Search lanes always establish the authenticated homepage first;
+            # other actors keep the older homepage/FYP variation.
+            start_page = (
+                "https://www.tiktok.com/"
+                if label == "pre-search"
+                else random.choice(_WARMUP_PAGES[:2])
+            )
             print(Fore.CYAN + f"   🌍 Buka: {start_page}")
             try:
                 self.page.goto(start_page, wait_until="domcontentloaded", timeout=20000)
@@ -128,7 +134,7 @@ class TikTokWarmupMixin:
                 self._close_popups()
 
             # ── 5. Scroll natural sampai waktu habis ──
-            final_reserve = 4 if _WARMUP_MODE == "adaptive" else 8
+            final_reserve = 1 if _WARMUP_MODE == "adaptive" else 8
             deadline = time.time() + max(0, warmup_secs - final_reserve)
             scroll_count = 0
             last_mouse_move = 0.0

@@ -815,7 +815,7 @@ describe("SchedulerService", () => {
         engineConfiguration: (input: unknown) => {
           queryMode?: string;
           queries?: string[];
-          tasks: Array<{ params: Record<string, unknown> }>;
+          tasks: Array<{ actor: string; params: Record<string, unknown> }>;
         };
       }
     ).engineConfiguration.bind(service);
@@ -895,16 +895,22 @@ describe("SchedulerService", () => {
         {
           type: "engine_actor",
           platform: "tiktok",
-          actor: "keyword_search",
+          actor: "hashtag_search",
           mode: "async",
-          params: { keyword: "Prabowo Keracunan Program MBG", max_posts: 50 },
+          params: { hashtag: "prabowokeracunanprogrammbg", max_posts: 50 },
         },
       ],
     });
     expect(tiktokMode.tasks[0]?.params).toMatchObject({
       session_concurrency: 1,
       use_all_sessions: true,
+      tiktok_tiered_keyword_variants: true,
+      tiktok_tiered_keyword_variant_round: 0,
+      keyword: "Prabowo Keracunan Program MBG",
     });
+    expect(tiktokMode.tasks[0]?.actor).toBe("keyword_search");
+    expect(tiktokMode.tasks[0]?.params).not.toHaveProperty("expanded_terms");
+    expect(tiktokMode.tasks[0]?.params).not.toHaveProperty("hashtag");
 
     const separateMode = engineConfiguration({
       type: "engine_actor_group",

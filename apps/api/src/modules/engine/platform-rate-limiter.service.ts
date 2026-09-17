@@ -24,7 +24,7 @@ interface PlatformState {
 const DEFAULT_LIMITS: Record<SupportedPlatform, LimitConfiguration> = {
   instagram: { concurrency: 1, minimumIntervalMs: 5_000 },
   // Post discovery/search stays serial. Comment enrichment has its own scope
-  // below and may use two distinct verified browser sessions.
+  // below and may use every distinct verified browser session (up to five).
   tiktok: { concurrency: 1, minimumIntervalMs: 3_000 },
   twitter: { concurrency: 2, minimumIntervalMs: 1_000 },
   news: { concurrency: 1, minimumIntervalMs: 1_000 },
@@ -34,7 +34,7 @@ const DEFAULT_LIMITS: Record<SupportedPlatform, LimitConfiguration> = {
 const MAX_CONCURRENCY: Record<SupportedPlatform, number> = {
   // Discovery/search must keep using exactly one authenticated session.
   instagram: 1,
-  // Never allow post discovery/search to consume the second comment lane.
+  // Never allow post discovery/search to consume parallel comment lanes.
   tiktok: 1,
   twitter: 4,
   news: 2,
@@ -82,8 +82,8 @@ export function platformLimitConfiguration(platform: string, actor?: string): Li
   const normalized = normalizedRateLimitPlatform(platform);
   if (normalized === "instagram" && isCommentActor(actor)) {
     return configuredLimit(
-      { concurrency: 2, minimumIntervalMs: DEFAULT_LIMITS.instagram.minimumIntervalMs },
-      2,
+      { concurrency: 5, minimumIntervalMs: DEFAULT_LIMITS.instagram.minimumIntervalMs },
+      5,
       "ENGINE_INSTAGRAM_COMMENT_CONCURRENCY",
       "ENGINE_INSTAGRAM_COMMENT_MIN_INTERVAL_MS",
       "ENGINE_INSTAGRAM_MIN_INTERVAL_MS",
@@ -91,8 +91,8 @@ export function platformLimitConfiguration(platform: string, actor?: string): Li
   }
   if (normalized === "tiktok" && isCommentActor(actor)) {
     return configuredLimit(
-      { concurrency: 2, minimumIntervalMs: DEFAULT_LIMITS.tiktok.minimumIntervalMs },
-      2,
+      { concurrency: 5, minimumIntervalMs: DEFAULT_LIMITS.tiktok.minimumIntervalMs },
+      5,
       "ENGINE_TIKTOK_COMMENT_CONCURRENCY",
       "ENGINE_TIKTOK_COMMENT_MIN_INTERVAL_MS",
       "ENGINE_TIKTOK_MIN_INTERVAL_MS",

@@ -18,7 +18,7 @@ import json
 import time
 import traceback
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional, Any
 
 from fastapi import APIRouter
@@ -49,7 +49,7 @@ _SESSION_POOL_LOCK = threading.RLock()
 # its caller has already disconnected.
 TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS = max(
     90,
-    min(270, int(os.environ.get("TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS", "270"))),
+    min(285, int(os.environ.get("TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS", "285"))),
 )
 TIKTOK_MIN_LANE_BUDGET_SECONDS = 60
 TIKTOK_LANE_RESPONSE_MARGIN_SECONDS = 10
@@ -187,6 +187,8 @@ class SearchKeywordRequest(BaseModel):
     new_candidate_target: int = 300
     exclude_post_ids: list[str] = []
     continuation: dict[str, Any] = {}
+    tiered_keyword_variants: bool = False
+    tiered_keyword_variant_round: int = 0
 
 class DeepHashtagRequest(BaseModel):
     hashtag: str
@@ -453,6 +455,8 @@ def _run_search_keyword(
     require_all_terms: bool = False,
     timeout_cap_seconds: Optional[int] = None,
     continuation: Optional[dict[str, Any]] = None,
+    tiered_keyword_variants: bool = False,
+    tiered_keyword_variant_round: int = 0,
 ) -> dict:
     script = f"""
 import json
@@ -465,6 +469,8 @@ with TikTokSearchScraper() as scraper:
         official_media_accounts={json.dumps(official_media_accounts or [])},
         require_all_terms={bool(require_all_terms)},
         continuation=json.loads({json.dumps(json.dumps(continuation or {}, ensure_ascii=False))}),
+        tiered_keyword_variants={bool(tiered_keyword_variants)},
+        tiered_keyword_variant_round={max(0, min(5, int(tiered_keyword_variant_round or 0)))},
     )
     payload = json.dumps(result, ensure_ascii=False, default=str)
     with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as output:
@@ -544,14 +550,24 @@ def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
 
 
 def _tiktok_lane_ready(entry: Any) -> bool:
+    cooldown_until = str(entry.get("cooldown_until") or "") if isinstance(entry, dict) else ""
+    cooldown_active = False
+    if cooldown_until:
+        try:
+            cooldown_active = datetime.fromisoformat(cooldown_until).astimezone() > datetime.now().astimezone()
+        except ValueError:
+            cooldown_active = True
     return (
         isinstance(entry, dict)
+        and entry.get("verification_status") == "verified"
         and entry.get("status") != "invalid"
+        and not cooldown_active
         and isinstance(entry.get("cookies"), list)
-        and any(
-            isinstance(cookie, dict) and cookie.get("name") == "sessionid"
+        and {"sessionid", "sessionid_ss", "ttwid"}.issubset({
+            cookie.get("name")
             for cookie in entry.get("cookies", [])
-        )
+            if isinstance(cookie, dict) and cookie.get("value")
+        })
     )
 
 
@@ -569,13 +585,27 @@ def _tiktok_session_payload(entry: dict) -> dict:
 def _keyword_search_budget(max_posts: int) -> int:
     """Scale recall time without crossing the adapter's five-minute boundary."""
     requested = max(1, min(500, int(max_posts or 1)))
-    return min(240, max(150, 150 + ((requested + 49) // 50) * 15))
+    return min(245, max(165, 150 + ((requested + 49) // 50) * 15))
 
 
 def _lane_env(lane: dict[str, str], max_posts: int = 60) -> dict[str, str]:
     return {
         "TIKTOK_SESSION_FILE": lane["session_file"],
         "TIKTOK_SEARCH_PROFILE_DIR": lane["profile_dir"],
+        # Chrome runs headful inside Xvfb, so its behavior matches the visible
+        # validation browser without displaying a window on the host.
+        "TIKTOK_HEADLESS": os.getenv("TIKTOK_SEARCH_HEADLESS", "False"),
+        # Prime the authenticated browser on TikTok's homepage before opening
+        # the Video tab. The bounded 7-11 second visit is long enough to let
+        # first-party state settle without consuming the search deadline.
+        "TIKTOK_SKIP_WARMUP": os.getenv("TIKTOK_SEARCH_SKIP_WARMUP", "False"),
+        "TIKTOK_WARMUP_MIN": os.getenv(
+            "TIKTOK_SEARCH_HOMEPAGE_WARMUP_MIN_SECONDS", "7"
+        ),
+        "TIKTOK_WARMUP_MAX": os.getenv(
+            "TIKTOK_SEARCH_HOMEPAGE_WARMUP_MAX_SECONDS", "11"
+        ),
+        "TIKTOK_SEARCH_INTERACTIVE_CAPTCHA": "False",
         # The rolling scheduler runs one Chromium lane at a time.
         "TIKTOK_BROWSER_CPU_HINT": "1",
         "TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS": str(_keyword_search_budget(max_posts)),
@@ -603,6 +633,9 @@ def _mark_lane_used(session_id: str) -> None:
             )
             if not entry:
                 return
+            if entry.get("status") == "cooldown":
+                entry["status"] = "ready"
+                entry.pop("cooldown_until", None)
             entry["last_used_at"] = datetime.now().isoformat()
             pool["active_session_id"] = session_id
             with open(active_file, "w", encoding="utf-8") as output:
@@ -613,16 +646,29 @@ def _mark_lane_used(session_id: str) -> None:
             return
 
 
-def _session_failure(message: str) -> bool:
+def _authentication_failure(message: str) -> bool:
+    normalized = message.lower()
+    return any(
+        marker in normalized
+        for marker in (
+            "session expired",
+            "login required",
+            "session ditolak",
+            "redirect ke login",
+            "redirect to login",
+        )
+    )
+
+
+def _challenge_failure(message: str) -> bool:
     normalized = message.lower()
     return any(
         marker in normalized
         for marker in (
             "captcha",
-            "session expired",
-            "login required",
-            "session ditolak",
             "verify to continue",
+            "verification memblokir",
+            "global challenge cooldown",
         )
     )
 
@@ -647,6 +693,11 @@ def _mark_lane_invalid(session_id: str, message: str) -> None:
                     entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
                     entry["last_error"] = message
                     entry["invalidated_at"] = datetime.now().isoformat()
+                    entry["verification_status"] = "failed"
+                    entry["verified_at"] = datetime.now().astimezone().isoformat()
+                    entry["verification_message"] = (
+                        "Session gagal autentikasi saat actor TikTok berjalan."
+                    )
                     break
             if pool.get("active_session_id") == session_id:
                 replacement = next(
@@ -669,6 +720,88 @@ def _mark_lane_invalid(session_id: str, message: str) -> None:
                         )
                 elif os.path.isfile(active_file):
                     os.remove(active_file)
+            with open(pool_path, "w", encoding="utf-8") as pool_file:
+                json.dump(pool, pool_file, ensure_ascii=False, indent=2)
+        except (OSError, json.JSONDecodeError):
+            return
+
+
+def _global_challenge_cooldown_path() -> str:
+    return os.path.join(ENGINE_DIR, "session", "tt_search_global_cooldown.json")
+
+
+def _global_challenge_cooldown_until() -> Optional[datetime]:
+    try:
+        with open(_global_challenge_cooldown_path(), "r", encoding="utf-8") as cooldown_file:
+            payload = json.load(cooldown_file)
+        raw_until = str(payload.get("cooldown_until") or "").strip()
+        if not raw_until:
+            return None
+        cooldown_until = datetime.fromisoformat(raw_until)
+        if cooldown_until.tzinfo is None:
+            cooldown_until = cooldown_until.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        if cooldown_until <= datetime.now().astimezone():
+            return None
+        return cooldown_until
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _assert_global_challenge_cooldown_clear() -> None:
+    cooldown_until = _global_challenge_cooldown_until()
+    if cooldown_until is None:
+        return
+    raise RuntimeError(
+        "TikTok global challenge cooldown aktif sampai "
+        f"{cooldown_until.astimezone().isoformat(timespec='seconds')}"
+    )
+
+
+def _write_global_challenge_cooldown(cooldown_until: datetime, message: str) -> None:
+    cooldown_path = _global_challenge_cooldown_path()
+    os.makedirs(os.path.dirname(cooldown_path), exist_ok=True)
+    temporary_path = f"{cooldown_path}.tmp"
+    payload = {
+        "challenged_at": datetime.now().astimezone().isoformat(),
+        "cooldown_until": cooldown_until.astimezone().isoformat(),
+        "reason": message[:500],
+    }
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as cooldown_file:
+            json.dump(payload, cooldown_file, ensure_ascii=False, indent=2)
+        os.replace(temporary_path, cooldown_path)
+    except OSError:
+        return
+
+
+def _mark_lane_challenged(session_id: str, message: str) -> None:
+    """Quarantine a CAPTCHA lane temporarily without declaring its login dead."""
+    pool_path = os.path.join(ENGINE_DIR, "session", "tt_session.pool.json")
+    cooldown_minutes = max(
+        1,
+        min(1_440, int(os.getenv("TIKTOK_SEARCH_CHALLENGE_COOLDOWN_MINUTES", "60"))),
+    )
+    cooldown_until = datetime.now().astimezone() + timedelta(minutes=cooldown_minutes)
+    _write_global_challenge_cooldown(cooldown_until, message)
+    with _SESSION_POOL_LOCK:
+        try:
+            with open(pool_path, "r", encoding="utf-8") as pool_file:
+                pool = json.load(pool_file)
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and entry.get("id") == session_id:
+                    entry["status"] = "cooldown"
+                    entry["failure_count"] = int(entry.get("failure_count") or 0) + 1
+                    entry["challenge_count"] = int(entry.get("challenge_count") or 0) + 1
+                    entry["last_error"] = message
+                    entry["challenged_at"] = datetime.now().astimezone().isoformat()
+                    entry["cooldown_until"] = cooldown_until.isoformat()
+                    entry["verification_message"] = (
+                        "Login masih terverifikasi, tetapi pencarian TikTok meminta "
+                        f"challenge. Dicoba kembali setelah cooldown {cooldown_minutes} menit."
+                    )
+                    break
+            if pool.get("active_session_id") == session_id:
+                pool["active_session_id"] = None
             with open(pool_path, "w", encoding="utf-8") as pool_file:
                 json.dump(pool, pool_file, ensure_ascii=False, indent=2)
         except (OSError, json.JSONDecodeError):
@@ -715,13 +848,24 @@ def _merge_parallel_results(
     merged["posts"] = posts
     merged["total_fetched"] = len(posts)
     effective_new_target = max(0, min(limit, int(new_candidate_target or 0)))
+    target_reached = len(posts) >= effective_new_target
+    empty = len(posts) == 0
     deadline_reached = any(
         isinstance(result.get("search_diagnostics"), dict)
         and result["search_diagnostics"].get("deadline_reached") is True
         for result in results
     )
-    merged["partial"] = deadline_reached and len(posts) < effective_new_target
+    merged["empty"] = empty
+    merged["target_reached"] = target_reached
+    merged["partial"] = 0 < len(posts) < effective_new_target
     merged["target_shortfall"] = max(0, effective_new_target - len(posts))
+    merged["outcome"] = (
+        "target_reached"
+        if target_reached
+        else str(merged.get("outcome") or "empty_unverified")
+        if empty
+        else "partial"
+    )
     merged["dedupeDiagnostics"] = {
         "targetUnique": max(1, int(unique_candidate_target or 300)),
         "newCandidateTarget": max(0, int(new_candidate_target or 0)),
@@ -731,10 +875,12 @@ def _merge_parallel_results(
         "continuation": continuation or {},
         "stopReason": (
             "target_reached"
-            if len(posts) >= effective_new_target
+            if target_reached
             else "deadline_reached"
             if deadline_reached
-            else "source_exhausted"
+            else str(merged.get("outcome") or "empty_unverified")
+            if empty
+            else "query_plan_exhausted"
         ),
     }
     diagnostics = [
@@ -765,6 +911,13 @@ def _merge_parallel_results(
             "require_all_terms": any(
                 diagnostic.get("require_all_terms") is True for diagnostic in diagnostics
             ),
+            "tiered_keyword_variants": any(
+                diagnostic.get("tiered_keyword_variants") is True for diagnostic in diagnostics
+            ),
+            "tiered_keyword_variant_round": max(
+                int(diagnostic.get("tiered_keyword_variant_round") or 0)
+                for diagnostic in diagnostics
+            ),
             "collection_scope": "all_available",
             "date_filter_applied": False,
             "planned_queries": planned_queries,
@@ -789,10 +942,12 @@ def _merge_parallel_results(
             "cursor_watermarks": cursor_watermarks,
             "stop_reason": (
                 "target_reached"
-                if len(posts) >= limit
+                if target_reached
                 else "deadline_reached"
                 if deadline_reached
-                else "queries_exhausted"
+                else str(merged.get("outcome") or "empty_unverified")
+                if empty
+                else "query_plan_exhausted"
             ),
             "searched_sources": [
                 source
@@ -831,7 +986,13 @@ def _run_parallel_search(
     new_candidate_target: int = 300,
     continuation: dict[str, Any] | None = None,
     request_deadline_monotonic: float | None = None,
+    tiered_keyword_variants: bool = False,
+    tiered_keyword_variant_round: int = 0,
 ) -> dict:
+    # One challenge normally represents the current browser/IP activity, not a
+    # single bad account. Persist a shared cooldown so Dataset/Schedule cannot
+    # immediately consume every verified backup session.
+    _assert_global_challenge_cooldown_clear()
     deadline = request_deadline_monotonic or (
         time.monotonic() + TIKTOK_SYNC_SEARCH_DEADLINE_SECONDS
     )
@@ -872,6 +1033,8 @@ def _run_parallel_search(
                 require_all_terms=require_all_terms,
                 timeout_cap_seconds=timeout_cap,
                 continuation=continuation,
+                tiered_keyword_variants=tiered_keyword_variants,
+                tiered_keyword_variant_round=tiered_keyword_variant_round,
             )
         )
         return _merge_parallel_results(
@@ -915,6 +1078,8 @@ def _run_parallel_search(
             require_all_terms,
             timeout_cap_seconds=timeout_cap,
             continuation=continuation,
+            tiered_keyword_variants=tiered_keyword_variants,
+            tiered_keyword_variant_round=tiered_keyword_variant_round,
         )
 
     # TikTok uses one browser/session at a time. A successful lane completes
@@ -954,14 +1119,19 @@ def _run_parallel_search(
         except Exception as error:
             message = str(error)
             errors.append(message)
-            authentication_failure = _session_failure(message)
+            authentication_failure = _authentication_failure(message)
+            challenge_failure = _challenge_failure(message)
             _log_session_failover(
                 "lane_failed",
                 lane_index=lane_index,
                 available_lanes=len(lanes),
                 duration_ms=round((time.monotonic() - lane_started_at) * 1000),
                 failure_kind=(
-                    "session_invalid" if authentication_failure else "non_session_error"
+                    "session_invalid"
+                    if authentication_failure
+                    else "challenge_cooldown"
+                    if challenge_failure
+                    else "non_session_error"
                 ),
                 will_try_next=authentication_failure and lane_index < len(lanes),
                 error=message[:500],
@@ -969,6 +1139,13 @@ def _run_parallel_search(
             if authentication_failure:
                 _mark_lane_invalid(lane["id"], message)
                 continue
+            if challenge_failure:
+                # A challenge is commonly tied to the current browser/IP
+                # activity, not proof that the account logged out. Quarantine
+                # this lane and stop the request so one search does not burn
+                # every healthy backup session in quick succession.
+                _mark_lane_challenged(lane["id"], message)
+                raise
             raise
     if not successful:
         raise RuntimeError(errors[0] if errors else "Semua session TikTok gagal")
@@ -1103,6 +1280,8 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                 new_candidate_target=req.new_candidate_target,
                 continuation=continuation,
                 request_deadline_monotonic=request_deadline,
+                tiered_keyword_variants=req.tiered_keyword_variants,
+                tiered_keyword_variant_round=req.tiered_keyword_variant_round,
             )
         _save_search_continuation(continuation, result)
         diagnostics = result.get("search_diagnostics", {})

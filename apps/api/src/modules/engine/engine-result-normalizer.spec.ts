@@ -771,6 +771,37 @@ describe("engine result normalizer", () => {
     expect(normalized.result.posts.map((post) => post.media_id)).toEqual(["caption-evidence"]);
   });
 
+  it("keeps a TikTok compact hashtag discovered by keyword search", () => {
+    const normalized = normalizeEngineResult(
+      {
+        platform: "tiktok",
+        result: {
+          posts: [
+            {
+              video_id: "karhutla-riau-hashtag",
+              url: "https://www.tiktok.com/@warga/video/1",
+              caption: "Pemadaman terus dilakukan #karhutlariau",
+              hashtags: ["karhutlariau"],
+            },
+          ],
+        },
+      },
+      {
+        actor: "keyword_search",
+        params: {
+          keyword: "karhutla riau",
+          preserve_unfiltered: true,
+          dataset_require_all_terms: true,
+          required_term_groups: [["karhutla"], ["riau"]],
+          max_posts: 50,
+        },
+      },
+    ) as { records: number; result: { posts: Array<{ video_id: string }> } };
+
+    expect(normalized.records).toBe(1);
+    expect(normalized.result.posts.map((post) => post.video_id)).toEqual(["karhutla-riau-hashtag"]);
+  });
+
   it("applies explicit exclusions when every dataset concept is required", () => {
     const normalized = normalizeEngineResult(
       {

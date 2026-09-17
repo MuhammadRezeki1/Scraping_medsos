@@ -3019,7 +3019,7 @@ export class SchedulerService {
         const minimumTarget = 1;
         const maximumTarget = 50;
         const params = { ...normalized.params };
-        const taskQuery = String(
+        const persistedTaskQuery = String(
           rawTaskParams?.schedule_query ??
             rawTaskParams?.keyword ??
             rawTaskParams?.hashtag ??
@@ -3036,6 +3036,14 @@ export class SchedulerService {
         )
           .replace(/^#+/, "")
           .trim();
+        const taskQuery =
+          normalized.platform === "tiktok"
+            ? (configuredQueries.find(
+                (query) =>
+                  query.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") ===
+                  persistedTaskQuery.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""),
+              ) ?? persistedTaskQuery)
+            : persistedTaskQuery;
         const requiredTermGroups = schedulerRequiredTermGroups(taskQuery, queryMode);
         const expandedQueries = schedulerExpandedQueries(taskQuery, queryMode);
         params.query_mode = queryMode;
@@ -3075,6 +3083,22 @@ export class SchedulerService {
             // TikTok still runs one browser at a time. All sessions are supplied
             // only as ordered failover candidates when the active cookie fails.
             params.use_all_sessions = true;
+            if (normalized.platform === "tiktok") {
+              // TikTok Schedule collection always uses keyword search. The
+              // backend expands it into bounded contextual phrase variants;
+              // compact hashtags are matched in returned post content instead
+              // of being searched as a separate, slower hashtag lane.
+              params.tiktok_tiered_keyword_variants = true;
+              params.tiktok_tiered_keyword_variant_round = 0;
+              if (taskQuery) {
+                params.keyword = taskQuery.replace(/\s+AND\s+/gi, " ").trim();
+              }
+              delete params.expanded_terms;
+              delete params.hashtag;
+              delete params.query;
+              delete params.search;
+              delete params.target;
+            }
           }
         }
         params.relevance_mode = relevanceMode;
@@ -3172,11 +3196,13 @@ export class SchedulerService {
         }
         return {
           ...normalized,
-          ...(instagramKeywordSearch
+          ...(normalized.platform === "tiktok"
             ? { actor: "keyword_search" }
-            : instagramHashtag
-              ? { actor: "hashtag_search" }
-              : {}),
+            : instagramKeywordSearch
+              ? { actor: "keyword_search" }
+              : instagramHashtag
+                ? { actor: "hashtag_search" }
+                : {}),
           params: {
             ...params,
             ...(excludedTerms.length > 0 ? { excluded_terms: excludedTerms } : {}),

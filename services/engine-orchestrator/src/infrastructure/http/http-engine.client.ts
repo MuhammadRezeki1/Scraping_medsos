@@ -282,7 +282,9 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
     sessions?.length ?? 0,
   );
   const healthySessionCount = hasVerification
-    ? (sessions?.filter((session) => session.verificationStatus === "verified").length ?? 0)
+    ? (sessions?.filter(
+        (session) => session.verificationStatus === "verified" && session.status === "ready",
+      ).length ?? 0)
     : Math.max(
         number(nested.healthy_session_count ?? nested.healthySessionCount),
         sessions?.filter((session) => session.status === "ready").length ?? 0,
@@ -314,14 +316,16 @@ function toSessionStatus(definition: EngineDefinition, payload: unknown): Engine
         ? "not-required"
         : explicitStatus === "degraded"
           ? "degraded"
-          : (verifiedState ??
-            (explicitStatus === "ready" || ready
-              ? "ready"
-              : explicitStatus === "invalid" || allSessionsInvalid || text(nested.error)
-                ? "invalid"
-                : configured
-                  ? "configured"
-                  : "missing")),
+          : explicitStatus === "invalid" || allSessionsInvalid
+            ? "invalid"
+            : (verifiedState ??
+              (explicitStatus === "ready" || ready
+                ? "ready"
+                : text(nested.error)
+                  ? "invalid"
+                  : configured
+                    ? "configured"
+                    : "missing")),
     message,
     updatedAt: text(nested.updated_at ?? nested.saved_at ?? nested.updatedAt) ?? null,
     activeSessionId:

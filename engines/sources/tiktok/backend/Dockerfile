@@ -10,7 +10,7 @@ FROM python:3.11-slim
 
 # ── System dependencies untuk Playwright/Chrome ───────────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget curl gnupg ca-certificates \
+    wget curl gnupg ca-certificates xvfb xauth \
     fonts-liberation \
     libasound2 \
     libatk-bridge2.0-0 \
@@ -60,9 +60,11 @@ RUN mkdir -p \
     _tmp_search
 
 # ── Environment defaults untuk Docker ────────────────────────────────────
-# WAJIB: TIKTOK_HEADLESS=True karena tidak ada display di container
-# Chrome akan otomatis pakai --no-sandbox jika berjalan sebagai root di container
+# Scraper umum tetap headless. Pencarian dapat memakai Chrome headful pada
+# virtual display melalui TIKTOK_SEARCH_HEADLESS=False tanpa membuka jendela
+# pada desktop host.
 ENV TIKTOK_HEADLESS=True \
+    DISPLAY=:99 \
     CHROME_NO_SANDBOX=True \
     TIKTOK_ENGINE_DIR=/app/engine \
     SENTIMENT_MODE=rule_only \
@@ -73,4 +75,4 @@ EXPOSE 8001
 
 # Jalankan sebagai root agar Chrome bisa berjalan tanpa sandbox di Docker
 # (Docker sendiri sudah menyediakan isolasi di level container)
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+CMD ["sh", "-c", "Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp & exec uvicorn main:app --host 0.0.0.0 --port 8001 --workers 1"]

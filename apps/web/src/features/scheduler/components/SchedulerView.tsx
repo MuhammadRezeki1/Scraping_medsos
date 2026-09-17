@@ -726,30 +726,21 @@ function taskForPlatform(
   }
 
   if (platform === "tiktok") {
-    return searchType === "hashtag"
-      ? {
-          type: "engine_actor",
-          platform,
-          actor: "hashtag_search",
-          mode: "async",
-          params: { hashtag, max_posts: limit, ...dateParams },
-          priority,
-          timezone,
-        }
-      : {
-          type: "engine_actor",
-          platform,
-          actor: "keyword_search",
-          mode: "async",
-          params: {
-            keyword,
-            max_posts: limit,
-            max_hashtags: 5,
-            ...dateParams,
-          },
-          priority,
-          timezone,
-        };
+    return {
+      type: "engine_actor",
+      platform,
+      actor: "keyword_search",
+      mode: "async",
+      params: {
+        keyword,
+        max_posts: limit,
+        max_hashtags: 5,
+        tiktok_tiered_keyword_variants: true,
+        ...dateParams,
+      },
+      priority,
+      timezone,
+    };
   }
 
   if (platform === "twitter") {
@@ -3565,7 +3556,9 @@ function SchedulerExecutionResults({
         value.toLocaleLowerCase(),
       );
     const terminalTransition = !isActive(status.status) && isActive(detail.status);
-    const minimumHeavyRefreshMs = 15_000;
+    // Status remains lightweight, while the report snapshot follows a changed
+    // data version quickly enough that active platform counts do not lag.
+    const minimumHeavyRefreshMs = 5_000;
     const elapsed = Date.now() - detailDataUpdatedAt;
     const delay = terminalTransition ? 0 : Math.max(0, minimumHeavyRefreshMs - elapsed);
     const timer = window.setTimeout(() => {

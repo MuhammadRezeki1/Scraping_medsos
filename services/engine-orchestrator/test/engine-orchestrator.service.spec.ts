@@ -625,6 +625,42 @@ describe("EngineOrchestratorService", () => {
     }
   });
 
+  it("does not count a verified login in challenge cooldown as ready", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          status: "invalid",
+          sessionConfigured: true,
+          sessions: [
+            {
+              id: "tt-challenged",
+              status: "cooldown",
+              active: false,
+              verification_status: "verified",
+              cooldown_until: "2026-09-16T11:00:00Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch;
+
+    try {
+      const status = await new HttpEngineClient().getSessionStatus({
+        ...definition,
+        platform: "tiktok",
+        displayName: "TikTok Engine",
+        sessionPath: "/session",
+      });
+      assert.equal(status.status, "invalid");
+      assert.equal(status.healthySessionCount, 0);
+      assert.equal(status.sessions?.[0]?.verificationStatus, "verified");
+      assert.equal(status.sessions?.[0]?.status, "cooldown");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("rejects incomplete social cookie payloads before calling an engine", async () => {
     const originalFetch = globalThis.fetch;
     let fetchCalled = false;

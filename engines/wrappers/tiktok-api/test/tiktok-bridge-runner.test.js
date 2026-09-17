@@ -168,11 +168,40 @@ test("keyword search forwards bounded scheduler dedupe context", async () => {
       new_candidate_target: 50,
       exclude_post_ids: ["old-1", "old-2"],
       continuation: { round: 2 },
+      tiktok_tiered_keyword_variants: true,
+      tiktok_tiered_keyword_variant_round: 2,
     });
     assert.equal(submittedBody.unique_candidate_target, 300);
     assert.equal(submittedBody.new_candidate_target, 50);
     assert.deepEqual(submittedBody.exclude_post_ids, ["old-1", "old-2"]);
     assert.deepEqual(submittedBody.continuation, { round: 2 });
+    assert.equal(submittedBody.tiered_keyword_variants, true);
+    assert.equal(submittedBody.tiered_keyword_variant_round, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("hashtag search does not enable scheduler keyword variants", async () => {
+  const originalFetch = globalThis.fetch;
+  let submittedUrl;
+  let submittedBody;
+  globalThis.fetch = async (url, options = {}) => {
+    submittedUrl = String(url);
+    submittedBody = JSON.parse(options.body);
+    return Response.json({ success: true, data: { posts: [] } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await runner.run("legacy-hashtag", "hashtag_search", {
+      hashtag: "gempamegathrustindonesia",
+      keyword: "Gempa Mega Thrust Indonesia",
+      tiktok_tiered_keyword_variants: true,
+    });
+    assert.match(submittedUrl, /\/api\/search\/hashtag$/);
+    assert.equal(submittedBody.keyword, "Gempa Mega Thrust Indonesia");
+    assert.equal(submittedBody.tiered_keyword_variants, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -248,6 +277,31 @@ test("session preflight rejects configured sessions when none are ready", async 
   try {
     const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
     await assert.rejects(() => runner.assertReadySession(), /invalid or expired/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("session preflight accepts one ready session while another session is invalid", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({
+      success: true,
+      data: {
+        valid: false,
+        exists: true,
+        active_session_id: null,
+        sessions: [
+          { id: "tt-invalid", status: "invalid", verification_status: "failed" },
+          { id: "tt-ready", status: "ready", verification_status: "verified" },
+        ],
+      },
+    });
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    const result = await runner.assertReadySession();
+    assert.equal(result.sessions[1].id, "tt-ready");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -384,6 +438,45 @@ test("session failure rotates once and retries with the backup slot", async () =
     assert.equal(rotated, true);
     assert.equal(submissions, 2);
     assert.equal(result.posts[0].video_id, "backup-ok");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("search CAPTCHA does not rotate or invalidate a backup session", async () => {
+  const originalFetch = globalThis.fetch;
+  let submissions = 0;
+  let rotations = 0;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.endsWith("/api/cookies/rotate")) {
+      rotations += 1;
+      return Response.json({ success: true, data: { rotated: true } });
+    }
+    if (target.includes("/api/jobs/")) {
+      return Response.json({
+        success: true,
+        data: {
+          status: "done",
+          result: {
+            success: false,
+            error: "TikTok CAPTCHA/verification memblokir pencarian",
+          },
+        },
+      });
+    }
+    submissions += 1;
+    return Response.json({ success: true, data: { job_id: "challenge-job" } });
+  };
+
+  try {
+    const runner = new TikTokBridgeRunner("http://tiktok.test", 0);
+    await assert.rejects(
+      () => runner.run("challenge", "keyword_search", { keyword: "Gempa Megathrust" }),
+      /CAPTCHA\/verification/i,
+    );
+    assert.equal(submissions, 1);
+    assert.equal(rotations, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }

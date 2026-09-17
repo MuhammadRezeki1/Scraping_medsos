@@ -145,20 +145,23 @@ describe("DatasetService keyword dispatch", () => {
       expect.objectContaining({
         actor: "keyword_search",
         params: expect.objectContaining({
-          max_posts: 50,
+          max_posts: 25,
           session_concurrency: 5,
           use_all_sessions: true,
-          discovery_candidate_limit: 50,
+          discovery_candidate_limit: 25,
           relevance_mode: "broad",
           query_mode: "all_terms",
           keyword: "Pertamina",
           media_only: false,
           dataset_require_all_terms: true,
+          tiktok_tiered_keyword_variants: true,
+          tiktok_tiered_keyword_variant_round: 0,
         }),
       }),
     );
     const params = crawl.mock.calls[0]?.[3]?.params as Record<string, unknown>;
     expect(params).not.toHaveProperty("official_media_accounts");
+    expect(params).not.toHaveProperty("expanded_terms");
   });
 
   it.each(["instagram", "tiktok"] as const)(

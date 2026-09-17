@@ -422,6 +422,15 @@ class CookieSessionService:
         if verification != "verified":
             entry["verified_at"] = None
 
+    def available_session_count(self) -> int:
+        """Count usable comment lanes without rewriting cookie/profile files."""
+        pool = self._load_pool()
+        return sum(
+            1
+            for entry in pool.get("sessions", [])
+            if isinstance(entry, dict) and self._entry_ready(entry)
+        )
+
     def prepare_parallel_sessions(self, limit: int | None = None) -> list[dict[str, str]]:
         pool = self._load_pool()
         active_id = pool.get("active_session_id")

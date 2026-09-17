@@ -39,9 +39,9 @@ def _env_float(name: str, default: float) -> float:
 
 def _env_workers() -> int:
     try:
-        return min(2, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "2"))))
+        return min(5, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "5"))))
     except (TypeError, ValueError):
-        return 2
+        return 5
 
 
 def _safe_name(value: str) -> str:
@@ -110,7 +110,7 @@ class CommentLaneManager:
         self.cooldown_seconds = _env_float("TIKTOK_COMMENT_RATE_LIMIT_COOLDOWN_SECONDS", 900)
         self._lanes = [Lane(index=index) for index in range(self.worker_count)]
         self._condition = threading.Condition()
-        self._pool_lock = threading.Lock()
+        self._pool_lock = threading.RLock()
         self._session_claims: set[str] = set()
         self._paused = False
         self._first_dispatch = 0.0
@@ -193,10 +193,10 @@ class CommentLaneManager:
             and self._capacity_ready(entry)
         }
         if ready_session_ids:
-            return min(2, len(ready_session_ids))
+            return min(5, len(ready_session_ids))
         # Keep one lane available during initial setup so callers receive the
-        # normal actionable "session required" error. Never create a second
-        # lane unless two distinct verified sessions are actually available.
+        # normal actionable "session required" error. Additional lanes are
+        # created only for distinct, verified sessions that are actually ready.
         return 1
 
     @classmethod
@@ -292,23 +292,30 @@ class CommentLaneManager:
         lane.profile_dir = os.path.join(self.profile_root, f"lane-{lane.index + 1}-{_safe_name(session_id)}")
 
     def _assign(self, lane: Lane, *, replace: bool = False) -> None:
-        assigned = {item.session_id for item in self._lanes if item is not lane and item.session_id}
-        if lane.session_id and not replace:
-            return
-        if replace and lane.session_id:
-            self._clear_assignment(lane)
-        entry = self._select_session(assigned)
-        if entry is None:
-            pool_has_sessions = bool(self._read_pool().get("sessions"))
-            if self.worker_count == 1 and not pool_has_sessions and os.path.isfile(self.legacy_file):
-                lane.session_id = "legacy-active"
-                lane.session_file = self.legacy_file
-                lane.profile_dir = os.path.join(self.profile_root, "lane-1-legacy")
+        # Session selection and lane materialization must be one atomic step.
+        # With five jobs starting together, another thread could previously
+        # observe a claimed-but-not-yet-assigned session and conclude that all
+        # five accounts were unavailable even though the fifth lane was free.
+        with self._pool_lock:
+            assigned = {
+                item.session_id for item in self._lanes if item is not lane and item.session_id
+            }
+            if lane.session_id and not replace:
                 return
-            raise RuntimeError(
-                "Session TikTok terverifikasi tidak cukup untuk menjalankan lane komentar."
-            )
-        self._materialize_session(lane, entry)
+            if replace and lane.session_id:
+                self._clear_assignment(lane)
+            entry = self._select_session(assigned)
+            if entry is None:
+                pool_has_sessions = bool(self._read_pool().get("sessions"))
+                if self.worker_count == 1 and not pool_has_sessions and os.path.isfile(self.legacy_file):
+                    lane.session_id = "legacy-active"
+                    lane.session_file = self.legacy_file
+                    lane.profile_dir = os.path.join(self.profile_root, "lane-1-legacy")
+                    return
+                raise RuntimeError(
+                    "Session TikTok terverifikasi tidak cukup untuk menjalankan lane komentar."
+                )
+            self._materialize_session(lane, entry)
 
     def _clear_assignment(self, lane: Lane) -> None:
         with self._pool_lock:

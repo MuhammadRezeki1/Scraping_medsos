@@ -20,7 +20,7 @@ import random
 import traceback
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 from dotenv import load_dotenv
 from colorama import Fore, init
@@ -34,6 +34,10 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # ── CONFIG ────────────────────────────────────────────────────────────────
 HEADLESS    = os.getenv("TIKTOK_HEADLESS", "False").lower() == "true"
+SKIP_WARMUP = os.getenv("TIKTOK_SKIP_WARMUP", "False").lower() == "true"
+INTERACTIVE_CAPTCHA = (
+    os.getenv("TIKTOK_SEARCH_INTERACTIVE_CAPTCHA", "False").lower() == "true"
+)
 PROXY       = os.getenv("TIKTOK_PROXY", "")
 PROFILE_DIR = os.getenv("TIKTOK_SEARCH_PROFILE_DIR", "tiktok_search_profile")
 CHROME_PROFILE = os.path.join(os.getcwd(), PROFILE_DIR)
@@ -56,6 +60,48 @@ QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "2.4"
 CDP_FETCH_TIMEOUT_MS = min(
     30_000,
     max(5_000, int(os.getenv("TIKTOK_CDP_FETCH_TIMEOUT_MS", "15000"))),
+)
+SEARCH_NAVIGATION_TIMEOUT_MS = min(
+    90_000,
+    max(15_000, int(os.getenv("TIKTOK_SEARCH_NAVIGATION_TIMEOUT_MS", "60000"))),
+)
+SEARCH_TOP_WARMUP_MIN_SECONDS = max(
+    1.0,
+    float(os.getenv("TIKTOK_SEARCH_TOP_WARMUP_MIN_SECONDS", "4")),
+)
+SEARCH_TOP_WARMUP_MAX_SECONDS = max(
+    SEARCH_TOP_WARMUP_MIN_SECONDS,
+    float(os.getenv("TIKTOK_SEARCH_TOP_WARMUP_MAX_SECONDS", "6")),
+)
+SEARCH_VIDEO_WARMUP_MIN_SECONDS = max(
+    1.0,
+    float(
+        os.getenv(
+            "TIKTOK_SEARCH_VIDEO_WARMUP_MIN_SECONDS",
+            os.getenv("TIKTOK_SEARCH_WARMUP_MIN_SECONDS", "4"),
+        )
+    ),
+)
+SEARCH_VIDEO_WARMUP_MAX_SECONDS = max(
+    SEARCH_VIDEO_WARMUP_MIN_SECONDS,
+    float(
+        os.getenv(
+            "TIKTOK_SEARCH_VIDEO_WARMUP_MAX_SECONDS",
+            os.getenv("TIKTOK_SEARCH_WARMUP_MAX_SECONDS", "6"),
+        )
+    ),
+)
+SEARCH_PAGE_SCROLL_WAIT_MIN_SECONDS = max(
+    0.5,
+    float(os.getenv("TIKTOK_SEARCH_SCROLL_WAIT_MIN_SECONDS", "1.2")),
+)
+SEARCH_PAGE_SCROLL_WAIT_MAX_SECONDS = max(
+    SEARCH_PAGE_SCROLL_WAIT_MIN_SECONDS,
+    float(os.getenv("TIKTOK_SEARCH_SCROLL_WAIT_MAX_SECONDS", "2.0")),
+)
+SEARCH_PAGE_EMPTY_SCROLL_LIMIT = max(
+    2,
+    min(7, int(os.getenv("TIKTOK_SEARCH_EMPTY_SCROLL_LIMIT", "5"))),
 )
 
 
@@ -106,6 +152,16 @@ PRIORITY_MEDIA_ACCOUNTS = set(PRIORITY_MEDIA_ACCOUNT_LIST)
 
 SEARCH_CONCEPT_ALIASES = {
     "kkb": ["kelompok kriminal bersenjata", "kelompok separatis bersenjata"],
+    "demonstrasi": ["demo"],
+    "demo": ["demonstrasi"],
+    "karhutla": [
+        "kebakaran hutan dan lahan",
+        "kebakaran hutan",
+        "kebakaran lahan",
+    ],
+    "megathrust": ["mega thrust"],
+    "perampasan": ["perampas", "rampas"],
+    "perampas": ["perampasan", "rampas"],
 }
 
 
@@ -124,6 +180,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         self.playwright  = None
         self.context: Optional[BrowserContext] = None
         self.page:    Optional[Page]           = None
+        self._search_verification_seen = False
 
         os.makedirs(CHROME_PROFILE, exist_ok=True)
 
@@ -156,62 +213,45 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             cpu_hint = max(1, min(4, int(os.getenv("TIKTOK_BROWSER_CPU_HINT", "2"))))
         except ValueError:
             cpu_hint = 2
+        browser_width = max(
+            1024,
+            min(1920, int(os.getenv("TIKTOK_SEARCH_BROWSER_WIDTH", "1366"))),
+        )
+        browser_height = max(
+            640,
+            min(1080, int(os.getenv("TIKTOK_SEARCH_BROWSER_HEIGHT", "768"))),
+        )
         args = [
-            "--window-size=1920,1080",
+            f"--window-size={browser_width},{browser_height}",
+            "--force-device-scale-factor=1",
             "--disable-blink-features=AutomationControlled",
             "--disable-notifications",
             "--mute-audio",
-            "--disable-infobars",
-            f"--renderer-process-limit={cpu_hint}",
-            "--disable-features=IsolateOrigins,site-per-process,AutomationControlled",
-            "--exclude-switches=enable-automation",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-component-extensions-with-background-pages",
-            "--no-pings",
-            "--password-store=basic",
-            "--use-mock-keychain",
-            "--metrics-recording-only",
         ]
         # Docker/root: tambah --no-sandbox
         if os.getenv("CHROME_NO_SANDBOX", "False").lower() == "true":
-            args += ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+            args += ["--no-sandbox", "--disable-dev-shm-usage"]
         if PROXY:
             args.append(f"--proxy-server={PROXY}")
 
         stealth_script = """
             Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-            Object.defineProperty(navigator, 'plugins', {
-                get: () => [
-                    {name: 'PDF Viewer', filename: 'internal-pdf-viewer'},
-                    {name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer'},
-                ]
-            });
-            window.chrome = { runtime: {} };
             Object.defineProperty(navigator, 'languages', {get: () => ['id-ID', 'id', 'en-US', 'en']});
             Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
             Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => %d});
-            Object.defineProperty(navigator, 'platform', {get: () => 'Win32'});
             try { delete Object.getPrototypeOf(navigator).webdriver; } catch(e) {}
             try { delete navigator.__proto__.webdriver; } catch(e) {}
-            const getParameter = WebGLRenderingContext.prototype.getParameter;
-            WebGLRenderingContext.prototype.getParameter = function(parameter) {
-                if (parameter === 37445) return 'Intel Inc.';
-                if (parameter === 37446) return 'Intel(R) Iris(R) Xe Graphics';
-                return getParameter.call(this, parameter);
-            };
         """ % cpu_hint
 
-        # Pilih persistent profile sesuai mode
-        if self._use_cookie_mode:
-            persistent_profile = os.path.join(os.getcwd(), "tiktok_search_cookie_profile")
-            os.makedirs(persistent_profile, exist_ok=True)
-        else:
-            persistent_profile = CHROME_PROFILE
+        # PROFILE_DIR sudah dipisahkan per session oleh endpoint search. Jangan
+        # kembali ke satu profile cookie global: challenge/local-storage dari
+        # satu session akan mencemari semua lane dan membuat failover percuma.
+        persistent_profile = CHROME_PROFILE
+        os.makedirs(persistent_profile, exist_ok=True)
 
         context = self.playwright.chromium.launch_persistent_context(
             persistent_profile,
+            channel="chrome",
             headless=HEADLESS,
             slow_mo=random.randint(
                 int(os.getenv("TIKTOK_SLOW_MO_MIN", "20")),
@@ -219,16 +259,13 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             ),
             args=args,
             no_viewport=True,
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
-            ),
             locale="id-ID",
             timezone_id="Asia/Jakarta",
             bypass_csp=True,
             java_script_enabled=True,
         )
-        context.on("page", lambda page: page.add_init_script(stealth_script))
+        # Context-level injection also covers the initial persistent page.
+        context.add_init_script(stealth_script)
 
         if self._use_cookie_mode:
             try:
@@ -249,8 +286,15 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             else self.context.new_page()
         )
 
-        # Block heavy resources (tapi jangan block captcha)
+        # Keep the page close to a normal Chrome visit. Video bytes are the
+        # only expensive resource disabled by default; images/fonts remain so
+        # TikTok renders and paginates the Video tab normally.
         captcha_safe = ["captcha", "verify", "secsdk", "rmsec"]
+        blocked_types = {
+            value.strip().lower()
+            for value in os.getenv("TIKTOK_SEARCH_BLOCK_RESOURCE_TYPES", "media").split(",")
+            if value.strip()
+        }
 
         def _block_heavy(route):
             try:
@@ -260,7 +304,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     if pat in url:
                         route.continue_()
                         return
-                if rt in ("image", "media", "font"):
+                if rt in blocked_types:
                     route.abort()
                 else:
                     route.continue_()
@@ -274,12 +318,20 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
         # Warmup sudah membuka homepage. Jangan melakukan navigasi homepage kedua
         # karena itu memperpanjang startup dan menggandakan alokasi resource browser.
-        warmed_up = False
-        try:
-            if hasattr(self, "warmup_natural"):
-                warmed_up = self.warmup_natural(label="pre-search")
-        except Exception:
-            pass
+        warmed_up = SKIP_WARMUP
+        if SKIP_WARMUP:
+            print(Fore.CYAN + "   Pencarian langsung ke tab Video; warmup homepage di-skip")
+        else:
+            try:
+                if hasattr(self, "warmup_natural"):
+                    warmed_up = self.warmup_natural(label="pre-search")
+            except Exception:
+                pass
+
+        if self._detect_captcha():
+            raise RuntimeError(
+                "TikTok CAPTCHA/verification muncul saat warm-up beranda."
+            )
 
         if not warmed_up:
             print(Fore.CYAN + "   ☕ Buka homepage TikTok...")
@@ -342,8 +394,35 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             return False
 
     def _wait_captcha(self, timeout: int = 120) -> bool:
-        if HEADLESS:
-            print(Fore.RED + "\nTikTok CAPTCHA terdeteksi pada browser headless.")
+        self._search_verification_seen = True
+        if HEADLESS or not INTERACTIVE_CAPTCHA:
+            # TikTok sometimes shows a dismissible verification prompt even
+            # though the Video-tab response has already been authorized. Use
+            # the prompt's explicit Close action; never attempt to solve or
+            # bypass the puzzle in an unattended worker.
+            try:
+                close_button = self.page.locator("#captcha_close_button")
+                if close_button.count() > 0 and close_button.first.is_visible(timeout=1000):
+                    close_button.first.click(timeout=2000)
+                    self.page.wait_for_timeout(1000)
+                    if not self._detect_captcha():
+                        print(Fore.CYAN + "   Prompt verifikasi TikTok ditutup; lanjutkan respons Video tab")
+                        return True
+            except Exception:
+                pass
+            if os.getenv("TIKTOK_SEARCH_CAPTURE_VERIFICATION", "False").lower() == "true":
+                try:
+                    debug_dir = os.getenv(
+                        "TIKTOK_SEARCH_DEBUG_DIR",
+                        os.path.join(os.getcwd(), "output_tiktok"),
+                    )
+                    os.makedirs(debug_dir, exist_ok=True)
+                    debug_path = os.path.join(debug_dir, "tiktok_search_verification.png")
+                    self.page.screenshot(path=debug_path, full_page=True)
+                    print(Fore.YELLOW + f"   Bukti verifikasi disimpan: {debug_path}")
+                except Exception as error:
+                    print(Fore.YELLOW + f"   Screenshot verifikasi gagal: {error}")
+            print(Fore.RED + "\nTikTok CAPTCHA terdeteksi pada worker non-interaktif.")
             return False
         print(Fore.RED + "\n🛑 CAPTCHA! Selesaikan di browser. Anda punya " + str(timeout) + "s...")
         deadline = time.time() + timeout
@@ -551,6 +630,353 @@ class TikTokSearchScraper(TikTokWarmupMixin):
     # /api/search/item/full/ — full-text search
     # ════════════════════════════════════════════════════════════
 
+    @staticmethod
+    def _search_response_items(data: object) -> List[dict]:
+        """Normalize current and legacy TikTok search response envelopes."""
+        if not isinstance(data, dict):
+            return []
+        items = (
+            data.get("item_list", [])
+            or data.get("data", [])
+            or data.get("itemList", [])
+            or []
+        )
+        if not isinstance(items, list):
+            return []
+        actual_items: List[dict] = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            item = entry.get("item", entry.get("aweme_info", entry))
+            if isinstance(item, dict) and (item.get("id") or item.get("aweme_id")):
+                actual_items.append(item)
+        return actual_items
+
+    @staticmethod
+    def _search_pagination(data: object) -> Tuple[Optional[bool], int, str]:
+        """Read pagination metadata from all envelopes used by TikTok."""
+        if not isinstance(data, dict):
+            return None, 0, ""
+        sources = [data]
+        for key in ("extra", "log_pb", "pagination", "cursor_info", "data"):
+            value = data.get(key)
+            if isinstance(value, dict):
+                sources.append(value)
+        raw_has_more = next(
+            (
+                source.get(key)
+                for source in sources
+                for key in ("has_more", "hasMore", "has_next", "hasNext")
+                if source.get(key) is not None
+            ),
+            None,
+        )
+        has_more = None
+        if raw_has_more is not None:
+            has_more = (
+                raw_has_more is True
+                or str(raw_has_more).strip().lower() in {"1", "true", "yes"}
+            )
+        raw_cursor = next(
+            (
+                source.get(key)
+                for source in sources
+                for key in ("cursor", "next_cursor", "nextCursor", "offset")
+                if source.get(key) is not None
+            ),
+            0,
+        )
+        try:
+            cursor = max(0, int(raw_cursor or 0))
+        except (TypeError, ValueError):
+            cursor = 0
+        search_id = next(
+            (
+                str(source.get(key)).strip()
+                for source in sources
+                for key in ("search_id", "searchId")
+                if source.get(key)
+            ),
+            "",
+        )
+        return has_more, cursor, search_id
+
+    def _fetch_via_search_page(
+        self,
+        query: str,
+        max_posts: int,
+        deadline: Optional[float] = None,
+        continuation_state: Optional[Dict] = None,
+    ) -> List[Dict]:
+        """Drive TikTok's Top tab and consume the signed search calls it emits."""
+        print(Fore.CYAN + f"   [Strategy 2A: Top Results] '{query}'")
+        posts: List[Dict] = []
+        seen: set = set()
+        state = continuation_state if isinstance(continuation_state, dict) else {}
+        try:
+            resume_offset = max(0, int(state.get("offset", 0) or 0))
+        except (TypeError, ValueError):
+            resume_offset = 0
+        captured: List[Tuple[dict, int, int]] = []
+        captured_index = 0
+        max_observed_offset = 0
+        page_batches = 0
+        last_has_more: Optional[bool] = None
+        latest_search_id = str(state.get("search_id", "") or "")
+        consecutive_empty_scrolls = 0
+        navigation_retries = 0
+
+        def _on_response(response):
+            try:
+                parsed_url = urlparse(response.url)
+                if parsed_url.path.rstrip("/") not in {
+                    "/api/search/general/full",
+                    "/api/search/item/full",
+                }:
+                    return
+                params = parse_qs(parsed_url.query)
+                response_query = str((params.get("keyword") or [""])[0]).strip()
+                if response_query.casefold() != query.strip().casefold():
+                    return
+                try:
+                    request_offset = max(
+                        0,
+                        int(
+                            (params.get("cursor") or params.get("offset") or ["0"])[0]
+                            or 0
+                        ),
+                    )
+                except (TypeError, ValueError):
+                    request_offset = 0
+                try:
+                    request_count = max(1, int((params.get("count") or ["12"])[0] or 12))
+                except (TypeError, ValueError):
+                    request_count = 12
+                response_status = int(getattr(response, "status", 200) or 0)
+                if response_status < 200 or response_status >= 300:
+                    state["last_http_status"] = response_status
+                    return
+                payload = response.json()
+                payload_status = (
+                    payload.get("status_code", payload.get("statusCode", 0))
+                    if isinstance(payload, dict)
+                    else 0
+                )
+                if payload_status not in (None, 0, "0"):
+                    state["last_api_status"] = str(payload_status)
+                    return
+                if isinstance(payload, dict):
+                    captured.append((payload, request_offset, request_count))
+            except Exception:
+                return
+
+        def _consume_captured() -> int:
+            nonlocal captured_index
+            nonlocal last_has_more
+            nonlocal latest_search_id
+            nonlocal max_observed_offset
+            nonlocal page_batches
+            added = 0
+            while captured_index < len(captured):
+                payload, request_offset, request_count = captured[captured_index]
+                captured_index += 1
+                page_batches += 1
+                items = self._search_response_items(payload)
+                has_more, response_cursor, response_search_id = self._search_pagination(payload)
+                if has_more is not None:
+                    last_has_more = has_more
+                if response_search_id:
+                    latest_search_id = response_search_id
+                next_offset = response_cursor if response_cursor > request_offset else (
+                    request_offset + max(request_count, len(items))
+                )
+                max_observed_offset = max(max_observed_offset, next_offset)
+
+                # Recovery lets earlier batches render so TikTok naturally
+                # reaches the saved cursor, but does not return them again.
+                if request_offset + max(request_count, len(items)) <= resume_offset:
+                    continue
+                for item in items:
+                    parsed = self._parse_video_item(
+                        item,
+                        f"video_page_{query[:20]}",
+                        len(posts) + 1,
+                    )
+                    if not parsed:
+                        continue
+                    identity = parsed.get("video_id", "")
+                    if not identity or identity in seen:
+                        continue
+                    seen.add(identity)
+                    posts.append(parsed)
+                    added += 1
+                    if len(posts) >= max_posts:
+                        break
+            return added
+
+        def _wait_page(min_seconds: float, max_seconds: float) -> float:
+            wait_ms = int(random.uniform(min_seconds, max_seconds) * 1000)
+            if deadline is not None:
+                remaining_ms = int(max(0.0, deadline - time.monotonic()) * 1000)
+                wait_ms = min(wait_ms, remaining_ms)
+            if wait_ms > 0:
+                self.page.wait_for_timeout(wait_ms)
+            return wait_ms / 1000
+
+        top_search_url = "https://www.tiktok.com/search" f"?lang=id-ID&q={quote(query)}"
+        try:
+            # Listen before navigation so the signed Top response cannot race
+            # past the collector. The page remains on Top for the entire run.
+            self.page.on("response", _on_response)
+            for attempt in range(2):
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                if attempt == 0:
+                    print(Fore.CYAN + "   [Top Warmup] buka dan koleksi hasil Teratas")
+                    self.page.goto(
+                        top_search_url,
+                        wait_until="domcontentloaded",
+                        timeout=SEARCH_NAVIGATION_TIMEOUT_MS,
+                    )
+                else:
+                    navigation_retries += 1
+                    print(Fore.YELLOW + "   Top Results kosong; reload satu kali...")
+                    self.page.reload(
+                        wait_until="domcontentloaded",
+                        timeout=SEARCH_NAVIGATION_TIMEOUT_MS,
+                    )
+                top_wait = _wait_page(
+                    SEARCH_TOP_WARMUP_MIN_SECONDS,
+                    SEARCH_TOP_WARMUP_MAX_SECONDS,
+                )
+                self._close_popups()
+                print(Fore.CYAN + f"   [Top Warmup] selesai ({top_wait:.1f}s)")
+                if self._detect_captcha() and not self._wait_captcha():
+                    raise RuntimeError("TikTok CAPTCHA/verification memblokir session.")
+                _consume_captured()
+                if posts or (resume_offset > 0 and max_observed_offset > 0):
+                    break
+
+            max_scrolls = min(
+                50,
+                max(
+                    SEARCH_PAGE_EMPTY_SCROLL_LIMIT + 1,
+                    ((resume_offset + max_posts + 11) // 12)
+                    + SEARCH_PAGE_EMPTY_SCROLL_LIMIT,
+                ),
+            )
+            for scroll_index in range(max_scrolls):
+                if len(posts) >= max_posts:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                before_posts = len(posts)
+                scroll_state = self.page.evaluate("""() => {
+                    const main = document.querySelector('main');
+                    const candidates = [main, ...document.querySelectorAll('div')].filter(Boolean);
+                    const target = candidates.find((node) => {
+                        const style = getComputedStyle(node);
+                        return (style.overflowY === 'auto' || style.overflowY === 'scroll')
+                            && node.scrollHeight > node.clientHeight + 200
+                            && (node === main || node.querySelector('a[href*="/video/"]'));
+                    });
+                    if (!target) return {found: false};
+                    document.querySelectorAll('[data-sios-search-scroll-target]')
+                        .forEach((node) => node.removeAttribute('data-sios-search-scroll-target'));
+                    target.setAttribute('data-sios-search-scroll-target', 'true');
+                    const rect = target.getBoundingClientRect();
+                    return {
+                        found: true,
+                        before: target.scrollTop,
+                        scrollHeight: target.scrollHeight,
+                        clientHeight: target.clientHeight,
+                        x: Math.max(1, rect.left + Math.min(rect.width - 1, rect.width * 0.65)),
+                        y: Math.max(1, rect.top + Math.min(rect.height - 1, rect.height * 0.75)),
+                    };
+                }""")
+                if scroll_state and scroll_state.get("found"):
+                    mouse = getattr(self.page, "mouse", None)
+                    if mouse is not None:
+                        mouse.move(
+                            float(scroll_state.get("x", 1000) or 1000),
+                            float(scroll_state.get("y", 450) or 450),
+                        )
+                        mouse.wheel(0, random.randint(750, 950))
+                    else:
+                        self.page.evaluate("""() => {
+                            const target = document.querySelector(
+                                '[data-sios-search-scroll-target="true"]'
+                            );
+                            if (target) target.scrollTop += Math.max(750, target.clientHeight * 1.45);
+                        }""")
+                else:
+                    # TikTok occasionally makes the document itself the scroll
+                    # surface instead of MAIN/a nested div. The previous logic
+                    # did nothing in that layout and counted one attempt twice,
+                    # so five configured probes ended after only three logs.
+                    self.page.evaluate("""() => {
+                        const root = document.scrollingElement || document.documentElement;
+                        const amount = Math.max(750, window.innerHeight * 1.25);
+                        window.scrollBy({top: amount, behavior: 'instant'});
+                        if (root && root.scrollTop === 0) root.scrollTop += amount;
+                    }""")
+                _wait_page(
+                    SEARCH_PAGE_SCROLL_WAIT_MIN_SECONDS,
+                    SEARCH_PAGE_SCROLL_WAIT_MAX_SECONDS,
+                )
+                added = _consume_captured()
+                caught_up = max_observed_offset >= resume_offset
+                progressed = added > 0 or len(posts) > before_posts
+                if caught_up and not progressed:
+                    consecutive_empty_scrolls += 1
+                else:
+                    consecutive_empty_scrolls = 0
+                print(
+                    Fore.CYAN
+                    + f"   Top Results scroll {scroll_index + 1}: +{added} "
+                    + f"(total {len(posts)}, cursor {max_observed_offset})"
+                )
+                if consecutive_empty_scrolls >= SEARCH_PAGE_EMPTY_SCROLL_LIMIT:
+                    break
+
+            reached_target = len(posts) >= max_posts
+            try:
+                dom_video_count = self.page.locator('a[href*="/video/"]').count()
+            except Exception:
+                dom_video_count = 0
+            exhausted = (
+                not reached_target
+                and page_batches > 0
+                and dom_video_count == 0
+                and consecutive_empty_scrolls >= SEARCH_PAGE_EMPTY_SCROLL_LIMIT
+            )
+            state.update({
+                "offset": max(resume_offset, max_observed_offset),
+                "search_id": latest_search_id,
+                "exhausted": exhausted,
+                "consecutive_empty_pages": consecutive_empty_scrolls,
+                "pages": int(state.get("pages", 0) or 0) + page_batches,
+                "retrieval_method": "top_page",
+                "page_batches": page_batches,
+                "dom_video_count": dom_video_count,
+                "navigation_retries": navigation_retries,
+            })
+        except Exception as error:
+            state.update({
+                "exhausted": False,
+                "retrieval_method": "top_page_failed",
+                "page_error": str(error)[:300],
+                "navigation_retries": navigation_retries,
+            })
+            print(Fore.YELLOW + f"   Top Results gagal: {error}")
+        finally:
+            try:
+                self.page.remove_listener("response", _on_response)
+            except Exception:
+                pass
+
+        return posts
+
     def _fetch_via_search_api(
         self,
         query: str,
@@ -578,6 +1004,13 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             starting_pages = max(0, int(state.get("pages", 0) or 0))
         except (TypeError, ValueError):
             starting_pages = 0
+        try:
+            consecutive_empty_pages = max(
+                0,
+                int(state.get("consecutive_empty_pages", 0) or 0),
+            )
+        except (TypeError, ValueError):
+            consecutive_empty_pages = 0
         page_num             = 0
         max_pages            = min(50, (max_posts // 10) + 5)
 
@@ -585,8 +1018,13 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             if deadline is not None and time.monotonic() >= deadline:
                 break
             page_num += 1
+            endpoint = (
+                "/api/search/general/full/"
+                if search_type == "general"
+                else "/api/search/item/full/"
+            )
             path = (
-                f"/api/search/item/full/"
+                f"{endpoint}"
                 f"?keyword={quote(query)}"
                 f"&offset={offset}"
                 f"&count=20"
@@ -596,47 +1034,33 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             )
             data = self._cdp_get_with_retry(path, deadline=deadline)
             if not data:
-                # Coba alternate endpoint
-                path2 = (
-                    f"/api/search/general/full/"
-                    f"?keyword={quote(query)}"
-                    f"&offset={offset}"
-                    f"&count=20"
-                    f"&search_id={quote(search_id)}"
-                    f"&aid=1988"
-                )
-                data = self._cdp_get_with_retry(path2, deadline=deadline)
-                if not data:
-                    break
+                break
 
             current_offset = offset
             current_search_id = search_id
 
-            # Bisa ada di item_list atau data
-            items = (
-                data.get("item_list", [])
-                or data.get("data", [])
-                or data.get("itemList", [])
-                or []
-            )
-
-            # Filter: kalau ini array of wrapper, extract item
-            actual_items = []
-            for entry in items:
-                if isinstance(entry, dict):
-                    item = entry.get("item", entry.get("aweme_info", entry))
-                    if item.get("id") or item.get("aweme_id"):
-                        actual_items.append(item)
+            actual_items = self._search_response_items(data)
 
             if not actual_items:
-                print(Fore.GREEN + f"   ✅ Search API: halaman terakhir ({len(posts)} posts)")
+                consecutive_empty_pages += 1
+                exhausted = consecutive_empty_pages >= 2
+                offset = current_offset + 20
+                print(
+                    Fore.YELLOW
+                    + f"   Search API: halaman kosong {consecutive_empty_pages}/2 "
+                    + f"({len(posts)} posts)"
+                )
                 state.update({
-                    "offset": current_offset,
+                    "offset": offset,
                     "search_id": current_search_id,
-                    "exhausted": True,
+                    "exhausted": exhausted,
+                    "consecutive_empty_pages": consecutive_empty_pages,
                     "pages": starting_pages + page_num,
                 })
-                break
+                if exhausted:
+                    break
+                time.sleep(random.uniform(1.0, 2.0))
+                continue
 
             added = 0
             for item in actual_items:
@@ -654,71 +1078,23 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
             print(Fore.CYAN + f"   📡 Search API page {page_num}: +{added} (total {len(posts)})")
 
-            # TikTok has returned pagination metadata at several nesting
-            # levels over time. Read all known envelopes before deciding that
-            # a one-page response is exhausted.
-            pagination_sources = [data]
-            for key in ("extra", "log_pb", "pagination", "cursor_info", "data"):
-                value = data.get(key)
-                if isinstance(value, dict):
-                    pagination_sources.append(value)
-            has_more_value = next(
-                (
-                    source.get(key)
-                    for source in pagination_sources
-                    for key in ("has_more", "hasMore", "has_next", "hasNext")
-                    if source.get(key) is not None
-                ),
-                None,
-            )
-            next_search_id = next(
-                (
-                    str(source.get(key)).strip()
-                    for source in pagination_sources
-                    for key in ("search_id", "searchId")
-                    if source.get(key)
-                ),
-                "",
-            )
+            has_more_value, next_offset, next_search_id = self._search_pagination(data)
             if next_search_id:
                 search_id = next_search_id
-            cursor_value = next(
-                (
-                    source.get(key)
-                    for source in pagination_sources
-                    for key in ("cursor", "next_cursor", "nextCursor")
-                    if source.get(key) is not None
-                ),
-                None,
-            )
-            if cursor_value is None:
-                cursor_value = next(
-                    (
-                        source.get("offset")
-                        for source in pagination_sources
-                        if source.get("offset") is not None
-                    ),
-                    None,
-                )
-            try:
-                next_offset = int(cursor_value)
-            except (TypeError, ValueError):
-                next_offset = 0
             offset = next_offset if next_offset > offset else offset + len(actual_items)
-            has_more = (
-                has_more_value is True
-                or str(has_more_value).strip().lower() in {"1", "true", "yes"}
-            )
+            has_more = has_more_value is True
             if has_more_value is None:
                 has_more = (
                     offset > current_offset
                     or (bool(search_id) and search_id != current_search_id)
                 )
-            exhausted = not has_more or added == 0
+            consecutive_empty_pages = 0 if added > 0 else consecutive_empty_pages + 1
+            exhausted = not has_more or consecutive_empty_pages >= 2
             state.update({
                 "offset": offset,
                 "search_id": search_id,
                 "exhausted": exhausted,
+                "consecutive_empty_pages": consecutive_empty_pages,
                 "pages": starting_pages + page_num,
             })
             if exhausted:
@@ -1005,9 +1381,45 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         accounts: List[str],
         max_posts: int,
         require_all_terms: bool = False,
+        tiered_keyword_variants: bool = False,
+        tiered_keyword_variant_round: int = 0,
     ) -> List[str]:
-        normalized = " ".join(re.findall(r"[A-Za-z0-9]+", keyword)).lower()
+        phrase = " ".join(re.findall(r"[A-Za-z0-9]+", keyword))
+        normalized = phrase.lower()
         broad_terms = [token for token in normalized.split() if len(token) >= 3]
+        if tiered_keyword_variants:
+            # Scheduler TikTok retrieval uses keyword search only. Build a
+            # bounded, context-preserving plan: the complete phrase, then the
+            # two overlapping N-1 windows, followed by validated aliases. A
+            # one-word query is never introduced for a multi-concept request.
+            terms = [
+                token
+                for token in normalized.split()
+                if len(token) >= 2 and token != "and"
+            ]
+            if len(terms) < 2:
+                return TikTokSearchScraper._dedupe_queries([phrase])
+
+            sequences = [terms]
+            if len(terms) >= 3:
+                sequences.extend([terms[:-1], terms[1:]])
+
+            queries = [phrase, *[" ".join(sequence) for sequence in sequences[1:]]]
+            alias_sequences = sequences[1:] + sequences[:1]
+            for sequence in alias_sequences:
+                for index, term in enumerate(sequence):
+                    for alias in SEARCH_CONCEPT_ALIASES.get(term, []):
+                        expanded = list(sequence)
+                        expanded[index] = alias
+                        queries.append(" ".join(expanded))
+
+            plan = TikTokSearchScraper._dedupe_queries(queries)[:6]
+            selected_round = max(0, min(int(tiered_keyword_variant_round or 0), len(plan) - 1))
+            # One actor run executes exactly one contextual variant. Primary
+            # uses the complete phrase (round 0); scheduler/Dataset recovery
+            # advances the cursor. This preserves recall without multiplying
+            # six searches inside one authenticated browser session.
+            return [plan[selected_round]]
         if not media_only:
             if require_all_terms and len(broad_terms) >= 2:
                 compact = "".join(broad_terms)
@@ -1297,6 +1709,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         official_media_accounts: Optional[List[str]] = None,
         require_all_terms: bool = False,
         continuation: Optional[Dict] = None,
+        tiered_keyword_variants: bool = False,
+        tiered_keyword_variant_round: int = 0,
     ) -> Dict:
         """
         Temukan kandidat melalui keyword, hashtag, dan related hashtag yang
@@ -1323,6 +1737,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         print(Fore.CYAN + "=" * 70)
 
         try:
+            self._search_verification_seen = False
             # The subprocess timeout starts before Chromium is opened. Count
             # browser startup inside the same budget so result serialization
             # and browser teardown retain a predictable safety margin.
@@ -1366,9 +1781,15 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 configured_accounts,
                 max_posts,
                 require_all_terms,
+                tiered_keyword_variants,
+                tiered_keyword_variant_round,
             )
             result["search_diagnostics"] = {
                 "require_all_terms": require_all_terms,
+                "tiered_keyword_variants": tiered_keyword_variants,
+                "tiered_keyword_variant_round": max(
+                    0, int(tiered_keyword_variant_round or 0)
+                ),
                 "collection_scope": "all_available",
                 "date_filter_applied": False,
                 "planned_queries": direct_queries,
@@ -1388,6 +1809,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     else list(agg)
                 )
                 checkpoint_posts = checkpoint_posts[:max_posts]
+                # A zero-result checkpoint is not recoverable progress: if a
+                # verification challenge follows, a hard timeout must not
+                # turn that challenge into a successful empty search.
+                if not checkpoint_posts:
+                    return
                 checkpoint = {
                     **result,
                     "success": True,
@@ -1422,6 +1848,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                         + "   Batas waktu pencarian aman tercapai; menyimpan hasil yang sudah ditemukan."
                     )
                     break
+                if not media_only and len(agg) >= max_posts:
+                    break
                 trusted_count = sum(
                     _canonical_media_account(post.get("username")) in allowed_media
                     for post in agg
@@ -1429,10 +1857,16 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 if media_only and trusted_count >= max_posts:
                     break
                 query_state = cursor_watermarks.setdefault(direct_query, {})
+                # Continuations created by the retired Video strategy are not
+                # valid cursors for Top results. Reset them once, then preserve
+                # Top pagination normally across recovery rounds.
+                if query_state.get("retrieval_scope") != "top":
+                    query_state.clear()
+                    query_state["retrieval_scope"] = "top"
                 if query_state.get("exhausted") is True:
                     result["searched_sources"].append({
                         "query": direct_query[:80],
-                        "method": "search_api_cursor",
+                        "method": f"{query_state.get('retrieval_method') or 'search_api'}_cursor",
                         "fetched": 0,
                         "requested_limit": 0,
                         "duration_ms": 0,
@@ -1458,16 +1892,42 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                         time.monotonic() + max(12.0, remaining_seconds / queries_left),
                     )
                 query_started_at = time.monotonic()
+                # Use Top/mixed search only. The Video route is intentionally
+                # retired because it can render cards while returning no
+                # consumable item-search payload to the actor.
                 direct_posts = self._fetch_via_search_api(
                     direct_query,
                     query_limit,
+                    search_type="general",
                     deadline=query_deadline,
                     continuation_state=query_state,
                 )
+                retrieval_method = "top_search_api"
+                query_state["retrieval_method"] = retrieval_method
+                allow_page_fallback = (
+                    not direct_posts
+                    and query_index == 0
+                    and (not tiered_keyword_variants or int(tiered_keyword_variant_round or 0) == 0)
+                    and time.monotonic() < query_deadline
+                )
+                if allow_page_fallback:
+                    # Compatibility fallback for a cold/changed direct API.
+                    # This browser path also stays on Top for collection.
+                    query_state["exhausted"] = False
+                    query_state["offset"] = 0
+                    query_state["search_id"] = ""
+                    direct_posts = self._fetch_via_search_page(
+                        direct_query,
+                        query_limit,
+                        deadline=query_deadline,
+                        continuation_state=query_state,
+                    )
+                    retrieval_method = "top_page_fallback"
+                    query_state["retrieval_method"] = retrieval_method
                 added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
                 result["searched_sources"].append({
                     "query": direct_query[:80],
-                    "method": "search_api",
+                    "method": retrieval_method,
                     "fetched": added_direct,
                     "requested_limit": query_limit,
                     "duration_ms": round((time.monotonic() - query_started_at) * 1000),
@@ -1483,7 +1943,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 )
                 time.sleep(random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX))
 
-            if not media_only and time.monotonic() < search_deadline:
+            if (
+                not media_only
+                and not tiered_keyword_variants
+                and time.monotonic() < search_deadline
+            ):
                 discovered = self._discover_hashtags(kw)
                 compact_query = re.sub(r"[^a-z0-9]+", "", normalized_query)
                 hashtag_candidates = [compact_query]
@@ -1550,23 +2014,65 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             for idx, p in enumerate(agg, 1):
                 p["rank"] = idx
 
+            if not agg and self._search_verification_seen:
+                raise RuntimeError(
+                    "TikTok CAPTCHA/verification memblokir pencarian; "
+                    "hasil kosong bukan berarti tidak ada video."
+                )
+
             result["posts"]         = agg
             result["total_fetched"] = len(agg)
-            result["success"]       = True
             deadline_reached = time.monotonic() >= search_deadline
-            result["partial"] = deadline_reached and len(agg) < max_posts
+            target_reached = len(agg) >= max_posts
+            empty = len(agg) == 0
+            executed_states = [
+                cursor_watermarks.get(query, {})
+                for query in unique_direct_queries
+                if isinstance(cursor_watermarks.get(query), dict)
+                and int(cursor_watermarks.get(query, {}).get("pages", 0) or 0) > 0
+            ]
+            source_exhausted = (
+                not deadline_reached
+                and len(executed_states) == len(unique_direct_queries)
+                and bool(executed_states)
+                and all(state.get("exhausted") is True for state in executed_states)
+            )
+            empty_unverified = empty and not source_exhausted
+            result["success"] = not empty_unverified
+            result["empty"] = empty
+            result["target_reached"] = target_reached
+            result["partial"] = 0 < len(agg) < max_posts
             result["target_shortfall"] = max(0, max_posts - len(agg))
+            result["outcome"] = (
+                "target_reached"
+                if target_reached
+                else "empty_unverified"
+                if empty_unverified
+                else "empty_exhausted"
+                if empty
+                else "partial"
+            )
+            if empty_unverified:
+                result["error"] = (
+                    "SEARCH_EMPTY_UNVERIFIED: TikTok Top search returned no parsable "
+                    "candidates; temporarily retryable without invalidating the session."
+                )
             result["search_diagnostics"].update({
                 "raw_unique_candidates": len(seen),
                 "returned_candidates": len(agg),
                 "elapsed_ms": round((time.monotonic() - search_started_at) * 1000),
                 "deadline_reached": deadline_reached,
+                "source_exhausted": source_exhausted,
                 "stop_reason": (
                     "target_reached"
-                    if len(agg) >= max_posts
+                    if target_reached
                     else "deadline_reached"
                     if deadline_reached
-                    else "queries_exhausted"
+                    else "empty_unverified"
+                    if empty_unverified
+                    else "source_exhausted"
+                    if empty
+                    else "query_plan_exhausted"
                 ),
                 "searched_sources": result["searched_sources"],
             })

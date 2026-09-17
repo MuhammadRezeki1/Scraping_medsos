@@ -22,6 +22,7 @@ def session(session_id: str) -> dict:
         "id": session_id,
         "label": session_id,
         "status": "ready",
+        "verification_status": "verified",
         "failure_count": 0,
         "cookies": [
             {"name": "sessionid", "value": f"value-{session_id}"},
@@ -32,6 +33,77 @@ def session(session_id: str) -> dict:
 
 
 class TikTokSessionRollingTests(unittest.TestCase):
+    def test_zero_result_has_explicit_empty_outcome_and_shortfall(self) -> None:
+        result = search._merge_parallel_results(
+            [
+                {
+                    "success": True,
+                    "posts": [],
+                    "outcome": "empty_unverified",
+                    "search_diagnostics": {"deadline_reached": False},
+                }
+            ],
+            limit=25,
+            lanes=1,
+            errors=[],
+            max_concurrent_lanes=1,
+            attempted_lanes=1,
+            unique_candidate_target=25,
+            new_candidate_target=25,
+        )
+
+        self.assertTrue(result["empty"])
+        self.assertFalse(result["partial"])
+        self.assertFalse(result["target_reached"])
+        self.assertEqual(result["target_shortfall"], 25)
+        self.assertEqual(result["outcome"], "empty_unverified")
+        self.assertEqual(result["dedupeDiagnostics"]["stopReason"], "empty_unverified")
+
+    def test_non_empty_shortfall_is_partial_even_without_deadline(self) -> None:
+        result = search._merge_parallel_results(
+            [
+                {
+                    "success": True,
+                    "posts": [{"video_id": f"video-{index}"} for index in range(10)],
+                    "search_diagnostics": {"deadline_reached": False},
+                }
+            ],
+            limit=25,
+            lanes=1,
+            errors=[],
+            max_concurrent_lanes=1,
+            attempted_lanes=1,
+            unique_candidate_target=25,
+            new_candidate_target=25,
+        )
+
+        self.assertFalse(result["empty"])
+        self.assertTrue(result["partial"])
+        self.assertFalse(result["target_reached"])
+        self.assertEqual(result["target_shortfall"], 15)
+        self.assertEqual(result["outcome"], "partial")
+
+    def test_search_lanes_skip_unverified_sessions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="omega-tiktok-unverified-") as directory:
+            engine_dir = Path(directory)
+            session_dir = engine_dir / "session"
+            session_dir.mkdir(parents=True)
+            failed = session("tt-failed")
+            failed["verification_status"] = "failed"
+            pool_path = session_dir / "tt_session.pool.json"
+            pool_path.write_text(
+                json.dumps({
+                    "active_session_id": "tt-failed",
+                    "sessions": [failed, session("tt-ready")],
+                }),
+                encoding="utf-8",
+            )
+
+            with patch.object(search, "ENGINE_DIR", str(engine_dir)):
+                lanes = search._parallel_session_lanes()
+
+            self.assertEqual([lane["id"] for lane in lanes], ["tt-ready"])
+
     def test_search_cursor_is_persisted_and_loaded_per_execution_query(self) -> None:
         with tempfile.TemporaryDirectory(prefix="omega-tiktok-cursor-") as directory:
             continuation = {
@@ -87,7 +159,7 @@ class TikTokSessionRollingTests(unittest.TestCase):
 
             with patch.object(search, "ENGINE_DIR", str(engine_dir)):
                 lanes = search._parallel_session_lanes()
-                search._mark_lane_invalid("tt-0", "captcha verify to continue")
+                search._mark_lane_invalid("tt-0", "Redirect ke login - session expired")
 
             self.assertEqual(len(lanes), 6)
             self.assertEqual(len({lane["session_file"] for lane in lanes}), 6)
@@ -95,11 +167,80 @@ class TikTokSessionRollingTests(unittest.TestCase):
             updated = json.loads(pool_path.read_text(encoding="utf-8"))
             self.assertEqual(updated["active_session_id"], "tt-1")
             self.assertEqual(updated["sessions"][0]["status"], "invalid")
+            self.assertEqual(updated["sessions"][0]["verification_status"], "failed")
             self.assertTrue(
                 all(entry.get("last_used_at") is None for entry in updated["sessions"])
             )
             active = json.loads((session_dir / "tt_session.json").read_text(encoding="utf-8"))
             self.assertEqual(active["session_id"], "tt-1")
+
+    def test_captcha_uses_cooldown_and_does_not_burn_backup_lane(self) -> None:
+        lanes = [
+            {"id": "tt-0", "session_file": "session-0.json", "profile_dir": "x"},
+            {"id": "tt-1", "session_file": "session-1.json", "profile_dir": "x"},
+        ]
+        with (
+            patch.object(search, "_parallel_session_lanes", return_value=lanes),
+            patch.object(
+                search,
+                "_run_search_keyword",
+                side_effect=RuntimeError("TikTok CAPTCHA/verification memblokir session."),
+            ) as run_keyword,
+            patch.object(search, "_mark_lane_used"),
+            patch.object(search, "_mark_lane_invalid") as mark_invalid,
+            patch.object(search, "_mark_lane_challenged") as mark_challenged,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "CAPTCHA"):
+                search._run_parallel_search(
+                    keyword="Gempa Megathrust",
+                    hashtag="",
+                    max_posts=50,
+                    media_only=False,
+                    official_media_accounts=[],
+                    expanded_terms=[],
+                    session_concurrency=1,
+                    use_all_sessions=True,
+                )
+
+        self.assertEqual(run_keyword.call_count, 1)
+        mark_invalid.assert_not_called()
+        mark_challenged.assert_called_once_with(
+            "tt-0", "TikTok CAPTCHA/verification memblokir session."
+        )
+
+    def test_challenged_lane_keeps_login_verified_during_cooldown(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="omega-tiktok-challenge-") as directory:
+            engine_dir = Path(directory)
+            session_dir = engine_dir / "session"
+            session_dir.mkdir(parents=True)
+            pool_path = session_dir / "tt_session.pool.json"
+            pool_path.write_text(
+                json.dumps({
+                    "active_session_id": "tt-0",
+                    "sessions": [session("tt-0"), session("tt-1")],
+                }),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(search, "ENGINE_DIR", str(engine_dir)),
+                patch.dict(os.environ, {"TIKTOK_SEARCH_CHALLENGE_COOLDOWN_MINUTES": "10"}),
+            ):
+                search._mark_lane_challenged("tt-0", "CAPTCHA search")
+
+            updated = json.loads(pool_path.read_text(encoding="utf-8"))
+            challenged = updated["sessions"][0]
+            self.assertEqual(challenged["status"], "cooldown")
+            self.assertEqual(challenged["verification_status"], "verified")
+            self.assertEqual(challenged["challenge_count"], 1)
+            self.assertIsNone(updated["active_session_id"])
+            global_cooldown = json.loads(
+                (session_dir / "tt_search_global_cooldown.json").read_text(encoding="utf-8")
+            )
+            self.assertIn("cooldown_until", global_cooldown)
+            with patch.object(search, "ENGINE_DIR", str(engine_dir)):
+                with self.assertRaisesRegex(RuntimeError, "global challenge cooldown"):
+                    search._assert_global_challenge_cooldown_clear()
 
     def test_marks_only_the_lane_that_really_started(self) -> None:
         with tempfile.TemporaryDirectory(prefix="omega-tiktok-used-lane-") as directory:
@@ -317,7 +458,7 @@ class TikTokSessionRollingTests(unittest.TestCase):
         self.assertEqual(search._keyword_search_budget(10), 165)
         self.assertEqual(search._keyword_search_budget(50), 165)
         self.assertEqual(search._keyword_search_budget(300), 240)
-        self.assertEqual(search._keyword_search_budget(500), 240)
+        self.assertEqual(search._keyword_search_budget(500), 245)
 
     def test_hard_timeout_returns_the_last_valid_checkpoint(self) -> None:
         def timed_out(_script_path, _timeout, _cwd, env, _tag):
@@ -496,6 +637,32 @@ with open(os.environ["SIOS_SEARCH_RESULT_FILE"], "w", encoding="utf-8") as outpu
             env_overrides={"TIKTOK_SEARCH_PROFILE_DIR": "/tmp/lane-two"},
         )
         self.assertEqual(result["profile"], "/tmp/lane-two")
+
+    def test_search_lane_warms_homepage_before_video_tab(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIKTOK_SEARCH_SKIP_WARMUP", None)
+            os.environ.pop("TIKTOK_SEARCH_HOMEPAGE_WARMUP_MIN_SECONDS", None)
+            os.environ.pop("TIKTOK_SEARCH_HOMEPAGE_WARMUP_MAX_SECONDS", None)
+            environment = search._lane_env(
+                {"session_file": "session.json", "profile_dir": "profile"},
+                50,
+            )
+
+        self.assertEqual(environment["TIKTOK_SKIP_WARMUP"], "False")
+        self.assertEqual(environment["TIKTOK_WARMUP_MIN"], "7")
+        self.assertEqual(environment["TIKTOK_WARMUP_MAX"], "11")
+
+    def test_search_lane_is_unattended_but_keeps_bounded_homepage_warmup(self) -> None:
+        lane = {
+            "id": "tt-1",
+            "session_file": "session-1.json",
+            "profile_dir": "profile-1",
+        }
+
+        environment = search._lane_env(lane, max_posts=20)
+
+        self.assertEqual(environment["TIKTOK_SKIP_WARMUP"], "False")
+        self.assertEqual(environment["TIKTOK_SEARCH_INTERACTIVE_CAPTCHA"], "False")
 
 
 if __name__ == "__main__":

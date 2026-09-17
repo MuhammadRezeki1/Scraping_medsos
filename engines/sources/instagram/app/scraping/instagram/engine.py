@@ -127,7 +127,9 @@ class InstagramScrapingEngine:
 
         async with self._comment_session_condition:
             while True:
-                sessions = cookie_session_service.prepare_parallel_sessions(2)
+                sessions = cookie_session_service.prepare_parallel_sessions(
+                    MAX_PARALLEL_SESSION_WORKERS
+                )
                 if not sessions:
                     raise RuntimeError("Session Instagram aktif tidak tersedia untuk komentar")
                 session_count = len(sessions)

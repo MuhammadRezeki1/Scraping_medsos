@@ -175,6 +175,7 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
             lanes = service.prepare_parallel_sessions()
 
             self.assertEqual(len(lanes), 5)
+            self.assertEqual(service.available_session_count(), 5)
             self.assertEqual(len({lane["path"] for lane in lanes}), 5)
             self.assertTrue(all(Path(lane["path"]).is_file() for lane in lanes))
             self.assertTrue(all(item["active"] for item in service.status()["sessions"]))

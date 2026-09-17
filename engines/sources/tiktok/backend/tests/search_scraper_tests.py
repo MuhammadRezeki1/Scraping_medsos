@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 ENGINE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "engine"))
@@ -15,6 +15,51 @@ from tiktok_search_scraper import TikTokSearchScraper  # noqa: E402
 class TikTokSearchScraperTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scraper = TikTokSearchScraper.__new__(TikTokSearchScraper)
+
+    def test_unattended_worker_dismisses_optional_verification_prompt(self) -> None:
+        close_button = MagicMock()
+        close_button.count.return_value = 1
+        close_button.first.is_visible.return_value = True
+        page = MagicMock()
+        page.locator.return_value = close_button
+        self.scraper.page = page
+        self.scraper._detect_captcha = MagicMock(return_value=False)
+
+        with (
+            patch("tiktok_search_scraper.HEADLESS", False),
+            patch("tiktok_search_scraper.INTERACTIVE_CAPTCHA", False),
+        ):
+            dismissed = self.scraper._wait_captcha()
+
+        self.assertTrue(dismissed)
+        close_button.first.click.assert_called_once()
+
+    def test_verification_with_zero_results_is_error_not_no_match(self) -> None:
+        self.scraper.initialize_browser = lambda: None
+        self.scraper._keyword_direct_queries = lambda *_args, **_kwargs: ["gempa megathrust"]
+
+        def verification_page(*_args, **_kwargs):
+            self.scraper._search_verification_seen = True
+            return []
+
+        self.scraper._fetch_via_search_page = verification_page
+        self.scraper._fetch_via_search_api = lambda *_args, **_kwargs: []
+
+        with (
+            patch("tiktok_search_scraper._write_search_checkpoint") as checkpoint,
+            patch("tiktok_search_scraper.time.sleep"),
+            patch("builtins.print"),
+        ):
+            result = self.scraper.search_keyword(
+                "gempa megathrust",
+                max_posts=10,
+                media_only=False,
+                tiered_keyword_variants=True,
+            )
+
+        self.assertFalse(result["success"])
+        self.assertIn("bukan berarti tidak ada video", result["error"])
+        checkpoint.assert_not_called()
 
     def test_sigi_item_keeps_nested_cover_url(self) -> None:
         parsed = self.scraper._parse_sigi_item(
@@ -79,6 +124,95 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertIn("kelompok separatis bersenjata papua", normalized[:4])
         self.assertLess(queries.index("#kkbpapua"), queries.index("papua"))
 
+    def test_schedule_tiered_mode_uses_contextual_keyword_queries_without_hashtags(self) -> None:
+        cases = [
+            ("Prabowo MBG", ["Prabowo MBG"]),
+            (
+                "gempa megathrust indonesia",
+                [
+                    "gempa megathrust indonesia",
+                    "gempa megathrust",
+                    "megathrust indonesia",
+                    "gempa mega thrust",
+                    "mega thrust indonesia",
+                    "gempa mega thrust indonesia",
+                ],
+            ),
+            (
+                "ruu perampasan aset",
+                [
+                    "ruu perampasan aset",
+                    "ruu perampasan",
+                    "perampasan aset",
+                    "ruu perampas",
+                    "ruu rampas",
+                    "perampas aset",
+                ],
+            ),
+            (
+                "karhutla riau",
+                [
+                    "karhutla riau",
+                    "kebakaran hutan dan lahan riau",
+                    "kebakaran hutan riau",
+                    "kebakaran lahan riau",
+                ],
+            ),
+        ]
+
+        for keyword, expected in cases:
+            with self.subTest(keyword=keyword):
+                selected = [
+                    self.scraper._keyword_direct_queries(
+                        keyword,
+                        False,
+                        [],
+                        300,
+                        require_all_terms=True,
+                        tiered_keyword_variants=True,
+                        tiered_keyword_variant_round=round_index,
+                    )[0]
+                    for round_index in range(len(expected))
+                ]
+                self.assertEqual(selected, expected)
+                self.assertTrue(all(not query.startswith("#") for query in selected))
+                if len(keyword.split()) >= 2:
+                    self.assertTrue(all(len(query.split()) >= 2 for query in selected))
+
+    def test_tiered_keyword_search_uses_top_api_first_without_opening_page_fallback(self) -> None:
+        self.scraper.initialize_browser = lambda: None
+        self.scraper._keyword_direct_queries = lambda *_args, **_kwargs: ["gempa megathrust"]
+        self.scraper._fetch_via_search_api = MagicMock(
+            return_value=[
+                {
+                    "video_id": "video-1",
+                    "username": "creator",
+                    "create_time": 1,
+                    "play_count": 10,
+                    "comment_count": 1,
+                    "like_count": 2,
+                }
+            ]
+        )
+        self.scraper._fetch_via_search_page = MagicMock(return_value=[])
+
+        with (
+            patch("tiktok_search_scraper._write_search_checkpoint"),
+            patch("tiktok_search_scraper.time.sleep"),
+            patch("builtins.print"),
+        ):
+            result = self.scraper.search_keyword(
+                "gempa megathrust",
+                max_posts=1,
+                media_only=False,
+                tiered_keyword_variants=True,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total_fetched"], 1)
+        self.scraper._fetch_via_search_api.assert_called_once()
+        self.scraper._fetch_via_search_page.assert_not_called()
+
     def test_search_pagination_reuses_response_tokens(self) -> None:
         calls = []
         pages = [
@@ -103,6 +237,8 @@ class TikTokSearchScraperTests(unittest.TestCase):
             posts = self.scraper._fetch_via_search_api("KKB Papua", 20)
 
         self.assertEqual([post["video_id"] for post in posts], ["video-1", "video-2"])
+        self.assertTrue(all("/api/search/general/full/" in path for path in calls))
+        self.assertTrue(all("/api/search/item/full/" not in path for path in calls))
         self.assertIn("offset=20", calls[1])
         self.assertIn("search_id=search-token", calls[1])
 
@@ -150,6 +286,7 @@ class TikTokSearchScraperTests(unittest.TestCase):
         pages = [
             {"item_list": [{"id": "video-1", "author": {}, "stats": {}}]},
             {"item_list": []},
+            {"item_list": []},
         ]
 
         def fetch(path, deadline=None):
@@ -166,9 +303,11 @@ class TikTokSearchScraperTests(unittest.TestCase):
             )
 
         self.assertEqual([post["video_id"] for post in posts], ["video-1"])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("offset=1", calls[1])
+        self.assertIn("offset=21", calls[2])
         self.assertTrue(state["exhausted"])
+        self.assertEqual(state["consecutive_empty_pages"], 2)
 
     def test_cdp_fetch_has_a_browser_side_abort_timeout(self) -> None:
         calls = []
@@ -186,9 +325,203 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertIn("AbortController", calls[0][0])
         self.assertGreaterEqual(calls[0][1]["timeoutMs"], 5_000)
 
+    def test_top_page_search_consumes_signed_batches_and_scrolls_main(self) -> None:
+        state = {}
+
+        class FakeResponse:
+            def __init__(self, cursor, payload):
+                self.url = (
+                    "https://www.tiktok.com/api/search/general/full/"
+                    f"?keyword=gempa%20megathrust&count=12&cursor={cursor}&offset={cursor}"
+                )
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class FakePage:
+            def __init__(self):
+                self.handler = None
+                self.scrolls = 0
+                self.goto_urls = []
+                self.waits = []
+
+            def on(self, event, handler):
+                self.handler = handler
+
+            def goto(self, url, **_kwargs):
+                self.goto_urls.append(url)
+                self.handler(
+                    FakeResponse(
+                        0,
+                        {
+                            "data": [{"item": {"id": "video-1", "author": {}, "stats": {}}}],
+                            "has_more": 1,
+                            "cursor": 12,
+                        },
+                    )
+                )
+
+            def reload(self, *_args, **_kwargs):
+                raise AssertionError("a populated first page must not reload")
+
+            def wait_for_timeout(self, timeout):
+                self.waits.append(timeout)
+
+            def evaluate(self, script):
+                if "const main" in script:
+                    return {"found": True, "x": 1000, "y": 450}
+                self.scrolls += 1
+                self.handler(
+                    FakeResponse(
+                        12,
+                        {
+                            "data": [{"item": {"id": "video-2", "author": {}, "stats": {}}}],
+                            "has_more": 0,
+                            "cursor": 24,
+                        },
+                    )
+                )
+                return None
+
+            def remove_listener(self, _event, handler):
+                self.handler = None
+
+        self.scraper.page = FakePage()
+        self.scraper._close_popups = lambda: None
+        self.scraper._detect_captcha = lambda: False
+
+        with patch("builtins.print"):
+            posts = self.scraper._fetch_via_search_page(
+                "gempa megathrust",
+                20,
+                continuation_state=state,
+            )
+
+        self.assertEqual([post["video_id"] for post in posts], ["video-1", "video-2"])
+        # An early has_more=false still gets bounded no-growth probes because
+        # TikTok may delay the next video batch after a scroll.
+        self.assertEqual(self.scraper.page.scrolls, 6)
+        self.assertIn("/search?", self.scraper.page.goto_urls[0])
+        self.assertNotIn("/search/video?", self.scraper.page.goto_urls[0])
+        self.assertGreaterEqual(self.scraper.page.waits[0], 4000)
+        self.assertLessEqual(self.scraper.page.waits[0], 6000)
+        self.assertEqual(state["offset"], 24)
+        self.assertEqual(state["retrieval_method"], "top_page")
+        self.assertTrue(state["exhausted"])
+
+    def test_top_page_reloads_once_after_an_empty_cold_response(self) -> None:
+        state = {}
+
+        class FakeResponse:
+            url = (
+                "https://www.tiktok.com/api/search/general/full/"
+                "?keyword=gempa%20megathrust&count=12&cursor=0&offset=0"
+            )
+
+            def __init__(self, items):
+                self.items = items
+
+            def json(self):
+                return {"data": self.items, "has_more": 0, "cursor": 12}
+
+        class FakePage:
+            def __init__(self):
+                self.handler = None
+                self.reloads = 0
+                self.goto_urls = []
+
+            def on(self, _event, handler):
+                self.handler = handler
+
+            def goto(self, url, **_kwargs):
+                self.goto_urls.append(url)
+                self.handler(FakeResponse([]))
+
+            def reload(self, *_args, **_kwargs):
+                self.reloads += 1
+                self.handler(
+                    FakeResponse(
+                        [{"item": {"id": "video-after-reload", "author": {}, "stats": {}}}]
+                    )
+                )
+
+            def wait_for_timeout(self, _timeout):
+                return None
+
+            def evaluate(self, _script):
+                return {"found": True}
+
+            def remove_listener(self, _event, _handler):
+                return None
+
+        self.scraper.page = FakePage()
+        self.scraper._close_popups = lambda: None
+        self.scraper._detect_captcha = lambda: False
+
+        with patch("builtins.print"):
+            posts = self.scraper._fetch_via_search_page(
+                "gempa megathrust",
+                20,
+                continuation_state=state,
+            )
+
+        self.assertEqual([post["video_id"] for post in posts], ["video-after-reload"])
+        self.assertIn("/search?", self.scraper.page.goto_urls[0])
+        self.assertNotIn("/search/video?", self.scraper.page.goto_urls[0])
+        self.assertEqual(self.scraper.page.reloads, 1)
+        self.assertEqual(state["navigation_retries"], 1)
+
+    def test_top_page_uses_document_fallback_for_five_empty_scrolls(self) -> None:
+        state = {}
+
+        class FakePage:
+            def __init__(self):
+                self.handler = None
+                self.reloads = 0
+                self.fallback_scrolls = 0
+
+            def on(self, _event, handler):
+                self.handler = handler
+
+            def goto(self, _url, **_kwargs):
+                return None
+
+            def reload(self, *_args, **_kwargs):
+                self.reloads += 1
+
+            def wait_for_timeout(self, _timeout):
+                return None
+
+            def evaluate(self, script):
+                if "const main" in script:
+                    return {"found": False}
+                if "document.scrollingElement" in script:
+                    self.fallback_scrolls += 1
+                return None
+
+            def remove_listener(self, _event, _handler):
+                return None
+
+        self.scraper.page = FakePage()
+        self.scraper._close_popups = lambda: None
+        self.scraper._detect_captcha = lambda: False
+
+        with patch("builtins.print"):
+            posts = self.scraper._fetch_via_search_page(
+                "gempa megathrust",
+                20,
+                continuation_state=state,
+            )
+
+        self.assertEqual(posts, [])
+        self.assertEqual(self.scraper.page.reloads, 1)
+        self.assertEqual(self.scraper.page.fallback_scrolls, 5)
+        self.assertEqual(state["consecutive_empty_pages"], 5)
+
     def test_keyword_search_checkpoints_result_before_browser_teardown(self) -> None:
         self.scraper.initialize_browser = lambda: None
-        self.scraper._fetch_via_search_api = lambda *_args, **_kwargs: [
+        self.scraper._fetch_via_search_page = lambda *_args, **_kwargs: [
             {
                 "video_id": "video-checkpoint",
                 "username": "detikcom",
@@ -234,7 +567,7 @@ class TikTokSearchScraperTests(unittest.TestCase):
                 }
             ]
 
-        self.scraper._fetch_via_search_api = fetch
+        self.scraper._fetch_via_search_page = fetch
         self.scraper._discover_hashtags = lambda _query: {"hashtags": []}
         self.scraper._collect_hashtag_posts = lambda *_args: {"posts": []}
 

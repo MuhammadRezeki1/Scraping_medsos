@@ -41,13 +41,14 @@ import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
 const SCHEDULER_MIN_COMMENT_CANDIDATES = 50;
 export const SCHEDULER_UNIQUE_CANDIDATE_TARGET = 300;
+export const TIKTOK_SCHEDULER_CANDIDATE_LIMIT = 25;
 const SCHEDULER_EXCLUDED_ID_LIMIT = 1_000;
-// A new keyword gets one primary acquisition plus two recovery passes. A
-// keyword with reusable in-window Dataset Center posts gets one primary plus
-// one recovery pass. Merely existing in Keyword Queue is not enough.
+// A new keyword-platform pair gets one primary acquisition plus two recovery
+// passes. A pair with historical Dataset Center posts gets one primary plus
+// one recovery even when its current date window is empty or insufficient.
 const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 2;
 const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 1;
-const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 2 * 60_000;
+const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 10 * 60_000;
 const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
 const TWITTER_GENERAL_MAX_POOL = 350;
@@ -104,12 +105,19 @@ export function instagramGeneralCandidatePoolLimit(target: number): number {
  * multiplied by the number of browser sessions used by the engine.
  */
 export function schedulerCandidatePoolLimit(_target: number, platform?: SourcePlatform): number {
-  if (platform === "instagram" || platform === "tiktok" || platform === "twitter") {
+  if (platform === "tiktok") return TIKTOK_SCHEDULER_CANDIDATE_LIMIT;
+  if (platform === "instagram" || platform === "twitter") {
     return SCHEDULER_UNIQUE_CANDIDATE_TARGET;
   }
   // News needs the same acquisition effort for a small display request as it
   // does for 50 results. Final output is still capped by targetPerPlatform.
   return 350;
+}
+
+function schedulerUniqueCandidateTarget(platform: SourcePlatform): number {
+  return platform === "tiktok"
+    ? TIKTOK_SCHEDULER_CANDIDATE_LIMIT
+    : SCHEDULER_UNIQUE_CANDIDATE_TARGET;
 }
 
 export function twitterGeneralCandidatePoolLimit(round: number): number {
@@ -1221,7 +1229,10 @@ export class SchedulerJobProcessor {
             ...Object.fromEntries(
               (["instagram", "tiktok", "twitter"] as SourcePlatform[]).map((platform) => [
                 platform,
-                Math.max(0, SCHEDULER_UNIQUE_CANDIDATE_TARGET - Number(counts[platform] ?? 0)),
+                Math.max(
+                  0,
+                  schedulerUniqueCandidateTarget(platform) - Number(counts[platform] ?? 0),
+                ),
               ]),
             ),
           };
@@ -1413,6 +1424,7 @@ export class SchedulerJobProcessor {
             const current = Number(expandedCounts[platform] ?? 0);
             const qualified = Number(expandedQualifiedCounts[platform] ?? 0);
             const qualifiedTarget = this.scheduledQueryTarget(message);
+            const candidateTarget = schedulerUniqueCandidateTarget(platform);
             noNewRounds[platform] = current > previous ? 0 : (noNewRounds[platform] ?? 0) + 1;
             if (platform === "news") continue;
             const key = `${platform}|${normalizeEntityText(logicalQuery)}`;
@@ -1423,7 +1435,7 @@ export class SchedulerJobProcessor {
               logicalQuery,
             );
             dedupeDiagnostics.set(key, {
-              target: SCHEDULER_UNIQUE_CANDIDATE_TARGET,
+              target: candidateTarget,
               qualifiedTarget,
               cached,
               new: Math.max(0, current - cached),
@@ -1442,7 +1454,7 @@ export class SchedulerJobProcessor {
               qualified,
               stopReason:
                 recoveryRound >= recoveryRoundsByPlatform[platform]
-                  ? current >= SCHEDULER_UNIQUE_CANDIDATE_TARGET && qualified >= qualifiedTarget
+                  ? current >= candidateTarget && qualified >= qualifiedTarget
                     ? "fixed_recovery_budget_completed_target_reached"
                     : qualified < qualifiedTarget
                       ? "qualified_target_not_reached_after_recovery"
@@ -1736,7 +1748,33 @@ export class SchedulerJobProcessor {
       if (task.platform === "instagram") {
         params.recent_pages = Math.min(8, Math.max(5, Math.ceil(candidatePoolLimit / 50)));
       }
-      if (task.platform === "tiktok") params.discovery_candidate_limit = candidatePoolLimit;
+      if (task.platform === "tiktok") {
+        params.discovery_candidate_limit = candidatePoolLimit;
+        // Enforce keyword-only tiered retrieval at execution time so legacy
+        // hashtag schedules and schedules saved before the option follow the
+        // same bounded query behaviour.
+        params.tiktok_tiered_keyword_variants = true;
+        params.tiktok_tiered_keyword_variant_round = 0;
+        const keyword = String(
+          params.schedule_query ??
+            params.dataset_keyword ??
+            params.keyword ??
+            params.hashtag ??
+            params.query ??
+            "",
+        )
+          .replace(/\s+AND\s+/gi, " ")
+          .replace(/^#+/, "")
+          .trim();
+        if (keyword) {
+          params.keyword = keyword;
+        }
+        for (const key of ["hashtag", "query", "search", "target"] as const) {
+          delete params[key];
+        }
+        delete params.expanded_terms;
+        return { ...task, actor: "keyword_search", params };
+      }
       return { ...task, params };
     });
   }
@@ -1781,23 +1819,40 @@ export class SchedulerJobProcessor {
         };
       }
     ).datasetPost;
+    const historicalDatasetPairs = new Set<string>();
     const reusableDatasetPairs = new Set<string>();
     if (typeof datasetPostRepository?.findMany === "function" && keywords.length > 0) {
       const dateBounds = this.scheduledSourceDateBounds(message);
       const configuredPlatforms = [...new Set(tasks.map((task) => task.platform))];
       try {
-        const reusablePosts = await datasetPostRepository.findMany({
-          where: {
-            workspaceId: message.workspaceId,
-            keywordId: { in: keywords.map((keyword) => keyword.id) },
-            platform: { in: configuredPlatforms },
-            postedAt: { gte: dateBounds.from, lte: dateBounds.to },
-            archivedAt: null,
-            duplicateOfId: null,
-          },
-          select: { keywordId: true, platform: true },
-          distinct: ["keywordId", "platform"],
-        });
+        const baseWhere = {
+          workspaceId: message.workspaceId,
+          keywordId: { in: keywords.map((keyword) => keyword.id) },
+          platform: { in: configuredPlatforms },
+          archivedAt: null,
+          duplicateOfId: null,
+        } satisfies Prisma.DatasetPostWhereInput;
+        const [historicalPosts, reusablePosts] = await Promise.all([
+          datasetPostRepository.findMany({
+            where: baseWhere,
+            select: { keywordId: true, platform: true },
+            distinct: ["keywordId", "platform"],
+          }),
+          datasetPostRepository.findMany({
+            where: {
+              ...baseWhere,
+              postedAt: { gte: dateBounds.from, lte: dateBounds.to },
+            },
+            select: { keywordId: true, platform: true },
+            distinct: ["keywordId", "platform"],
+          }),
+        ]);
+        for (const post of historicalPosts) {
+          if (!post.keywordId) continue;
+          historicalDatasetPairs.add(
+            `${post.keywordId}|${String(post.platform).toLocaleLowerCase()}`,
+          );
+        }
         for (const post of reusablePosts) {
           if (!post.keywordId) continue;
           reusableDatasetPairs.add(
@@ -1827,6 +1882,9 @@ export class SchedulerJobProcessor {
       const hasReusableDatasetPosts = reusableDatasetPairs.has(
         `${keyword.id}|${task.platform.toLocaleLowerCase()}`,
       );
+      const hasHistoricalDatasetPosts = historicalDatasetPairs.has(
+        `${keyword.id}|${task.platform.toLocaleLowerCase()}`,
+      );
       return {
         ...task,
         params: {
@@ -1834,7 +1892,7 @@ export class SchedulerJobProcessor {
           dataset_keyword_id: keyword.id,
           dataset_keyword_preexisting:
             (message.hasPriorExecutions === true || existedBeforeScheduler) &&
-            hasReusableDatasetPosts,
+            hasHistoricalDatasetPosts,
           dataset_keyword_has_relevant_posts: hasReusableDatasetPosts,
           master_topic_id: keyword.masterTopicId,
           crawl_mode: "SCHEDULE_REFRESH",
@@ -2525,6 +2583,7 @@ export class SchedulerJobProcessor {
     addition: number,
     round: number,
   ): number {
+    if (platform === "tiktok") return TIKTOK_SCHEDULER_CANDIDATE_LIMIT;
     // Search providers return a raw candidate pool. The Core quality mapper
     // subsequently removes replies, quotes, duplicates, off-topic records and
     // non-official News publishers. Recovery therefore has to over-fetch raw
@@ -2548,10 +2607,20 @@ export class SchedulerJobProcessor {
       typeof job.input === "object" && job.input !== null && !Array.isArray(job.input)
         ? (job.input as Record<string, unknown>)
         : null;
-    if (job.engine.platform !== task.platform || input?.actor !== task.actor) return false;
+    if (job.engine.platform !== task.platform) return false;
+    const legacyTikTokKeywordActor =
+      task.platform === "tiktok" &&
+      task.actor === "keyword_search" &&
+      input?.actor === "hashtag_search";
+    if (input?.actor !== task.actor && !legacyTikTokKeywordActor) return false;
     const expectedKey = this.schedulerTaskKey(task);
     if (typeof input.schedulerTaskKey === "string") {
-      return input.schedulerTaskKey === expectedKey;
+      if (input.schedulerTaskKey === expectedKey) return true;
+      // Schedules created before TikTok keyword-only retrieval used the
+      // hashtag actor and therefore persisted a different task key. Within
+      // the same execution, resume that job only when its logical query is
+      // identical to the converted keyword task.
+      if (!legacyTikTokKeywordActor) return false;
     }
 
     const jobParams = this.jsonRecord(input.params) ?? {};
@@ -4158,7 +4227,7 @@ export class SchedulerJobProcessor {
 
   private discoveryTarget(platform: SourcePlatform, message: SchedulerQueueMessage): number {
     return platform === "instagram" || platform === "tiktok" || platform === "twitter"
-      ? SCHEDULER_UNIQUE_CANDIDATE_TARGET
+      ? schedulerUniqueCandidateTarget(platform)
       : this.scheduledQueryTarget(message);
   }
 
@@ -4242,15 +4311,16 @@ export class SchedulerJobProcessor {
       logicalQuery,
     );
     const qualifiedShortfall = Math.max(0, this.scheduledQueryTarget(message) - qualified);
+    const candidateTarget = schedulerUniqueCandidateTarget(task.platform);
     const shortage = Math.min(
-      SCHEDULER_UNIQUE_CANDIDATE_TARGET,
-      Math.max(SCHEDULER_UNIQUE_CANDIDATE_TARGET - excluded.length, qualifiedShortfall * 6),
+      candidateTarget,
+      Math.max(candidateTarget - excluded.length, qualifiedShortfall * 6),
     );
     return {
       ...task,
       params: {
         ...task.params,
-        unique_candidate_target: SCHEDULER_UNIQUE_CANDIDATE_TARGET,
+        unique_candidate_target: candidateTarget,
         new_candidate_target: shortage,
         exclude_post_ids: excluded,
         continuation: {
@@ -6539,6 +6609,25 @@ export class SchedulerJobProcessor {
       params.keyword = laneVariant;
       params.retrieval_query_variant = laneVariant;
       params.product = ["Latest", "Media", "Top"][round - 1] ?? "Latest";
+      return { actor, params };
+    }
+
+    if (task.platform === "tiktok") {
+      const plain = logicalQuery
+        .replace(/\s+AND\s+/gi, " ")
+        .replace(/^#+/, "")
+        .trim();
+      for (const key of ["hashtag", "query", "search", "target", "expanded_terms"]) {
+        delete params[key];
+      }
+      // Recovery resumes keyword-only tiered cursors and never dispatches a
+      // TikTok hashtag search. Compact hashtags in returned post metadata are
+      // still evaluated by the final all-terms matcher.
+      actor = "keyword_search";
+      params.keyword = plain;
+      params.retrieval_query_variant = plain;
+      params.tiktok_tiered_keyword_variants = true;
+      params.tiktok_tiered_keyword_variant_round = round;
       return { actor, params };
     }
 

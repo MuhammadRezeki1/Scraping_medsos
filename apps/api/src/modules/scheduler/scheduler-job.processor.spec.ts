@@ -342,21 +342,21 @@ describe("SchedulerJobProcessor", () => {
       [5, 10, 11, 20, 21, 30, 31, 50].map((value) => schedulerCandidatePoolLimit(value)),
     ).toEqual([350, 350, 350, 350, 350, 350, 350, 350]);
     expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
-    expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(300);
-    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(300);
-    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(300);
+    expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(25);
+    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(25);
+    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(25);
     expect(schedulerCandidatePoolLimit(30, "twitter")).toBe(300);
     expect(schedulerCandidatePoolLimit(50, "instagram")).toBe(300);
     expect(schedulerCandidatePoolLimit(50, "twitter")).toBe(300);
   });
 
-  it("dispatches a 300-unique-candidate TikTok pool for a 50-post target", () => {
+  it("bounds each TikTok actor to 25 candidates for a 50-post target", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withGeneralCandidatePool(
         value: SchedulerQueueMessage,
         tasks: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>,
-      ): Array<{ params: Record<string, unknown> }>;
+      ): Array<{ actor: string; params: Record<string, unknown> }>;
     };
     const tasks = internals.withGeneralCandidatePool(
       {
@@ -371,19 +371,30 @@ describe("SchedulerJobProcessor", () => {
         {
           type: "engine_actor",
           platform: "tiktok",
-          actor: "keyword_search",
+          actor: "hashtag_search",
           mode: "async",
-          params: { keyword: "erupsi anak krakatau", max_posts: 50 },
+          params: {
+            schedule_query: "erupsi anak krakatau",
+            hashtag: "erupsianakkrakatau",
+            expanded_terms: ["erupsi", "anak", "krakatau"],
+            max_posts: 50,
+          },
         },
       ],
     );
 
     expect(tasks[0]?.params).toMatchObject({
-      max_posts: 300,
-      discovery_candidate_limit: 300,
-      dataset_collection_limit: 300,
+      max_posts: 25,
+      discovery_candidate_limit: 25,
+      dataset_collection_limit: 25,
       schedule_output_limit: 50,
+      tiktok_tiered_keyword_variants: true,
+      tiktok_tiered_keyword_variant_round: 0,
+      keyword: "erupsi anak krakatau",
     });
+    expect(tasks[0]?.actor).toBe("keyword_search");
+    expect(tasks[0]?.params).not.toHaveProperty("expanded_terms");
+    expect(tasks[0]?.params).not.toHaveProperty("hashtag");
   });
 
   it("counts cached candidates by platform identity before engagement filters", () => {
@@ -635,7 +646,11 @@ describe("SchedulerJobProcessor", () => {
     );
   });
 
-  it("does not shorten recovery for a queued keyword without relevant in-window posts", async () => {
+  it("uses existing-keyword recovery when historical posts exist outside the date window", async () => {
+    const findPosts = jest
+      .fn()
+      .mockResolvedValueOnce([{ keywordId: "keyword-empty", platform: "tiktok" }])
+      .mockResolvedValueOnce([]);
     const processor = new SchedulerJobProcessor(
       {} as never,
       {} as never,
@@ -651,7 +666,7 @@ describe("SchedulerJobProcessor", () => {
             },
           ]),
         },
-        datasetPost: { findMany: jest.fn().mockResolvedValue([]) },
+        datasetPost: { findMany: findPosts },
       } as never,
     );
     const [linked] = await (
@@ -686,9 +701,10 @@ describe("SchedulerJobProcessor", () => {
 
     expect(linked?.params).toMatchObject({
       dataset_keyword_id: "keyword-empty",
-      dataset_keyword_preexisting: false,
+      dataset_keyword_preexisting: true,
       dataset_keyword_has_relevant_posts: false,
     });
+    expect(findPosts).toHaveBeenCalledTimes(2);
   });
 
   it("keeps explicit broad Instagram keyword searches on the keyword actor", () => {
@@ -894,6 +910,56 @@ describe("SchedulerJobProcessor", () => {
       expect(lane.params).not.toHaveProperty("until");
       expect(lane.params).not.toHaveProperty("minLikes");
       expect(lane.params).not.toHaveProperty("minComments");
+    }
+  });
+
+  it("keeps TikTok recovery on keyword-only tiered cursors", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      withRecoveryAcquisitionLane(
+        value: SchedulerQueueMessage,
+        task: NonNullable<SchedulerQueueMessage["configuration"]["tasks"]>[number],
+        query: string,
+        sources: Array<Record<string, unknown>>,
+        round: number,
+      ): { actor: string; params: Record<string, unknown> };
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        query: "Prabowo MBG",
+        queries: ["Prabowo MBG"],
+        queryMode: "all_terms",
+        relevanceMode: "broad",
+        targetPerPlatform: 50,
+        tasks: [],
+      },
+    };
+    const task = {
+      type: "engine_actor" as const,
+      platform: "tiktok" as const,
+      actor: "keyword_search",
+      mode: "async" as const,
+      params: {
+        schedule_query: "Prabowo MBG",
+        keyword: "Prabowo MBG",
+        expanded_terms: ["Prabowo", "MBG"],
+        max_posts: 300,
+      },
+    };
+    const lanes = [1, 2].map((round) =>
+      internals.withRecoveryAcquisitionLane(value, task, "Prabowo MBG", [], round),
+    );
+
+    expect(lanes.map((lane) => lane.actor)).toEqual(["keyword_search", "keyword_search"]);
+    expect(lanes.map((lane) => lane.params.keyword)).toEqual(["Prabowo MBG", "Prabowo MBG"]);
+    expect(lanes.map((lane) => lane.params.tiktok_tiered_keyword_variant_round)).toEqual([1, 2]);
+    for (const lane of lanes) {
+      expect(lane.params.tiktok_tiered_keyword_variants).toBe(true);
+      expect(lane.params.retrieval_query_variant).toBe("Prabowo MBG");
+      expect(lane.params).not.toHaveProperty("expanded_terms");
+      expect(lane.params).not.toHaveProperty("hashtag");
     }
   });
 

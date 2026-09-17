@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { JobNotFoundError } from "../application/job-service.js";
+import { isReadySession } from "../infrastructure/tiktok-bridge-runner.js";
 
 const SESSION_SLOT_LIMIT = 5;
 
@@ -37,29 +38,32 @@ function response(job, result = null) {
 function sessionResponse(payload) {
   const data = payload?.data ?? payload ?? {};
   const sessions = Array.isArray(data.sessions) ? data.sessions : [];
-  const healthySessionCount = sessions.filter(
+  const verifiedSessionCount = sessions.filter(
     (session) => session?.verification_status === "verified",
   ).length;
+  const healthySessionCount = sessions.filter((session) => isReadySession(session)).length;
   const hasVerification = sessions.some((session) => session?.verification_status);
-  const allVerified = sessions.length > 0 && healthySessionCount === sessions.length;
-  const ready = hasVerification ? allVerified : data.valid === true;
+  const ready = hasVerification ? healthySessionCount > 0 : data.valid === true;
   const configured = data.exists === true;
   const status = ready
-    ? "ready"
-    : healthySessionCount > 0
-      ? "degraded"
-      : configured
-        ? "invalid"
-        : "missing";
+    ? healthySessionCount === sessions.length
+      ? "ready"
+      : "degraded"
+    : configured
+      ? "invalid"
+      : "missing";
   return {
     platform: "tiktok",
     status,
     ready,
     sessionConfigured: configured,
-    message: payload?.message ?? (ready ? "TikTok session ready" : "TikTok session missing"),
+    message: ready
+      ? `${healthySessionCount} TikTok session siap digunakan`
+      : (payload?.message ?? "TikTok session missing"),
     activeSessionId: data.active_session_id ?? null,
     sessions,
     healthySessionCount,
+    verifiedSessionCount,
     totalSessionCount: sessions.length,
     slotLimit: Number(data.slot_limit) || SESSION_SLOT_LIMIT,
     details: payload,
