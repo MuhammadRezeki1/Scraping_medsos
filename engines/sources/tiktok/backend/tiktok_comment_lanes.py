@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import queue
+import random
 import re
 import signal
 import subprocess
@@ -43,9 +44,9 @@ def _env_float(name: str, default: float) -> float:
 
 def _env_workers() -> int:
     try:
-        return min(5, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "5"))))
+        return min(3, max(1, int(os.getenv("TIKTOK_COMMENT_WORKER_COUNT", "3"))))
     except (TypeError, ValueError):
-        return 5
+        return 3
 
 
 def _safe_name(value: str) -> str:
@@ -109,8 +110,29 @@ class CommentLaneManager:
         )
         self.requested_worker_count = _env_workers()
         self.session_capacity = self._session_capacity()
-        self.worker_count = min(self.requested_worker_count, self.session_capacity)
-        self.start_stagger = _env_float("TIKTOK_COMMENT_START_STAGGER_SECONDS", 5)
+        self._adaptive_worker_limit = min(2, self.requested_worker_count)
+        self._healthy_lane_sessions: set[str] = set()
+        self.worker_count = min(
+            self.requested_worker_count,
+            self.session_capacity,
+            self._adaptive_worker_limit,
+        )
+        legacy_stagger_raw = os.getenv("TIKTOK_COMMENT_START_STAGGER_SECONDS")
+        legacy_stagger = (
+            _env_float("TIKTOK_COMMENT_START_STAGGER_SECONDS", 0)
+            if legacy_stagger_raw is not None
+            else None
+        )
+        self.start_stagger_min = _env_float(
+            "TIKTOK_COMMENT_START_STAGGER_MIN_SECONDS",
+            15 if legacy_stagger is None else legacy_stagger,
+        )
+        self.start_stagger_max = _env_float(
+            "TIKTOK_COMMENT_START_STAGGER_MAX_SECONDS",
+            30 if legacy_stagger is None else legacy_stagger,
+        )
+        self.session_gap_min = _env_float("TIKTOK_COMMENT_SESSION_GAP_MIN_SECONDS", 45)
+        self.session_gap_max = _env_float("TIKTOK_COMMENT_SESSION_GAP_MAX_SECONDS", 90)
         self.cooldown_seconds = _env_float("TIKTOK_COMMENT_RATE_LIMIT_COOLDOWN_SECONDS", 900)
         self._lanes = [Lane(index=index) for index in range(self.worker_count)]
         self._condition = threading.Condition()
@@ -119,6 +141,8 @@ class CommentLaneManager:
         self._session_claims: set[str] = set()
         self._paused = False
         self._first_dispatch = 0.0
+        self._started_lane_indexes: set[int] = set()
+        self._next_lane_start_at = 0.0
         self._circuit_open_until = 0.0
         self._logger = logger or (lambda line: print(line, file=sys.stderr, flush=True))
         self._log(
@@ -142,7 +166,11 @@ class CommentLaneManager:
         session claim immediately.
         """
         session_capacity = self._session_capacity()
-        desired = min(self.requested_worker_count, session_capacity)
+        desired = min(
+            self.requested_worker_count,
+            session_capacity,
+            self._adaptive_worker_limit,
+        )
         while len(self._lanes) < desired:
             self._lanes.append(Lane(index=len(self._lanes)))
 
@@ -198,7 +226,7 @@ class CommentLaneManager:
             and self._capacity_ready(entry)
         }
         if ready_session_ids:
-            return min(5, len(ready_session_ids))
+            return min(3, len(ready_session_ids))
         # Keep one lane available during initial setup so callers receive the
         # normal actionable "session required" error. Additional lanes are
         # created only for distinct, verified sessions that are actually ready.
@@ -421,11 +449,18 @@ class CommentLaneManager:
                     lane = candidates[0]
                     if self._first_dispatch <= 0:
                         self._first_dispatch = now
-                    if lane.index > 0:
-                        stagger_until = self._first_dispatch + self.start_stagger
-                        if now < stagger_until:
-                            self._condition.wait(timeout=stagger_until - now)
+                    if lane.index not in self._started_lane_indexes:
+                        if now < self._next_lane_start_at:
+                            self._condition.wait(timeout=self._next_lane_start_at - now)
                             continue
+                        self._started_lane_indexes.add(lane.index)
+                        stagger_min, stagger_max = sorted(
+                            (self.start_stagger_min, self.start_stagger_max)
+                        )
+                        self._next_lane_start_at = now + random.uniform(
+                            stagger_min,
+                            stagger_max,
+                        )
                     if lane.available_after > 0:
                         self._restore_after_cooldown(lane)
                     lane.busy = True
@@ -437,6 +472,31 @@ class CommentLaneManager:
         with self._condition:
             lane.busy = False
             lane.last_finished = time.monotonic()
+            gap_min, gap_max = sorted((self.session_gap_min, self.session_gap_max))
+            lane.available_after = max(
+                lane.available_after,
+                lane.last_finished + random.uniform(gap_min, gap_max),
+            )
+            self._condition.notify_all()
+
+    def _mark_lane_healthy(self, lane: Lane) -> None:
+        if not lane.session_id:
+            return
+        with self._condition:
+            self._healthy_lane_sessions.add(lane.session_id)
+            if (
+                len(self._healthy_lane_sessions) >= 2
+                and self.requested_worker_count >= 3
+                and self.session_capacity >= 3
+            ):
+                self._adaptive_worker_limit = 3
+            self._refresh_worker_capacity()
+            self._condition.notify_all()
+
+    def _mark_lane_unhealthy(self, lane: Lane) -> None:
+        with self._condition:
+            self._healthy_lane_sessions.discard(lane.session_id)
+            self._adaptive_worker_limit = min(2, self.requested_worker_count)
             self._condition.notify_all()
 
     @staticmethod
@@ -539,6 +599,7 @@ class CommentLaneManager:
                     challenged = any(marker in error_text for marker in CHALLENGE_MARKERS)
                     auth_failed = any(marker in error_text for marker in AUTH_MARKERS)
                     if rate_limited:
+                        self._mark_lane_unhealthy(lane)
                         self._mark_session(lane, rate_limited=True)
                         self._stop_lane(lane)
                         self._log("lane_rate_limited", lane, cooldown_seconds=self.cooldown_seconds)
@@ -556,6 +617,7 @@ class CommentLaneManager:
                                     "hasil yang sudah ada tetap dipakai"
                                 )
                     if challenged:
+                        self._mark_lane_unhealthy(lane)
                         self._mark_session(lane, rate_limited=False)
                         self._stop_lane(lane)
                         self._log("lane_challenged", lane, recovery=recovery)
@@ -570,6 +632,7 @@ class CommentLaneManager:
                             self._log("session_rotated", lane, recovery=recovery, reason="challenge")
                             continue
                     if auth_failed and not challenged and recovery < 1:
+                        self._mark_lane_unhealthy(lane)
                         recovery += 1
                         self._mark_session(lane, rate_limited=False)
                         self._stop_lane(lane)
@@ -589,6 +652,8 @@ class CommentLaneManager:
                         rate_limit=rate_limited,
                         stop_reason=(response.get("retrieval") or {}).get("stop_reason"),
                     )
+                    if not rate_limited and not challenged and not auth_failed and not response.get("error"):
+                        self._mark_lane_healthy(lane)
                     return response
                 except CommentJobCancelled:
                     raise

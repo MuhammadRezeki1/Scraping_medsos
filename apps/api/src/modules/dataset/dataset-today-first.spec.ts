@@ -133,7 +133,7 @@ describe("DatasetService today-first orchestration", () => {
 
   it.each([
     ["instagram", 200],
-    ["tiktok", 120],
+    ["tiktok", 25],
     ["twitter", 120],
     ["news", 120],
   ] as const)("uses the bounded manual Play pool for %s", async (platform, requested) => {

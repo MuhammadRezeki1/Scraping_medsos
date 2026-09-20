@@ -131,6 +131,33 @@ describe("SchedulerRepository", () => {
     );
   });
 
+  it("loads cover reports only for the requested schedule executions", async () => {
+    const findMany = jest.fn(async () => []);
+    const repository = new SchedulerRepository({ report: { findMany } } as never);
+
+    await repository.dailyReportsForExecutions("workspace-1", ["execution-1", "execution-2"]);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        workspaceId: "workspace-1",
+        deletedAt: null,
+        AND: [
+          { content: { path: ["scraping", "source"], equals: "scheduler" } },
+          {
+            OR: ["execution-1", "execution-2"].map((executionId) => ({
+              content: {
+                path: ["scraping", "schedulerExecutionId"],
+                equals: executionId,
+              },
+            })),
+          },
+        ],
+      },
+      select: { content: true, updatedAt: true },
+      orderBy: { updatedAt: "desc" },
+    });
+  });
+
   it("omits raw engine output when a persisted report can serve execution evidence", async () => {
     let receivedQuery: Record<string, unknown> | undefined;
     const findFirst = jest.fn(async (query: Record<string, unknown>) => {
@@ -366,6 +393,23 @@ describe("SchedulerRepository", () => {
         keyword: { keyword: "Jokowi" },
         masterTopic: { name: "Politik" },
       },
+      {
+        id: "likes-only",
+        platform: "instagram",
+        official: false,
+        sourceUrl: "https://instagram.com/p/likes-only",
+        thumbnailUrl: null,
+        authorDisplayName: "Kreator",
+        authorUsername: "kreator",
+        text: "Jokowi dibahas hari ini",
+        postedAt: new Date("2026-08-24T05:30:00.000Z"),
+        likeCount: 25n,
+        commentCount: 0n,
+        viewCount: 80n,
+        shareCount: 1n,
+        keyword: { keyword: "Jokowi" },
+        masterTopic: { name: "Politik" },
+      },
     ]);
     const repository = new SchedulerRepository({ datasetPost: { findMany } } as never);
     const preview = await repository.datasetPreviewForSchedule("workspace-1", {
@@ -378,12 +422,16 @@ describe("SchedulerRepository", () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          likeCount: { gte: 20 },
-          commentCount: { gte: 5 },
+          AND: expect.arrayContaining([
+            { OR: [{ likeCount: { gte: 20 } }, { commentCount: { gte: 5 } }] },
+          ]),
         }),
       }),
     );
-    expect(preview.items.map((item) => item.datasetPostId)).toEqual(["high-engagement"]);
+    expect(preview.items.map((item) => item.datasetPostId)).toEqual([
+      "high-engagement",
+      "likes-only",
+    ]);
   });
 
   it("orders relevant Instagram preview results by direct engagement and uses views as tie-breaker", async () => {

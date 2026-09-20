@@ -522,7 +522,9 @@ class TwitterService:
         requested_concurrency: int,
         use_all_sessions: bool,
     ) -> int:
-        requested = max(1, min(5, int(requested_concurrency or 1)))
+        # Keep remaining accounts as provider-managed reserves while one
+        # request uses at most two conservative search lanes.
+        requested = max(1, min(2, int(requested_concurrency or 1)))
         if not use_all_sessions:
             return requested
         try:

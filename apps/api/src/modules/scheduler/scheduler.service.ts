@@ -57,7 +57,7 @@ const priorityValue: Record<QueuePriority, number> = {
 // synthesis. Live runs are typically much closer to ten minutes than the old
 // two-minute placeholder, especially when a provider request needs one retry.
 const SCHEDULER_REPORT_ETA_MS = 10 * 60_000;
-const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 5;
+const SCHEDULER_SOCIAL_SESSION_CONCURRENCY = 3;
 
 type ReportSourceStance = "PRO" | "KONTRA" | "NETRAL" | "BELUM DINILAI";
 
@@ -158,6 +158,56 @@ export class SchedulerService {
 
   async list(workspaceId: string) {
     const schedulers = await this.repository.list(workspaceId);
+    const executionIds = schedulers
+      .map(({ executions }) => executions[0]?.id)
+      .filter((id): id is string => Boolean(id));
+    const coverLoader = (
+      this.repository as SchedulerRepository & {
+        dailyReportsForExecutions?: SchedulerRepository["dailyReportsForExecutions"];
+      }
+    ).dailyReportsForExecutions;
+    const coverReports =
+      typeof coverLoader === "function"
+        ? await coverLoader.call(this.repository, workspaceId, executionIds)
+        : [];
+    const coverSourcesByExecution = new Map<
+      string,
+      Array<{
+        platform: string;
+        url: string;
+        imageUrl: string;
+        commentsCount: number;
+      }>
+    >();
+    for (const report of coverReports) {
+      const content = this.jsonRecord(report.content);
+      const scraping = this.jsonRecord(content?.scraping);
+      const executionId = String(scraping?.schedulerExecutionId ?? "").trim();
+      if (!executionId || coverSourcesByExecution.has(executionId)) continue;
+      const sources = Array.isArray(content?.sources) ? content.sources : [];
+      coverSourcesByExecution.set(
+        executionId,
+        sources.flatMap((value) => {
+          const source = this.jsonRecord(value);
+          if (!source) return [];
+          const platform = String(source.platform ?? "")
+            .trim()
+            .toLocaleLowerCase("id-ID");
+          if (!["instagram", "tiktok", "twitter"].includes(platform)) return [];
+          return [
+            {
+              platform,
+              url: String(source.url ?? "").trim(),
+              imageUrl:
+                String(source.imageUrl ?? "").trim() ||
+                this.thumbnailFromStoredMetadata(source.metadata) ||
+                "",
+              commentsCount: Math.max(0, Number(source.commentsCount ?? 0) || 0),
+            },
+          ];
+        }),
+      );
+    }
     return schedulers.map(({ executions, queueItems, ...scheduler }) => {
       const latestExecution = executions[0];
       const payload = this.jsonRecord(queueItems[0]?.payload);
@@ -176,6 +226,9 @@ export class SchedulerService {
         ...scheduler,
         configuration,
         dataFilter: this.safeSchedulerDataFilter(configuration),
+        coverSources: latestExecution
+          ? (coverSourcesByExecution.get(latestExecution.id) ?? [])
+          : [],
         activeMission: latestExecution
           ? {
               // The list view only needs progress metadata. Parsing every
@@ -1277,6 +1330,17 @@ export class SchedulerService {
           ];
         })
       : [];
+    const commentCorpus = this.scheduleCommentCorpusStats(content, sources);
+    const classifiedCommentCount = ["pro", "kontra", "netral"].reduce(
+      (total, group) =>
+        total + (Array.isArray(commentStance?.[group]) ? commentStance[group].length : 0),
+      0,
+    );
+    const baseStanceOverview = this.readableAnalysisText(commentStance?.overview);
+    const stanceOverview =
+      commentCorpus.uniqueCount > classifiedCommentCount
+        ? `${baseStanceOverview} Dari ${commentCorpus.uniqueCount} komentar unik yang tersimpan, ${classifiedCommentCount} komentar diklasifikasikan. ${commentCorpus.uniqueCount - classifiedCommentCount} komentar lainnya tidak dianggap netral.`.trim()
+        : baseStanceOverview;
     return {
       id: report.id,
       title: report.title,
@@ -1305,7 +1369,7 @@ export class SchedulerService {
       ).slice(0, 5),
       sentiment: typeof analysis?.sentiment === "string" ? analysis.sentiment : "Tidak ditentukan",
       proContra: {
-        overview: this.readableAnalysisText(commentStance?.overview),
+        overview: stanceOverview,
         proAnalysis: this.readableAnalysisText(commentStance?.proAnalysis),
         kontraAnalysis: this.readableAnalysisText(commentStance?.kontraAnalysis),
         neutralAnalysis: this.readableAnalysisText(commentStance?.neutralAnalysis),
@@ -1361,7 +1425,7 @@ export class SchedulerService {
             ? processingMetrics.totalDurationMs
             : null,
       },
-      commentCorpus: this.scheduleCommentCorpusStats(content, sources),
+      commentCorpus,
       sources,
     };
   }
@@ -3084,9 +3148,8 @@ export class SchedulerService {
             params.use_all_sessions = true;
             if (normalized.platform === "tiktok") {
               // TikTok Schedule collection always uses keyword search. The
-              // backend expands it into bounded contextual phrase variants;
-              // compact hashtags are matched in returned post content instead
-              // of being searched as a separate, slower hashtag lane.
+              // backend expands it into bounded Top/Latest lanes, including a
+              // compact hashtag query without switching to the hashtag actor.
               params.tiktok_tiered_keyword_variants = true;
               params.tiktok_tiered_keyword_variant_round = 0;
               if (taskQuery) {

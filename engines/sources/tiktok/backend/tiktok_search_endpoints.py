@@ -503,7 +503,7 @@ with TikTokSearchScraper() as scraper:
     )
 
 
-MAX_PARALLEL_SESSION_WORKERS = 5
+MAX_PARALLEL_SESSION_WORKERS = 3
 
 
 def _parallel_session_lanes(limit: int | None = None) -> list[dict[str, str]]:
@@ -636,6 +636,12 @@ def _mark_lane_used(session_id: str) -> None:
             if entry.get("status") == "cooldown":
                 entry["status"] = "ready"
                 entry.pop("cooldown_until", None)
+            if entry.get("search_status") == "cooldown":
+                entry["search_status"] = "ready"
+                entry["search_cooldown_until"] = None
+                entry["search_verification_message"] = (
+                    "Cooldown selesai; session siap dipakai untuk pencarian TikTok."
+                )
             entry["last_used_at"] = datetime.now().isoformat()
             pool["active_session_id"] = session_id
             with open(active_file, "w", encoding="utf-8") as output:
@@ -698,6 +704,12 @@ def _mark_lane_invalid(session_id: str, message: str) -> None:
                     entry["verification_message"] = (
                         "Session gagal autentikasi saat actor TikTok berjalan."
                     )
+                    entry["search_status"] = "invalid"
+                    entry["search_failure_count"] = int(
+                        entry.get("search_failure_count") or 0
+                    ) + 1
+                    entry["search_cooldown_until"] = None
+                    entry["search_verification_message"] = message
                     break
             if pool.get("active_session_id") == session_id:
                 replacement = next(
@@ -795,6 +807,12 @@ def _mark_lane_challenged(session_id: str, message: str) -> None:
                     entry["last_error"] = message
                     entry["challenged_at"] = datetime.now().astimezone().isoformat()
                     entry["cooldown_until"] = cooldown_until.isoformat()
+                    entry["search_status"] = "cooldown"
+                    entry["search_failure_count"] = int(
+                        entry.get("search_failure_count") or 0
+                    ) + 1
+                    entry["search_cooldown_until"] = cooldown_until.isoformat()
+                    entry["search_verification_message"] = message
                     entry["verification_message"] = (
                         "Login masih terverifikasi, tetapi pencarian TikTok meminta "
                         f"challenge. Dicoba kembali setelah cooldown {cooldown_minutes} menit."
@@ -907,6 +925,12 @@ def _merge_parallel_results(
                 if str(query).strip()
             )
         )
+        planned_query_lanes = [
+            lane
+            for diagnostic in diagnostics
+            for lane in diagnostic.get("planned_query_lanes", [])
+            if isinstance(lane, dict)
+        ]
         merged["search_diagnostics"] = {
             "require_all_terms": any(
                 diagnostic.get("require_all_terms") is True for diagnostic in diagnostics
@@ -921,6 +945,15 @@ def _merge_parallel_results(
             "collection_scope": "all_available",
             "date_filter_applied": False,
             "planned_queries": planned_queries,
+            "planned_query_lanes": planned_query_lanes,
+            "keyword_classification": next(
+                (
+                    str(diagnostic.get("keyword_classification"))
+                    for diagnostic in diagnostics
+                    if diagnostic.get("keyword_classification")
+                ),
+                "legacy",
+            ),
             "executed_queries": sum(
                 int(diagnostic.get("executed_queries") or 0)
                 for diagnostic in diagnostics
@@ -1015,7 +1048,10 @@ def _run_parallel_search(
         1,
         min(MAX_PARALLEL_SESSION_WORKERS, int(session_concurrency or 1)),
     )
-    lanes = _parallel_session_lanes(None if use_all_sessions else worker_limit)
+    # Keep additional verified accounts as reserves for later requests. One
+    # search may inspect at most three ordered failover candidates.
+    candidate_limit = MAX_PARALLEL_SESSION_WORKERS if use_all_sessions else worker_limit
+    lanes = _parallel_session_lanes(candidate_limit)[:candidate_limit]
     if not lanes:
         timeout_cap = assert_lane_budget()
         result = (
@@ -1301,6 +1337,10 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                     "requested_candidates": max_posts,
                     "returned_candidates": result.get("total_fetched", 0),
                     "planned_queries": diagnostics.get("planned_queries", []),
+                    "planned_query_lanes": diagnostics.get("planned_query_lanes", []),
+                    "keyword_classification": diagnostics.get(
+                        "keyword_classification", "legacy"
+                    ),
                     "executed_queries": diagnostics.get("executed_queries", 0),
                     "raw_unique_candidates": diagnostics.get("raw_unique_candidates", 0),
                     "elapsed_ms": diagnostics.get("elapsed_ms", 0),
@@ -1309,6 +1349,7 @@ def search_keyword_endpoint(req: SearchKeywordRequest):
                     "query_results": [
                         {
                             "query": source.get("query"),
+                            "mode": source.get("mode", "Top"),
                             "fetched": source.get("fetched", 0),
                             "duration_ms": source.get("duration_ms", 0),
                         }

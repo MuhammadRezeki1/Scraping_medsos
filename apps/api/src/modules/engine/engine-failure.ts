@@ -66,6 +66,18 @@ export function classifyEngineFailure(message?: string | null): EngineFailureCla
     };
   }
 
+  // Instagram comment endpoints may reject a particular request even when
+  // the browser session remains usable. Preserve that distinction and avoid
+  // immediate worker retries; the Instagram engine quarantines a lane only
+  // after repeated access failures (or an explicit provider cooldown).
+  if (/\[diagnostic=[^\]]*(?:http_401|http_403|non_json)/i.test(message)) {
+    return {
+      code: "engine_error",
+      retryable: false,
+      requiresSessionUpdate: false,
+    };
+  }
+
   if (
     /endpoint komentar.*tidak mengembalikan data|comment endpoint.*(?:empty|no data)|hasil parsial tidak diterima|pengambilan komentar tiktok kosong|empty_deadline_reached/i.test(
       message,

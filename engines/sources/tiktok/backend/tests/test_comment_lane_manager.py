@@ -62,6 +62,13 @@ class FakeLaneManager(CommentLaneManager):
 
 class CommentLaneManagerTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.environment = patch.dict(os.environ, {
+            "TIKTOK_COMMENT_START_STAGGER_MIN_SECONDS": "0",
+            "TIKTOK_COMMENT_START_STAGGER_MAX_SECONDS": "0",
+            "TIKTOK_COMMENT_SESSION_GAP_MIN_SECONDS": "0",
+            "TIKTOK_COMMENT_SESSION_GAP_MAX_SECONDS": "0",
+        })
+        self.environment.start()
         self.temp = tempfile.TemporaryDirectory()
         session_dir = os.path.join(self.temp.name, "session")
         os.makedirs(session_dir)
@@ -70,6 +77,7 @@ class CommentLaneManagerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+        self.environment.stop()
 
     def test_two_jobs_use_distinct_sessions_and_profiles_in_parallel(self) -> None:
         with patch.dict(os.environ, {
@@ -90,25 +98,38 @@ class CommentLaneManagerTests(unittest.TestCase):
         self.assertEqual(len({item[2] for item in manager.observed}), 2)
         self.assertTrue(all(value == 1 for value in manager.max_active_by_lane.values()))
 
-    def test_five_jobs_use_all_five_ready_sessions_in_parallel(self) -> None:
+    def test_third_lane_opens_after_two_distinct_sessions_succeed(self) -> None:
         with patch.dict(os.environ, {
-            "TIKTOK_COMMENT_WORKER_COUNT": "5",
+            "TIKTOK_COMMENT_WORKER_COUNT": "3",
             "TIKTOK_COMMENT_START_STAGGER_SECONDS": "0",
         }):
-            manager = FakeLaneManager(self.temp.name, threading.Barrier(5))
+            manager = FakeLaneManager(self.temp.name, threading.Barrier(2))
         threads = [
             threading.Thread(target=manager.run, args=({"url": f"post-{index}"}, 10))
-            for index in range(5)
+            for index in range(2)
         ]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(timeout=12)
 
-        self.assertEqual(manager.worker_count, 5)
-        self.assertEqual(len(manager.observed), 5)
-        self.assertEqual(len({item[1] for item in manager.observed}), 5)
-        self.assertEqual(len({item[2] for item in manager.observed}), 5)
+        self.assertEqual(manager.worker_count, 3)
+        self.assertEqual(len({item[1] for item in manager.observed}), 2)
+
+        manager.observed.clear()
+        manager.gate = threading.Barrier(3)
+        threads = [
+            threading.Thread(target=manager.run, args=({"url": f"promoted-{index}"}, 10))
+            for index in range(3)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=12)
+
+        self.assertEqual(len(manager.observed), 3)
+        self.assertEqual(len({item[1] for item in manager.observed}), 3)
+        self.assertEqual(len({item[2] for item in manager.observed}), 3)
 
     def test_two_workers_fall_back_to_one_when_only_one_session_is_verified(self) -> None:
         session_dir = os.path.join(self.temp.name, "session")
@@ -314,7 +335,7 @@ class CommentLaneManagerTests(unittest.TestCase):
         result = manager.run({"url": "post"}, 10)
 
         self.assertEqual(result["comments_count"], 0)
-        self.assertEqual(manager.lanes[0].available_after, 0)
+        self.assertLessEqual(manager.lanes[0].available_after, time.monotonic())
 
 
 if __name__ == "__main__":

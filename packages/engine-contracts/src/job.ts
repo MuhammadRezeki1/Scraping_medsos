@@ -24,6 +24,8 @@ export interface EngineJob {
   finishedAt?: string;
   errorCode?: string;
   errorMessage?: string;
+  executionStage?: "waiting_session" | "scraping";
+  sessionId?: string;
 }
 
 export interface EngineJobResult {

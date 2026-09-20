@@ -462,6 +462,10 @@ function slugifyTopic(value) {
     .replace(/[\s_]+/g, "-");
 }
 
+function mediaAvatarUrl(domain) {
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+}
+
 function keywordExpansions(topic) {
   const normalized = topic.trim().toLowerCase();
   const base = specialKeywordExpansions[normalized] ?? [
@@ -929,7 +933,7 @@ async function seedBaselineDataset(workspaceId, taxonomy) {
           text: `${displayName} memuat pembahasan ${keyword} dalam konteks ${topic.category}. Data seed ini mewakili sumber media resmi untuk validasi dashboard, Dataset Center, dan workflow issue monitoring.`,
           authorUsername: handle,
           authorDisplayName: displayName,
-          authorAvatarUrl: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=111827&color=facc15`,
+          authorAvatarUrl: mediaAvatarUrl(domain),
           authorProfileUrl:
             platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
           verified: true,
@@ -955,7 +959,7 @@ async function seedBaselineDataset(workspaceId, taxonomy) {
           text: `${displayName} memuat pembahasan ${keyword} dalam konteks ${topic.category}. Data seed ini mewakili sumber media resmi untuk validasi dashboard, Dataset Center, dan workflow issue monitoring.`,
           authorUsername: handle,
           authorDisplayName: displayName,
-          authorAvatarUrl: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=111827&color=facc15`,
+          authorAvatarUrl: mediaAvatarUrl(domain),
           authorProfileUrl:
             platform === "news" ? `https://${domain}` : sourceUrl.split("/video/")[0],
           verified: true,

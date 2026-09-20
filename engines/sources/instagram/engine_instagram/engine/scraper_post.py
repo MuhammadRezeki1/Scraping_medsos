@@ -153,6 +153,7 @@ class InstagramScraperV16(CheckpointMixin):
         self.page: Optional[Page] = None
         self.session: Optional[requests.Session] = None
         self.playwright = None
+        self._comment_fetch_diagnostics: Dict[str, str] = {}
 
         os.makedirs(CHROME_PROFILE, exist_ok=True)
         if has_valid_session():
@@ -183,6 +184,10 @@ class InstagramScraperV16(CheckpointMixin):
         if self.session is None:
             raise RuntimeError("Session belum dibuat.")
         return self.session
+
+    def _note_comment_fetch(self, strategy: str, outcome: str) -> None:
+        """Record only bounded status labels; never retain response bodies or cookies."""
+        self._comment_fetch_diagnostics[strategy] = outcome[:80]
 
     # ── BROWSER SETUP ──────────────────────────────────────────
 
@@ -674,19 +679,23 @@ class InstagramScraperV16(CheckpointMixin):
                 )
 
                 if resp.status_code == 429:
+                    self._note_comment_fetch("graphql", "http_429")
                     wait = 90 if is_unlimited else 60
                     print(Fore.YELLOW + f"   ⚠️  429 Rate limit, tunggu {wait}s")
                     time.sleep(wait)
                     continue
                 if resp.status_code != 200:
+                    self._note_comment_fetch("graphql", f"http_{resp.status_code}")
                     print(Fore.YELLOW + f"   ⚠️  GraphQL status {resp.status_code}")
                     break
                 if 'json' not in resp.headers.get('content-type', ''):
+                    self._note_comment_fetch("graphql", "non_json")
                     print(Fore.YELLOW + "   ⚠️  GraphQL response bukan JSON")
                     break
 
                 data = resp.json()
                 if data.get("status") == "fail":
+                    self._note_comment_fetch("graphql", "provider_fail")
                     print(Fore.YELLOW + f"   ⚠️  GraphQL fail: {data.get('message', '')}")
                     break
 
@@ -696,6 +705,7 @@ class InstagramScraperV16(CheckpointMixin):
                 page_info = comment_edge.get("page_info", {})
 
                 if not edges:
+                    self._note_comment_fetch("graphql", "empty_edges")
                     print(Fore.YELLOW + f"   GraphQL kosong: edge_count={comment_edge.get('count', 0)}")
                     break
 
@@ -719,6 +729,8 @@ class InstagramScraperV16(CheckpointMixin):
                         break
 
                 print(Fore.CYAN + f"   📡 GraphQL page {page_num}: +{len(edges)} (total {len(all_comments)})")
+                if all_comments:
+                    self._note_comment_fetch("graphql", "comments_returned")
 
                 if not page_info.get("has_next_page"):
                     print(Fore.GREEN + "   ✅ Sudah halaman terakhir")
@@ -732,6 +744,7 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(delay)
 
             except Exception as e:
+                self._note_comment_fetch("graphql", f"exception_{type(e).__name__}")
                 print(Fore.RED + f"   ❌ GraphQL error: {e}")
                 break
 
@@ -758,12 +771,14 @@ class InstagramScraperV16(CheckpointMixin):
 
             try:
                 result = page.evaluate(r"""(params) => {
-                    const { mediaId, minId } = params;
-                    return (async () => {
-                        try {
+                     const { mediaId, minId } = params;
+                     return (async () => {
+                         let responseStatus = 0;
+                         let contentType = '';
+                         try {
                             let url = `/api/v1/media/${mediaId}/comments/?can_support_threading=true`;
                             if (minId) url += `&min_id=${encodeURIComponent(minId)}`;
-                            const resp = await fetch(url, {
+                             const resp = await fetch(url, {
                                 method: 'GET',
                                 credentials: 'include',
                                 headers: {
@@ -772,22 +787,39 @@ class InstagramScraperV16(CheckpointMixin):
                                     'X-Requested-With': 'XMLHttpRequest',
                                     'Accept': '*/*',
                                 }
-                            });
-                            const data = await resp.json();
-                            return {ok: true, data: data};
-                        } catch(e) {
-                            return {ok: false, error: e.toString()};
+                             });
+                             responseStatus = resp.status;
+                             contentType = resp.headers.get('content-type') || '';
+                             const data = await resp.json();
+                             return {ok: true, data: data, status: responseStatus,
+                                     content_type: contentType};
+                         } catch(e) {
+                             return {ok: false, error: e.name || 'Error', status: responseStatus,
+                                     content_type: contentType};
                         }
                     })();
                 }""", {"mediaId": media_id, "minId": next_min_id})
 
                 if not result.get("ok"):
+                    status = int(result.get("status") or 0)
+                    self._note_comment_fetch(
+                        "cdp",
+                        f"http_{status}" if status and status != 200 else
+                        "non_json" if "json" not in str(result.get("content_type") or "") else
+                        f"exception_{result.get('error') or 'unknown'}",
+                    )
                     break
+
+                status = int(result.get("status") or 0)
+                if status and status != 200:
+                    self._note_comment_fetch("cdp", f"http_{status}")
 
                 data = result["data"]
                 comments_raw = data.get("comments", [])
 
                 if not comments_raw:
+                    if "cdp" not in self._comment_fetch_diagnostics:
+                        self._note_comment_fetch("cdp", "empty_response")
                     print(
                         Fore.YELLOW
                         + f"   CDP kosong: comment_count={data.get('comment_count')} "
@@ -815,6 +847,8 @@ class InstagramScraperV16(CheckpointMixin):
                         break
 
                 print(Fore.CYAN + f"   📡 CDP page {page_num}: +{len(comments_raw)} (total {len(all_comments)})")
+                if all_comments:
+                    self._note_comment_fetch("cdp", "comments_returned")
 
                 next_min_id = data.get("next_min_id")
                 if not next_min_id or not data.get("has_more_comments", False):
@@ -824,6 +858,7 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(delay)
 
             except Exception as e:
+                self._note_comment_fetch("cdp", f"exception_{type(e).__name__}")
                 print(Fore.RED + f"   ❌ CDP error: {e}")
                 break
 
@@ -857,18 +892,22 @@ class InstagramScraperV16(CheckpointMixin):
                 resp = sess.get(url, params=params, timeout=15)
 
                 if resp.status_code == 429:
+                    self._note_comment_fetch("rest", "http_429")
                     wait = 90 if is_unlimited else 60
                     print(Fore.YELLOW + f"   ⚠️  429, tunggu {wait}s")
                     time.sleep(wait)
                     continue
                 if resp.status_code != 200:
+                    self._note_comment_fetch("rest", f"http_{resp.status_code}")
                     break
                 if 'json' not in resp.headers.get('content-type', ''):
+                    self._note_comment_fetch("rest", "non_json")
                     break
 
                 data = resp.json()
                 comments_raw = data.get("comments", [])
                 if not comments_raw:
+                    self._note_comment_fetch("rest", "empty_response")
                     print(
                         Fore.YELLOW
                         + f"   REST kosong: comment_count={data.get('comment_count')} "
@@ -896,6 +935,8 @@ class InstagramScraperV16(CheckpointMixin):
                         break
 
                 print(Fore.CYAN + f"   📡 REST page {page_num}: +{len(comments_raw)} (total {len(all_comments)})")
+                if all_comments:
+                    self._note_comment_fetch("rest", "comments_returned")
 
                 next_min_id = data.get("next_min_id")
                 if not next_min_id or not data.get("has_more_comments", False):
@@ -905,6 +946,7 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(delay)
 
             except Exception as e:
+                self._note_comment_fetch("rest", f"exception_{type(e).__name__}")
                 print(Fore.RED + f"   ❌ REST error: {e}")
                 break
 
@@ -1326,6 +1368,7 @@ class InstagramScraperV16(CheckpointMixin):
             "thumbnail_url":    "",
         }
 
+        self._comment_fetch_diagnostics = {}
         try:
             self.initialize_browser()
             page = self._require_page()
@@ -1342,6 +1385,8 @@ class InstagramScraperV16(CheckpointMixin):
                 raise Exception("Redirect login — session expired")
             if "challenge" in page.url:
                 raise Exception("Challenge terdeteksi")
+            if "checkpoint" in page.url:
+                raise Exception("Checkpoint terdeteksi")
 
             try:
                 page.wait_for_selector("article, main", timeout=15000)
@@ -1471,6 +1516,7 @@ class InstagramScraperV16(CheckpointMixin):
                     print(Fore.YELLOW + f"   ⚠️  REST gagal: {e}")
 
             result["method"] = method_used
+            result["comment_fetch_diagnostics"] = dict(self._comment_fetch_diagnostics)
 
             seen_ids = set()
             unique_comments: List[Dict] = []
@@ -1563,9 +1609,14 @@ class InstagramScraperV16(CheckpointMixin):
 
             declared_comments = result.get("declared_comment_count")
             if not formatted_comments and declared_comments not in (0, "0"):
+                diagnostic = ",".join(
+                    f"{strategy}:{outcome}"
+                    for strategy, outcome in self._comment_fetch_diagnostics.items()
+                ) or "unavailable"
                 raise RuntimeError(
                     "Endpoint komentar Instagram tidak mengembalikan data dan jumlah komentar "
-                    "posting tidak terverifikasi nol; hasil parsial tidak diterima"
+                    "posting tidak terverifikasi nol; hasil parsial tidak diterima "
+                    f"[diagnostic={diagnostic}; declared_comments={declared_comments if declared_comments is not None else 'unknown'}]"
                 )
 
 

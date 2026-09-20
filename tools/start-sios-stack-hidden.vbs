@@ -1,14 +1,17 @@
 Option Explicit
 
-Dim shell, fileSystem, toolsDirectory, scriptPath, command
-Set shell = CreateObject("WScript.Shell")
+Dim fileSystem, shell, scriptDirectory, projectRoot, startupScript, command, exitCode
+
 Set fileSystem = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
 
-toolsDirectory = fileSystem.GetParentFolderName(WScript.ScriptFullName)
-scriptPath = fileSystem.BuildPath(toolsDirectory, "start-sios-stack.ps1")
-command = "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & scriptPath & """ -SkipEngineRecovery"
+scriptDirectory = fileSystem.GetParentFolderName(WScript.ScriptFullName)
+projectRoot = fileSystem.GetParentFolderName(scriptDirectory)
+startupScript = fileSystem.BuildPath(scriptDirectory, "start-sios-stack.ps1")
 
-' Window style 0 keeps the watchdog fully hidden. The PowerShell script starts
-' long-running services independently. Waiting here keeps Task Scheduler's
-' IgnoreNew policy effective while a recovery check is still running.
-shell.Run command, 0, True
+shell.CurrentDirectory = projectRoot
+command = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass " & _
+  "-WindowStyle Hidden -File """ & startupScript & """ -SkipEngineRecovery"
+
+exitCode = shell.Run(command, 0, True)
+WScript.Quit exitCode

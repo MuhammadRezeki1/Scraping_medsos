@@ -90,7 +90,7 @@ const AUTOMATIC_COLLECTOR_PRIORITY_MAX = 3;
 const TRANSIENT_CRAWL_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 const RATE_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const SESSION_PROBE_INTERVAL_MS = 60 * 1000;
-const DATASET_SOCIAL_SESSION_CONCURRENCY = 5;
+const DATASET_SOCIAL_SESSION_CONCURRENCY = 3;
 const DATASET_CONCEPT_ALIASES = new Map<string, string[]>([
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
@@ -640,10 +640,13 @@ export class DatasetService {
       this.prisma.datasetPost.count({ where }),
     ]);
     const hydratedItems = await Promise.all(
-      items.map(async (item) => ({
-        ...item,
-        thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
-      })),
+      items.map(async (item) => {
+        const [thumbnailUrl, authorAvatarUrl] = await Promise.all([
+          this.resolveStoredThumbnail(workspaceId, item),
+          this.resolveStoredAvatar(workspaceId, item),
+        ]);
+        return { ...item, thumbnailUrl, authorAvatarUrl };
+      }),
     );
     return this.serializable({ items: hydratedItems, total, page, limit });
   }
@@ -722,10 +725,13 @@ export class DatasetService {
       orderBy: this.postOrderBy(query.sortBy),
     });
     const hydratedPosts = await Promise.all(
-      posts.map(async (item) => ({
-        ...item,
-        thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
-      })),
+      posts.map(async (item) => {
+        const [thumbnailUrl, authorAvatarUrl] = await Promise.all([
+          this.resolveStoredThumbnail(workspaceId, item),
+          this.resolveStoredAvatar(workspaceId, item),
+        ]);
+        return { ...item, thumbnailUrl, authorAvatarUrl };
+      }),
     );
     const comments = hydratedPosts.flatMap((post) =>
       post.comments.map((comment) => ({
@@ -795,10 +801,11 @@ export class DatasetService {
       },
     });
     if (!item) throw new NotFoundException("Dataset post tidak ditemukan");
-    return this.serializable({
-      ...item,
-      thumbnailUrl: await this.resolveStoredThumbnail(workspaceId, item),
-    });
+    const [thumbnailUrl, authorAvatarUrl] = await Promise.all([
+      this.resolveStoredThumbnail(workspaceId, item),
+      this.resolveStoredAvatar(workspaceId, item),
+    ]);
+    return this.serializable({ ...item, thumbnailUrl, authorAvatarUrl });
   }
 
   async setPermanent(workspaceId: string, id: string, permanent: boolean) {
@@ -4454,17 +4461,20 @@ export class DatasetService {
   ): Promise<string | null> {
     const metadataUrl = this.thumbnailFromStoredMetadata(this.record(item.metadata));
     const platform = item.platform.toLowerCase();
-    if (!this.thumbnails || !["instagram", "tiktok", "twitter"].includes(platform)) {
-      return item.thumbnailUrl ?? metadataUrl;
-    }
+    const originalUrl = item.thumbnailUrl ?? metadataUrl;
+    if (!this.thumbnails) return originalUrl;
 
-    const resolved = await this.thumbnails.resolveForPost(
-      platform,
-      item.thumbnailUrl,
-      item.sourceUrl,
-      metadataUrl,
-    );
-    if (resolved !== item.thumbnailUrl) {
+    const resolved = ["instagram", "tiktok", "twitter"].includes(platform)
+      ? await this.thumbnails.resolveForPost(
+          platform,
+          item.thumbnailUrl,
+          item.sourceUrl,
+          metadataUrl,
+        )
+      : await this.thumbnails.persist(originalUrl);
+    const displayUrl = resolved ?? originalUrl;
+    // A temporary upstream/cache failure must not erase a usable source URL.
+    if (resolved && resolved !== item.thumbnailUrl) {
       try {
         await this.prisma.datasetPost.updateMany({
           where: { id: item.id, workspaceId, thumbnailUrl: item.thumbnailUrl },
@@ -4475,6 +4485,26 @@ export class DatasetService {
           `Thumbnail post ${item.id} berhasil dipulihkan tetapi gagal disimpan: ${error instanceof Error ? error.message : "unknown error"}`,
         );
       }
+    }
+    return displayUrl;
+  }
+
+  private async resolveStoredAvatar(
+    workspaceId: string,
+    item: { id: string; authorAvatarUrl: string | null },
+  ): Promise<string | null> {
+    if (!this.thumbnails || !item.authorAvatarUrl) return item.authorAvatarUrl;
+    const resolved = await this.thumbnails.persist(item.authorAvatarUrl);
+    if (!resolved || resolved === item.authorAvatarUrl) return resolved ?? item.authorAvatarUrl;
+    try {
+      await this.prisma.datasetPost.updateMany({
+        where: { id: item.id, workspaceId, authorAvatarUrl: item.authorAvatarUrl },
+        data: { authorAvatarUrl: resolved },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Avatar post ${item.id} berhasil dipulihkan tetapi gagal disimpan: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
     }
     return resolved;
   }

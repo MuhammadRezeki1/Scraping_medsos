@@ -2,10 +2,31 @@ import { AiRoutingService } from "./ai-routing.service";
 
 describe("AiRoutingService", () => {
   const originalEncryptionKey = process.env.AI_ROUTER_ENCRYPTION_KEY;
+  const originalAiApiKey = process.env.AI_API_KEY;
+  const originalAiModel = process.env.AI_MODEL;
+  const originalAiPreferredModel = process.env.AI_PREFERRED_MODEL;
+  const originalAiApiBaseUrl = process.env.AI_API_BASE_URL;
 
   beforeEach(() => {
     process.env.AI_ROUTER_ENCRYPTION_KEY = "test-only-routing-encryption-key";
+    // Unit tests create their own routes. Do not let the developer/runtime
+    // .env silently inject a second environment-managed route into assertions.
+    delete process.env.AI_API_KEY;
+    delete process.env.AI_MODEL;
+    delete process.env.AI_PREFERRED_MODEL;
+    delete process.env.AI_API_BASE_URL;
     jest.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    if (originalAiApiKey === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = originalAiApiKey;
+    if (originalAiModel === undefined) delete process.env.AI_MODEL;
+    else process.env.AI_MODEL = originalAiModel;
+    if (originalAiPreferredModel === undefined) delete process.env.AI_PREFERRED_MODEL;
+    else process.env.AI_PREFERRED_MODEL = originalAiPreferredModel;
+    if (originalAiApiBaseUrl === undefined) delete process.env.AI_API_BASE_URL;
+    else process.env.AI_API_BASE_URL = originalAiApiBaseUrl;
   });
 
   afterAll(() => {

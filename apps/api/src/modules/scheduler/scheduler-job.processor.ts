@@ -41,14 +41,15 @@ import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
 const GENERAL_CANDIDATE_SAFE_LIMIT = 500;
 const SCHEDULER_MIN_COMMENT_CANDIDATES = 50;
 export const SCHEDULER_UNIQUE_CANDIDATE_TARGET = 300;
-export const TIKTOK_SCHEDULER_CANDIDATE_LIMIT = 25;
+export const TIKTOK_SCHEDULER_CANDIDATE_LIMIT = 50;
 const SCHEDULER_EXCLUDED_ID_LIMIT = 1_000;
 // A new keyword-platform pair gets one primary acquisition plus two recovery
 // passes. A pair with historical Dataset Center posts gets one primary plus
 // one recovery even when its current date window is empty or insufficient.
 const SCHEDULER_NEW_KEYWORD_RECOVERY_ROUNDS = 2;
 const SCHEDULER_EXISTING_KEYWORD_RECOVERY_ROUNDS = 1;
-const DEFAULT_INTER_KEYWORD_COOLDOWN_MS = 10 * 60_000;
+const DEFAULT_INTER_KEYWORD_COOLDOWN_MIN_MS = 60_000;
+const DEFAULT_INTER_KEYWORD_COOLDOWN_MAX_MS = 120_000;
 const TWITTER_GENERAL_INITIAL_POOL = 300;
 const TWITTER_GENERAL_EXPANSION_BATCH = 50;
 const TWITTER_GENERAL_MAX_POOL = 350;
@@ -83,6 +84,44 @@ export function schedulerInlineRetryDelayMs(
 ): number | null {
   const requested = Math.max(0, reliabilityDelayMs, providerCooldownMs);
   return requested > MAX_INLINE_SCHEDULER_RETRY_MS ? null : requested;
+}
+
+export function schedulerInterKeywordCooldownMs(
+  randomValue = Math.random(),
+  configuredMinimumMs = DEFAULT_INTER_KEYWORD_COOLDOWN_MIN_MS,
+  configuredMaximumMs = DEFAULT_INTER_KEYWORD_COOLDOWN_MAX_MS,
+): number {
+  const parsedMinimum = Number(configuredMinimumMs);
+  const parsedMaximum = Number(configuredMaximumMs);
+  const minimum = Number.isFinite(parsedMinimum)
+    ? Math.max(0, Math.trunc(parsedMinimum))
+    : DEFAULT_INTER_KEYWORD_COOLDOWN_MIN_MS;
+  const maximum = Number.isFinite(parsedMaximum)
+    ? Math.max(0, Math.trunc(parsedMaximum))
+    : DEFAULT_INTER_KEYWORD_COOLDOWN_MAX_MS;
+  const lowerBound = Math.min(minimum, maximum);
+  const upperBound = Math.max(minimum, maximum);
+  const normalizedRandom = Number.isFinite(randomValue) ? Math.min(1, Math.max(0, randomValue)) : 0;
+
+  return Math.min(
+    upperBound,
+    lowerBound + Math.floor(normalizedRandom * (upperBound - lowerBound + 1)),
+  );
+}
+
+export function schedulerRequiresInterKeywordCooldown(
+  queryMode: SchedulerQueryMode,
+  hasNextQuery: boolean,
+): boolean {
+  return queryMode === "separate" && hasNextQuery;
+}
+
+export function commentFailureStopsPlatform(message: string | null | undefined): boolean {
+  const failure = classifyEngineFailure(String(message ?? ""));
+  if (failure?.code !== "rate_limited" && failure?.code !== "session_required") return false;
+  return /(?:semua|seluruh)\s+(?:lane|session|sesi)|all\s+(?:lanes|sessions)|session\s+\w*\s*aktif\s+tidak\s+tersedia|session\s+\w*\s*terverifikasi\s+tidak\s+cukup|no\s+active\s+account|provider[_\s-]?cooldown\s+aktif|(?:reply|search)\s+queue\s+is\s+locked/i.test(
+    String(message ?? ""),
+  );
 }
 
 export function schedulerAdaptiveRecoveryRounds(keywordAlreadyQueued: boolean): number {
@@ -1076,12 +1115,15 @@ export class SchedulerJobProcessor {
         }
       }
       const hasNextQuery = queryOrder.indexOf(query) < queryOrder.length - 1;
-      if (hasNextQuery && !(await this.isExecutionCancelled(message))) {
+      if (
+        schedulerRequiresInterKeywordCooldown(this.queryMode(message), hasNextQuery) &&
+        !(await this.isExecutionCancelled(message))
+      ) {
         const cooldownMs = this.interKeywordCooldownMs();
         if (cooldownMs > 0) {
           await this.updateMissionProgress(message.workspaceId, message.executionId, {
             currentPlatform: null,
-            currentTask: `Cooldown keyword ${Math.ceil(cooldownMs / 60_000)} menit sebelum keyword berikutnya`,
+            currentTask: `Cooldown keyword ${Math.ceil(cooldownMs / 1_000)} detik sebelum keyword berikutnya`,
             worker: "scheduler-keyword-queue",
             updatedAt: new Date().toISOString(),
           });
@@ -1292,6 +1334,10 @@ export class SchedulerJobProcessor {
           }> = [];
           for (const platform of ["instagram", "tiktok", "twitter", "news"] as SourcePlatform[]) {
             if (recoveryRound > recoveryRoundsByPlatform[platform]) continue;
+            // News searches do not have a provider cursor contract. Once a
+            // diversified recovery query adds no unique article, repeating
+            // another larger request only returns the same RSS/source set.
+            if (platform === "news" && (noNewRounds.news ?? 0) > 0) continue;
             const addition = additions[platform] ?? 0;
             if (addition <= 0) continue;
             const sourceTask = tasks.find(
@@ -1558,6 +1604,14 @@ export class SchedulerJobProcessor {
       }
     }
 
+    // Final ingestion barrier: reload persisted engine output once every
+    // search/recovery wave has completed. This closes the small window where
+    // an engine has acknowledged completion but its last batch reaches the
+    // dataset immediately after the preceding recovery snapshot.
+    stored = this.mergeReportSources(
+      (await this.datasetSourcesForSchedule(message, queryOrder)) ?? [],
+      stored,
+    );
     recoveryHydration.sources = stored;
 
     await this.updateMissionProgress(message.workspaceId, message.executionId, {
@@ -3540,16 +3594,15 @@ export class SchedulerJobProcessor {
       const terminalStatuses = new Set(["completed", "partial_success", "failed", "cancelled"]);
       const pendingItems = batch.items.filter((item) => !terminalStatuses.has(String(item.status)));
 
-      // A provider cooldown or invalid session applies to the platform lane,
-      // not only to the first post. Stop the rest of that lane immediately so
-      // 100 queued posts do not repeat the same known failure one by one.
+      // A single challenged/cooldown session is quarantined by its engine and
+      // healthy sessions continue. Stop the platform only when the engine
+      // explicitly reports that every usable session/lane is unavailable.
       const newlyStoppedPlatforms = new Set(
         batch.items
           .filter((item) => ["failed", "cancelled"].includes(String(item.status)))
           .flatMap((item) => {
-            const failure = classifyEngineFailure(String(item.errorMessage ?? ""));
             const platform = String(item.platform ?? "");
-            return (failure?.code === "rate_limited" || failure?.code === "session_required") &&
+            return commentFailureStopsPlatform(String(item.errorMessage ?? "")) &&
               platform &&
               !stoppedPlatforms.has(platform)
               ? [platform]
@@ -4158,13 +4211,15 @@ export class SchedulerJobProcessor {
     const comments = [source.commentsCount, source.commentCount, source.comments];
     const views = [source.viewsCount, source.viewCount, source.views];
     const shares = [source.sharesCount, source.shareCount, source.shares];
-    return (
-      (!filter.minLikes || (known("likes", likes) && metric(...likes) >= filter.minLikes)) &&
-      (!filter.minComments ||
-        (known("comments", comments) && metric(...comments) >= filter.minComments)) &&
-      (!filter.minViews || (known("views", views) && metric(...views) >= filter.minViews)) &&
-      (!filter.minShares || (known("shares", shares) && metric(...shares) >= filter.minShares))
-    );
+    const alternatives = [
+      filter.minLikes ? known("likes", likes) && metric(...likes) >= filter.minLikes : null,
+      filter.minComments
+        ? known("comments", comments) && metric(...comments) >= filter.minComments
+        : null,
+      filter.minViews ? known("views", views) && metric(...views) >= filter.minViews : null,
+      filter.minShares ? known("shares", shares) && metric(...shares) >= filter.minShares : null,
+    ].filter((value): value is boolean => value !== null);
+    return alternatives.length === 0 || alternatives.some(Boolean);
   }
 
   private scheduledDisplayMetricsComplete(
@@ -4190,6 +4245,10 @@ export class SchedulerJobProcessor {
       views: ["viewsCount", "viewCount", "views"],
       shares: ["sharesCount", "shareCount", "shares"],
     };
+    // With OR semantics, one known metric that already passes is sufficient.
+    // Hydration is required only while every known alternative is below its
+    // threshold and at least one configured metric is still unknown.
+    if (this.passesScheduledDisplayFilter(message, source)) return true;
     return required.every((metric) =>
       availability
         ? availability.has(metric)
@@ -5147,9 +5206,15 @@ export class SchedulerJobProcessor {
             }),
           );
         } else {
-          candidates = platformCandidates.sort(
-            (left, right) => this.sourceEngagementScore(right) - this.sourceEngagementScore(left),
-          );
+          candidates = platformCandidates.sort((left, right) => {
+            const thresholdDifference =
+              this.scheduledDisplayThresholdPassCount(message, right) -
+              this.scheduledDisplayThresholdPassCount(message, left);
+            return (
+              thresholdDifference ||
+              this.sourceEngagementScore(right) - this.sourceEngagementScore(left)
+            );
+          });
         }
         // The engine ranking above remains the relevance gate. For the final
         // Instagram presentation only, order that relevant pool by direct
@@ -5157,7 +5222,7 @@ export class SchedulerJobProcessor {
         // This deliberately does not change acquisition, recovery, or engine
         // dispatch behavior.
         if (platform === "instagram") {
-          candidates = this.sortInstagramDisplayCandidates(candidates);
+          candidates = this.sortInstagramDisplayCandidates(message, candidates);
         }
         let addedForQuery = 0;
         for (const source of candidates) {
@@ -5242,6 +5307,31 @@ export class SchedulerJobProcessor {
     return 0;
   }
 
+  private scheduledDisplayThresholdPassCount(
+    message: SchedulerQueueMessage,
+    source: Record<string, unknown>,
+  ): number {
+    const platform = String(source.platform ?? "").toLocaleLowerCase();
+    const filter = message.configuration.displayFilters?.[platform as SourcePlatform];
+    if (!filter) return 0;
+    return [
+      filter.minLikes
+        ? this.sourceMetricValue(source, ["likesCount", "likeCount", "likes"]) >= filter.minLikes
+        : false,
+      filter.minComments
+        ? this.sourceMetricValue(source, ["commentsCount", "commentCount", "comments"]) >=
+          filter.minComments
+        : false,
+      filter.minViews
+        ? this.sourceMetricValue(source, ["viewsCount", "viewCount", "views"]) >= filter.minViews
+        : false,
+      filter.minShares
+        ? this.sourceMetricValue(source, ["sharesCount", "shareCount", "shares"]) >=
+          filter.minShares
+        : false,
+    ].filter(Boolean).length;
+  }
+
   private instagramDisplayEngagement(source: Record<string, unknown>): number {
     return (
       this.sourceMetricValue(source, ["likesCount", "likeCount", "likes"]) +
@@ -5250,8 +5340,15 @@ export class SchedulerJobProcessor {
     );
   }
 
-  private sortInstagramDisplayCandidates<T extends Record<string, unknown>>(candidates: T[]): T[] {
+  private sortInstagramDisplayCandidates<T extends Record<string, unknown>>(
+    message: SchedulerQueueMessage,
+    candidates: T[],
+  ): T[] {
     return [...candidates].sort((left, right) => {
+      const thresholdDifference =
+        this.scheduledDisplayThresholdPassCount(message, right) -
+        this.scheduledDisplayThresholdPassCount(message, left);
+      if (thresholdDifference !== 0) return thresholdDifference;
       const engagementDifference =
         this.instagramDisplayEngagement(right) - this.instagramDisplayEngagement(left);
       if (engagementDifference !== 0) return engagementDifference;
@@ -5725,8 +5822,9 @@ export class SchedulerJobProcessor {
           postedAt: { gte: from, lte: to },
           // This is a Dataset Center selection constraint, not an acquisition
           // parameter. Engine dispatch is independently guarded by
-          // assertNoDisplayThresholds().
-          ...schedulerDisplayFilterWhere(displayFilter),
+          // assertNoDisplayThresholds(). Keep its OR group nested because the
+          // caller adds a separate OR group for discovery terms.
+          AND: [schedulerDisplayFilterWhere(displayFilter)],
         };
         const exactCandidates =
           exactTerms.length > 0
@@ -5887,7 +5985,7 @@ export class SchedulerJobProcessor {
                 }),
               );
               return platform === "instagram"
-                ? this.sortInstagramDisplayCandidates(ranking.items)
+                ? this.sortInstagramDisplayCandidates(message, ranking.items)
                 : ranking.items;
             })
           : rankingCandidates;
@@ -6621,8 +6719,8 @@ export class SchedulerJobProcessor {
         delete params[key];
       }
       // Recovery resumes keyword-only tiered cursors and never dispatches a
-      // TikTok hashtag search. Compact hashtags in returned post metadata are
-      // still evaluated by the final all-terms matcher.
+      // TikTok hashtag actor. The backend may still submit a compact hashtag
+      // as a signed keyword-search lane; final relevance remains in Core API.
       actor = "keyword_search";
       params.keyword = plain;
       params.retrieval_query_variant = plain;
@@ -6647,8 +6745,8 @@ export class SchedulerJobProcessor {
       }
       const originalKeywordActor = task.actor === "keyword_search";
       const useKeywordActor = originalKeywordActor
-        ? round === 1 || round === 3
-        : round === 2 || round === 4;
+        ? round === 2 || round === 4
+        : round === 1 || round === 3;
       if (useKeywordActor) {
         actor = "keyword_search";
         params.keyword = String(params.retrieval_query_variant ?? logicalQuery).trim();
@@ -6661,8 +6759,8 @@ export class SchedulerJobProcessor {
       } else if (round <= 2) {
         actor = "hashtag_search";
         params.hashtag = hashtagVariants[0] ?? compact;
-        params.sort = round === 1 ? "top" : "recent";
-        params.include_top = round === 1;
+        params.sort = "recent";
+        params.include_top = false;
         params.include_recent = true;
         params.recent_pages = Math.min(12, Math.max(5, Number(params.recent_pages ?? 5)));
       } else {
@@ -6673,6 +6771,29 @@ export class SchedulerJobProcessor {
         params.include_recent = true;
         params.preserve_unfiltered = true;
       }
+      return { actor, params };
+    }
+
+    if (task.platform === "news") {
+      const terms = schedulerQueryTerms(logicalQuery);
+      const reversed = [...terms].reverse().join(" ");
+      const mbgExpanded = terms
+        .map((term) => (term === "mbg" ? "makan bergizi gratis" : term))
+        .join(" ");
+      const variants = [reversed, mbgExpanded]
+        .map((variant) => variant.trim())
+        .filter(Boolean)
+        .filter(
+          (variant, index, values) =>
+            normalizeEntityText(variant) !== normalizeEntityText(logicalQuery) &&
+            values.findIndex(
+              (candidate) => normalizeEntityText(candidate) === normalizeEntityText(variant),
+            ) === index,
+        );
+      const laneVariant = variants[(round - 1) % Math.max(1, variants.length)] ?? logicalQuery;
+      for (const key of ["hashtag", "query", "search", "target"]) delete params[key];
+      params.keyword = laneVariant;
+      params.retrieval_query_variant = laneVariant;
       return { actor, params };
     }
 
@@ -6814,10 +6935,23 @@ export class SchedulerJobProcessor {
   }
 
   private interKeywordCooldownMs(): number {
-    const configured = process.env.SCHEDULER_INTER_KEYWORD_COOLDOWN_MS;
-    if (configured === undefined && process.env.NODE_ENV === "test") return 0;
-    const value = Number(configured ?? DEFAULT_INTER_KEYWORD_COOLDOWN_MS);
-    if (!Number.isFinite(value)) return DEFAULT_INTER_KEYWORD_COOLDOWN_MS;
-    return Math.min(10 * 60_000, Math.max(0, Math.trunc(value)));
+    const configuredMinimum = process.env.SCHEDULER_INTER_KEYWORD_COOLDOWN_MIN_MS;
+    const configuredMaximum = process.env.SCHEDULER_INTER_KEYWORD_COOLDOWN_MAX_MS;
+    if (
+      configuredMinimum === undefined &&
+      configuredMaximum === undefined &&
+      process.env.NODE_ENV === "test"
+    ) {
+      return 0;
+    }
+    return schedulerInterKeywordCooldownMs(
+      Math.random(),
+      configuredMinimum === undefined
+        ? DEFAULT_INTER_KEYWORD_COOLDOWN_MIN_MS
+        : Number(configuredMinimum),
+      configuredMaximum === undefined
+        ? DEFAULT_INTER_KEYWORD_COOLDOWN_MAX_MS
+        : Number(configuredMaximum),
+    );
   }
 }

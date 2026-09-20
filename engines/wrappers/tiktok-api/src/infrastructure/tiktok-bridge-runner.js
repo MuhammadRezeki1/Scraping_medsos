@@ -30,7 +30,7 @@ const ACTORS = {
           }),
       ...(params.session_concurrency === undefined
         ? {}
-        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 3) }),
       ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
       ...(Array.isArray(params.exclude_post_ids)
         ? { exclude_post_ids: optionalList(params.exclude_post_ids).slice(0, 1000) }
@@ -59,7 +59,7 @@ const ACTORS = {
         params.query_mode === "all_terms" || params.dataset_require_all_terms === true,
       ...(params.session_concurrency === undefined
         ? {}
-        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 5) }),
+        : { session_concurrency: boundedNumber(params.session_concurrency, 1, 1, 3) }),
       ...(params.use_all_sessions === true ? { use_all_sessions: true } : {}),
       ...(Array.isArray(params.exclude_post_ids)
         ? { exclude_post_ids: optionalList(params.exclude_post_ids).slice(0, 1000) }

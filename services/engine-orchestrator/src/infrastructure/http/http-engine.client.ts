@@ -177,6 +177,8 @@ function toJob(definition: EngineDefinition, payload: unknown): EngineJob {
     finishedAt: timestampText(data.finished_at ?? data.finishedAt ?? timestamps.finished_at),
     errorCode: text(data.error_code ?? data.errorCode ?? error.code),
     errorMessage: text(data.error_message ?? data.errorMessage ?? error.message),
+    executionStage: text(data.execution_stage ?? data.executionStage),
+    sessionId: text(data.session_id ?? data.sessionId),
   };
 
   for (const [key, value] of Object.entries(optional)) {

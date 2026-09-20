@@ -65,6 +65,54 @@ describe("scheduler query semantics", () => {
     );
   });
 
+  it("treats MBG wording and Prabowo naming variants as the same required concepts", () => {
+    expect(schedulerRequiredTermGroups("Prabowo MBG", "all_terms")).toEqual([
+      ["prabowo", "presiden prabowo", "prabowo subianto"],
+      ["mbg", "makan bergizi gratis"],
+    ]);
+    expect(
+      matchesSchedulerQuery(
+        "Presiden Prabowo membahas program Makan Bergizi Gratis",
+        "Prabowo MBG",
+        "all_terms",
+      ),
+    ).toBe(true);
+  });
+
+  it("validates Haji Isam aliases as one required entity concept", () => {
+    expect(schedulerRequiredTermGroups("Haji Isam", "separate")).toEqual([
+      ["haji isam", "andi syamsuddin arsyad"],
+    ]);
+    expect(
+      matchesSchedulerQuery(
+        "Andi Syamsuddin Arsyad melalui Jhonlin menandatangani transaksi",
+        "Haji Isam",
+        "separate",
+      ),
+    ).toBe(true);
+    expect(matchesSchedulerQuery("Jhonlin menandatangani transaksi", "Haji Isam", "separate")).toBe(
+      false,
+    );
+  });
+
+  it("keeps both issue and location mandatory for Karhutla Riau", () => {
+    expect(schedulerRequiredTermGroups("karhutla riau", "separate")).toEqual([
+      ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan", "titik api"],
+      ["riau", "pekanbaru", "dumai", "bengkalis", "kampar", "pelalawan", "siak", "rokan hilir"],
+    ]);
+    expect(
+      matchesSchedulerQuery(
+        "Titik api di Kabupaten Pelalawan terus dipadamkan",
+        "karhutla riau",
+        "separate",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSchedulerQuery("Karhutla meluas di Kalimantan", "karhutla riau", "separate"),
+    ).toBe(false);
+    expect(matchesSchedulerQuery("Cuaca Riau cerah", "karhutla riau", "separate")).toBe(false);
+  });
+
   it("treats the expanded KKB wording as the same required concept", () => {
     const query = "KKB Papua";
     expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([

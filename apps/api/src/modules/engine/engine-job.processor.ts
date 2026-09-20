@@ -254,6 +254,14 @@ export class EngineJobProcessor {
     initial: Awaited<ReturnType<EngineOrchestratorClient["status"]>>,
   ) {
     const commentAttemptTimeoutMs = this.commentAttemptTimeout(message);
+    const instagramComment =
+      message.platform.toLowerCase() === "instagram" &&
+      /comment|repl(?:y|ies)/i.test(message.request.actor);
+    const instagramSessionWaitTimeoutMs = this.instagramCommentStageTimeout(
+      "SESSION_WAIT",
+      900_000,
+    );
+    const instagramScrapeTimeoutMs = this.instagramCommentStageTimeout("SCRAPE", 300_000);
     const warningIntervalMs = Math.max(
       60_000,
       Number(process.env.ENGINE_JOB_TIMEOUT_MS ?? 1_800_000),
@@ -276,6 +284,9 @@ export class EngineJobProcessor {
       this.timestamp(result.startedAt) ??
       this.timestamp(result.createdAt) ??
       Date.now();
+    let sessionWaitStartedAt = Date.now();
+    let scrapeStartedAt = initial.executionStage === "scraping" ? Date.now() : null;
+    let timedOutJobId: string | null = null;
     let pollImmediately = true;
     while (
       result.status !== "completed" &&
@@ -292,6 +303,9 @@ export class EngineJobProcessor {
           finishedAt: new Date().toISOString(),
         };
       }
+      if (instagramComment && result.executionStage === "scraping" && scrapeStartedAt === null) {
+        scrapeStartedAt = Date.now();
+      }
       const upstreamNeverStarted = result.status === "queued" && !result.startedAt;
       if (upstreamNeverStarted && Date.now() - queuedSince >= queuedStallMs) {
         if (recoveryAttempts >= 2) {
@@ -303,10 +317,23 @@ export class EngineJobProcessor {
         this.logger.warn(
           `${message.platform} job ${result.jobId} tidak pernah mulai; dispatch ulang (${recoveryAttempts}/2)`,
         );
+        if (
+          !(await this.updateActiveJob(registryJobId, {
+            status: JobStatus.RETRYING,
+            output: result as unknown as Prisma.InputJsonValue,
+            errorMessage: `${message.platform} upstream queue stalled; replacement attempt scheduled`,
+            failureCode: classifyScrapingFailure("upstream queue stalled timeout").code,
+            retryCount: { increment: 1 },
+          }))
+        ) {
+          return null;
+        }
         await this.orchestrator.cancel(message.platform, result.jobId).catch(() => undefined);
         result = await this.dispatchWithRetry(message);
         queuedSince = this.timestamp(result.createdAt) ?? Date.now();
         attemptStartedAt = Date.now();
+        sessionWaitStartedAt = Date.now();
+        scrapeStartedAt = result.executionStage === "scraping" ? Date.now() : null;
         pollImmediately = true;
         if (
           !(await this.updateActiveJob(registryJobId, {
@@ -321,20 +348,39 @@ export class EngineJobProcessor {
         }
         continue;
       }
-      if (
+      const instagramWaitingTimedOut =
+        instagramComment &&
+        scrapeStartedAt === null &&
+        Date.now() - sessionWaitStartedAt >= instagramSessionWaitTimeoutMs;
+      const instagramScrapingTimedOut =
+        instagramComment &&
+        scrapeStartedAt !== null &&
+        Date.now() - scrapeStartedAt >= instagramScrapeTimeoutMs;
+      const genericCommentTimedOut =
+        !instagramComment &&
         commentAttemptTimeoutMs !== null &&
-        Date.now() - attemptStartedAt >= commentAttemptTimeoutMs
-      ) {
-        const timedOutJobId = result.jobId;
-        const errorMessage = `TIME_BUDGET_EXCEEDED: ${message.platform} comment job timed out after ${Math.round(commentAttemptTimeoutMs / 1_000)} seconds; safe retry required`;
+        Date.now() - attemptStartedAt >= commentAttemptTimeoutMs;
+      if (instagramWaitingTimedOut || instagramScrapingTimedOut || genericCommentTimedOut) {
+        const attemptJobId = result.jobId;
+        const timeoutMs = instagramWaitingTimedOut
+          ? instagramSessionWaitTimeoutMs
+          : instagramScrapingTimedOut
+            ? instagramScrapeTimeoutMs
+            : commentAttemptTimeoutMs!;
+        const errorCode = instagramWaitingTimedOut
+          ? "SESSION_WAIT_TIMEOUT"
+          : instagramScrapingTimedOut
+            ? "SCRAPE_EXECUTION_TIMEOUT"
+            : "TIME_BUDGET_EXCEEDED";
+        const errorMessage = `${errorCode}: ${message.platform} comment job timed out after ${Math.round(timeoutMs / 1_000)} seconds`;
         this.logger.warn(
-          `${message.platform} comment job ${timedOutJobId} melewati batas ${commentAttemptTimeoutMs}ms; upstream dibatalkan agar antrean tidak macet`,
+          `${message.platform} comment job ${attemptJobId} melewati batas ${timeoutMs}ms pada tahap ${result.executionStage ?? "running"}`,
         );
-        await this.orchestrator.cancel(message.platform, timedOutJobId).catch(() => undefined);
+        timedOutJobId = attemptJobId;
         result = {
           ...result,
           status: "failed" as const,
-          errorCode: "TIME_BUDGET_EXCEEDED",
+          errorCode,
           errorMessage,
           finishedAt: new Date().toISOString(),
         };
@@ -358,13 +404,39 @@ export class EngineJobProcessor {
         (await this.repository.getJob(registryJobId))?.status !== JobStatus.CANCELLED
       ) {
         terminalRetryAttempts += 1;
+        const failedAttemptId = result.jobId;
+        if (
+          !(await this.updateActiveJob(registryJobId, {
+            status: JobStatus.RETRYING,
+            output: result as unknown as Prisma.InputJsonValue,
+            errorMessage: result.errorMessage ?? "Engine attempt failed; retry scheduled",
+            failureCode: classifyScrapingFailure(result.errorMessage).code,
+            retryCount: { increment: 1 },
+          }))
+        ) {
+          if (timedOutJobId) {
+            await this.orchestrator
+              .cancel(message.platform, timedOutJobId)
+              .catch(() => undefined);
+          }
+          return null;
+        }
+        if (timedOutJobId) {
+          await this.orchestrator.cancel(message.platform, timedOutJobId).catch(() => undefined);
+          timedOutJobId = null;
+        }
         this.logger.warn(
-          `${message.platform} comment job ${result.jobId} gagal sementara; dispatch ulang (${terminalRetryAttempts}/${maximumTerminalRetries})`,
+          `${message.platform} comment job ${failedAttemptId} gagal sementara; dispatch ulang (${terminalRetryAttempts}/${maximumTerminalRetries})`,
         );
         await this.delay(this.retryDelay(terminalRetryAttempts));
         result = await this.dispatchWithRetry(message);
+        this.logger.log(
+          `${message.platform} comment retry berpindah dari ${failedAttemptId} ke ${result.jobId}`,
+        );
         queuedSince = this.timestamp(result.createdAt) ?? Date.now();
         attemptStartedAt = Date.now();
+        sessionWaitStartedAt = Date.now();
+        scrapeStartedAt = result.executionStage === "scraping" ? Date.now() : null;
         pollImmediately = true;
         if (
           !(await this.updateActiveJob(registryJobId, {
@@ -379,6 +451,21 @@ export class EngineJobProcessor {
           return null;
         }
         continue;
+      }
+      if (timedOutJobId) {
+        if (
+          !(await this.updateActiveJob(registryJobId, {
+            status: JobStatus.FAILED,
+            output: result as unknown as Prisma.InputJsonValue,
+            errorMessage: result.errorMessage ?? "Comment job timed out",
+            failureCode: classifyScrapingFailure(result.errorMessage).code,
+            finishedAt: new Date(),
+          }))
+        ) {
+          return null;
+        }
+        await this.orchestrator.cancel(message.platform, timedOutJobId).catch(() => undefined);
+        return result;
       }
       if (
         !(await this.updateActiveJob(registryJobId, {
@@ -410,6 +497,18 @@ export class EngineJobProcessor {
     const fallback = isTwitter ? 180_000 : 300_000;
     return Number.isFinite(configured) && configured > 0
       ? Math.max(30_000, Math.min(Math.trunc(configured), 900_000))
+      : fallback;
+  }
+
+  private instagramCommentStageTimeout(
+    stage: "SESSION_WAIT" | "SCRAPE",
+    fallback: number,
+  ): number {
+    const configured = Number(
+      process.env[`ENGINE_INSTAGRAM_COMMENT_${stage}_TIMEOUT_MS`] ?? fallback,
+    );
+    return Number.isFinite(configured) && configured > 0
+      ? Math.max(30_000, Math.min(Math.trunc(configured), 1_800_000))
       : fallback;
   }
 

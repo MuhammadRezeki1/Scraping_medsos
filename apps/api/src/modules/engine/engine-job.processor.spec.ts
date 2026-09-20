@@ -838,11 +838,85 @@ describe("EngineJobProcessor", () => {
     });
 
     expect(orchestrator.crawl).toHaveBeenCalledTimes(1);
+    const updateCalls = repository.updateJob.mock.calls as unknown as Array<
+      [string, { status?: string; externalJobId?: string }]
+    >;
+    const retryMarkerCall = updateCalls.find(([, update]) => update.status === "RETRYING");
+    const replacementCall = updateCalls.find(
+      ([, update]) => update.externalJobId === "instagram-comment-upstream-2",
+    );
+    expect(retryMarkerCall).toBeDefined();
+    expect(replacementCall).toBeDefined();
+    expect(updateCalls.indexOf(retryMarkerCall!)).toBeLessThan(updateCalls.indexOf(replacementCall!));
     expect(orchestrator.result).toHaveBeenCalledWith("instagram", "instagram-comment-upstream-2");
     expect(repository.updateJob).toHaveBeenLastCalledWith(
       "instagram-comment-job",
       expect.objectContaining({ status: "COMPLETED", errorMessage: null }),
     );
+  });
+
+  it("does not count Instagram session wait time as scraping time", async () => {
+    const repository = {
+      getJob: jest.fn(async () => ({
+        id: "instagram-waiting-session",
+        status: "RUNNING",
+        startedAt: new Date(Date.now() - 600_000),
+      })),
+      updateJob: jest.fn(async () => undefined),
+    };
+    const orchestrator = {
+      status: jest.fn(async () => ({
+        jobId: "instagram-upstream-waiting",
+        status: "completed",
+        records: 3,
+      })),
+      cancel: jest.fn(async () => undefined),
+    };
+    const processor = new EngineJobProcessor(
+      repository as never,
+      orchestrator as never,
+      {} as never,
+      {} as never,
+    );
+
+    const terminal = await (
+      processor as unknown as {
+        waitForTerminal(
+          message: {
+            registryJobId: string;
+            workspaceId: string;
+            userId: string;
+            platform: string;
+            request: { actor: string; mode: "async"; params: Record<string, unknown> };
+          },
+          registryJobId: string,
+          initial: {
+            jobId: string;
+            status: "running";
+            records: number;
+            executionStage: "waiting_session";
+          },
+        ): Promise<{ status: string } | null>;
+      }
+    ).waitForTerminal(
+      {
+        registryJobId: "instagram-waiting-session",
+        workspaceId: "workspace-1",
+        userId: "user-1",
+        platform: "instagram",
+        request: { actor: "post_comments_only", mode: "async", params: {} },
+      },
+      "instagram-waiting-session",
+      {
+        jobId: "instagram-upstream-waiting",
+        status: "running",
+        records: 0,
+        executionStage: "waiting_session",
+      },
+    );
+
+    expect(terminal?.status).toBe("completed");
+    expect(orchestrator.cancel).not.toHaveBeenCalled();
   });
 
   it("cancels and fails a running Twitter comment job after its hard deadline", async () => {

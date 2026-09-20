@@ -11,7 +11,7 @@ ENGINE_ROOT = os.path.abspath(
 )
 sys.path.insert(0, ENGINE_ROOT)
 
-from ig_fast_config import navigate_instagram_home  # noqa: E402
+from ig_fast_config import navigate_instagram_home, page_gap_sleep  # noqa: E402
 
 
 class FakePage:
@@ -29,6 +29,15 @@ class FakePage:
 
 
 class InstagramNavigationRetryTests(unittest.TestCase):
+    @patch.dict(os.environ, {
+        "INSTAGRAM_PAGE_GAP_MIN_SECONDS": "6",
+        "INSTAGRAM_PAGE_GAP_MAX_SECONDS": "9",
+    }, clear=False)
+    @patch("ig_fast_config.random.uniform", return_value=7.5)
+    def test_page_gap_uses_configured_safe_bounds(self, uniform) -> None:
+        self.assertEqual(page_gap_sleep(), 7.5)
+        uniform.assert_called_once_with(6.0, 9.0)
+
     @patch.dict(os.environ, {"IG_NAVIGATION_RETRY_ATTEMPTS": "3"}, clear=False)
     @patch("ig_fast_config.time.sleep", return_value=None)
     def test_retries_connection_refused_with_commit_fallback(self, _sleep) -> None:

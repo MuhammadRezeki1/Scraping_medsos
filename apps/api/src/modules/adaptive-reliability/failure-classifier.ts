@@ -9,6 +9,24 @@ export interface ClassifiedFailure {
 export function classifyScrapingFailure(value: unknown): ClassifiedFailure {
   const message = value instanceof Error ? value.message : String(value ?? "");
   const normalized = message.toLocaleLowerCase();
+  if (/session_wait_timeout|scrape_execution_timeout|time_budget_exceeded/.test(normalized)) {
+    return { code: ScrapingFailureCode.TIMEOUT, retryable: true, platformOffline: false };
+  }
+  if (/failure_code=session_checkpoint/.test(normalized)) {
+    return { code: ScrapingFailureCode.CHECKPOINT, retryable: false, platformOffline: false };
+  }
+  if (/failure_code=(?:access_denied|auth_suspected)/.test(normalized)) {
+    return { code: ScrapingFailureCode.LOGIN_REQUIRED, retryable: false, platformOffline: false };
+  }
+  if (/failure_code=rate_limited/.test(normalized)) {
+    return { code: ScrapingFailureCode.RATE_LIMIT, retryable: false, platformOffline: false };
+  }
+  if (/failure_code=malformed_response/.test(normalized)) {
+    return { code: ScrapingFailureCode.API_CHANGED, retryable: false, platformOffline: false };
+  }
+  if (/failure_code=unverified_empty/.test(normalized)) {
+    return { code: ScrapingFailureCode.EMPTY_RESULT, retryable: true, platformOffline: false };
+  }
   // TikTok reports an expired/blocked cookie as either a CAPTCHA message or
   // an upstream 422. These are session problems, not transient transport
   // failures; retrying the same request only repeats the block and delays the

@@ -72,6 +72,7 @@ test("TikTok session API stays ready when one of several sessions is healthy", a
     assert.equal(response.json().ready, true);
     assert.equal(response.json().status, "degraded");
     assert.equal(response.json().healthySessionCount, 1);
+    assert.equal(response.json().searchHealthySessionCount, 1);
     assert.equal(response.json().verifiedSessionCount, 1);
   } finally {
     await app.close();

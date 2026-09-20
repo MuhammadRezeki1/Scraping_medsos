@@ -100,6 +100,15 @@ describe("classifyEngineFailure", () => {
     });
   });
 
+  it("does not immediately retry an Instagram empty result with access diagnostics", () => {
+    expect(
+      classifyEngineFailure(
+        "Endpoint komentar Instagram tidak mengembalikan data; hasil parsial tidak diterima " +
+          "[diagnostic=graphql:http_401,cdp:non_json,rest:http_401; declared_comments=69]",
+      ),
+    ).toEqual({ code: "engine_error", retryable: false, requiresSessionUpdate: false });
+  });
+
   it("retries a false-empty TikTok comment result without invalidating the session", () => {
     expect(
       classifyEngineFailure(

@@ -11,6 +11,10 @@
   },
   "include": [
     "src/features/engine/utils/session-label-target.ts",
-    "src/features/engine/utils/session-label-target.test.ts"
+    "src/features/engine/utils/session-label-target.test.ts",
+    "src/features/engine/utils/social-ranking.ts",
+    "src/features/scheduler/types/scheduler.types.ts",
+    "src/features/scheduler/utils/scheduler-cover-thumbnails.ts",
+    "src/features/scheduler/utils/scheduler-cover-thumbnails.test.ts"
   ]
 }

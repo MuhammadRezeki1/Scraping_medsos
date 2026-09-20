@@ -4,7 +4,10 @@ import {
   instagramGeneralCandidatePoolLimit,
   schedulerAdaptiveRecoveryRounds,
   schedulerCandidatePoolLimit,
+  schedulerInterKeywordCooldownMs,
   schedulerInlineRetryDelayMs,
+  schedulerRequiresInterKeywordCooldown,
+  commentFailureStopsPlatform,
   SCHEDULER_UNIQUE_CANDIDATE_TARGET,
   SchedulerJobProcessor,
   twitterGeneralCandidatePoolLimit,
@@ -70,6 +73,43 @@ describe("SchedulerJobProcessor", () => {
     expect(schedulerInlineRetryDelayMs(60_000, 96_000)).toBe(96_000);
     expect(schedulerInlineRetryDelayMs(120_000, 0)).toBe(120_000);
     expect(schedulerInlineRetryDelayMs(120_000, 86_400_000)).toBeNull();
+  });
+
+  it("randomizes separate-keyword cooldown inclusively between one and two minutes", () => {
+    expect(schedulerInterKeywordCooldownMs(0)).toBe(60_000);
+    expect(schedulerInterKeywordCooldownMs(0.5)).toBe(90_000);
+    expect(schedulerInterKeywordCooldownMs(1)).toBe(120_000);
+  });
+
+  it("normalizes reversed separate-keyword cooldown boundaries safely", () => {
+    expect(schedulerInterKeywordCooldownMs(0, 120_000, 60_000)).toBe(60_000);
+    expect(schedulerInterKeywordCooldownMs(1, 120_000, 60_000)).toBe(120_000);
+  });
+
+  it("applies inter-keyword cooldown only to Separate mode with another keyword", () => {
+    expect(schedulerRequiresInterKeywordCooldown("separate", true)).toBe(true);
+    expect(schedulerRequiresInterKeywordCooldown("separate", false)).toBe(false);
+    expect(schedulerRequiresInterKeywordCooldown("single", true)).toBe(false);
+    expect(schedulerRequiresInterKeywordCooldown("all_terms", true)).toBe(false);
+  });
+
+  it("keeps one challenged comment session isolated from the platform circuit", () => {
+    expect(commentFailureStopsPlatform("RuntimeError: Challenge terdeteksi")).toBe(false);
+    expect(
+      commentFailureStopsPlatform(
+        "PROVIDER_COOLDOWN: semua lane TikTok sedang dibatasi; hasil yang sudah ada tetap dipakai",
+      ),
+    ).toBe(true);
+    expect(
+      commentFailureStopsPlatform(
+        "PROVIDER_COOLDOWN: Twitter reply queue is locked until 14:18:08",
+      ),
+    ).toBe(true);
+    expect(
+      commentFailureStopsPlatform(
+        "Instagram provider_cooldown aktif setelah sinyal akses bermasalah (rate_limited)",
+      ),
+    ).toBe(true);
   });
 
   it("retries an empty Twitter cooldown result but preserves partial results", () => {
@@ -342,15 +382,15 @@ describe("SchedulerJobProcessor", () => {
       [5, 10, 11, 20, 21, 30, 31, 50].map((value) => schedulerCandidatePoolLimit(value)),
     ).toEqual([350, 350, 350, 350, 350, 350, 350, 350]);
     expect(schedulerCandidatePoolLimit(30, "instagram")).toBe(300);
-    expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(25);
-    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(25);
-    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(25);
+    expect(schedulerCandidatePoolLimit(30, "tiktok")).toBe(50);
+    expect(schedulerCandidatePoolLimit(31, "tiktok")).toBe(50);
+    expect(schedulerCandidatePoolLimit(50, "tiktok")).toBe(50);
     expect(schedulerCandidatePoolLimit(30, "twitter")).toBe(300);
     expect(schedulerCandidatePoolLimit(50, "instagram")).toBe(300);
     expect(schedulerCandidatePoolLimit(50, "twitter")).toBe(300);
   });
 
-  it("bounds each TikTok actor to 25 candidates for a 50-post target", () => {
+  it("bounds each TikTok actor to 50 candidates for a 50-post target", () => {
     const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never, {} as never);
     const internals = processor as unknown as {
       withGeneralCandidatePool(
@@ -384,9 +424,9 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(tasks[0]?.params).toMatchObject({
-      max_posts: 25,
-      discovery_candidate_limit: 25,
-      dataset_collection_limit: 25,
+      max_posts: 50,
+      discovery_candidate_limit: 50,
+      dataset_collection_limit: 50,
       schedule_output_limit: 50,
       tiktok_tiered_keyword_variants: true,
       tiktok_tiered_keyword_variant_round: 0,
@@ -1004,20 +1044,21 @@ describe("SchedulerJobProcessor", () => {
     );
 
     expect(lanes.map((lane) => lane.actor)).toEqual([
-      "keyword_search",
       "hashtag_search",
       "keyword_search",
+      "hashtag_search",
     ]);
     expect(lanes[0]?.params).toMatchObject({
-      keyword: "Jokowi Gibran",
-      preserve_unfiltered: true,
-    });
-    expect(lanes[1]?.params).toMatchObject({
       hashtag: "jokowigibran",
       sort: "recent",
     });
-    expect(lanes[2]?.params).toMatchObject({
+    expect(lanes[1]?.params).toMatchObject({
       keyword: "Jokowi Gibran",
+      preserve_unfiltered: true,
+    });
+    expect(lanes[2]?.params).toMatchObject({
+      hashtag: "jokowi",
+      sort: "recent",
       preserve_unfiltered: true,
     });
   });
@@ -1476,7 +1517,7 @@ describe("SchedulerJobProcessor", () => {
       .filter((call) => call[1].platform === "news")
       .map((call) => call[1].params.asre_recovery_round ?? 0);
     expect(instagramRounds).toEqual([0, 1]);
-    expect(newsRounds).toEqual([0, 1, 2]);
+    expect(newsRounds).toEqual([0, 1]);
   });
 
   it("continues expansion for material improvement and stops for diminishing returns", () => {
@@ -1900,8 +1941,11 @@ describe("SchedulerJobProcessor", () => {
     expect(twitterCalls).toHaveLength(2);
     for (const input of twitterCalls) {
       expect(input.where).toMatchObject({
-        likeCount: { gte: 100 },
-        commentCount: { gte: 50 },
+        AND: [
+          {
+            OR: [{ likeCount: { gte: 100 } }, { commentCount: { gte: 50 } }],
+          },
+        ],
       });
     }
     expect(twitterCalls.some((input) => input.take === 500)).toBe(true);
@@ -3479,6 +3523,43 @@ describe("SchedulerJobProcessor", () => {
 
     expect(internals.scheduledDisplayMetricsComplete(value, source)).toBe(true);
     expect(internals.passesScheduledDisplayFilter(value, source)).toBe(false);
+  });
+
+  it("accepts a post when either configured engagement threshold passes", () => {
+    const processor = new SchedulerJobProcessor({} as never, {} as never, {} as never);
+    const internals = processor as unknown as {
+      scheduledDisplayMetricsComplete(
+        value: SchedulerQueueMessage,
+        source: Record<string, unknown>,
+      ): boolean;
+      passesScheduledDisplayFilter(
+        value: SchedulerQueueMessage,
+        source: Record<string, unknown>,
+      ): boolean;
+    };
+    const value: SchedulerQueueMessage = {
+      ...message,
+      configuration: {
+        type: "engine_actor_group",
+        displayFilters: { twitter: { minLikes: 100, minComments: 50 } },
+        tasks: [],
+      },
+    };
+    const likesOnly = {
+      platform: "twitter",
+      likesCount: 120,
+      metricAvailability: ["likes"],
+    };
+    const commentsOnly = {
+      platform: "twitter",
+      commentsCount: 60,
+      metricAvailability: ["comments"],
+    };
+
+    expect(internals.passesScheduledDisplayFilter(value, likesOnly)).toBe(true);
+    expect(internals.scheduledDisplayMetricsComplete(value, likesOnly)).toBe(true);
+    expect(internals.passesScheduledDisplayFilter(value, commentsOnly)).toBe(true);
+    expect(internals.scheduledDisplayMetricsComplete(value, commentsOnly)).toBe(true);
   });
 
   it("rejects display engagement thresholds at the engine dispatch boundary", async () => {

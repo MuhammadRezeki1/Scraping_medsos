@@ -40,6 +40,30 @@ describe("ThumbnailCacheService", () => {
     expect(await readFile(join(directory, stored!.split("/").at(-1)!), "utf8")).toBe("image-body");
   });
 
+  it("stores an allowlisted seed thumbnail after its CDN redirect", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://fastly.picsum.photos/id/42/800/600.jpg" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(Buffer.from("seed-image"), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      );
+    global.fetch = fetchMock;
+    const service = new ThumbnailCacheService();
+
+    const stored = await service.persist("https://picsum.photos/seed/omega/800/600");
+
+    expect(stored).toMatch(/^\/api\/v1\/media\/thumbnails\/[a-f0-9]{64}\.jpg$/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects arbitrary hosts before making a request", async () => {
     const fetchMock = jest.fn();
     global.fetch = fetchMock;

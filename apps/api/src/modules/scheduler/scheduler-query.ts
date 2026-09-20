@@ -1,13 +1,30 @@
 export type SchedulerQueryMode = "single" | "all_terms" | "separate";
 
 const SCHEDULER_CONCEPT_ALIASES = new Map<string, string[]>([
+  ["prabowo", ["prabowo", "presiden prabowo", "prabowo subianto"]],
+  ["mbg", ["mbg", "makan bergizi gratis"]],
   ["kkb", ["kkb", "kelompok kriminal bersenjata", "kelompok separatis bersenjata"]],
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
+  [
+    "karhutla",
+    ["karhutla", "kebakaran hutan dan lahan", "kebakaran hutan", "kebakaran lahan", "titik api"],
+  ],
   ["perampasan", ["perampasan", "perampas", "merampas", "dirampas", "rampas"]],
   ["perampas", ["perampas", "perampasan", "merampas", "dirampas", "rampas"]],
   ["merampas", ["merampas", "perampasan", "perampas", "dirampas", "rampas"]],
   ["dirampas", ["dirampas", "perampasan", "perampas", "merampas", "rampas"]],
+]);
+
+const SCHEDULER_ENTITY_PHRASE_ALIASES = new Map<string, string[]>([
+  ["haji isam", ["haji isam", "andi syamsuddin arsyad"]],
+]);
+
+const SCHEDULER_LOCATION_ALIASES = new Map<string, string[]>([
+  [
+    "riau",
+    ["riau", "pekanbaru", "dumai", "bengkalis", "kampar", "pelalawan", "siak", "rokan hilir"],
+  ],
 ]);
 
 const RUU_ASSET_SEIZURE_TERMS = new Set(["ruu", "perampasan", "aset"]);
@@ -35,6 +52,18 @@ export function schedulerQueryTerms(value: string): string[] {
 export function schedulerRequiredTermGroups(query: string, mode: SchedulerQueryMode): string[][] {
   const terms = schedulerQueryTerms(query);
   if (terms.length === 0) return [];
+  const normalizedQuery = terms.join(" ");
+  const entityAliases = SCHEDULER_ENTITY_PHRASE_ALIASES.get(normalizedQuery);
+  if (entityAliases) return [entityAliases];
+  // Recognized issue + location queries are validated as two mandatory
+  // concepts in strict/all-terms and Separate mode. Keep legacy Single mode
+  // as one literal phrase because it intentionally performs a broad harvest.
+  if (mode !== "single" && terms.includes("karhutla") && terms.includes("riau")) {
+    return [
+      SCHEDULER_CONCEPT_ALIASES.get("karhutla") ?? ["karhutla"],
+      SCHEDULER_LOCATION_ALIASES.get("riau") ?? ["riau"],
+    ];
+  }
   if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[terms.join(" ")]];
   // Editorial posts often shorten "RUU Perampasan Aset" to "RUU Perampas".
   // Keep RUU mandatory and bind it to the distinctive perampas* concept, while

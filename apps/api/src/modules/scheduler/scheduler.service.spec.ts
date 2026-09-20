@@ -880,9 +880,14 @@ describe("SchedulerService", () => {
     expect(andMode.tasks[0]?.params).not.toHaveProperty("expanded_terms");
     expect(andMode.tasks[1]?.params).toMatchObject({
       query_mode: "all_terms",
-      required_term_groups: [["prabowo"], ["keracunan"], ["program"], ["mbg"]],
+      required_term_groups: [
+        ["prabowo", "presiden prabowo", "prabowo subianto"],
+        ["keracunan"],
+        ["program"],
+        ["mbg", "makan bergizi gratis"],
+      ],
       dataset_require_all_terms: true,
-      session_concurrency: 5,
+      session_concurrency: 3,
       use_all_sessions: true,
     });
 

@@ -36,7 +36,17 @@ class TikTokSearchScraperTests(unittest.TestCase):
 
     def test_verification_with_zero_results_is_error_not_no_match(self) -> None:
         self.scraper.initialize_browser = lambda: None
-        self.scraper._keyword_direct_queries = lambda *_args, **_kwargs: ["gempa megathrust"]
+        self.scraper._keyword_query_plan = lambda *_args, **_kwargs: (
+            "special_phrase",
+            [
+                {
+                    "query": "gempa megathrust",
+                    "mode": "Top",
+                    "level": 1,
+                    "classification": "special_phrase",
+                }
+            ],
+        )
 
         def verification_page(*_args, **_kwargs):
             self.scraper._search_verification_seen = True
@@ -124,64 +134,90 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertIn("kelompok separatis bersenjata papua", normalized[:4])
         self.assertLess(queries.index("#kkbpapua"), queries.index("papua"))
 
-    def test_schedule_tiered_mode_uses_contextual_keyword_queries_without_hashtags(self) -> None:
-        cases = [
-            ("Prabowo MBG", ["Prabowo MBG"]),
-            (
-                "gempa megathrust indonesia",
-                [
-                    "gempa megathrust indonesia",
-                    "gempa megathrust",
-                    "megathrust indonesia",
-                    "gempa mega thrust",
-                    "mega thrust indonesia",
-                    "gempa mega thrust indonesia",
-                ],
-            ),
-            (
-                "ruu perampasan aset",
-                [
-                    "ruu perampasan aset",
-                    "ruu perampasan",
-                    "perampasan aset",
-                    "ruu perampas",
-                    "ruu rampas",
-                    "perampas aset",
-                ],
-            ),
-            (
-                "karhutla riau",
-                [
-                    "karhutla riau",
-                    "kebakaran hutan dan lahan riau",
-                    "kebakaran hutan riau",
-                    "kebakaran lahan riau",
-                ],
-            ),
+    def test_haji_isam_uses_entity_specific_tiered_query_plan(self) -> None:
+        expected = [
+            (["Haji Isam", "hajiisam", "#hajiisam"], ["Top", "Top", "Top"]),
+            (["Haji Isam", "Andi Syamsuddin Arsyad"], ["Latest", "Latest"]),
+            (["Haji Isam Jhonlin", "Haji Isam BYAN"], ["Latest", "Latest"]),
         ]
+        for round_index, (queries, modes) in enumerate(expected):
+            classification, plan = self.scraper._keyword_query_plan(
+                "Haji Isam",
+                False,
+                [],
+                300,
+                require_all_terms=True,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=round_index,
+            )
+            self.assertEqual(classification, "entity")
+            self.assertEqual([item["query"] for item in plan], queries)
+            self.assertEqual([item["mode"] for item in plan], modes)
 
-        for keyword, expected in cases:
-            with self.subTest(keyword=keyword):
-                selected = [
-                    self.scraper._keyword_direct_queries(
-                        keyword,
-                        False,
-                        [],
-                        300,
-                        require_all_terms=True,
-                        tiered_keyword_variants=True,
-                        tiered_keyword_variant_round=round_index,
-                    )[0]
-                    for round_index in range(len(expected))
-                ]
-                self.assertEqual(selected, expected)
-                self.assertTrue(all(not query.startswith("#") for query in selected))
-                if len(keyword.split()) >= 2:
-                    self.assertTrue(all(len(query.split()) >= 2 for query in selected))
+    def test_keyword_classifier_distinguishes_all_supported_kinds(self) -> None:
+        self.assertEqual(self.scraper._classify_keyword("Haji Isam")["kind"], "entity")
+        self.assertEqual(
+            self.scraper._classify_keyword("karhutla riau")["kind"],
+            "issue_location",
+        )
+        self.assertEqual(
+            self.scraper._classify_keyword("Prabowo MBG")["kind"],
+            "issue_entity",
+        )
+        self.assertEqual(
+            self.scraper._classify_keyword("gempa megathrust")["kind"],
+            "special_phrase",
+        )
+
+    def test_karhutla_riau_never_drops_issue_or_location(self) -> None:
+        plans = [
+            self.scraper._keyword_query_plan(
+                "karhutla riau",
+                False,
+                [],
+                300,
+                require_all_terms=True,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=round_index,
+            )[1]
+            for round_index in range(3)
+        ]
+        self.assertEqual([item["query"] for item in plans[0]], [
+            "karhutla riau",
+            "karhutlariau",
+            "#karhutlariau",
+        ])
+        self.assertEqual([item["query"] for item in plans[1]], [
+            "karhutla riau",
+            "kebakaran hutan dan lahan riau",
+            "kebakaran hutan riau",
+            "kebakaran lahan riau",
+            "titik api riau",
+        ])
+        self.assertTrue(
+            all(
+                "karhutla" in str(item["query"]).lower()
+                and "riau" in str(item["query"]).lower()
+                for item in plans[2]
+            )
+        )
+        flattened = [str(item["query"]).lower() for plan in plans for item in plan]
+        self.assertNotIn("karhutla", flattened)
+        self.assertNotIn("riau", flattened)
 
     def test_tiered_keyword_search_uses_top_api_first_without_opening_page_fallback(self) -> None:
         self.scraper.initialize_browser = lambda: None
-        self.scraper._keyword_direct_queries = lambda *_args, **_kwargs: ["gempa megathrust"]
+        self.scraper._keyword_query_plan = lambda *_args, **_kwargs: (
+            "special_phrase",
+            [
+                {
+                    "query": "gempa megathrust",
+                    "mode": "Top",
+                    "level": 1,
+                    "classification": "special_phrase",
+                }
+            ],
+        )
         self.scraper._fetch_via_search_api = MagicMock(
             return_value=[
                 {
@@ -199,6 +235,7 @@ class TikTokSearchScraperTests(unittest.TestCase):
         with (
             patch("tiktok_search_scraper._write_search_checkpoint"),
             patch("tiktok_search_scraper.time.sleep"),
+            patch("tiktok_search_scraper.RECOVERY_RETRIEVAL_MODE", "hybrid"),
             patch("builtins.print"),
         ):
             result = self.scraper.search_keyword(
@@ -212,6 +249,139 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertEqual(result["total_fetched"], 1)
         self.scraper._fetch_via_search_api.assert_called_once()
         self.scraper._fetch_via_search_page.assert_not_called()
+
+    def test_recovery_query_supplements_api_with_human_top_page_scroll(self) -> None:
+        self.scraper.initialize_browser = lambda: None
+        self.scraper._keyword_query_plan = lambda *_args, **_kwargs: (
+            "entity",
+            [
+                {
+                    "query": "Haji Isam",
+                    "mode": "Latest",
+                    "level": 2,
+                    "classification": "entity",
+                }
+            ],
+        )
+        self.scraper._fetch_via_search_api = MagicMock(
+            return_value=[
+                {
+                    "video_id": "video-api",
+                    "username": "creator-api",
+                    "create_time": 2,
+                }
+            ]
+        )
+        self.scraper._fetch_via_search_page = MagicMock(
+            return_value=[
+                {
+                    "video_id": "video-page",
+                    "username": "creator-page",
+                    "create_time": 1,
+                }
+            ]
+        )
+
+        with (
+            patch("tiktok_search_scraper._write_search_checkpoint"),
+            patch("tiktok_search_scraper.time.sleep"),
+            patch("tiktok_search_scraper.RECOVERY_RETRIEVAL_MODE", "hybrid"),
+            patch("builtins.print"),
+        ):
+            result = self.scraper.search_keyword(
+                "Haji Isam",
+                max_posts=5,
+                media_only=False,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=1,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            {post["video_id"] for post in result["posts"]},
+            {"video-api", "video-page"},
+        )
+        self.scraper._fetch_via_search_api.assert_called_once()
+        self.scraper._fetch_via_search_page.assert_called_once()
+        page_state = self.scraper._fetch_via_search_page.call_args.kwargs[
+            "continuation_state"
+        ]
+        self.assertIs(
+            page_state,
+            result["search_diagnostics"]["cursor_watermarks"]
+            ["Haji Isam | latest"]["top_page_scroll"],
+        )
+        self.assertEqual(
+            result["searched_sources"][0]["method"],
+            "latest_search_api+top_page_scroll",
+        )
+        self.assertEqual(result["searched_sources"][0]["api_fetched"], 1)
+        self.assertEqual(result["searched_sources"][0]["page_fetched"], 1)
+        self.assertTrue(result["searched_sources"][0]["page_scroll_used"])
+
+    def test_page_only_recovery_skips_api_and_uses_long_human_scroll_lane(self) -> None:
+        self.scraper.initialize_browser = lambda: None
+        self.scraper._keyword_query_plan = lambda *_args, **_kwargs: (
+            "entity",
+            [
+                {
+                    "query": "Haji Isam",
+                    "mode": "Latest",
+                    "level": 2,
+                    "classification": "entity",
+                }
+            ],
+        )
+        self.scraper._fetch_via_search_api = MagicMock(return_value=[])
+        self.scraper._fetch_via_search_page = MagicMock(
+            return_value=[
+                {
+                    "video_id": "video-page-1",
+                    "username": "creator-page",
+                    "create_time": 2,
+                },
+                {
+                    "video_id": "video-page-2",
+                    "username": "creator-page",
+                    "create_time": 1,
+                },
+            ]
+        )
+
+        with (
+            patch("tiktok_search_scraper._write_search_checkpoint"),
+            patch("tiktok_search_scraper.time.sleep"),
+            patch("tiktok_search_scraper.RECOVERY_RETRIEVAL_MODE", "page_only"),
+            patch("builtins.print"),
+        ):
+            result = self.scraper.search_keyword(
+                "Haji Isam",
+                max_posts=5,
+                media_only=False,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=1,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total_fetched"], 2)
+        self.scraper._fetch_via_search_api.assert_not_called()
+        self.scraper._fetch_via_search_page.assert_called_once()
+        self.assertEqual(
+            result["searched_sources"][0]["method"],
+            "top_page_human_scroll",
+        )
+        self.assertEqual(result["searched_sources"][0]["api_fetched"], 0)
+        self.assertEqual(result["searched_sources"][0]["page_fetched"], 2)
+        self.assertTrue(result["searched_sources"][0]["page_scroll_used"])
+        self.assertEqual(
+            result["search_diagnostics"]["recovery_retrieval_mode"],
+            "page_only",
+        )
+        self.assertEqual(
+            result["search_diagnostics"]["cursor_watermarks"]
+            ["Haji Isam | latest"]["retrieval_scope"],
+            "latest:page_only",
+        )
 
     def test_search_pagination_reuses_response_tokens(self) -> None:
         calls = []
@@ -241,6 +411,42 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertTrue(all("/api/search/item/full/" not in path for path in calls))
         self.assertIn("offset=20", calls[1])
         self.assertIn("search_id=search-token", calls[1])
+
+    def test_top_and_latest_use_distinct_cursor_keys_and_sort_modes(self) -> None:
+        calls = []
+
+        def fetch(path, deadline=None):
+            calls.append(path)
+            return {
+                "item_list": [{"id": f"video-{len(calls)}", "author": {}, "stats": {}}],
+                "has_more": 0,
+            }
+
+        self.scraper._cdp_get_with_retry = fetch
+        top_state = {}
+        latest_state = {}
+        with patch("builtins.print"):
+            self.scraper._fetch_via_search_api(
+                "Haji Isam",
+                10,
+                search_mode="Top",
+                continuation_state=top_state,
+            )
+            self.scraper._fetch_via_search_api(
+                "Haji Isam",
+                10,
+                search_mode="Latest",
+                continuation_state=latest_state,
+            )
+
+        self.assertNotEqual(
+            self.scraper._query_cursor_key("Haji Isam", "Top"),
+            self.scraper._query_cursor_key("Haji Isam", "Latest"),
+        )
+        self.assertIn("sort_type=0", calls[0])
+        self.assertIn("sort_type=2", calls[1])
+        self.assertEqual(top_state["search_mode"], "Top")
+        self.assertEqual(latest_state["search_mode"], "Latest")
 
     def test_search_pagination_resumes_from_saved_nested_cursor(self) -> None:
         calls = []
@@ -370,7 +576,15 @@ class TikTokSearchScraperTests(unittest.TestCase):
 
             def evaluate(self, script):
                 if "const main" in script:
-                    return {"found": True, "x": 1000, "y": 450}
+                    return {
+                        "found": True,
+                        "before": 0,
+                        "clientHeight": 900,
+                        "x": 1000,
+                        "y": 450,
+                    }
+                if "return {after:" in script:
+                    return {"after": 1200, "clientHeight": 900}
                 self.scrolls += 1
                 self.handler(
                     FakeResponse(
@@ -496,8 +710,10 @@ class TikTokSearchScraperTests(unittest.TestCase):
             def evaluate(self, script):
                 if "const main" in script:
                     return {"found": False}
-                if "document.scrollingElement" in script:
+                if "const amount" in script:
                     self.fallback_scrolls += 1
+                if "return {after:" in script:
+                    return {"after": 1200, "clientHeight": 900}
                 return None
 
             def remove_listener(self, _event, _handler):
@@ -586,7 +802,7 @@ class TikTokSearchScraperTests(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["posts"][0]["username"], "warga_biasa")
         self.assertEqual(
-            result["search_diagnostics"]["cursor_watermarks"]["KKB Papua"]["offset"],
+            result["search_diagnostics"]["cursor_watermarks"]["KKB Papua | top"]["offset"],
             20,
         )
 

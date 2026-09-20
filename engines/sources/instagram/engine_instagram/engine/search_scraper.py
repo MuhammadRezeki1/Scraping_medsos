@@ -554,7 +554,11 @@ class InstagramSearchScraper:
         url = str(response_url or "").lower()
         message = str((payload or {}).get("message") or "").lower()
         feedback_required = bool((payload or {}).get("feedback_required"))
-        if (
+        if status_code == 429:
+            self.session_blocked_reason = (
+                "Instagram HTTP 429 rate limit; provider cooldown diperlukan."
+            )
+        elif (
             "auth_platform" in url
             or "recaptcha" in url
             or feedback_required
@@ -777,8 +781,7 @@ class InstagramSearchScraper:
                 if not end_cursor:
                     break
 
-                delay = random.uniform(2.0, 4.0)
-                time.sleep(delay)
+                time.sleep(page_gap_sleep())
 
         return all_posts, total_count
 
@@ -866,13 +869,7 @@ class InstagramSearchScraper:
                 break
             try:
                 result = _fetch_page("top", next_max_id, page_num)
-                if not result or not result.get("ok"):
-                    if result:
-                        self._detect_session_block(
-                            int(result.get("status", 0) or 0),
-                            result.get("data"),
-                            result.get("url"),
-                        )
+                if not result:
                     break
                 self._detect_session_block(
                     int(result.get("status", 0) or 0),
@@ -881,10 +878,8 @@ class InstagramSearchScraper:
                 )
                 if self.session_blocked_reason:
                     break
-                if result.get("status") == 429:
-                    print(Fore.YELLOW + f"   ⚠️  429 CDP top, tunggu {rate_limit_wait}s...")
-                    time.sleep(rate_limit_wait)
-                    continue
+                if not result.get("ok"):
+                    break
                 sec = result.get("data") or {}
                 added = _ingest(sec)
                 print(Fore.CYAN + f"   📡 CDP top page {page_num}: +{added} (total {len(all_posts)})")
@@ -904,13 +899,7 @@ class InstagramSearchScraper:
             page_num += 1
             try:
                 result = _fetch_page("recent", next_max_id, page_num)
-                if not result or not result.get("ok"):
-                    if result:
-                        self._detect_session_block(
-                            int(result.get("status", 0) or 0),
-                            result.get("data"),
-                            result.get("url"),
-                        )
+                if not result:
                     break
                 self._detect_session_block(
                     int(result.get("status", 0) or 0),
@@ -919,10 +908,8 @@ class InstagramSearchScraper:
                 )
                 if self.session_blocked_reason:
                     break
-                if result.get("status") == 429:
-                    print(Fore.YELLOW + f"   ⚠️  429 CDP recent, tunggu {rate_limit_wait}s...")
-                    time.sleep(rate_limit_wait)
-                    continue
+                if not result.get("ok"):
+                    break
 
                 sec   = result.get("data") or {}
                 added = _ingest(sec)
@@ -1002,7 +989,7 @@ class InstagramSearchScraper:
 
             while more and next_max_id and page_num < recent_pages and len(posts) < max_posts:
                 page_num += 1
-                time.sleep(random.uniform(1.5, 3.2))
+                time.sleep(page_gap_sleep())
                 form = {
                     "include_persistent": "0",
                     "max_id":   next_max_id or "",
@@ -1399,11 +1386,7 @@ class InstagramSearchScraper:
                         + "berturut-turut; endpoint diblacklist dan sumber berikutnya dilanjutkan."
                     )
                 if source_status != "feed_unavailable":
-                    time.sleep(
-                        page_gap_sleep()
-                        if FAST_SEARCH
-                        else random.uniform(2.0, 4.0)
-                    )
+                    time.sleep(page_gap_sleep())
         finally:
             # The browser belongs to InstagramSearchScraper and is closed by
             # its context manager after the complete keyword search.
@@ -2238,11 +2221,7 @@ class InstagramSearchScraper:
                         if len(agg) >= max_candidates:
                             break
                         if idx < len(fallback_tags):
-                            time.sleep(
-                                page_gap_sleep()
-                                if FAST_SEARCH
-                                else random.uniform(2.5, 4.5)
-                            )
+                            time.sleep(page_gap_sleep())
 
                     if preserve_unfiltered:
                         adaptive_ranked = self._dataset_corpus_candidates(
@@ -2297,7 +2276,7 @@ class InstagramSearchScraper:
                         seen.add(key)
                         agg.append({**p, "hashtag": tag})
                     if idx < len(fallback_tags):
-                        time.sleep(page_gap_sleep() if FAST_SEARCH else random.uniform(2.5, 4.5))
+                        time.sleep(page_gap_sleep())
 
             media_queries: List[str] = []
             if media_only:

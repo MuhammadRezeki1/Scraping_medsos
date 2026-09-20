@@ -1212,6 +1212,7 @@ function DatasetPostCard({ post }: { post: DatasetPost }) {
         thumbnailUrl={post.thumbnailUrl}
         sourceUrl={post.sourceUrl}
         alt={`Thumbnail ${post.authorDisplayName || post.authorUsername || post.platform}`}
+        fallbackText={post.text}
       />
       <div className="space-y-3 p-4">
         <div className="flex items-center gap-2">

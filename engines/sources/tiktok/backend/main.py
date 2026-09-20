@@ -1443,6 +1443,22 @@ def _tiktok_entry_ready(entry: dict) -> bool:
         return True
 
 
+def _tiktok_search_status(entry: dict) -> str:
+    configured = str(entry.get("search_status") or "").strip().lower()
+    if configured in {"ready", "invalid", "cooldown"}:
+        return configured
+    # Backward compatibility for pools written before search state was
+    # represented separately from login verification.
+    legacy_status = str(entry.get("status") or "").strip().lower()
+    if legacy_status in {"invalid", "cooldown"}:
+        return legacy_status
+    return "ready"
+
+
+def _tiktok_entry_search_ready(entry: dict) -> bool:
+    return _tiktok_entry_ready(entry) and _tiktok_search_status(entry) == "ready"
+
+
 def _set_tiktok_verification(
     entry: dict,
     verification_status: str,
@@ -1639,6 +1655,22 @@ def _public_tiktok_sessions(pool: dict) -> list[dict]:
             "verification_status": str(entry.get("verification_status") or "unchecked"),
             "verified_at": entry.get("verified_at"),
             "verification_message": entry.get("verification_message"),
+            "search_status": _tiktok_search_status(entry),
+            "search_cooldown_until": (
+                entry.get("search_cooldown_until")
+                or (entry.get("cooldown_until") if _tiktok_search_status(entry) == "cooldown" else None)
+            ),
+            "search_failure_count": int(
+                entry.get("search_failure_count") or entry.get("challenge_count") or 0
+            ),
+            "search_verification_message": (
+                entry.get("search_verification_message")
+                or (
+                    "Pencarian TikTok sedang cooldown dan akan dicoba kembali otomatis."
+                    if _tiktok_search_status(entry) == "cooldown"
+                    else "Session siap dipakai untuk pencarian TikTok."
+                )
+            ),
         }
         for entry in pool.get("sessions", [])
         if isinstance(entry, dict)
@@ -1701,6 +1733,10 @@ def save_cookies(req: CookieSaveRequest):
         "verification_status": "unchecked",
         "verified_at": None,
         "verification_message": "Session baru belum diverifikasi langsung.",
+        "search_status": "ready",
+        "search_failure_count": 0,
+        "search_cooldown_until": None,
+        "search_verification_message": "Pencarian belum diuji.",
     }
     pool["sessions"] = [
         item for item in pool.get("sessions", [])
@@ -1716,6 +1752,13 @@ def save_cookies(req: CookieSaveRequest):
         if item.get("verification_status") == "verified"
         and item.get("status") == "ready"
     )
+    search_healthy_count = sum(
+        1
+        for item in pool.get("sessions", [])
+        if isinstance(item, dict)
+        and item.get("verification_status") == "verified"
+        and _tiktok_entry_search_ready(item)
+    )
 
     ok(f"🍪 {len(tiktok_cookies)} cookies tersimpan")
     return success({
@@ -1725,6 +1768,7 @@ def save_cookies(req: CookieSaveRequest):
         "active_session_id": pool.get("active_session_id"),
         "sessions": public_sessions,
         "healthy_session_count": healthy_count,
+        "search_healthy_session_count": search_healthy_count,
         "total_session_count": len(public_sessions),
         "slot_limit": MAX_SESSION_SLOTS,
     }, f"{len(tiktok_cookies)} cookies tersimpan")
@@ -1759,6 +1803,13 @@ def cookies_status():
                     if item.get("verification_status") == "verified"
                     and item.get("status") == "ready"
                 ),
+                "search_healthy_session_count": sum(
+                    1
+                    for item in pool.get("sessions", [])
+                    if isinstance(item, dict)
+                    and item.get("verification_status") == "verified"
+                    and _tiktok_entry_search_ready(item)
+                ),
                 "total_session_count": len(public_sessions),
                 "slot_limit": MAX_SESSION_SLOTS,
             }, "Belum ada cookie valid")
@@ -1780,6 +1831,13 @@ def cookies_status():
             if item.get("verification_status") == "verified"
             and item.get("status") == "ready"
         )
+        search_healthy_count = sum(
+            1
+            for item in pool.get("sessions", [])
+            if isinstance(item, dict)
+            and item.get("verification_status") == "verified"
+            and _tiktok_entry_search_ready(item)
+        )
         return success({
             "valid":              REQUIRED_COOKIES.issubset(names),
             "exists":             True,
@@ -1790,6 +1848,7 @@ def cookies_status():
             "active_session_id": active_id,
             "sessions": public_sessions,
             "healthy_session_count": healthy_count,
+            "search_healthy_session_count": search_healthy_count,
             "total_session_count": len(public_sessions),
             "slot_limit": MAX_SESSION_SLOTS,
         }, "Cookie ditemukan")

@@ -26,6 +26,10 @@ function readableText(value: unknown): string {
   return trimmed;
 }
 
+function completedFrontendStatus(status: string): string {
+  return status.toUpperCase().includes("PARTIAL") ? "COMPLETED" : status;
+}
+
 function normalizeDailyReport(report: SchedulerDailyReport): SchedulerDailyReport {
   return {
     ...report,
@@ -125,7 +129,9 @@ function normalizeMission<T extends Record<string, unknown> | null | undefined>(
         const commentCompleted = Number.isFinite(Number(comments.completed))
           ? Math.min(commentTotal, Math.max(0, Math.trunc(Number(comments.completed))))
           : 0;
-        const status = typeof platform.status === "string" ? platform.status : "queued";
+        const status = completedFrontendStatus(
+          typeof platform.status === "string" ? platform.status : "queued",
+        ).toLowerCase();
         const stage =
           platform.stage === "collection" ||
           platform.stage === "comments" ||
@@ -164,7 +170,7 @@ function normalizeMission<T extends Record<string, unknown> | null | undefined>(
         };
       })
     : [];
-  const status = String(mission.status ?? "").toLowerCase();
+  const status = completedFrontendStatus(String(mission.status ?? "")).toLowerCase();
   const active = ["created", "queued", "running", "retry", "retrying"].includes(status);
   const progress = Number.isFinite(Number(mission.progress))
     ? Math.max(0, Math.min(100, Math.round(Number(mission.progress))))
@@ -176,6 +182,7 @@ function normalizeMission<T extends Record<string, unknown> | null | undefined>(
   const worker = typeof mission.worker === "string" ? mission.worker : null;
   return {
     ...mission,
+    status,
     progress,
     currentTask:
       active && terminalTask
@@ -200,6 +207,7 @@ function normalizeScheduler(value: SchedulerItem): SchedulerItem {
   const queueItemCount = Number(counts?.queueItems);
   return {
     ...value,
+    status: completedFrontendStatus(value.status),
     _count: {
       executions: Number.isFinite(executionCount) ? Math.max(0, Math.trunc(executionCount)) : 0,
       queueItems: Number.isFinite(queueItemCount) ? Math.max(0, Math.trunc(queueItemCount)) : 0,
@@ -218,6 +226,14 @@ function normalizeScheduler(value: SchedulerItem): SchedulerItem {
     activeMission: normalizeMission(
       value.activeMission as unknown as Record<string, unknown> | null,
     ) as SchedulerItem["activeMission"],
+    coverSources: Array.isArray(value.coverSources)
+      ? value.coverSources.filter(
+          (source) =>
+            source &&
+            ["instagram", "tiktok", "twitter"].includes(source.platform) &&
+            typeof source.imageUrl === "string",
+        )
+      : [],
     datasetPreview: datasetPreview
       ? {
           ...datasetPreview,
@@ -245,7 +261,10 @@ function normalizeScheduler(value: SchedulerItem): SchedulerItem {
 function normalizeExecution(value: SchedulerExecution): SchedulerExecution {
   return {
     ...value,
-    jobs: Array.isArray(value.jobs) ? value.jobs : [],
+    status: completedFrontendStatus(value.status),
+    jobs: Array.isArray(value.jobs)
+      ? value.jobs.map((job) => ({ ...job, status: completedFrontendStatus(job.status) }))
+      : [],
     mission: normalizeMission(
       value.mission as unknown as Record<string, unknown>,
     ) as SchedulerExecution["mission"],
@@ -255,6 +274,7 @@ function normalizeExecution(value: SchedulerExecution): SchedulerExecution {
 function normalizeExecutionDetail(response: SchedulerExecutionDetail): SchedulerExecutionDetail {
   return {
     ...response,
+    status: completedFrontendStatus(response.status),
     jobs: Array.isArray(response.jobs) ? response.jobs : [],
     mission: normalizeMission(
       response.mission as unknown as Record<string, unknown>,
@@ -270,6 +290,7 @@ function normalizeExecutionDetail(response: SchedulerExecutionDetail): Scheduler
 function normalizeExecutionStatus(response: SchedulerExecutionStatus): SchedulerExecutionStatus {
   return {
     ...response,
+    status: completedFrontendStatus(response.status),
     mission: normalizeMission(
       response.mission as unknown as Record<string, unknown>,
     ) as SchedulerExecutionStatus["mission"],

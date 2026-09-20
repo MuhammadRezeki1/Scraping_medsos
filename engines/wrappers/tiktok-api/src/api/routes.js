@@ -42,6 +42,11 @@ function sessionResponse(payload) {
     (session) => session?.verification_status === "verified",
   ).length;
   const healthySessionCount = sessions.filter((session) => isReadySession(session)).length;
+  const searchHealthySessionCount = sessions.filter(
+    (session) =>
+      isReadySession(session) &&
+      String(session?.search_status ?? "ready").toLowerCase() === "ready",
+  ).length;
   const hasVerification = sessions.some((session) => session?.verification_status);
   const ready = hasVerification ? healthySessionCount > 0 : data.valid === true;
   const configured = data.exists === true;
@@ -63,6 +68,7 @@ function sessionResponse(payload) {
     activeSessionId: data.active_session_id ?? null,
     sessions,
     healthySessionCount,
+    searchHealthySessionCount,
     verifiedSessionCount,
     totalSessionCount: sessions.length,
     slotLimit: Number(data.slot_limit) || SESSION_SLOT_LIMIT,

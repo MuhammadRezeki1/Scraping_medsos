@@ -10,7 +10,7 @@ class TwitterSearchTweetsInput(BaseModel):
     product: Literal["Latest", "Top", "Media"] = "Latest"
     since: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     until: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    session_concurrency: int = Field(default=1, ge=1, le=5)
+    session_concurrency: int = Field(default=1, ge=1, le=3)
     use_all_sessions: bool = False
     search_scope: Literal["strict", "broad"] = "strict"
     query_variants: list[str] = Field(default_factory=list, max_length=8)

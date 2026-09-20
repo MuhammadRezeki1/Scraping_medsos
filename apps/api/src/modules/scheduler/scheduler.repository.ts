@@ -13,7 +13,10 @@ import {
   normalizeEntityText,
   scoreDynamicEntityCandidate,
 } from "../engine/dynamic-entity-matcher";
-import { schedulerDisplayFilterWhere } from "./scheduler-display-filter";
+import {
+  passesSchedulerDisplayFilter,
+  schedulerDisplayFilterWhere,
+} from "./scheduler-display-filter";
 import { matchesSchedulerQuery, schedulerQueryDiscoveryTerms } from "./scheduler-query";
 import type { SchedulerTimingCandidate } from "./scheduler-time-spacing";
 
@@ -329,12 +332,18 @@ export class SchedulerRepository {
                 ? { postedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
                 : {}),
               // Preview filtering happens against the persisted corpus. It
-              // must never narrow the upstream engine request.
-              ...schedulerDisplayFilterWhere(options.displayFilters?.[platform]),
-              OR: discoveryTerms.flatMap((term) => [
-                { text: { contains: term, mode: "insensitive" as const } },
-                { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
-              ]),
+              // must never narrow the upstream engine request. Keep both OR
+              // groups inside AND so the discovery OR cannot replace the
+              // engagement OR (likes OR comments, etc.).
+              AND: [
+                schedulerDisplayFilterWhere(options.displayFilters?.[platform]),
+                {
+                  OR: discoveryTerms.flatMap((term) => [
+                    { text: { contains: term, mode: "insensitive" as const } },
+                    { keyword: { keyword: { contains: term, mode: "insensitive" as const } } },
+                  ]),
+                },
+              ],
             },
             include: {
               keyword: { select: { keyword: true } },
@@ -375,11 +384,12 @@ export class SchedulerRepository {
           .accepted;
       });
       const filter = options.displayFilters?.[post.platform];
-      const visible =
-        (!filter?.minLikes || Number(post.likeCount) >= filter.minLikes) &&
-        (!filter?.minComments || Number(post.commentCount) >= filter.minComments) &&
-        (!filter?.minViews || Number(post.viewCount) >= filter.minViews) &&
-        (!filter?.minShares || Number(post.shareCount) >= filter.minShares);
+      const visible = passesSchedulerDisplayFilter(filter, {
+        likes: Number(post.likeCount),
+        comments: Number(post.commentCount),
+        views: Number(post.viewCount),
+        shares: Number(post.shareCount),
+      });
       return matchedQueries.length > 0 && visible ? [{ post, matchedQueries }] : [];
     });
     const counts = matches.reduce<Record<string, number>>((result, match) => {
@@ -1203,6 +1213,32 @@ export class SchedulerRepository {
       },
       orderBy: { updatedAt: "desc" },
       take: 20,
+    });
+  }
+
+  dailyReportsForExecutions(workspaceId: string, executionIds: string[]) {
+    if (executionIds.length === 0) return Promise.resolve([]);
+    return this.prisma.report.findMany({
+      where: {
+        workspaceId,
+        deletedAt: null,
+        AND: [
+          { content: { path: ["scraping", "source"], equals: "scheduler" } },
+          {
+            OR: executionIds.map((executionId) => ({
+              content: {
+                path: ["scraping", "schedulerExecutionId"],
+                equals: executionId,
+              },
+            })),
+          },
+        ],
+      },
+      select: {
+        content: true,
+        updatedAt: true,
+      },
+      orderBy: { updatedAt: "desc" },
     });
   }
 

@@ -32,6 +32,38 @@ function service(repository: Record<string, jest.Mock>, orchestrator: Record<str
 }
 
 describe("EngineService cancellation races", () => {
+  it("does not let a cancelled old attempt overwrite a retry replacement", async () => {
+    const retrying = {
+      ...baseJob,
+      externalJobId: "ig_job_2",
+      status: JobStatus.RETRYING,
+      errorMessage: "SCRAPE_EXECUTION_TIMEOUT: retry scheduled",
+    };
+    const repository = {
+      findByPlatform: jest.fn(async () => ({
+        id: "engine-instagram",
+        enabled: true,
+        configurations: [{ enabled: true }],
+      })),
+      findJob: jest.fn(async () => baseJob),
+      getJob: jest.fn(async () => retrying),
+      updateActiveJob: jest.fn(async () => ({ count: 1 })),
+    };
+    const orchestrator = {
+      status: jest.fn(async () => ({ jobId: "ig_job_1", status: "cancelled", records: 0 })),
+    };
+
+    const result = await service(repository, orchestrator).status(
+      "workspace-1",
+      "instagram",
+      baseJob.id,
+    );
+
+    expect(result.status).toBe("retrying");
+    expect(result.jobId).toBe("ig_job_2");
+    expect(repository.updateActiveJob).not.toHaveBeenCalled();
+  });
+
   it("does not revive a cancelled job when frontend list polling returns late", async () => {
     const cancelled = {
       ...baseJob,

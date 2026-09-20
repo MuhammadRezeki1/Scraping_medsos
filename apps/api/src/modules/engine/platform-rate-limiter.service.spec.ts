@@ -36,24 +36,24 @@ describe("PlatformRateLimiterService", () => {
     expect(platformLimitConfiguration("twitter").concurrency).toBe(4);
   });
 
-  it("keeps TikTok posts serial while allowing up to five comment jobs", () => {
+  it("keeps TikTok posts serial while allowing up to three comment jobs", () => {
     expect(platformLimitConfiguration("tiktok", "keyword_search").concurrency).toBe(1);
-    expect(platformLimitConfiguration("tiktok", "video_comments").concurrency).toBe(5);
-    expect(platformQueueConcurrency("tiktok")).toBe(5);
+    expect(platformLimitConfiguration("tiktok", "video_comments").concurrency).toBe(3);
+    expect(platformQueueConcurrency("tiktok")).toBe(3);
     process.env.ENGINE_TIKTOK_CONCURRENCY = "99";
     expect(platformLimitConfiguration("tiktok").concurrency).toBe(1);
     process.env.ENGINE_TIKTOK_COMMENT_CONCURRENCY = "99";
-    expect(platformLimitConfiguration("tiktok", "video_comments").concurrency).toBe(5);
+    expect(platformLimitConfiguration("tiktok", "video_comments").concurrency).toBe(3);
   });
 
-  it("keeps Instagram posts serial while allowing up to five comment jobs", () => {
+  it("keeps Instagram posts serial while allowing up to two comment jobs", () => {
     expect(platformLimitConfiguration("instagram", "keyword_search").concurrency).toBe(1);
-    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(5);
-    expect(platformQueueConcurrency("instagram")).toBe(5);
+    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(2);
+    expect(platformQueueConcurrency("instagram")).toBe(2);
     process.env.ENGINE_INSTAGRAM_CONCURRENCY = "99";
     process.env.ENGINE_INSTAGRAM_COMMENT_CONCURRENCY = "99";
     expect(platformLimitConfiguration("instagram", "keyword_search").concurrency).toBe(1);
-    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(5);
+    expect(platformLimitConfiguration("instagram", "post_comments_only").concurrency).toBe(2);
   });
 
   it("uses separate TikTok limits for post and comment actors", async () => {
@@ -159,7 +159,7 @@ describe("PlatformRateLimiterService", () => {
     ]);
 
     expect(postsMaximum).toBe(1);
-    expect(commentsMaximum).toBe(5);
+    expect(commentsMaximum).toBe(2);
     limiter.onModuleDestroy();
   });
 });

@@ -17,10 +17,15 @@ if (-not (Test-Path -LiteralPath $startupScript)) {
   throw "Startup script tidak ditemukan: $startupScript"
 }
 
-$quotedScript = '"' + $startupScript + '"'
+$hiddenLauncher = Join-Path $siosRoot "tools\start-sios-stack-hidden.vbs"
+if (-not (Test-Path -LiteralPath $hiddenLauncher)) {
+  throw "Hidden startup launcher tidak ditemukan: $hiddenLauncher"
+}
+
+$quotedLauncher = '"' + $hiddenLauncher + '"'
 $action = New-ScheduledTaskAction `
-  -Execute "powershell.exe" `
-  -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $quotedScript -SkipEngineRecovery" `
+  -Execute (Join-Path $env:WINDIR "System32\wscript.exe") `
+  -Argument $quotedLauncher `
   -WorkingDirectory $siosRoot
 $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $watchdogTrigger = New-ScheduledTaskTrigger `

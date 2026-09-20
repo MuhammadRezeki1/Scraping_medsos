@@ -64,6 +64,24 @@ describe("Adaptive Scraping & Reliability integration contracts", () => {
     expect(classifyScrapingFailure("HTTP 429 too many requests").code).toBe("RATE_LIMIT");
   });
 
+  it("keeps Instagram comment diagnostics consistent across session and timeout failures", () => {
+    expect(
+      classifyScrapingFailure(
+        "comment rejected [session_id=ig-2; failure_code=access_denied]",
+      ).code,
+    ).toBe("LOGIN_REQUIRED");
+    expect(
+      classifyScrapingFailure(
+        "comment malformed [session_id=ig-3; failure_code=malformed_response]",
+      ).code,
+    ).toBe("API_CHANGED");
+    expect(classifyScrapingFailure("SCRAPE_EXECUTION_TIMEOUT: instagram comment job")).toEqual({
+      code: "TIMEOUT",
+      retryable: true,
+      platformOffline: false,
+    });
+  });
+
   it("classifies an explicit provider cooldown as a retryable rate limit", () => {
     expect(classifyScrapingFailure("Twitter discovery PROVIDER_COOLDOWN")).toEqual({
       code: "RATE_LIMIT",

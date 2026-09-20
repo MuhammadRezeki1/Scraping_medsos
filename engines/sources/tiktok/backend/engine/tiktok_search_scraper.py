@@ -55,8 +55,14 @@ KEYWORD_SEARCH_BUDGET_SECONDS = max(
     90,
     int(os.getenv("TIKTOK_KEYWORD_SEARCH_BUDGET_SECONDS", "180")),
 )
-QUERY_GAP_MIN = max(0.5, float(os.getenv("TIKTOK_QUERY_GAP_MIN", "1.2")))
-QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "2.4")))
+QUERY_GAP_MIN = max(1.0, float(os.getenv("TIKTOK_QUERY_GAP_MIN", "8")))
+QUERY_GAP_MAX = max(QUERY_GAP_MIN, float(os.getenv("TIKTOK_QUERY_GAP_MAX", "15")))
+RECOVERY_RETRIEVAL_MODE = os.getenv(
+    "TIKTOK_RECOVERY_RETRIEVAL_MODE",
+    "page_only",
+).strip().lower()
+if RECOVERY_RETRIEVAL_MODE not in {"page_only", "hybrid"}:
+    RECOVERY_RETRIEVAL_MODE = "page_only"
 CDP_FETCH_TIMEOUT_MS = min(
     30_000,
     max(5_000, int(os.getenv("TIKTOK_CDP_FETCH_TIMEOUT_MS", "15000"))),
@@ -151,6 +157,8 @@ PRIORITY_MEDIA_ACCOUNT_LIST = [
 PRIORITY_MEDIA_ACCOUNTS = set(PRIORITY_MEDIA_ACCOUNT_LIST)
 
 SEARCH_CONCEPT_ALIASES = {
+    "prabowo": ["presiden prabowo", "prabowo subianto"],
+    "mbg": ["makan bergizi gratis"],
     "kkb": ["kelompok kriminal bersenjata", "kelompok separatis bersenjata"],
     "demonstrasi": ["demo"],
     "demo": ["demonstrasi"],
@@ -163,6 +171,51 @@ SEARCH_CONCEPT_ALIASES = {
     "perampasan": ["perampas", "rampas"],
     "perampas": ["perampasan", "rampas"],
 }
+
+# Only curated aliases are allowed to broaden a scheduler search. These are
+# identity/concept equivalents, not speculative related words. Relevance is
+# still decided later by Core API required-term validation.
+SEARCH_ENTITY_PROFILES = {
+    "haji isam": {
+        "aliases": ["Andi Syamsuddin Arsyad"],
+        "contexts": ["Jhonlin", "BYAN"],
+    },
+    "prabowo": {
+        "aliases": ["Presiden Prabowo", "Prabowo Subianto"],
+        "contexts": [],
+    },
+}
+
+SEARCH_ISSUE_PROFILES = {
+    "karhutla": [
+        "kebakaran hutan dan lahan",
+        "kebakaran hutan",
+        "kebakaran lahan",
+        "titik api",
+    ],
+    "mbg": ["makan bergizi gratis"],
+    "megathrust": ["mega thrust"],
+    "perampasan": ["perampas", "rampas"],
+}
+
+# Sub-regions retain their parent location in generated queries so an issue +
+# location request never degrades into a location-free issue search.
+SEARCH_LOCATION_PROFILES = {
+    "riau": [
+        "Pekanbaru",
+        "Dumai",
+        "Bengkalis",
+        "Kampar",
+        "Pelalawan",
+        "Siak",
+        "Rokan Hilir",
+    ],
+    "indonesia": [],
+    "papua": [],
+    "jakarta": [],
+}
+
+TIERED_QUERY_LEVEL_LIMIT = 6
 
 
 def _canonical_media_account(username: object) -> str:
@@ -201,6 +254,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
     def __exit__(self, *_):
         self.close()
+
 
     # ════════════════════════════════════════════════════════════
     # BROWSER SETUP
@@ -338,6 +392,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             self.page.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=30000)
             time.sleep(random.uniform(2, 3.5))
         self._close_popups()
+
 
         if "login" in self.page.url:
             self.close()
@@ -873,25 +928,46 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 before_posts = len(posts)
                 scroll_state = self.page.evaluate("""() => {
                     const main = document.querySelector('main');
-                    const candidates = [main, ...document.querySelectorAll('div')].filter(Boolean);
-                    const target = candidates.find((node) => {
+                    const root = document.scrollingElement || document.documentElement;
+                    const nodes = [root, main, ...document.querySelectorAll('main, section, div')]
+                        .filter((node, index, all) => node && all.indexOf(node) === index);
+                    const candidates = nodes.map((node) => {
                         const style = getComputedStyle(node);
-                        return (style.overflowY === 'auto' || style.overflowY === 'scroll')
-                            && node.scrollHeight > node.clientHeight + 200
-                            && (node === main || node.querySelector('a[href*="/video/"]'));
-                    });
-                    if (!target) return {found: false};
+                        const rect = node === root
+                            ? {left: 0, top: 0, right: innerWidth, bottom: innerHeight,
+                               width: innerWidth, height: innerHeight}
+                            : node.getBoundingClientRect();
+                        const videos = node.querySelectorAll?.('a[href*="/video/"]').length || 0;
+                        const scrollable = node === root
+                            || style.overflowY === 'auto'
+                            || style.overflowY === 'scroll';
+                        const visible = rect.width >= Math.min(420, innerWidth * 0.45)
+                            && rect.height >= Math.min(320, innerHeight * 0.45)
+                            && rect.right > 0 && rect.bottom > 0
+                            && rect.left < innerWidth && rect.top < innerHeight;
+                        return {
+                            node, rect, videos, scrollable, visible,
+                            range: Math.max(0, node.scrollHeight - node.clientHeight),
+                        };
+                    }).filter((item) => item.scrollable && item.visible && item.range > 150)
+                      .sort((a, b) => (b.videos - a.videos) || (b.range - a.range));
+                    const selected = candidates[0];
+                    if (!selected) return {found: false};
+                    const target = selected.node;
                     document.querySelectorAll('[data-sios-search-scroll-target]')
                         .forEach((node) => node.removeAttribute('data-sios-search-scroll-target'));
                     target.setAttribute('data-sios-search-scroll-target', 'true');
-                    const rect = target.getBoundingClientRect();
+                    const rect = selected.rect;
                     return {
                         found: true,
                         before: target.scrollTop,
                         scrollHeight: target.scrollHeight,
                         clientHeight: target.clientHeight,
-                        x: Math.max(1, rect.left + Math.min(rect.width - 1, rect.width * 0.65)),
-                        y: Math.max(1, rect.top + Math.min(rect.height - 1, rect.height * 0.75)),
+                        domVideos: selected.videos,
+                        x: Math.min(innerWidth - 40,
+                            Math.max(360, rect.left + rect.width * 0.58)),
+                        y: Math.min(innerHeight - 40,
+                            Math.max(260, rect.top + rect.height * 0.72)),
                     };
                 }""")
                 if scroll_state and scroll_state.get("found"):
@@ -901,13 +977,15 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                             float(scroll_state.get("x", 1000) or 1000),
                             float(scroll_state.get("y", 450) or 450),
                         )
-                        mouse.wheel(0, random.randint(750, 950))
+                        for _ in range(random.randint(4, 6)):
+                            mouse.wheel(0, random.randint(280, 460))
+                            _wait_page(0.3, 0.6)
                     else:
                         self.page.evaluate("""() => {
                             const target = document.querySelector(
                                 '[data-sios-search-scroll-target="true"]'
                             );
-                            if (target) target.scrollTop += Math.max(750, target.clientHeight * 1.45);
+                            if (target) target.scrollTop += Math.max(900, target.clientHeight * 0.9);
                         }""")
                 else:
                     # TikTok occasionally makes the document itself the scroll
@@ -919,6 +997,34 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                         const amount = Math.max(750, window.innerHeight * 1.25);
                         window.scrollBy({top: amount, behavior: 'instant'});
                         if (root && root.scrollTop === 0) root.scrollTop += amount;
+                    }""")
+                movement = self.page.evaluate("""() => {
+                    const target = document.querySelector(
+                        '[data-sios-search-scroll-target="true"]'
+                    ) || document.scrollingElement || document.documentElement;
+                    return {after: target?.scrollTop || 0, clientHeight: target?.clientHeight || 0};
+                }""")
+                before_scroll = float((scroll_state or {}).get("before", 0) or 0)
+                after_scroll = float((movement or {}).get("after", 0) or 0)
+                min_progress = min(
+                    180.0,
+                    float((scroll_state or {}).get("clientHeight", 0) or 0) * 0.2,
+                )
+                if after_scroll - before_scroll < min_progress:
+                    self.page.evaluate("""() => {
+                        const target = document.querySelector(
+                            '[data-sios-search-scroll-target="true"]'
+                        ) || document.scrollingElement || document.documentElement;
+                        const videos = [...document.querySelectorAll('a[href*="/video/"]')];
+                        const lastVideo = videos.at(-1);
+                        if (lastVideo) {
+                            lastVideo.scrollIntoView({behavior: 'smooth', block: 'end'});
+                        }
+                        target?.scrollBy({
+                            top: Math.max(900, (target.clientHeight || innerHeight) * 0.9),
+                            behavior: 'smooth',
+                        });
+                        target?.dispatchEvent(new Event('scroll', {bubbles: true}));
                     }""")
                 _wait_page(
                     SEARCH_PAGE_SCROLL_WAIT_MIN_SECONDS,
@@ -982,6 +1088,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         query: str,
         max_posts: int,
         search_type: str = "general",
+        search_mode: str = "Top",
         deadline: Optional[float] = None,
         continuation_state: Optional[Dict] = None,
     ) -> List[Dict]:
@@ -990,6 +1097,8 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         search_type: 'general' | 'video'
         """
         print(Fore.CYAN + f"   📡 [Strategy 2: Search API] '{query}'")
+        normalized_mode = "Latest" if str(search_mode).lower() == "latest" else "Top"
+        sort_type = 2 if normalized_mode == "Latest" else 0
         posts:   List[Dict] = []
         seen:    set        = set()
         state = continuation_state if isinstance(continuation_state, dict) else {}
@@ -1029,6 +1138,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 f"&offset={offset}"
                 f"&count=20"
                 f"&search_id={quote(search_id)}"
+                f"&sort_type={sort_type}"
                 f"&aid=1988"
                 f"&app_language=id-ID"
             )
@@ -1056,6 +1166,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     "exhausted": exhausted,
                     "consecutive_empty_pages": consecutive_empty_pages,
                     "pages": starting_pages + page_num,
+                    "search_mode": normalized_mode,
                 })
                 if exhausted:
                     break
@@ -1096,6 +1207,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 "exhausted": exhausted,
                 "consecutive_empty_pages": consecutive_empty_pages,
                 "pages": starting_pages + page_num,
+                "search_mode": normalized_mode,
             })
             if exhausted:
                 break
@@ -1375,6 +1487,192 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         return unique
 
     @staticmethod
+    def _query_contains(normalized_query: str, concept: str) -> bool:
+        normalized_concept = " ".join(
+            re.findall(r"[a-z0-9]+", str(concept or "").lower())
+        )
+        return bool(
+            normalized_concept
+            and f" {normalized_concept} " in f" {normalized_query} "
+        )
+
+    @classmethod
+    def _classify_keyword(cls, keyword: str) -> Dict[str, object]:
+        phrase = " ".join(re.findall(r"[A-Za-z0-9]+", keyword)).strip()
+        normalized = phrase.lower()
+        issue = next(
+            (
+                concept
+                for concept in SEARCH_ISSUE_PROFILES
+                if cls._query_contains(normalized, concept)
+            ),
+            "",
+        )
+        location = next(
+            (
+                concept
+                for concept in SEARCH_LOCATION_PROFILES
+                if cls._query_contains(normalized, concept)
+            ),
+            "",
+        )
+        entity = next(
+            (
+                concept
+                for concept in SEARCH_ENTITY_PROFILES
+                if cls._query_contains(normalized, concept)
+            ),
+            "",
+        )
+        original_tokens = re.findall(r"[A-Za-z0-9]+", keyword)
+        looks_like_named_entity = (
+            len(original_tokens) >= 2
+            and all(token[:1].isupper() for token in original_tokens if token)
+        )
+        if issue and location:
+            kind = "issue_location"
+        elif issue and entity:
+            kind = "issue_entity"
+        elif entity or looks_like_named_entity:
+            kind = "entity"
+        else:
+            kind = "special_phrase"
+        return {
+            "kind": kind,
+            "phrase": phrase,
+            "normalized": normalized,
+            "issue": issue,
+            "location": location,
+            "entity": entity or (normalized if kind == "entity" else ""),
+        }
+
+    @classmethod
+    def _tiered_keyword_query_plan(
+        cls,
+        keyword: str,
+        tiered_keyword_variant_round: int = 0,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        classification = cls._classify_keyword(keyword)
+        kind = str(classification["kind"])
+        phrase = str(classification["phrase"])
+        normalized = str(classification["normalized"])
+        compact = re.sub(r"[^a-z0-9]+", "", normalized)
+        levels: Dict[int, List[Tuple[str, str]]] = {
+            1: [(phrase, "Top"), (compact, "Top"), (f"#{compact}", "Top")],
+            2: [(phrase, "Latest")],
+            3: [],
+        }
+
+        if kind == "entity":
+            entity_key = str(classification["entity"])
+            profile = SEARCH_ENTITY_PROFILES.get(entity_key, {})
+            levels[2].extend(
+                (alias, "Latest") for alias in profile.get("aliases", [])
+            )
+            levels[3].extend(
+                (f"{phrase} {context}", "Latest")
+                for context in profile.get("contexts", [])
+            )
+        elif kind == "issue_location":
+            issue = str(classification["issue"])
+            location = str(classification["location"])
+            levels[2].extend(
+                (f"{alias} {location}", "Latest")
+                for alias in SEARCH_ISSUE_PROFILES.get(issue, [])
+            )
+            levels[3].extend(
+                (f"{issue} {subregion} {location}", "Latest")
+                for subregion in SEARCH_LOCATION_PROFILES.get(location, [])
+            )
+        elif kind == "issue_entity":
+            issue = str(classification["issue"])
+            entity = str(classification["entity"])
+            levels[2].extend(
+                (f"{entity} {alias}", "Latest")
+                for alias in SEARCH_ISSUE_PROFILES.get(issue, [])
+            )
+            entity_profile = SEARCH_ENTITY_PROFILES.get(entity, {})
+            levels[2].extend(
+                (f"{alias} {issue}", "Latest")
+                for alias in entity_profile.get("aliases", [])
+            )
+            levels[3].extend(
+                (f"{phrase} {context}", "Latest")
+                for context in entity_profile.get("contexts", [])
+            )
+        else:
+            terms = [token for token in normalized.split() if token != "and"]
+            for index, term in enumerate(terms):
+                for alias in SEARCH_CONCEPT_ALIASES.get(term, []):
+                    expanded = list(terms)
+                    expanded[index] = alias
+                    levels[2].append((" ".join(expanded), "Latest"))
+
+        seen = set()
+        normalized_levels: Dict[int, List[Dict[str, object]]] = {1: [], 2: [], 3: []}
+        for level in (1, 2, 3):
+            for query, mode in levels[level]:
+                clean = " ".join(str(query or "").split()).strip()
+                key = (clean.casefold(), mode.casefold())
+                if not clean or key in seen:
+                    continue
+                seen.add(key)
+                normalized_levels[level].append(
+                    {
+                        "query": clean,
+                        "mode": mode,
+                        "level": level,
+                        "classification": kind,
+                    }
+                )
+                if len(normalized_levels[level]) >= TIERED_QUERY_LEVEL_LIMIT:
+                    break
+
+        selected_level = max(1, min(3, int(tiered_keyword_variant_round or 0) + 1))
+        return kind, normalized_levels[selected_level]
+
+    @staticmethod
+    def _query_cursor_key(query: str, search_mode: str) -> str:
+        clean_query = " ".join(str(query or "").split()).strip()
+        clean_mode = str(search_mode or "Top").strip().lower() or "top"
+        return f"{clean_query} | {clean_mode}"
+
+    @classmethod
+    def _keyword_query_plan(
+        cls,
+        keyword: str,
+        media_only: bool,
+        accounts: List[str],
+        max_posts: int,
+        require_all_terms: bool = False,
+        tiered_keyword_variants: bool = False,
+        tiered_keyword_variant_round: int = 0,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        if tiered_keyword_variants:
+            return cls._tiered_keyword_query_plan(
+                keyword,
+                tiered_keyword_variant_round,
+            )
+        queries = cls._keyword_direct_queries(
+            keyword,
+            media_only,
+            accounts,
+            max_posts,
+            require_all_terms,
+            False,
+            0,
+        )
+        return "legacy", [
+            {
+                "query": query,
+                "mode": "Top",
+                "level": 0,
+                "classification": "legacy",
+            }
+            for query in queries
+        ]
+
+    @staticmethod
     def _keyword_direct_queries(
         keyword: str,
         media_only: bool,
@@ -1388,38 +1686,11 @@ class TikTokSearchScraper(TikTokWarmupMixin):
         normalized = phrase.lower()
         broad_terms = [token for token in normalized.split() if len(token) >= 3]
         if tiered_keyword_variants:
-            # Scheduler TikTok retrieval uses keyword search only. Build a
-            # bounded, context-preserving plan: the complete phrase, then the
-            # two overlapping N-1 windows, followed by validated aliases. A
-            # one-word query is never introduced for a multi-concept request.
-            terms = [
-                token
-                for token in normalized.split()
-                if len(token) >= 2 and token != "and"
-            ]
-            if len(terms) < 2:
-                return TikTokSearchScraper._dedupe_queries([phrase])
-
-            sequences = [terms]
-            if len(terms) >= 3:
-                sequences.extend([terms[:-1], terms[1:]])
-
-            queries = [phrase, *[" ".join(sequence) for sequence in sequences[1:]]]
-            alias_sequences = sequences[1:] + sequences[:1]
-            for sequence in alias_sequences:
-                for index, term in enumerate(sequence):
-                    for alias in SEARCH_CONCEPT_ALIASES.get(term, []):
-                        expanded = list(sequence)
-                        expanded[index] = alias
-                        queries.append(" ".join(expanded))
-
-            plan = TikTokSearchScraper._dedupe_queries(queries)[:6]
-            selected_round = max(0, min(int(tiered_keyword_variant_round or 0), len(plan) - 1))
-            # One actor run executes exactly one contextual variant. Primary
-            # uses the complete phrase (round 0); scheduler/Dataset recovery
-            # advances the cursor. This preserves recall without multiplying
-            # six searches inside one authenticated browser session.
-            return [plan[selected_round]]
+            _, plan = TikTokSearchScraper._tiered_keyword_query_plan(
+                keyword,
+                tiered_keyword_variant_round,
+            )
+            return [str(item["query"]) for item in plan]
         if not media_only:
             if require_all_terms and len(broad_terms) >= 2:
                 compact = "".join(broad_terms)
@@ -1775,7 +2046,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 if _canonical_media_account(username) in PRIORITY_MEDIA_ACCOUNTS
             ] or list(PRIORITY_MEDIA_ACCOUNT_LIST)
             allowed_media = set(configured_accounts)
-            direct_queries = self._keyword_direct_queries(
+            keyword_classification, query_plan = self._keyword_query_plan(
                 kw,
                 media_only,
                 configured_accounts,
@@ -1792,9 +2063,12 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 ),
                 "collection_scope": "all_available",
                 "date_filter_applied": False,
-                "planned_queries": direct_queries,
+                "keyword_classification": keyword_classification,
+                "planned_queries": [str(item["query"]) for item in query_plan],
+                "planned_query_lanes": list(query_plan),
                 "executed_queries": 0,
                 "budget_seconds": KEYWORD_SEARCH_BUDGET_SECONDS,
+                "recovery_retrieval_mode": RECOVERY_RETRIEVAL_MODE,
                 "cursor_watermarks": cursor_watermarks,
             }
 
@@ -1837,11 +2111,40 @@ class TikTokSearchScraper(TikTokWarmupMixin):
 
             self.initialize_browser()
             if "amran" in normalized_query and "gula" in normalized_query:
-                direct_queries.append("mentan amran pabrik gula")
+                query_plan.append({
+                    "query": "mentan amran pabrik gula",
+                    "mode": "Top",
+                    "level": 0,
+                    "classification": "legacy",
+                })
             if "gula" in normalized_query and "tebu" in normalized_query:
-                direct_queries.append("pabrik gula kebun tebu")
-            unique_direct_queries = self._dedupe_queries(direct_queries)
-            for query_index, direct_query in enumerate(unique_direct_queries):
+                query_plan.append({
+                    "query": "pabrik gula kebun tebu",
+                    "mode": "Top",
+                    "level": 0,
+                    "classification": "legacy",
+                })
+            unique_query_plan: List[Dict[str, object]] = []
+            planned_lane_keys = set()
+            for lane in query_plan:
+                direct_query = " ".join(str(lane.get("query") or "").split()).strip()
+                search_mode = (
+                    "Latest"
+                    if str(lane.get("mode") or "Top").lower() == "latest"
+                    else "Top"
+                )
+                lane_key = self._query_cursor_key(direct_query, search_mode).casefold()
+                if not direct_query or lane_key in planned_lane_keys:
+                    continue
+                planned_lane_keys.add(lane_key)
+                unique_query_plan.append({**lane, "query": direct_query, "mode": search_mode})
+            result["search_diagnostics"]["planned_queries"] = [
+                str(item["query"]) for item in unique_query_plan
+            ]
+            result["search_diagnostics"]["planned_query_lanes"] = list(unique_query_plan)
+            for query_index, query_lane in enumerate(unique_query_plan):
+                direct_query = str(query_lane["query"])
+                search_mode = str(query_lane["mode"])
                 if time.monotonic() >= search_deadline:
                     print(
                         Fore.YELLOW
@@ -1856,16 +2159,36 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 )
                 if media_only and trusted_count >= max_posts:
                     break
-                query_state = cursor_watermarks.setdefault(direct_query, {})
-                # Continuations created by the retired Video strategy are not
-                # valid cursors for Top results. Reset them once, then preserve
-                # Top pagination normally across recovery rounds.
-                if query_state.get("retrieval_scope") != "top":
+                cursor_key = self._query_cursor_key(direct_query, search_mode)
+                # Migrate a legacy Top-only cursor once. New state is always
+                # isolated by query + mode so an exhausted Top lane cannot
+                # suppress the same phrase in Latest mode.
+                if (
+                    cursor_key not in cursor_watermarks
+                    and search_mode == "Top"
+                    and isinstance(cursor_watermarks.get(direct_query), dict)
+                ):
+                    cursor_watermarks[cursor_key] = dict(cursor_watermarks[direct_query])
+                query_state = cursor_watermarks.setdefault(cursor_key, {})
+                is_recovery_round = (
+                    tiered_keyword_variants
+                    and int(tiered_keyword_variant_round or 0) > 0
+                )
+                page_only_recovery = (
+                    is_recovery_round
+                    and RECOVERY_RETRIEVAL_MODE == "page_only"
+                )
+                expected_scope = search_mode.lower()
+                if is_recovery_round:
+                    expected_scope += f":{RECOVERY_RETRIEVAL_MODE}"
+                if query_state.get("retrieval_scope") != expected_scope:
                     query_state.clear()
-                    query_state["retrieval_scope"] = "top"
+                    query_state["retrieval_scope"] = expected_scope
                 if query_state.get("exhausted") is True:
                     result["searched_sources"].append({
                         "query": direct_query[:80],
+                        "mode": search_mode,
+                        "cursor_key": cursor_key,
                         "method": f"{query_state.get('retrieval_method') or 'search_api'}_cursor",
                         "fetched": 0,
                         "requested_limit": 0,
@@ -1879,34 +2202,53 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     or query_state.get("search_id")
                     or query_state.get("pages")
                 )
-                print(Fore.CYAN + f"\n   [Direct Search API] '{direct_query}'...")
+                if not page_only_recovery:
+                    print(
+                        Fore.CYAN
+                        + f"\n   [Direct Search API/{search_mode}] '{direct_query}'..."
+                    )
                 remaining = max(5, max_posts - trusted_count)
                 query_limit = remaining
                 query_deadline = search_deadline
                 if require_all_terms:
                     query_limit = min(remaining, max(30, min(90, (max_posts + 3) // 4)))
-                    queries_left = max(1, len(unique_direct_queries) - query_index)
+                    queries_left = max(1, len(unique_query_plan) - query_index)
                     remaining_seconds = max(5.0, search_deadline - time.monotonic())
                     query_deadline = min(
                         search_deadline,
                         time.monotonic() + max(12.0, remaining_seconds / queries_left),
                     )
                 query_started_at = time.monotonic()
-                # Use Top/mixed search only. The Video route is intentionally
-                # retired because it can render cards while returning no
-                # consumable item-search payload to the actor.
-                direct_posts = self._fetch_via_search_api(
-                    direct_query,
-                    query_limit,
-                    search_type="general",
-                    deadline=query_deadline,
-                    continuation_state=query_state,
+                # Use signed general search with an explicit Top/Latest sort.
+                # The Video route is intentionally retired because it can
+                # render cards while returning no consumable item-search
+                # payload to the actor.
+                api_posts = (
+                    []
+                    if page_only_recovery
+                    else self._fetch_via_search_api(
+                        direct_query,
+                        query_limit,
+                        search_type="general",
+                        search_mode=search_mode,
+                        deadline=query_deadline,
+                        continuation_state=query_state,
+                    )
                 )
-                retrieval_method = "top_search_api"
+                direct_posts = list(api_posts)
+                api_fetched = len(api_posts)
+                page_fetched = 0
+                page_scroll_used = False
+                retrieval_method = (
+                    "top_page_human_scroll"
+                    if page_only_recovery
+                    else f"{search_mode.lower()}_search_api"
+                )
                 query_state["retrieval_method"] = retrieval_method
                 allow_page_fallback = (
-                    not direct_posts
+                    not api_posts
                     and query_index == 0
+                    and search_mode == "Top"
                     and (not tiered_keyword_variants or int(tiered_keyword_variant_round or 0) == 0)
                     and time.monotonic() < query_deadline
                 )
@@ -1924,11 +2266,65 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     )
                     retrieval_method = "top_page_fallback"
                     query_state["retrieval_method"] = retrieval_method
-                added_direct = _add(direct_posts, f"direct_{direct_query[:20]}")
+                    page_fetched = len(direct_posts)
+
+                # Recovery uses the browser Top page for every still-needed
+                # query. In hybrid mode this supplements the signed API lane;
+                # in page-only mode it is the sole source. The page lane owns
+                # a nested cursor so its scroll watermark cannot corrupt an
+                # API offset/search_id cursor. Sources are deduplicated later
+                # by video_id in _add().
+                recovery_page_scroll = (
+                    is_recovery_round
+                    and len(agg) < max_posts
+                    and time.monotonic() < query_deadline
+                )
+                if recovery_page_scroll:
+                    page_state = query_state.setdefault("top_page_scroll", {})
+                    if not isinstance(page_state, dict):
+                        page_state = {}
+                        query_state["top_page_scroll"] = page_state
+                    if page_state.get("exhausted") is not True:
+                        page_scroll_used = True
+                        page_limit = (
+                            max(5, max_posts - len(agg))
+                            if page_only_recovery
+                            else max(5, min(query_limit, max_posts - len(agg)))
+                        )
+                        print(
+                            Fore.CYAN
+                            + f"   [Recovery Top Page/Human Scroll] '{direct_query}'..."
+                        )
+                        page_posts = self._fetch_via_search_page(
+                            direct_query,
+                            page_limit,
+                            deadline=query_deadline,
+                            continuation_state=page_state,
+                        )
+                        page_fetched = len(page_posts)
+                        direct_posts.extend(page_posts)
+                        retrieval_method = (
+                            "top_page_human_scroll"
+                            if page_only_recovery
+                            else f"{retrieval_method}+top_page_scroll"
+                        )
+                        query_state["retrieval_method"] = retrieval_method
+                        if page_only_recovery:
+                            query_state["pages"] = int(page_state.get("pages", 0) or 0)
+                            query_state["exhausted"] = page_state.get("exhausted") is True
+                added_direct = _add(
+                    direct_posts,
+                    f"direct_{search_mode.lower()}_{direct_query[:20]}",
+                )
                 result["searched_sources"].append({
                     "query": direct_query[:80],
+                    "mode": search_mode,
+                    "cursor_key": cursor_key,
                     "method": retrieval_method,
                     "fetched": added_direct,
+                    "api_fetched": api_fetched,
+                    "page_fetched": page_fetched,
+                    "page_scroll_used": page_scroll_used,
                     "requested_limit": query_limit,
                     "duration_ms": round((time.monotonic() - query_started_at) * 1000),
                     "resumed": resumed_from_cursor,
@@ -1941,7 +2337,23 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                     Fore.CYAN
                     + f"   +{added_direct} posts dari direct search (total: {len(agg)})"
                 )
-                time.sleep(random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX))
+                has_next_query = query_index < len(unique_query_plan) - 1
+                target_filled = (
+                    len(agg) >= max_posts
+                    if not media_only
+                    else sum(
+                        _canonical_media_account(post.get("username")) in allowed_media
+                        for post in agg
+                    )
+                    >= max_posts
+                )
+                if has_next_query and not target_filled:
+                    cooldown_seconds = random.uniform(QUERY_GAP_MIN, QUERY_GAP_MAX)
+                    print(
+                        Fore.CYAN
+                        + f"   Cooldown antar-query {cooldown_seconds:.1f} detik"
+                    )
+                    time.sleep(cooldown_seconds)
 
             if (
                 not media_only
@@ -2026,14 +2438,29 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             target_reached = len(agg) >= max_posts
             empty = len(agg) == 0
             executed_states = [
-                cursor_watermarks.get(query, {})
-                for query in unique_direct_queries
-                if isinstance(cursor_watermarks.get(query), dict)
-                and int(cursor_watermarks.get(query, {}).get("pages", 0) or 0) > 0
+                cursor_watermarks.get(
+                    self._query_cursor_key(str(lane["query"]), str(lane["mode"])),
+                    {},
+                )
+                for lane in unique_query_plan
+                if isinstance(
+                    cursor_watermarks.get(
+                        self._query_cursor_key(str(lane["query"]), str(lane["mode"])),
+                    ),
+                    dict,
+                )
+                and int(
+                    cursor_watermarks.get(
+                        self._query_cursor_key(str(lane["query"]), str(lane["mode"])),
+                        {},
+                    ).get("pages", 0)
+                    or 0
+                )
+                > 0
             ]
             source_exhausted = (
                 not deadline_reached
-                and len(executed_states) == len(unique_direct_queries)
+                and len(executed_states) == len(unique_query_plan)
                 and bool(executed_states)
                 and all(state.get("exhausted") is True for state in executed_states)
             )

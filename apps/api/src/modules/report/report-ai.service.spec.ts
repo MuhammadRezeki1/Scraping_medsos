@@ -641,7 +641,8 @@ describe("ReportAiService", () => {
       sourceCount: 1,
     });
 
-    expect(result.issues).toContain("TNI");
+    expect(result.issues.some((issue) => issue.includes("TNI"))).toBe(true);
+    expect(result.issues[0]).not.toContain("Bukti dari JSON:");
     expect(result.sourceOverview.join(" ")).toContain("INSTAGRAM");
     expect(result.controversialCommentInsights.join(" ")).toContain("Tukin TNI perlu diperhatikan");
   });
@@ -661,10 +662,10 @@ describe("ReportAiService", () => {
     });
 
     const findings = result.findings.join(" ");
-    expect(findings).toContain("Fakta INSTAGRAM");
-    expect(findings).toContain("Fakta TIKTOK");
-    expect(findings).toContain("Fakta TWITTER");
-    expect(findings).toContain("Fakta NEWS");
+    expect(findings).toContain("INSTAGRAM menunjukkan");
+    expect(findings).toContain("TIKTOK menunjukkan");
+    expect(findings).toContain("TWITTER menunjukkan");
+    expect(findings).toContain("NEWS menunjukkan");
     expect(findings).not.toContain("Instagram.. Dasar");
   });
 
@@ -681,7 +682,9 @@ describe("ReportAiService", () => {
       sourceCount: 3,
     });
 
-    const instagramFinding = result.findings.find((finding) => finding.includes("Fakta INSTAGRAM"));
+    const instagramFinding = result.findings.find((finding) =>
+      finding.includes("INSTAGRAM menunjukkan"),
+    );
     expect(instagramFinding).toContain("Prabowo Subianto");
     expect(instagramFinding).toContain("https://instagram.test/relevant");
     expect(instagramFinding).not.toContain("kebakaran kapal");
@@ -1149,7 +1152,7 @@ describe("ReportAiService", () => {
     expect(result.proAnalysis).toContain("1 komentar");
     expect(result.kontraAnalysis).toContain("1 komentar");
     expect(result.neutralAnalysis).toContain("1 komentar");
-    expect(result.keyDifferences).toHaveLength(2);
+    expect(result.keyDifferences).toHaveLength(3);
   });
 
   it("uses AI assignments and hydrates the original comment data", async () => {
@@ -1625,6 +1628,7 @@ describe("ReportAiService", () => {
                   findings: [
                     "Unggahan publik menyoroti operasi pemadaman di sejumlah wilayah Riau.",
                     "INTERMEDIATE status=degraded",
+                    "Bukti dari JSON menunjukkan klaim internal yang tidak boleh tampil.",
                   ],
                   sentiment: "campuran",
                   recommendations: [
@@ -1653,6 +1657,8 @@ describe("ReportAiService", () => {
     expect(result.findings).toEqual([
       "Unggahan publik menyoroti operasi pemadaman di sejumlah wilayah Riau.",
     ]);
-    expect(serialized).not.toMatch(/batchId|status=success|INTERMEDIATE|SOURCE_TEXT|raw internal/);
+    expect(serialized).not.toMatch(
+      /batchId|status=success|INTERMEDIATE|SOURCE_TEXT|raw internal|Bukti dari JSON/,
+    );
   });
 });

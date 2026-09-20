@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $siosRoot = Split-Path -Parent $PSScriptRoot
 $runtimeLogDirectory = Join-Path $siosRoot ".runtime-logs"
 $startupLog = Join-Path $runtimeLogDirectory "startup.log"
-$nodeExecutable = "C:\Program Files\nodejs\node.exe"
+$nodeExecutable = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 $dockerExecutable = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
 
 New-Item -ItemType Directory -Path $runtimeLogDirectory -Force | Out-Null
@@ -182,8 +182,8 @@ function Start-SiosCloudflareTunnel {
 if (-not $dockerExecutable) {
   throw "docker.exe was not found"
 }
-if (-not (Test-Path -LiteralPath $nodeExecutable)) {
-  throw "Node.js was not found at $nodeExecutable"
+if (-not $nodeExecutable -or -not (Test-Path -LiteralPath $nodeExecutable)) {
+  throw "node.exe was not found on PATH"
 }
 
 Set-Location -LiteralPath $siosRoot
@@ -214,10 +214,18 @@ if (-not $dockerReady) {
 
 & $dockerExecutable compose `
   --env-file (Join-Path $siosRoot ".env") `
-  -f (Join-Path $siosRoot "infrastructure\docker-compose.local.yml") `
-  up -d postgres redis rabbitmq
+  -f (Join-Path $siosRoot "infrastructure\docker-compose.yml") `
+  up -d postgres
 if ($LASTEXITCODE -ne 0) {
-  throw "Core Docker services failed to start"
+  throw "PostgreSQL Docker service failed to start"
+}
+
+& $dockerExecutable compose `
+  --env-file (Join-Path $siosRoot ".env") `
+  -f (Join-Path $siosRoot "compose.yml") `
+  up -d redis rabbitmq
+if ($LASTEXITCODE -ne 0) {
+  throw "Redis or RabbitMQ Docker service failed to start"
 }
 
 if ($StartEngines -and -not $SkipEngineRecovery) {
@@ -266,6 +274,8 @@ Start-NodeService `
 
 & powershell.exe `
   -NoProfile `
+  -NonInteractive `
+  -WindowStyle Hidden `
   -ExecutionPolicy Bypass `
   -File (Join-Path $siosRoot "tools\repair-sios-web.ps1")
 if ($LASTEXITCODE -ne 0) {

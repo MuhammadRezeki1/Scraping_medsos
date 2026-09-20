@@ -167,7 +167,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(maximum_active, 2)
         self.assertEqual(result.diagnostics["sessionConcurrency"], 2)
 
-    async def test_five_sessions_execute_simple_keyword_variants_concurrently(self) -> None:
+    async def test_search_caps_simple_keyword_variants_at_two_concurrent_sessions(self) -> None:
         service = self.service()
         service._search_queue_cooldown = AsyncMock(return_value=None)
         active = 0
@@ -187,12 +187,12 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
             "BEMUI",
             limit=10,
             search_scope="broad",
-            session_concurrency=5,
+            session_concurrency=3,
             use_all_sessions=True,
         )
 
-        self.assertEqual(maximum_active, 5)
-        self.assertEqual(result.diagnostics["sessionConcurrency"], 5)
+        self.assertEqual(maximum_active, 2)
+        self.assertEqual(result.diagnostics["sessionConcurrency"], 2)
         self.assertTrue(result.diagnostics["useAllSessions"])
 
     async def test_two_active_sessions_each_receive_the_full_candidate_limit(self) -> None:
@@ -210,7 +210,7 @@ class TwitterSearchTests(unittest.IsolatedAsyncioTestCase):
             "Jokowi Gibran",
             limit=3,
             search_scope="broad",
-            session_concurrency=5,
+            session_concurrency=3,
             use_all_sessions=True,
         )
 

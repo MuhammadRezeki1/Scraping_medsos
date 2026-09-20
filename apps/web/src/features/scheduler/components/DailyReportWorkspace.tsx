@@ -183,12 +183,13 @@ export function DailyReportWorkspace({
     const visibleSources = allSources.filter((source) => {
       if (hasFinalSnapshot) return true;
       const filter = displayFilters?.[source.platform.toLowerCase()];
-      return (
-        (!filter?.minLikes || source.likesCount >= filter.minLikes) &&
-        (!filter?.minComments || source.commentsCount >= filter.minComments) &&
-        (!filter?.minViews || source.viewsCount >= filter.minViews) &&
-        (!filter?.minShares || source.sharesCount >= filter.minShares)
-      );
+      const alternatives = [
+        filter?.minLikes ? source.likesCount >= filter.minLikes : null,
+        filter?.minComments ? source.commentsCount >= filter.minComments : null,
+        filter?.minViews ? source.viewsCount >= filter.minViews : null,
+        filter?.minShares ? source.sharesCount >= filter.minShares : null,
+      ].filter((value): value is boolean => value !== null);
+      return alternatives.length === 0 || alternatives.some(Boolean);
     });
     const capPerPlatform = (items: ReturnType<typeof normalizeSource>[]) => {
       const counts = new Map<string, number>();

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/features/engine/utils/session-label-target.test.js",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/features/engine/utils/session-label-target.test.js .test-dist/features/scheduler/utils/scheduler-cover-thumbnails.test.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -83,6 +83,7 @@ import { PlatformCard } from "./PlatformCard";
 import { SchedulePresets, FrequencyMode } from "./SchedulePresets";
 import { ExecutionPreviewCard } from "./ExecutionPreviewCard";
 import { SchedulerDateRangePicker } from "./SchedulerDateRangePicker";
+import { ScheduleCoverThumbnails } from "./ScheduleCoverThumbnails";
 import {
   buildSchedulerWhatsAppBrief,
   saveSchedulerExecutivePdf,
@@ -481,7 +482,7 @@ function statusVariant(status: string) {
 
 function statusLabel(status: string) {
   const normalized = status.toUpperCase();
-  if (normalized.includes("PARTIAL")) return "Selesai";
+  if (normalized === "COMPLETED" || normalized.includes("PARTIAL")) return "COMPLETED";
   return status;
 }
 
@@ -2214,7 +2215,8 @@ export function SchedulerView() {
                     </Label>
                     <p className="text-xs leading-5 text-muted-foreground">
                       Hanya menyaring hasil yang ditampilkan di schedule. Pengambilan engine tetap
-                      berjalan seperti biasa.
+                      berjalan seperti biasa. Postingan lolos jika memenuhi salah satu nilai minimum
+                      (Like ATAU Komentar).
                     </p>
                     <div className="space-y-3">
                       {(["instagram", "tiktok", "twitter"] as const).map((platform) => {
@@ -2854,6 +2856,7 @@ export function SchedulerView() {
                               </Badge>
                             ) : null}
                           </button>
+                          <ScheduleCoverThumbnails sources={item.coverSources} />
                           <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs">
                             <p className="font-semibold uppercase text-foreground">
                               {item.triggerType}

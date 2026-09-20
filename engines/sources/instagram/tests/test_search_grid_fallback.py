@@ -10,10 +10,19 @@ ENGINE_ROOT = os.path.abspath(
 )
 sys.path.insert(0, ENGINE_ROOT)
 
-from search_scraper import parse_search_grid_cards  # noqa: E402
+from search_scraper import InstagramSearchScraper, parse_search_grid_cards  # noqa: E402
 
 
 class SearchGridFallbackTests(unittest.TestCase):
+    def test_http_429_is_exposed_as_provider_rate_limit(self) -> None:
+        scraper = InstagramSearchScraper.__new__(InstagramSearchScraper)
+        scraper.session_blocked_reason = ""
+
+        scraper._detect_session_block(429, {"message": "Please wait"}, None)
+
+        self.assertIn("HTTP 429", scraper.session_blocked_reason)
+        self.assertIn("provider cooldown", scraper.session_blocked_reason)
+
     def test_maps_current_keyword_grid_cards_and_deduplicates_shortcodes(self) -> None:
         posts = parse_search_grid_cards(
             [

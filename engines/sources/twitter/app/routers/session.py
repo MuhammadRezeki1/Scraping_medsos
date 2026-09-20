@@ -15,6 +15,11 @@ router = APIRouter(tags=["session"])
 REQUIRED_COOKIES = {"auth_token", "ct0"}
 SESSION_ACCOUNT = "sios-cookie-session"
 MAX_SESSION_SLOTS = 5
+VERIFICATION_RETRY_SECONDS = 60
+TWITTER_VERIFY_URLS = (
+    "https://x.com/i/api/1.1/account/personalization/twitter_interests.json",
+    "https://twitter.com/i/api/1.1/account/personalization/twitter_interests.json",
+)
 
 
 def _session_path() -> Path:
@@ -153,9 +158,13 @@ async def _verify_twitter_account(account_name: str) -> dict[str, Any]:
         }
     client = account.make_client()
     try:
-        response = await client.get(
-            "https://x.com/i/api/1.1/account/personalization/twitter_interests.json"
-        )
+        response = None
+        for url in TWITTER_VERIFY_URLS:
+            response = await client.get(url)
+            if response.status_code < 500:
+                break
+        if response is None:  # defensive; TWITTER_VERIFY_URLS is intentionally non-empty
+            raise RuntimeError("Twitter verification endpoint is not configured")
         try:
             payload = response.json()
         except Exception:
@@ -212,6 +221,56 @@ async def _verify_twitter_account(account_name: str) -> dict[str, Any]:
         await client.aclose()
 
 
+def _verification_retry_due(entry: dict[str, Any]) -> bool:
+    verification_status = str(entry.get("verification_status") or "unchecked")
+    if verification_status == "unchecked":
+        raw_checked_at = str(entry.get("verified_at") or "").strip()
+        if not raw_checked_at:
+            return True
+        try:
+            checked_at = datetime.fromisoformat(raw_checked_at.replace("Z", "+00:00"))
+            if checked_at.tzinfo is None:
+                checked_at = checked_at.replace(tzinfo=timezone.utc)
+            return datetime.now(timezone.utc) >= checked_at.astimezone(timezone.utc) + timedelta(
+                seconds=VERIFICATION_RETRY_SECONDS
+            )
+        except ValueError:
+            return True
+    if str(entry.get("status") or "") != "cooldown":
+        return False
+    raw_until = str(entry.get("cooldown_until") or "").strip()
+    if not raw_until:
+        return False
+    try:
+        cooldown_until = datetime.fromisoformat(raw_until.replace("Z", "+00:00"))
+        if cooldown_until.tzinfo is None:
+            cooldown_until = cooldown_until.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) >= cooldown_until.astimezone(timezone.utc)
+    except ValueError:
+        return False
+
+
+async def _retry_due_twitter_verifications(pool: dict[str, Any]) -> bool:
+    changed = False
+    for entry in pool.get("sessions", []):
+        if not isinstance(entry, dict) or not _verification_retry_due(entry):
+            continue
+        account_name = str(entry.get("account") or "")
+        if not account_name:
+            continue
+        try:
+            result = await _verify_twitter_account(account_name)
+        except Exception:
+            # Session status must remain readable while the account database is
+            # recovering. A later poll will retry the unchecked entry.
+            continue
+        entry.update(result)
+        if result.get("status") != "cooldown":
+            entry.pop("cooldown_until", None)
+        changed = True
+    return changed
+
+
 async def _verify_all_twitter_sessions(pool: dict[str, Any]) -> None:
     for entry in pool.get("sessions", []):
         if not isinstance(entry, dict):
@@ -227,7 +286,10 @@ async def _verify_all_twitter_sessions(pool: dict[str, Any]) -> None:
                 }
             )
             continue
-        entry.update(await _verify_twitter_account(account_name))
+        result = await _verify_twitter_account(account_name)
+        entry.update(result)
+        if result.get("status") != "cooldown":
+            entry.pop("cooldown_until", None)
 
 
 async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -235,6 +297,9 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
     names = sorted({str(item.get("name", "")) for item in cookies if item.get("name")})
     missing = sorted(REQUIRED_COOKIES.difference(names))
     cookie_valid = bool(cookies) and not missing
+    session_pool = _read_pool()
+    if await _retry_due_twitter_verifications(session_pool):
+        _write_pool(session_pool)
     pool_active = 0
     pool_logged_in = 0
     pool_total = 0
@@ -264,7 +329,6 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
     accounts_by_name = {
         str(_account_value(account, "username", "")): account for account in account_rows
     }
-    session_pool = _read_pool()
     sessions = []
     managed_accounts: set[str] = set()
     for entry in session_pool.get("sessions", []):
@@ -276,7 +340,8 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
         account_active = bool(_account_value(account, "active", False)) if account is not None else False
         stored_status = str(entry.get("status") or "")
         active = account_active and stored_status != "invalid"
-        cooldown_until = entry.get("cooldown_until") or (search_cooldown_until if active else None)
+        cooldown_until = entry.get("cooldown_until")
+        session_search_cooldown = search_cooldown_until if active else None
         last_used_at = _account_value(account, "last_used", None)
         verification_status = str(entry.get("verification_status") or "")
         if cooldown_until:
@@ -307,13 +372,29 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
                     if verification_status == "failed"
                     else "Session belum diverifikasi langsung."
                 ),
+                "search_status": (
+                    "cooldown"
+                    if session_search_cooldown
+                    else "ready"
+                    if active
+                    else "invalid"
+                ),
+                "search_cooldown_until": session_search_cooldown,
+                "search_failure_count": int(entry.get("search_failure_count") or 0),
+                "search_verification_message": (
+                    "Pencarian Twitter sedang dibatasi; akan dicoba kembali otomatis."
+                    if session_search_cooldown
+                    else entry.get("search_verification_message")
+                    or "Session siap dipakai untuk pencarian Twitter."
+                ),
             }
         )
     for account_name, account in accounts_by_name.items():
         if not account_name or account_name in managed_accounts:
             continue
         active = bool(_account_value(account, "active", False))
-        cooldown_until = search_cooldown_until if active else None
+        cooldown_until = None
+        session_search_cooldown = search_cooldown_until if active else None
         last_used_at = _account_value(account, "last_used", None)
         verification_status = (
             "failed"
@@ -342,11 +423,32 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
                     if verification_status == "failed"
                     else "Session lama belum diverifikasi langsung."
                 ),
+                "search_status": (
+                    "cooldown"
+                    if session_search_cooldown
+                    else "ready"
+                    if active
+                    else "invalid"
+                ),
+                "search_cooldown_until": session_search_cooldown,
+                "search_failure_count": 0,
+                "search_verification_message": (
+                    "Pencarian Twitter sedang dibatasi; akan dicoba kembali otomatis."
+                    if session_search_cooldown
+                    else "Session siap dipakai untuk pencarian Twitter."
+                ),
             }
         )
     active_session_id = next((item["id"] for item in sessions if item["active"]), None)
     healthy_session_count = sum(
         1 for item in sessions if item.get("verification_status") == "verified"
+    )
+    search_healthy_session_count = sum(
+        1
+        for item in sessions
+        if item.get("verification_status") == "verified"
+        and item.get("status") == "ready"
+        and item.get("search_status") == "ready"
     )
     total_session_count = len(sessions)
     overall_status = (
@@ -379,6 +481,7 @@ async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]
             "sessions": sessions,
             "status": overall_status,
             "healthy_session_count": healthy_session_count,
+            "search_healthy_session_count": search_healthy_session_count,
             "total_session_count": total_session_count,
             "slot_limit": MAX_SESSION_SLOTS,
         },
@@ -490,6 +593,10 @@ async def save_session(
             "verification_status": "unchecked",
             "verified_at": None,
             "verification_message": "Session baru belum diverifikasi langsung.",
+            "search_status": "ready",
+            "search_failure_count": 0,
+            "search_cooldown_until": None,
+            "search_verification_message": "Pencarian belum diuji.",
         }
     )
     pool["sessions"] = sessions

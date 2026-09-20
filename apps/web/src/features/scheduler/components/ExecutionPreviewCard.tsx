@@ -112,7 +112,7 @@ export function ExecutionPreviewCard({
       filter.minShares ? `share ≥ ${filter.minShares}` : "",
     ].filter(Boolean);
     return values.length > 0
-      ? [`${platform === "twitter" ? "X" : platform}: ${values.join(", ")}`]
+      ? [`${platform === "twitter" ? "X" : platform}: ${values.join(" ATAU ")}`]
       : [];
   });
 

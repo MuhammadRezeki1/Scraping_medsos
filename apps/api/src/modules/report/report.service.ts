@@ -873,23 +873,7 @@ export class ReportService {
     if (options.requireLiveAi && commentStance) {
       this.assertLiveAiResult("analisis pro dan kontra", commentStance);
     }
-    const stanceText = commentStance
-      ? [
-          "HASIL_PRO_KONTRA",
-          JSON.stringify({
-            overview: commentStance.overview,
-            proAnalysis: commentStance.proAnalysis,
-            kontraAnalysis: commentStance.kontraAnalysis,
-            neutralAnalysis: commentStance.neutralAnalysis,
-            keyDifferences: commentStance.keyDifferences,
-            counts: {
-              pro: commentStance.pro.length,
-              kontra: commentStance.kontra.length,
-              netral: commentStance.netral.length,
-            },
-          }),
-        ].join("\n")
-      : "HASIL_PRO_KONTRA\nKomentar tidak tersedia untuk klasifikasi pro dan kontra.";
+    const stanceText = this.commentStanceSourceText(commentStance, stanceComments.length);
     const sourceText = [
       coverageText,
       stanceText,
@@ -903,18 +887,23 @@ export class ReportService {
           const selectedComments = this.compactReportComments(rankedComments);
           return [
             `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
+            `Query: ${String(source.query ?? "")}`,
+            `Matched queries: ${Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String).join(", ") : ""}`,
             `Author: ${String(source.author ?? "")}`,
             `Timestamp: ${String(source.postedAt ?? source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
             `URL: ${String(source.url ?? "")}`,
             `Engagement: views=${Number(source.viewsCount ?? source.viewCount ?? 0) || 0} | likes=${Number(source.likesCount ?? source.likeCount ?? 0) || 0} | comments=${Number(source.commentsCount ?? source.commentCount ?? 0) || 0} | shares=${Number(source.sharesCount ?? source.shareCount ?? 0) || 0}`,
+            `Title: ${String(source.title ?? "")}`,
+            `Summary: ${String(source.summary ?? "")}`,
             `Content: ${String(source.caption ?? "")
               .replace(/\s+/g, " ")
               .trim()}`,
+            `Metadata: ${this.truncateAtWord(JSON.stringify(source.metadata ?? {}), 900)}`,
             `COMMENT_SELECTION_STRATEGY: ${String(rankedComments[0]?.selectionStrategy ?? "representative")}`,
             `SELECTED_COMMENTS (${selectedComments.length})`,
             ...selectedComments.map(
               (comment) =>
-                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}]: ${comment.text}`,
+                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}; likes=${comment.likes}; replies=${comment.replies}; timestamp=${comment.postedAt}]: ${comment.text}`,
             ),
           ]
             .filter(Boolean)
@@ -1042,23 +1031,7 @@ export class ReportService {
       });
     }
 
-    const stanceText = commentStance
-      ? [
-          "HASIL_PRO_KONTRA",
-          JSON.stringify({
-            overview: commentStance.overview,
-            proAnalysis: commentStance.proAnalysis,
-            kontraAnalysis: commentStance.kontraAnalysis,
-            neutralAnalysis: commentStance.neutralAnalysis,
-            keyDifferences: commentStance.keyDifferences,
-            counts: {
-              pro: commentStance.pro.length,
-              kontra: commentStance.kontra.length,
-              netral: commentStance.netral.length,
-            },
-          }),
-        ].join("\n")
-      : "HASIL_PRO_KONTRA\nKomentar tidak tersedia untuk klasifikasi pro dan kontra.";
+    const stanceText = this.commentStanceSourceText(commentStance, stanceComments.length);
     let completedChunks = 0;
     const chunkResults = await this.mapWithConcurrency(
       plan.chunks,
@@ -1304,17 +1277,22 @@ export class ReportService {
           return [
             `SOURCE ${index + 1} [${String(source.platform ?? "unknown").toUpperCase()}]`,
             `Source ID: ${String(source.datasetPostId ?? source.externalId ?? source.id ?? "")}`,
+            `Query: ${String(source.query ?? "")}`,
+            `Matched queries: ${Array.isArray(source.matchedQueries) ? source.matchedQueries.map(String).join(", ") : ""}`,
             `Author: ${String(source.author ?? "")}`,
             `Timestamp: ${String(source.postedAt ?? source.timestamp ?? source.publishedAt ?? source.createdAt ?? "")}`,
             `URL: ${String(source.url ?? "")}`,
             `Engagement: views=${Number(source.viewsCount ?? source.viewCount ?? 0) || 0} | likes=${Number(source.likesCount ?? source.likeCount ?? 0) || 0} | comments=${Number(source.commentsCount ?? source.commentCount ?? 0) || 0} | shares=${Number(source.sharesCount ?? source.shareCount ?? 0) || 0}`,
+            `Title: ${String(source.title ?? "")}`,
+            `Summary: ${String(source.summary ?? "")}`,
             `Content: ${String(source.caption ?? "")
               .replace(/\s+/g, " ")
               .trim()}`,
+            `Metadata: ${this.truncateAtWord(JSON.stringify(source.metadata ?? {}), 900)}`,
             `SELECTED_COMMENTS (${selectedComments.length})`,
             ...selectedComments.map(
               (comment) =>
-                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}]: ${comment.text}`,
+                `SOCIAL_COMMENT @${comment.author} [${comment.categories.join(", ")}; likes=${comment.likes}; replies=${comment.replies}; timestamp=${comment.postedAt}]: ${comment.text}`,
             ),
           ]
             .filter(Boolean)
@@ -1365,9 +1343,18 @@ export class ReportService {
     }
     return sources.map((source, index) => {
       const rest = { ...source };
+      const availableCommentCount = Array.isArray(source.analysisComments)
+        ? source.analysisComments.length
+        : Array.isArray(source.topComments)
+          ? source.topComments.length
+          : 0;
       delete rest.analysisComments;
       return {
         ...rest,
+        analysisCommentCount: Math.max(
+          Number(source.analysisCommentCount ?? 0) || 0,
+          availableCommentCount,
+        ),
         topComments: selected[index],
       };
     });
@@ -1375,7 +1362,7 @@ export class ReportService {
 
   private compactIntermediateAnalysis(analysis: ReportAiAnalysis) {
     const safe = (value: string) =>
-      !/batchId\s*=|status\s*=\s*(?:success|degraded)|DRAFT_|SOURCE_TEXT|INTERMEDIATE|ANALISIS PLATFORM|\{\s*"(?:summary|sourceOverview)"/i.test(
+      !/batchId\s*=|status\s*=\s*(?:success|degraded)|DRAFT_|SOURCE_TEXT|INTERMEDIATE|ANALISIS PLATFORM|\{\s*"(?:summary|sourceOverview)"|\bconfidence\b|tingkat\s+keyakinan|\b\d+(?:[.,]\d+)?\s*(?:%|persen\b|persentase\b)/i.test(
         value,
       );
     const compactList = (values: string[], limit = 1) =>
@@ -1552,6 +1539,47 @@ export class ReportService {
     return balanced;
   }
 
+  private commentStanceSourceText(
+    stance: CommentStanceAnalysis | null,
+    availableForClassification: number,
+  ): string {
+    if (!stance) {
+      return "HASIL_PRO_KONTRA\nTidak ada komentar yang tersedia untuk klasifikasi sikap.";
+    }
+    const sample = (items: CommentStanceAnalysis["pro"]) =>
+      items.slice(0, 12).map((item) => ({
+        author: item.author,
+        text: item.text,
+        reason: item.reason,
+      }));
+    const classifiedCount = stance.pro.length + stance.kontra.length + stance.netral.length;
+    return [
+      "HASIL_PRO_KONTRA",
+      JSON.stringify({
+        classificationScope: {
+          availableForClassification,
+          classifiedCount,
+          unclassifiedCount: Math.max(0, availableForClassification - classifiedCount),
+        },
+        overview: stance.overview,
+        proAnalysis: stance.proAnalysis,
+        kontraAnalysis: stance.kontraAnalysis,
+        neutralAnalysis: stance.neutralAnalysis,
+        keyDifferences: stance.keyDifferences,
+        counts: {
+          pro: stance.pro.length,
+          kontra: stance.kontra.length,
+          netral: stance.netral.length,
+        },
+        evidenceSamples: {
+          pro: sample(stance.pro),
+          kontra: sample(stance.kontra),
+          netral: sample(stance.netral),
+        },
+      }),
+    ].join("\n");
+  }
+
   private commentStanceBatchSize(): number {
     return this.integerEnvironment("AI_COMMENT_STANCE_BATCH_SIZE", 60, 10, 100);
   }
@@ -1570,7 +1598,13 @@ export class ReportService {
   private reportSourceCoverage(sources: Array<Record<string, unknown>>): string {
     const coverage = new Map<
       string,
-      { posts: number; articles: number; commentGroups: number; comments: number }
+      {
+        posts: number;
+        articles: number;
+        commentGroups: number;
+        comments: number;
+        capturedComments: number;
+      }
     >();
     for (const source of sources) {
       const platform = String(source.platform ?? "unknown").trim() || "unknown";
@@ -1580,6 +1614,7 @@ export class ReportService {
         articles: 0,
         commentGroups: 0,
         comments: 0,
+        capturedComments: 0,
       };
       if (platform.toLowerCase() === "news") {
         current.articles += 1;
@@ -1588,12 +1623,13 @@ export class ReportService {
       }
       if (comments > 0) current.commentGroups += 1;
       current.comments += comments;
+      current.capturedComments += Math.max(comments, Number(source.analysisCommentCount ?? 0) || 0);
       coverage.set(platform, current);
     }
     return [...coverage.entries()]
       .map(
         ([platform, value]) =>
-          `[SOURCE_COVERAGE platform=${platform} | posts=${value.posts} | articles=${value.articles} | commentGroups=${value.commentGroups} | comments=${value.comments}]`,
+          `[SOURCE_COVERAGE platform=${platform} | posts=${value.posts} | articles=${value.articles} | commentGroups=${value.commentGroups} | comments=${value.comments} | capturedComments=${value.capturedComments}]`,
       )
       .join("\n");
   }
@@ -1633,9 +1669,19 @@ export class ReportService {
     author: string;
     text: string;
     categories: string[];
+    likes: number;
+    replies: number;
+    postedAt: string;
   }> {
     const seen = new Set<string>();
-    const selected: Array<{ author: string; text: string; categories: string[] }> = [];
+    const selected: Array<{
+      author: string;
+      text: string;
+      categories: string[];
+      likes: number;
+      replies: number;
+      postedAt: string;
+    }> = [];
     for (const comment of comments) {
       const text = String(comment.text ?? "")
         .replace(/\s+/g, " ")
@@ -1653,6 +1699,9 @@ export class ReportService {
           .slice(0, 80),
         text: this.truncateAtWord(text.replace(/[|\]]/g, " "), 180),
         categories: categories.length > 0 ? categories.slice(0, 3) : ["representative"],
+        likes: Number(comment.likes ?? comment.likeCount ?? 0) || 0,
+        replies: Number(comment.replies ?? comment.replyCount ?? 0) || 0,
+        postedAt: String(comment.postedAt ?? comment.timestamp ?? comment.createdAt ?? ""),
       });
       if (selected.length >= limit) break;
     }

@@ -387,7 +387,7 @@ describe("ReportService scraping", () => {
     expect(summarizeInputs[2]).toContain("ANALISIS PLATFORM 1");
     expect(summarizeInputs[2]).toContain("ANALISIS PLATFORM 2");
     expect(summarizeInputs[2]).toContain(
-      "[SOURCE_COVERAGE platform=instagram | posts=1 | articles=0 | commentGroups=1 | comments=20]",
+      "[SOURCE_COVERAGE platform=instagram | posts=1 | articles=0 | commentGroups=1 | comments=20 | capturedComments=20]",
     );
     expect(summarizeInputs[2]).not.toMatch(/batchId=|status=success|\{\s*"summary"/);
     expect(hierarchicalAi.summarize.mock.calls.map((call) => call[0].sourceCount)).toEqual([

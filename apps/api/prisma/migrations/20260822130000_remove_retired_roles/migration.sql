@@ -9,7 +9,15 @@ BEGIN
   WHERE "name" = 'Analyst';
 
   IF analyst_role_id IS NULL THEN
-    RAISE EXCEPTION 'Analyst role is required before retiring legacy roles';
+    IF EXISTS (
+      SELECT 1 FROM "Role" WHERE LOWER("name") IN ('owner', 'operator', 'viewer')
+    ) THEN
+      RAISE EXCEPTION 'Analyst role is required before retiring legacy roles';
+    END IF;
+
+    -- A fresh database has no roles until the idempotent seed runs after all
+    -- migrations. There is nothing to retire in that state.
+    RETURN;
   END IF;
 
   UPDATE "UserWorkspace"

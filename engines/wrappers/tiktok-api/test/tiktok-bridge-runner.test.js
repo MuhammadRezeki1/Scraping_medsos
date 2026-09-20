@@ -145,7 +145,7 @@ test("keyword search forwards the complete session-pool controls", async () => {
       session_concurrency: 9,
       use_all_sessions: true,
     });
-    assert.equal(submittedBody.session_concurrency, 5);
+    assert.equal(submittedBody.session_concurrency, 3);
     assert.equal(submittedBody.use_all_sessions, true);
   } finally {
     globalThis.fetch = originalFetch;

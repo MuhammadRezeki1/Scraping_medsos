@@ -90,7 +90,7 @@ ACTOR_REGISTRY: dict[str, ActorDefinition] = {
             "product": {"type": "enum", "required": False, "default": "Latest", "values": ["Latest", "Top", "Media"]},
             "since": {"type": "string", "required": False, "format": "date"},
             "until": {"type": "string", "required": False, "format": "date"},
-            "session_concurrency": {"type": "integer", "required": False, "default": 1, "min": 1, "max": 5},
+            "session_concurrency": {"type": "integer", "required": False, "default": 1, "min": 1, "max": 3},
             "use_all_sessions": {"type": "boolean", "required": False, "default": False},
             "search_scope": {"type": "enum", "required": False, "default": "strict", "values": ["strict", "broad"]},
             "query_variants": {"type": "array", "required": False, "max_items": 8, "items": {"type": "string"}},

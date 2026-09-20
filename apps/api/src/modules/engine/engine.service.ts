@@ -18,6 +18,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { hashPassword } from "../../common/security/password";
 import { AlertService } from "../alert/alert.service";
+import { classifyScrapingFailure } from "../adaptive-reliability/failure-classifier";
 import { AuditService } from "../audit/audit.service";
 import { OFFICIAL_MEDIA_SOURCES } from "../dataset/media-sources";
 import type {
@@ -152,14 +153,25 @@ export class EngineService {
           try {
             const result = await this.orchestrator.status(job.engine.platform, job.externalJobId);
             const status = this.toJobStatus(result.status);
-            await this.repository.updateActiveJob(job.id, {
-              status,
-              output: result as unknown as Prisma.InputJsonValue,
-              ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-              ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
-            });
-            const updated = await this.repository.getJob(job.id);
-            if (updated) persisted = { ...persisted, ...updated };
+            const latestBeforePersist = await this.repository.getJob(job.id);
+            if (
+              latestBeforePersist?.status === JobStatus.RETRYING ||
+              latestBeforePersist?.externalJobId !== job.externalJobId
+            ) {
+              if (latestBeforePersist) persisted = { ...persisted, ...latestBeforePersist };
+            } else {
+              await this.repository.updateActiveJob(job.id, {
+                status,
+                output: result as unknown as Prisma.InputJsonValue,
+                ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+                ...(status === JobStatus.FAILED
+                  ? { failureCode: classifyScrapingFailure(result.errorMessage).code }
+                  : {}),
+                ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
+              });
+              const updated = await this.repository.getJob(job.id);
+              if (updated) persisted = { ...persisted, ...updated };
+            }
           } catch {
             return persisted;
           }
@@ -820,6 +832,17 @@ export class EngineService {
 
     const result = await this.orchestrator.status(platform, job.externalJobId);
     const status = this.toJobStatus(result.status);
+    const latestBeforePersist = await this.repository.getJob(job.id);
+    if (!latestBeforePersist) throw new NotFoundException("Engine job not found");
+    // The queue processor marks an attempt RETRYING before cancelling it. A
+    // delayed status response from that old upstream ID must never overwrite
+    // the replacement attempt with CANCELLED/FAILED.
+    if (
+      latestBeforePersist.status === JobStatus.RETRYING ||
+      latestBeforePersist.externalJobId !== job.externalJobId
+    ) {
+      return this.serializeJob(latestBeforePersist, platform);
+    }
     const discoveryDiagnostic =
       platform === "twitter" &&
       /\b(?:SOURCE_EXHAUSTED|QUERY_PLAN_EXHAUSTED|SAFETY_CAP|SEARCH_TIMEOUT|PROVIDER_COOLDOWN|TIME_BUDGET_EXCEEDED|RATE_LIMITED|SESSION_REQUIRED)\b/i.test(
@@ -832,6 +855,13 @@ export class EngineService {
       output: result as unknown as Prisma.InputJsonValue,
       ...(result.errorMessage || discoveryDiagnostic
         ? { errorMessage: result.errorMessage ?? discoveryDiagnostic }
+        : {}),
+      ...(status === JobStatus.FAILED
+        ? {
+            failureCode: classifyScrapingFailure(
+              result.errorMessage ?? discoveryDiagnostic ?? result.errorCode,
+            ).code,
+          }
         : {}),
       ...(this.isTerminal(status) ? { finishedAt: new Date() } : {}),
     });

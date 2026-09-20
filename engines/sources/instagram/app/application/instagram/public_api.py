@@ -32,11 +32,13 @@ class PublicApiService:
         self.results = InstagramResultRepository()
         self.webhooks = InstagramWebhookRepository()
         # Search/profile actors remain exclusive. Each comment job leases a
-        # different usable cookie session and browser profile, up to five.
+        # different usable cookie session and browser profile, up to two.
+        # The scraping engine starts with one lane and promotes to two only
+        # after a successful Instagram request.
         self._execution_condition = asyncio.Condition()
         self._exclusive_execution = False
         self._active_comment_executions = 0
-        self._comment_concurrency = 5
+        self._comment_concurrency = 2
         self._background_tasks: dict[str, asyncio.Task[None]] = {}
 
     @asynccontextmanager
@@ -366,7 +368,11 @@ class PublicApiService:
         job = await self.jobs.get_by_uid(db, job_uid)
         if not job or job.client_id != client.id:
             return None
-        return job_to_dict(job)
+        payload = job_to_dict(job)
+        runtime_state = instagram_scraping_engine.comment_job_state(job_uid)
+        if runtime_state:
+            payload.update(runtime_state)
+        return payload
 
     async def cancel_job(
         self,

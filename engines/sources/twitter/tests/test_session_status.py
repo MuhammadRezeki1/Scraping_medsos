@@ -68,8 +68,73 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
             result = await _status([])
 
         self.assertTrue(result["data"]["valid"])
-        self.assertEqual(result["data"]["sessions"][0]["status"], "cooldown")
-        self.assertEqual(result["data"]["sessions"][0]["cooldown_until"], "14:18:08")
+        session = result["data"]["sessions"][0]
+        self.assertEqual(session["status"], "ready")
+        self.assertEqual(session["search_status"], "cooldown")
+        self.assertEqual(session["search_cooldown_until"], "14:18:08")
+        self.assertEqual(result["data"]["search_healthy_session_count"], 0)
+
+    @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
+    @patch("app.routers.session.account_pool_summary", new_callable=AsyncMock)
+    async def test_unchecked_session_is_reverified_after_retry_interval(
+        self,
+        pool_summary: AsyncMock,
+        verify: AsyncMock,
+    ) -> None:
+        pool_summary.return_value = {
+            "total": 1,
+            "active": 1,
+            "logged_in": 1,
+            "accounts": [
+                {
+                    "username": "sios-tw-retry",
+                    "active": True,
+                    "logged_in": True,
+                    "last_used": None,
+                }
+            ],
+            "search_cooldown_until": None,
+        }
+        verify.return_value = {
+            "verification_status": "verified",
+            "verified_at": "2026-09-18T13:00:00+00:00",
+            "verification_message": "Session verified after retry.",
+            "status": "ready",
+        }
+        original_session_file = os.environ.get("TWITTER_SESSION_FILE")
+        with tempfile.TemporaryDirectory(prefix="omega-twitter-retry-") as directory:
+            session_file = Path(directory) / "twitter_session.json"
+            os.environ["TWITTER_SESSION_FILE"] = str(session_file)
+            session_file.with_suffix(".pool.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": [
+                            {
+                                "id": "tw-retry",
+                                "account": "sios-tw-retry",
+                                "status": "ready",
+                                "verification_status": "unchecked",
+                                "verified_at": "2020-01-01T00:00:00+00:00",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            try:
+                result = await _status([])
+                session = result["data"]["sessions"][0]
+                self.assertEqual(session["verification_status"], "verified")
+                self.assertEqual(session["search_status"], "ready")
+                self.assertEqual(result["data"]["healthy_session_count"], 1)
+                self.assertEqual(result["data"]["search_healthy_session_count"], 1)
+                verify.assert_awaited_once_with("sios-tw-retry")
+            finally:
+                if original_session_file is None:
+                    os.environ.pop("TWITTER_SESSION_FILE", None)
+                else:
+                    os.environ["TWITTER_SESSION_FILE"] = original_session_file
 
     @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
     async def test_cookie_editor_payload_persists_to_twscrape_account_pool(

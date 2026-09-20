@@ -214,7 +214,12 @@ describe("EngineOrchestratorService", () => {
       return new Response(
         JSON.stringify({
           success: true,
-          data: { job_uid: "ig_job_123", status: "cancelled" },
+          data: {
+            job_uid: "ig_job_123",
+            status: "cancelled",
+            execution_stage: "scraping",
+            session_id: "ig-session-2",
+          },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -225,6 +230,8 @@ describe("EngineOrchestratorService", () => {
 
       assert.equal(job.jobId, "ig_job_123");
       assert.equal(job.status, "cancelled");
+      assert.equal(job.executionStage, "scraping");
+      assert.equal(job.sessionId, "ig-session-2");
       assert.equal(
         requestedUrl,
         "http://instagram-engine/api/v1/public/instagram/jobs/ig_job_123/cancel",

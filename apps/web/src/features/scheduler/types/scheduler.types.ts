@@ -130,6 +130,14 @@ export interface SchedulerItem {
   deletedAt?: string | null;
   activeMission: SchedulerMission | null;
   datasetPreview: SchedulerDatasetPreview | null;
+  coverSources: SchedulerCoverSource[];
+}
+
+export interface SchedulerCoverSource {
+  platform: "instagram" | "tiktok" | "twitter";
+  url: string;
+  imageUrl: string;
+  commentsCount: number;
 }
 
 export interface SchedulerMissionPlatform {

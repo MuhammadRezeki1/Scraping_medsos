@@ -306,16 +306,16 @@ class TikTokSessionRollingTests(unittest.TestCase):
                 media_only=False,
                 official_media_accounts=[],
                 expanded_terms=[],
-                session_concurrency=5,
+                session_concurrency=3,
                 use_all_sessions=True,
             )
 
         self.assertEqual(requested_limits, [60])
         self.assertEqual(maximum_active, 1)
         mark_used.assert_called_once_with("tt-0")
-        self.assertEqual(result["session_parallel"]["requested_lanes"], 6)
+        self.assertEqual(result["session_parallel"]["requested_lanes"], 3)
         self.assertEqual(result["session_parallel"]["attempted_lanes"], 1)
-        self.assertEqual(result["session_parallel"]["skipped_lanes"], 5)
+        self.assertEqual(result["session_parallel"]["skipped_lanes"], 2)
         self.assertFalse(result["session_parallel"]["fallback_used"])
         self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 1)
 

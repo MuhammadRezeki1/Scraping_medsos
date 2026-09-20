@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -6,6 +7,7 @@ from multiprocessing.context import BaseContext
 from multiprocessing.process import BaseProcess
 from queue import Empty
 import os
+import random
 import re
 import signal
 import sys
@@ -20,7 +22,10 @@ from urllib.parse import urlparse
 from app.core.config import get_settings
 
 
-MAX_PARALLEL_SESSION_WORKERS = 5
+MAX_COMMENT_SESSION_WORKERS = 2
+INITIAL_COMMENT_SESSION_WORKERS = 1
+SAFE_SEARCH_SESSION_WORKERS = 1
+INITIAL_SEARCH_SESSION_WORKERS = 2
 MAX_SEARCH_SESSION_WORKERS = 2
 
 
@@ -51,7 +56,20 @@ class InstagramScrapingEngine:
         # their existing single-session path.
         self._comment_session_condition = asyncio.Condition()
         self._leased_comment_sessions: set[str] = set()
+        self._leased_search_sessions: set[str] = set()
         self._comment_session_cursor = 0
+        self._comment_session_successes: set[str] = set()
+        self._comment_session_available_after: dict[str, float] = {}
+        self._comment_session_auth_failures: dict[str, int] = {}
+        self._comment_session_quarantine_until: dict[str, float] = {}
+        self._comment_session_health: dict[str, str] = {}
+        self._comment_job_states: dict[str, dict[str, str]] = {}
+        self._comment_session_limit = INITIAL_COMMENT_SESSION_WORKERS
+        self._next_comment_lane_start_at = 0.0
+        self._search_session_limit = INITIAL_SEARCH_SESSION_WORKERS
+        self._search_success_streak = 0
+        self._provider_cooldown_until = 0.0
+        self._provider_cooldown_reason = ""
 
     async def run(
         self,
@@ -65,20 +83,21 @@ class InstagramScrapingEngine:
             return self._placeholder(actor, params)
         if self._shutting_down:
             raise RuntimeError("Instagram scraping engine is shutting down")
+        self._raise_if_provider_cooling_down()
         if actor in self._COMMENT_ACTORS:
             return await self._run_comment_with_session(actor, params, job_uid=job_uid)
         if actor in {"hashtag_search", "keyword_search"}:
             try:
                 requested_search_workers = int(
-                    params.get("session_concurrency") or MAX_SEARCH_SESSION_WORKERS
+                    params.get("session_concurrency") or self._search_session_limit
                 )
             except (TypeError, ValueError):
-                requested_search_workers = MAX_SEARCH_SESSION_WORKERS
+                requested_search_workers = self._search_session_limit
             result = await self._run_parallel_search(
                 actor,
                 params,
                 job_uid=job_uid,
-                concurrency=max(1, min(MAX_SEARCH_SESSION_WORKERS, requested_search_workers)),
+                concurrency=max(1, min(self._search_session_limit, requested_search_workers)),
                 use_all_sessions=False,
             )
             return self._apply_dedupe_contract(result, params)
@@ -98,13 +117,25 @@ class InstagramScrapingEngine:
     ) -> dict[str, Any]:
         from app.application.instagram.session_cookies import cookie_session_service
 
-        session = await self._acquire_comment_session()
-        lane_params = dict(params)
-        lane_params["session_concurrency"] = 1
-        lane_params["use_all_sessions"] = False
-        lane_params["_session_file"] = session["path"]
-        lane_params["_session_lane"] = session["id"]
+        if job_uid:
+            self._comment_job_states[job_uid] = {"execution_stage": "waiting_session"}
+        session: dict[str, str] | None = None
         try:
+            session = await self._acquire_comment_session()
+            if job_uid:
+                self._comment_job_states[job_uid] = {
+                    "execution_stage": "scraping",
+                    "session_id": session["id"],
+                }
+            lane_params = dict(params)
+            lane_params["session_concurrency"] = 1
+            lane_params["use_all_sessions"] = False
+            lane_params["_session_file"] = session["path"]
+            lane_params["_session_lane"] = session["id"]
+            self._log_comment_job(
+                "instagram_comment_job_started", job_uid, session["id"], actor,
+                "started", params,
+            )
             result = await self._run_persistent_comment_process(
                 session,
                 actor,
@@ -115,40 +146,410 @@ class InstagramScrapingEngine:
                 session["id"],
                 "Lane komentar Instagram berhasil.",
             )
+            await self._mark_comment_session_success(session["id"])
+            self._comment_session_auth_failures.pop(session["id"], None)
+            self._comment_session_health[session["id"]] = "comment_healthy"
+            self._log_comment_job(
+                "instagram_comment_job_completed", job_uid, session["id"], actor,
+                "completed", params,
+            )
             return result
-        except BaseException as exc:
-            if self._is_session_failure(str(exc)):
-                cookie_session_service.mark_session_blocked(session["id"], str(exc))
+        except asyncio.CancelledError:
             raise
+        except BaseException as exc:
+            message = str(exc)
+            failure_code = self._comment_failure_code(message)
+            if session is None:
+                raise
+            if failure_code == "session_checkpoint":
+                cookie_session_service.mark_session_blocked(session["id"], message)
+                await self._mark_comment_session_unhealthy(
+                    session["id"], "comment_checkpoint", activate_provider_cooldown=True,
+                )
+            elif failure_code in {"access_denied", "rate_limited", "malformed_response"}:
+                await self._record_comment_session_access_failure(
+                    session["id"],
+                    immediate=failure_code in {"access_denied", "rate_limited"},
+                    reason=failure_code,
+                )
+            self._log_comment_job(
+                "instagram_comment_job_failed", job_uid, session["id"], actor,
+                failure_code, params, diagnostic=message,
+            )
+            raise RuntimeError(
+                f"{message} [session_id={session['id']}; failure_code={failure_code}]"
+            ) from exc
         finally:
-            await self._release_comment_session(session["id"])
+            if session is not None:
+                await self._release_comment_session(session["id"])
+            if job_uid:
+                self._comment_job_states.pop(job_uid, None)
+
+    def comment_job_state(self, job_uid: str) -> dict[str, str] | None:
+        state = self._comment_job_states.get(job_uid)
+        return dict(state) if state else None
 
     async def _acquire_comment_session(self) -> dict[str, str]:
         from app.application.instagram.session_cookies import cookie_session_service
 
         async with self._comment_session_condition:
             while True:
-                sessions = cookie_session_service.prepare_parallel_sessions(
-                    MAX_PARALLEL_SESSION_WORKERS
-                )
+                self._raise_if_provider_cooling_down()
+                # Keep the active lane cap at two, but allow a healthy spare
+                # session from the pool to replace a quarantined lane.
+                sessions = cookie_session_service.prepare_parallel_sessions()
                 if not sessions:
                     raise RuntimeError("Session Instagram aktif tidak tersedia untuk komentar")
                 session_count = len(sessions)
+                effective_limit = min(self._comment_session_limit, session_count)
+                if len(self._leased_comment_sessions) >= effective_limit:
+                    await self._comment_session_condition.wait()
+                    continue
+                now = time.monotonic()
+                next_available_at: float | None = None
+                quarantined_count = 0
                 for offset in range(session_count):
                     index = (self._comment_session_cursor + offset) % session_count
                     session = sessions[index]
                     session_id = str(session["id"])
+                    quarantine_until = self._comment_session_quarantine_until.get(session_id, 0.0)
+                    if quarantine_until > now:
+                        quarantined_count += 1
+                        continue
                     if session_id in self._leased_comment_sessions:
                         continue
+                    if session_id in self._leased_search_sessions:
+                        continue
+                    available_at = self._comment_session_available_after.get(session_id, 0.0)
+                    if available_at > now:
+                        next_available_at = (
+                            available_at
+                            if next_available_at is None
+                            else min(next_available_at, available_at)
+                        )
+                        continue
+                    # Stagger every comment job, including later jobs that reuse
+                    # an already activated lane. This prevents a completed job
+                    # from immediately launching the next browser request burst.
+                    if self._next_comment_lane_start_at > now:
+                        next_available_at = (
+                            self._next_comment_lane_start_at
+                            if next_available_at is None
+                            else min(next_available_at, self._next_comment_lane_start_at)
+                        )
+                        continue
+                    self._next_comment_lane_start_at = now + self._random_seconds(
+                        "INSTAGRAM_COMMENT_START_STAGGER_MIN_SECONDS", 15.0,
+                        "INSTAGRAM_COMMENT_START_STAGGER_MAX_SECONDS", 30.0,
+                    )
                     self._leased_comment_sessions.add(session_id)
                     self._comment_session_cursor = (index + 1) % session_count
                     return session
-                await self._comment_session_condition.wait()
+                if quarantined_count == session_count and not self._leased_comment_sessions:
+                    raise RuntimeError(
+                        "Seluruh session Instagram tidak tersedia: provider_cooldown "
+                        "setelah respons akses komentar bermasalah"
+                    )
+                if next_available_at is None:
+                    await self._comment_session_condition.wait()
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            self._comment_session_condition.wait(),
+                            timeout=max(0.05, next_available_at - time.monotonic()),
+                        )
+                    except TimeoutError:
+                        pass
 
     async def _release_comment_session(self, session_id: str) -> None:
         async with self._comment_session_condition:
             self._leased_comment_sessions.discard(session_id)
+            normal_gap_until = time.monotonic() + self._session_reuse_gap_seconds()
+            self._comment_session_available_after[session_id] = max(
+                self._comment_session_available_after.get(session_id, 0.0),
+                normal_gap_until,
+            )
             self._comment_session_condition.notify_all()
+
+    async def _mark_comment_session_success(self, session_id: str) -> None:
+        async with self._comment_session_condition:
+            self._comment_session_successes.add(session_id)
+            if len(self._comment_session_successes) >= INITIAL_COMMENT_SESSION_WORKERS:
+                self._comment_session_limit = MAX_COMMENT_SESSION_WORKERS
+            self._comment_session_condition.notify_all()
+
+    async def _record_comment_session_access_failure(
+        self, session_id: str, *, immediate: bool = False, reason: str = "access_failure",
+    ) -> None:
+        async with self._comment_session_condition:
+            failures = self._comment_session_auth_failures.get(session_id, 0) + 1
+            self._comment_session_auth_failures[session_id] = failures
+            threshold = self._environment_int(
+                "INSTAGRAM_COMMENT_AUTH_FAILURE_THRESHOLD", 2, 2, 5,
+            )
+            if immediate or failures >= threshold:
+                cooldown_seconds = self._environment_int(
+                    "INSTAGRAM_COMMENT_ACCESS_COOLDOWN_SECONDS", 900, 60, 3600,
+                )
+                now = time.monotonic()
+                already_quarantined = self._comment_session_quarantine_until.get(
+                    session_id, 0.0,
+                ) > now
+                if not already_quarantined:
+                    self._comment_session_quarantine_until[session_id] = now + cooldown_seconds
+                provider_cooldown_seconds = self._environment_int(
+                    "INSTAGRAM_GLOBAL_ACCESS_COOLDOWN_SECONDS", 300, 60, 21600,
+                )
+                self._activate_provider_cooldown_locked(reason, provider_cooldown_seconds)
+                self._comment_session_successes.discard(session_id)
+                self._comment_session_limit = INITIAL_COMMENT_SESSION_WORKERS
+                self._comment_session_health[session_id] = "comment_quarantined"
+                if not already_quarantined:
+                    print(json.dumps({
+                        "event": "instagram_comment_session_quarantined",
+                        "sessionId": session_id,
+                        "reason": reason,
+                        "consecutiveAccessFailures": failures,
+                        "cooldownSeconds": cooldown_seconds,
+                    }), flush=True)
+            else:
+                probation_seconds = self._environment_int(
+                    "INSTAGRAM_COMMENT_SUSPECTED_COOLDOWN_SECONDS", 90, 15, 600,
+                )
+                self._comment_session_health[session_id] = "comment_suspected"
+                self._comment_session_available_after[session_id] = max(
+                    self._comment_session_available_after.get(session_id, 0.0),
+                    time.monotonic() + probation_seconds,
+                )
+            self._comment_session_condition.notify_all()
+
+    @staticmethod
+    def _comment_failure_code(message: str) -> str:
+        normalized = message.lower()
+        if InstagramScrapingEngine._is_session_failure(message):
+            return "session_checkpoint"
+        if "429" in normalized or "rate limit" in normalized:
+            return "rate_limited"
+        if any(marker in normalized for marker in ("http_401", "http_403")):
+            return "access_denied"
+        if "non_json" in normalized:
+            return "malformed_response"
+        if "hasil parsial tidak diterima" in normalized:
+            return "unverified_empty"
+        return "engine_error"
+
+    @staticmethod
+    def _log_comment_job(
+        event: str, job_uid: str | None, session_id: str, actor: str,
+        status: str, params: dict[str, Any], *, diagnostic: str = "",
+    ) -> None:
+        post_url = str(params.get("post_url") or params.get("reel_url") or params.get("url") or "")
+        post_kind = "reel" if "/reel/" in post_url else "post" if "/p/" in post_url else "unknown"
+        print(json.dumps({
+            "event": event,
+            "jobUid": job_uid,
+            "sessionId": session_id,
+            "actor": actor,
+            "postKind": post_kind,
+            "status": status,
+            "diagnostic": diagnostic[:400] if diagnostic else None,
+        }, ensure_ascii=False), flush=True)
+
+    async def _mark_comment_session_unhealthy(
+        self,
+        session_id: str,
+        state: str = "comment_quarantined",
+        *,
+        activate_provider_cooldown: bool = False,
+    ) -> None:
+        async with self._comment_session_condition:
+            self._comment_session_successes.discard(session_id)
+            self._comment_session_limit = INITIAL_COMMENT_SESSION_WORKERS
+            self._comment_session_health[session_id] = state
+            if activate_provider_cooldown:
+                cooldown_seconds = self._environment_int(
+                    "INSTAGRAM_GLOBAL_ACCESS_COOLDOWN_SECONDS", 300, 60, 21600,
+                )
+                self._activate_provider_cooldown_locked(state, cooldown_seconds)
+            self._comment_session_condition.notify_all()
+
+    def _raise_if_provider_cooling_down(self) -> None:
+        remaining = self._provider_cooldown_until - time.monotonic()
+        if remaining <= 0:
+            self._provider_cooldown_until = 0.0
+            self._provider_cooldown_reason = ""
+            return
+        raise RuntimeError(
+            "Instagram provider_cooldown aktif setelah sinyal akses bermasalah "
+            f"({self._provider_cooldown_reason or 'unknown'}); coba lagi dalam "
+            f"{max(1, int(remaining))} detik"
+        )
+
+    def _activate_provider_cooldown_locked(self, reason: str, cooldown_seconds: int) -> None:
+        self._provider_cooldown_until = max(
+            self._provider_cooldown_until,
+            time.monotonic() + cooldown_seconds,
+        )
+        self._provider_cooldown_reason = reason
+
+    async def _acquire_search_sessions(self, limit: int) -> list[dict[str, str]]:
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        async with self._comment_session_condition:
+            while True:
+                self._raise_if_provider_cooling_down()
+                sessions = cookie_session_service.prepare_search_sessions()
+                if not sessions:
+                    raise RuntimeError("Session Instagram aktif tidak tersedia untuk pencarian")
+                now = time.monotonic()
+                candidates: list[dict[str, str]] = []
+                next_available_at: float | None = None
+                for session in sessions:
+                    session_id = str(session["id"])
+                    if (
+                        session_id in self._leased_comment_sessions
+                        or session_id in self._leased_search_sessions
+                    ):
+                        continue
+                    quarantine_until = self._comment_session_quarantine_until.get(
+                        session_id, 0.0,
+                    )
+                    if quarantine_until > now:
+                        next_available_at = (
+                            quarantine_until
+                            if next_available_at is None
+                            else min(next_available_at, quarantine_until)
+                        )
+                        continue
+                    available_at = self._comment_session_available_after.get(session_id, 0.0)
+                    if available_at > now:
+                        next_available_at = (
+                            available_at
+                            if next_available_at is None
+                            else min(next_available_at, available_at)
+                        )
+                        continue
+                    candidates.append(session)
+                if candidates:
+                    selected = candidates[: max(1, limit)]
+                    self._leased_search_sessions.update(str(item["id"]) for item in selected)
+                    return selected
+                if next_available_at is None:
+                    await self._comment_session_condition.wait()
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            self._comment_session_condition.wait(),
+                            timeout=max(0.05, next_available_at - time.monotonic()),
+                        )
+                    except TimeoutError:
+                        pass
+
+    async def _release_search_sessions(self, session_ids: list[str]) -> None:
+        async with self._comment_session_condition:
+            now = time.monotonic()
+            for session_id in session_ids:
+                self._leased_search_sessions.discard(session_id)
+                gap_until = now + self._session_reuse_gap_seconds()
+                self._comment_session_available_after[session_id] = max(
+                    self._comment_session_available_after.get(session_id, 0.0),
+                    gap_until,
+                )
+            self._comment_session_condition.notify_all()
+
+    async def _try_acquire_search_replacement(
+        self, excluded_session_ids: set[str]
+    ) -> dict[str, str] | None:
+        """Lease one immediately usable spare without waiting on a failed lane."""
+        from app.application.instagram.session_cookies import cookie_session_service
+
+        async with self._comment_session_condition:
+            now = time.monotonic()
+            for session in cookie_session_service.prepare_search_sessions():
+                session_id = str(session["id"])
+                if session_id in excluded_session_ids:
+                    continue
+                if (
+                    session_id in self._leased_comment_sessions
+                    or session_id in self._leased_search_sessions
+                ):
+                    continue
+                if self._comment_session_quarantine_until.get(session_id, 0.0) > now:
+                    continue
+                if self._comment_session_available_after.get(session_id, 0.0) > now:
+                    continue
+                self._leased_search_sessions.add(session_id)
+                return session
+        return None
+
+    async def _record_search_success(self, successful_sessions: int) -> None:
+        if successful_sessions < 1:
+            return
+        async with self._comment_session_condition:
+            self._search_success_streak += 1
+            self._search_session_limit = MAX_SEARCH_SESSION_WORKERS
+
+    async def _record_search_failure(self, reason: str) -> None:
+        async with self._comment_session_condition:
+            self._search_success_streak = 0
+            self._search_session_limit = SAFE_SEARCH_SESSION_WORKERS
+            cooldown_seconds = self._environment_int(
+                "INSTAGRAM_GLOBAL_ACCESS_COOLDOWN_SECONDS", 300, 60, 21600,
+            )
+            self._activate_provider_cooldown_locked(reason, cooldown_seconds)
+            self._comment_session_condition.notify_all()
+
+    @staticmethod
+    def _search_failure_code(message: str) -> str | None:
+        normalized = message.lower()
+        if InstagramScrapingEngine._is_session_failure(message):
+            return "session_checkpoint"
+        if "429" in normalized or "rate limit" in normalized:
+            return "rate_limited"
+        if any(marker in normalized for marker in ("http_401", "http_403", "unauthorized")):
+            return "access_denied"
+        if "non_json" in normalized:
+            return "malformed_response"
+        return None
+
+    @staticmethod
+    def _session_reuse_gap_seconds() -> float:
+        legacy_minimum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MIN_SECONDS", "45")
+        legacy_maximum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MAX_SECONDS", "90")
+        try:
+            minimum = max(
+                0.0,
+                float(os.getenv("INSTAGRAM_SESSION_GAP_MIN_SECONDS", legacy_minimum)),
+            )
+        except (TypeError, ValueError):
+            minimum = 45.0
+        try:
+            maximum = max(
+                0.0,
+                float(os.getenv("INSTAGRAM_SESSION_GAP_MAX_SECONDS", legacy_maximum)),
+            )
+        except (TypeError, ValueError):
+            maximum = 90.0
+        lower, upper = sorted((minimum, maximum))
+        return random.uniform(lower, upper)
+
+    @staticmethod
+    def _random_seconds(
+        minimum_name: str,
+        minimum_default: float,
+        maximum_name: str,
+        maximum_default: float,
+    ) -> float:
+        try:
+            minimum = max(0.0, float(os.getenv(minimum_name, str(minimum_default))))
+        except (TypeError, ValueError):
+            minimum = minimum_default
+        try:
+            maximum = max(0.0, float(os.getenv(maximum_name, str(maximum_default))))
+        except (TypeError, ValueError):
+            maximum = maximum_default
+        lower, upper = sorted((minimum, maximum))
+        return random.uniform(lower, upper)
 
     async def _run_persistent_comment_process(
         self,
@@ -315,45 +716,47 @@ class InstagramScrapingEngine:
     ) -> dict[str, Any]:
         from app.application.instagram.session_cookies import cookie_session_service
 
-        sessions = cookie_session_service.prepare_search_sessions(
-            MAX_PARALLEL_SESSION_WORKERS
-        )
+        sessions = await self._acquire_search_sessions(MAX_SEARCH_SESSION_WORKERS)
         if not sessions:
             raise RuntimeError("Session Instagram aktif tidak tersedia untuk pencarian")
 
         errors: list[str] = []
-        for index, session in enumerate(sessions):
-            lane_params = dict(params)
-            lane_params["session_concurrency"] = 1
-            lane_params["use_all_sessions"] = False
-            lane_params["_session_file"] = session["path"]
-            lane_params["_session_lane"] = session["id"]
-            lane_key = f"{job_uid or 'instagram-search'}:failover-{index + 1}"
-            try:
-                result = await self._run_process(
-                    actor,
-                    lane_params,
-                    job_uid=lane_key,
-                )
-                cookie_session_service.mark_search_session_verified(
-                    session["id"],
-                    "Lane pencarian Instagram berhasil.",
-                )
-                output = dict(result)
-                output["session_failover"] = {
-                    "mode": "serial",
-                    "attempted_sessions": index + 1,
-                    "available_sessions": len(sessions),
-                }
-                return output
-            except BaseException as exc:
-                message = str(exc)
-                errors.append(message)
-                if not self._is_session_failure(message):
-                    raise
-                cookie_session_service.mark_search_session_blocked(session["id"], message)
+        try:
+            for index, session in enumerate(sessions):
+                lane_params = dict(params)
+                lane_params["session_concurrency"] = 1
+                lane_params["use_all_sessions"] = False
+                lane_params["_session_file"] = session["path"]
+                lane_params["_session_lane"] = session["id"]
+                lane_key = f"{job_uid or 'instagram-search'}:failover-{index + 1}"
+                try:
+                    result = await self._run_process(
+                        actor,
+                        lane_params,
+                        job_uid=lane_key,
+                    )
+                    cookie_session_service.mark_search_session_verified(
+                        session["id"],
+                        "Lane pencarian Instagram berhasil.",
+                    )
+                    await self._record_search_success(1)
+                    output = dict(result)
+                    output["session_failover"] = {
+                        "mode": "serial",
+                        "attempted_sessions": index + 1,
+                        "available_sessions": len(sessions),
+                    }
+                    return output
+                except BaseException as exc:
+                    message = str(exc)
+                    errors.append(message)
+                    if not self._is_session_failure(message):
+                        raise
+                    cookie_session_service.mark_search_session_blocked(session["id"], message)
 
-        raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
+            raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
+        finally:
+            await self._release_search_sessions([str(item["id"]) for item in sessions])
 
     async def _run_parallel_search(
         self,
@@ -366,21 +769,28 @@ class InstagramScrapingEngine:
     ) -> dict[str, Any]:
         from app.application.instagram.session_cookies import cookie_session_service
 
-        # Search may use one or two healthy accounts, never the entire pool.
+        # Post discovery starts with one healthy account and can promote to two,
+        # never beyond two active Instagram accounts.
         # `use_all_sessions` is intentionally ignored for backward safety.
         _ = use_all_sessions
         worker_limit = max(
             1,
-            min(MAX_SEARCH_SESSION_WORKERS, int(concurrency or MAX_SEARCH_SESSION_WORKERS)),
+            min(self._search_session_limit, int(concurrency or self._search_session_limit)),
         )
-        sessions = cookie_session_service.prepare_search_sessions(worker_limit)[:worker_limit]
+        sessions = await self._acquire_search_sessions(worker_limit)
         if not sessions:
             raise RuntimeError("Session Instagram aktif tidak tersedia untuk pencarian")
 
-        per_lane = self._bounded_int(
+        requested_total = self._bounded_int(
             params.get("max_posts"), default=60, minimum=1, maximum=500
         )
-        aggregate_limit = per_lane * len(sessions)
+        lane_count = len(sessions)
+        base_quota, remainder = divmod(requested_total, lane_count)
+        lane_quotas = [
+            base_quota + (1 if index < remainder else 0)
+            for index in range(lane_count)
+        ]
+        aggregate_limit = requested_total
         expanded = [
             str(value).strip()
             for value in (params.get("expanded_terms") or [])
@@ -388,12 +798,13 @@ class InstagramScrapingEngine:
         ]
         calls: list[tuple[str, str, dict[str, Any]]] = []
         for index, session in enumerate(sessions):
+            lane_quota = lane_quotas[index]
             lane_actor = actor
             lane_params = dict(params)
             lane_params["session_concurrency"] = 1
             lane_params["use_all_sessions"] = False
-            lane_params["max_posts"] = per_lane
-            lane_params["issue_requested_results"] = per_lane
+            lane_params["max_posts"] = lane_quota
+            lane_params["issue_requested_results"] = lane_quota
             lane_params["_session_file"] = session["path"]
             lane_params["_session_lane"] = session["id"]
             lane_params["_session_lane_index"] = index
@@ -421,37 +832,91 @@ class InstagramScrapingEngine:
                 job_uid=f"{job_uid or 'instagram-search'}:lane-{index + 1}",
             )
 
-        outcomes = await asyncio.gather(
-            *(
-                run_lane(index, lane_actor, lane_params)
-                for index, (_, lane_actor, lane_params) in enumerate(calls)
-            ),
-            return_exceptions=True,
-        )
-        successful: list[dict[str, Any]] = []
-        errors: list[str] = []
-        for (session_id, _, _), outcome in zip(calls, outcomes):
-            if isinstance(outcome, BaseException):
-                message = str(outcome)
-                errors.append(message)
-                if self._is_session_failure(message):
-                    cookie_session_service.mark_search_session_blocked(session_id, message)
-            else:
-                successful.append(outcome)
-                cookie_session_service.mark_search_session_verified(
-                    session_id,
-                    "Lane pencarian Instagram berhasil.",
-                )
-        if not successful:
-            raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
-        return self._merge_parallel_search_results(
-            successful,
-            aggregate_limit,
-            len(sessions),
-            errors,
-            worker_limit,
-            per_lane,
-        )
+        leased_session_ids = [str(item["id"]) for item in sessions]
+        try:
+            outcomes = await asyncio.gather(
+                *(
+                    run_lane(index, lane_actor, lane_params)
+                    for index, (_, lane_actor, lane_params) in enumerate(calls)
+                ),
+                return_exceptions=True,
+            )
+            successful: list[dict[str, Any]] = []
+            errors: list[str] = []
+            access_failures: list[str] = []
+            attempted_session_ids = {session_id for session_id, _, _ in calls}
+            for lane_index, ((session_id, lane_actor, lane_params), outcome) in enumerate(
+                zip(calls, outcomes)
+            ):
+                if isinstance(outcome, BaseException):
+                    message = str(outcome)
+                    errors.append(message)
+                    failure_code = self._search_failure_code(message)
+                    if failure_code and failure_code != "session_checkpoint":
+                        access_failures.append(failure_code)
+                    if self._is_session_failure(message):
+                        cookie_session_service.mark_search_session_blocked(session_id, message)
+                        await self._release_search_sessions([session_id])
+                        replacement = await self._try_acquire_search_replacement(
+                            attempted_session_ids
+                        )
+                        if replacement is not None:
+                            replacement_id = str(replacement["id"])
+                            attempted_session_ids.add(replacement_id)
+                            leased_session_ids.append(replacement_id)
+                            retry_params = dict(lane_params)
+                            retry_params["_session_file"] = replacement["path"]
+                            retry_params["_session_lane"] = replacement_id
+                            try:
+                                retry_result = await self._run_process(
+                                    lane_actor,
+                                    retry_params,
+                                    job_uid=(
+                                        f"{job_uid or 'instagram-search'}:"
+                                        f"lane-{lane_index + 1}-failover"
+                                    ),
+                                )
+                            except BaseException as retry_exc:
+                                retry_message = str(retry_exc)
+                                errors.append(retry_message)
+                                retry_failure = self._search_failure_code(retry_message)
+                                if retry_failure and retry_failure != "session_checkpoint":
+                                    access_failures.append(retry_failure)
+                                if self._is_session_failure(retry_message):
+                                    cookie_session_service.mark_search_session_blocked(
+                                        replacement_id, retry_message
+                                    )
+                            else:
+                                successful.append(retry_result)
+                                cookie_session_service.mark_search_session_verified(
+                                    replacement_id,
+                                    "Lane pencarian Instagram berhasil setelah failover.",
+                                )
+                else:
+                    successful.append(outcome)
+                    cookie_session_service.mark_search_session_verified(
+                        session_id,
+                        "Lane pencarian Instagram berhasil.",
+                    )
+            if access_failures:
+                await self._record_search_failure(access_failures[0])
+            elif successful and not errors:
+                await self._record_search_success(len(successful))
+            if not successful:
+                raise RuntimeError(errors[-1] if errors else "Semua session Instagram gagal")
+            return self._merge_parallel_search_results(
+                successful,
+                aggregate_limit,
+                len(sessions),
+                errors,
+                len(sessions),
+                max(lane_quotas),
+                lane_quotas,
+            )
+        finally:
+            await self._release_search_sessions(
+                list(dict.fromkeys(leased_session_ids))
+            )
 
     @staticmethod
     def _is_session_failure(message: str) -> bool:
@@ -460,6 +925,7 @@ class InstagramScrapingEngine:
             marker in normalized
             for marker in (
                 "challenge",
+                "checkpoint",
                 "feedback_required",
                 "login required",
                 "redirect ke login",
@@ -479,6 +945,7 @@ class InstagramScrapingEngine:
         errors: list[str],
         max_concurrent_lanes: int | None = None,
         per_session_limit: int | None = None,
+        per_session_limits: list[int] | None = None,
     ) -> dict[str, Any]:
         merged = dict(results[0])
         items: list[dict[str, Any]] = []
@@ -512,6 +979,7 @@ class InstagramScrapingEngine:
             "failed_lanes": len(errors),
             "max_concurrent_lanes": max_concurrent_lanes or lanes,
             "per_session_limit": per_session_limit or limit,
+            "per_session_limits": per_session_limits or [per_session_limit or limit],
             "aggregate_candidate_limit": limit,
         }
         return merged

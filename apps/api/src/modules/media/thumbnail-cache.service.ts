@@ -17,6 +17,11 @@ const ALLOWED_HOST_SUFFIXES = [
   "byteoversea.com",
   "ibytedtos.com",
   "twimg.com",
+  // Seed/demo media is fetched once and then served from O.M.E.G.A's durable
+  // thumbnail store. Redirect targets must remain allowlisted as well.
+  "picsum.photos",
+  "google.com",
+  "gstatic.com",
 ];
 
 const CONTENT_EXTENSIONS: Record<string, string> = {

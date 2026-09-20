@@ -38,7 +38,16 @@ def profile_nav_sleep() -> float:
 
 
 def page_gap_sleep() -> float:
-    return random.uniform(0.7, 1.2) if SKIP_WARMUP else random.uniform(1.8, 3.5)
+    try:
+        minimum = max(0.0, float(os.getenv("INSTAGRAM_PAGE_GAP_MIN_SECONDS", "5")))
+    except (TypeError, ValueError):
+        minimum = 5.0
+    try:
+        maximum = max(0.0, float(os.getenv("INSTAGRAM_PAGE_GAP_MAX_SECONDS", "10")))
+    except (TypeError, ValueError):
+        maximum = 10.0
+    lower, upper = sorted((minimum, maximum))
+    return random.uniform(lower, upper)
 
 
 def rate_limit_wait(default: int = 60, extended: int = 90) -> int:

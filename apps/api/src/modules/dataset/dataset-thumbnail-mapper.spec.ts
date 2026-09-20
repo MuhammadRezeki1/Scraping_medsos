@@ -88,4 +88,74 @@ describe("Dataset stored thumbnail mapper", () => {
       data: { thumbnailUrl: resolved },
     });
   });
+
+  it("keeps the original thumbnail when temporary recovery fails", async () => {
+    const updateMany = jest.fn();
+    const resolveForPost = jest.fn().mockResolvedValue(null);
+    const recoveryService = new DatasetService(
+      { datasetPost: { updateMany } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      { resolveForPost } as never,
+    );
+    const resolveStoredThumbnail = (
+      recoveryService as unknown as {
+        resolveStoredThumbnail(
+          workspaceId: string,
+          item: {
+            id: string;
+            platform: string;
+            sourceUrl: string | null;
+            thumbnailUrl: string | null;
+            metadata: unknown;
+          },
+        ): Promise<string | null>;
+      }
+    ).resolveStoredThumbnail.bind(recoveryService);
+    const original = "https://pbs.twimg.com/media/temporary.jpg";
+
+    await expect(
+      resolveStoredThumbnail("workspace-1", {
+        id: "post-1",
+        platform: "twitter",
+        sourceUrl: "https://x.com/omega/status/1",
+        thumbnailUrl: original,
+        metadata: {},
+      }),
+    ).resolves.toBe(original);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it("persists an allowlisted media avatar and updates only its URL", async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const cached = `/api/v1/media/thumbnails/${"c".repeat(64)}.png`;
+    const persist = jest.fn().mockResolvedValue(cached);
+    const recoveryService = new DatasetService(
+      { datasetPost: { updateMany } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      { persist } as never,
+    );
+    const resolveStoredAvatar = (
+      recoveryService as unknown as {
+        resolveStoredAvatar(
+          workspaceId: string,
+          item: { id: string; authorAvatarUrl: string | null },
+        ): Promise<string | null>;
+      }
+    ).resolveStoredAvatar.bind(recoveryService);
+    const original = "https://www.google.com/s2/favicons?domain=example.com&sz=128";
+
+    await expect(
+      resolveStoredAvatar("workspace-1", { id: "post-1", authorAvatarUrl: original }),
+    ).resolves.toBe(cached);
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "post-1", workspaceId: "workspace-1", authorAvatarUrl: original },
+      data: { authorAvatarUrl: cached },
+    });
+  });
 });

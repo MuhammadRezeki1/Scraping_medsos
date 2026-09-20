@@ -17,10 +17,24 @@ export interface SchedulerDisplayFilterThresholds {
 export function schedulerDisplayFilterWhere(
   filter: SchedulerDisplayFilterThresholds | undefined,
 ): Prisma.DatasetPostWhereInput {
-  return {
-    ...(filter?.minLikes ? { likeCount: { gte: filter.minLikes } } : {}),
-    ...(filter?.minComments ? { commentCount: { gte: filter.minComments } } : {}),
-    ...(filter?.minViews ? { viewCount: { gte: filter.minViews } } : {}),
-    ...(filter?.minShares ? { shareCount: { gte: filter.minShares } } : {}),
-  };
+  const alternatives: Prisma.DatasetPostWhereInput[] = [
+    ...(filter?.minLikes ? [{ likeCount: { gte: filter.minLikes } }] : []),
+    ...(filter?.minComments ? [{ commentCount: { gte: filter.minComments } }] : []),
+    ...(filter?.minViews ? [{ viewCount: { gte: filter.minViews } }] : []),
+    ...(filter?.minShares ? [{ shareCount: { gte: filter.minShares } }] : []),
+  ];
+  return alternatives.length > 0 ? { OR: alternatives } : {};
+}
+
+export function passesSchedulerDisplayFilter(
+  filter: SchedulerDisplayFilterThresholds | undefined,
+  metrics: { likes: number; comments: number; views: number; shares: number },
+): boolean {
+  const configured = [
+    filter?.minLikes ? metrics.likes >= filter.minLikes : null,
+    filter?.minComments ? metrics.comments >= filter.minComments : null,
+    filter?.minViews ? metrics.views >= filter.minViews : null,
+    filter?.minShares ? metrics.shares >= filter.minShares : null,
+  ].filter((value): value is boolean => value !== null);
+  return configured.length === 0 || configured.some(Boolean);
 }
