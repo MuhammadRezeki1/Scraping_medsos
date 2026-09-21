@@ -1,10 +1,22 @@
 # SIOS Engine Actor Runtime
 
-Status: Implemented
+Status: **referensi boundary actor dan pengujian lokal**
+
+Terakhir ditinjau: **21 September 2026**
+
+> Catatan cakupan: tabel katalog di dokumen ini mencatat actor yang tersedia di
+> kontrak bersama, bukan daftar platform scheduler yang aktif. Registry produksi
+> saat ini hanya mengaktifkan Instagram, TikTok, X/Twitter, dan News. Gunakan
+> [Panduan Scraping](SCRAPING_GUIDE.md),
+> [API Core](api/README.md), dan
+> [Handbook Maintenance](MAINTENANCE_HANDBOOK.md) sebagai referensi operasional.
+> Semua credential pada contoh wajib berupa placeholder; jangan menyalin secret
+> runtime ke dokumentasi atau commit.
 
 ## Scope
 
-SIOS exposes one actor catalog for all registered social media engines:
+SIOS exposes one shared actor catalog for platform integrations present in the
+repository:
 
 | Platform  | Actor count | Integration                                 |
 | --------- | ----------: | ------------------------------------------- |
@@ -15,8 +27,10 @@ SIOS exposes one actor catalog for all registered social media engines:
 | LinkedIn  |          15 | SIOS thin wrapper                           |
 | YouTube   |           3 | SIOS thin wrapper                           |
 
-The catalog is defined in `packages/engine-contracts/src/actor.ts`. Core API,
-Engine Orchestrator, and Web use the same actor IDs and parameter definitions.
+The catalog is defined in `packages/engine-contracts/src/actor.ts`. Catalog
+availability does not imply that an engine is registered in a deployment. Core
+API, Engine Orchestrator, and Web use the same actor IDs and parameter
+definitions for integrations that are enabled.
 
 ## Runtime Flow
 

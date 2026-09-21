@@ -1,388 +1,94 @@
-# SIOS Documentation
+# Dokumentasi O.M.E.G.A
 
-> Enterprise Documentation Framework for **SIOS (Social Intelligence Operating System)**
+Status: **aktif**
 
-Version: **1.0**
+Terakhir diverifikasi terhadap source: **21 September 2026**
 
-Status: **Active**
+Direktori ini berisi dokumentasi produk, arsitektur, API, scraping, deployment,
+dan operasi O.M.E.G.A. Untuk maintenance, source code dan migration tetap
+menjadi sumber kebenaran terakhir. Dokumen kanonis di bawah menjelaskan
+implementasi yang sedang aktif; dokumen proposal, roadmap, dan laporan historis
+tidak boleh dipakai sebagai runbook produksi tanpa verifikasi ulang.
 
----
+## Mulai dari sini
 
-# Overview
+| Kebutuhan                                                  | Dokumen kanonis                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Gambaran repository dan ownership                          | [REPOSITORY_GUIDE.md](REPOSITORY_GUIDE.md)                                               |
+| Arsitektur, business flow, data, dan checklist maintenance | [MAINTENANCE_HANDBOOK.md](MAINTENANCE_HANDBOOK.md)                                       |
+| Operasi harian, insiden, backup, dan deployment            | [OPERATIONS_MAINTENANCE.md](OPERATIONS_MAINTENANCE.md)                                   |
+| Scheduler, recovery, komentar, dan AI                      | [architecture/023-scheduler-architecture.md](architecture/023-scheduler-architecture.md) |
+| Scraping dan perilaku tiap platform                        | [SCRAPING_GUIDE.md](SCRAPING_GUIDE.md)                                                   |
+| Core API dan endpoint sensitif                             | [api/README.md](api/README.md)                                                           |
+| Boundary actor dan Engine Orchestrator                     | [ENGINE_ACTOR_RUNTIME.md](ENGINE_ACTOR_RUNTIME.md)                                       |
+| Database dan migration                                     | [database/README.md](database/README.md)                                                 |
+| Deployment VPS/Dokploy                                     | [VPS_DEPLOYMENT.md](VPS_DEPLOYMENT.md)                                                   |
+| Pemulihan setelah reinstall Windows                        | [WINDOWS_REINSTALL.md](WINDOWS_REINSTALL.md)                                             |
+| Inventaris file repository                                 | [FILE_INVENTORY.md](FILE_INVENTORY.md)                                                   |
 
-This documentation serves as the single source of truth for the SIOS platform.
+## Batas sistem aktif
 
-All business, technical, architectural, UI/UX, API, testing, and DevOps decisions must reference the documents contained in this directory.
+Jalur scheduler produksi saat ini memakai empat platform:
 
----
+- Instagram
+- TikTok
+- X/Twitter
+- News
 
-# Documentation Structure
+Source atau wrapper platform lain dapat tetap ada di repository untuk riset,
+kompatibilitas, atau integrasi lama. Keberadaan folder tidak berarti platform
+tersebut terdaftar pada Engine Orchestrator. Registry aktif berada di
+`services/engine-orchestrator/src/infrastructure/registry/environment-engine.registry.ts`.
 
-```
-docs/
+## Urutan baca untuk maintainer
 
-01_PRD.md
-02_BRD.md
-03_SRS.md
-04_USE_CASE.md
-05_ERD.md
-06_ARCHITECTURE.md
-07_API_SPEC.md
-08_UX.md
-09_TEST_PLAN.md
-10_DEVOPS.md
+1. Baca repository guide dan maintenance handbook.
+2. Baca scheduler architecture sebelum mengubah pengumpulan, filter, recovery,
+   komentar, atau AI.
+3. Baca scraping guide dan actor catalog sebelum mengubah engine platform.
+4. Baca Core API guide sebelum menambah route atau permission.
+5. Periksa migration Prisma, contoh environment, Compose yang dipakai, dan test
+   di area yang akan diubah.
 
-README.md
-```
+## Aturan pemeliharaan dokumentasi
 
----
+- Jangan menyalin cookie, token, API key, password, atau payload session nyata
+  ke dokumentasi, issue, log contoh, maupun commit.
+- Tuliskan nama environment variable, bukan nilainya.
+- Bedakan nilai default source, nilai contoh `.env.example`, dan override pada
+  Compose. Nilai runtime efektif dapat berbeda.
+- Dokumentasikan perubahan kontrak pada Core API, Engine Orchestrator, actor
+  catalog, Prisma schema, queue, atau RBAC pada commit yang sama.
+- Tandai proposal sebagai proposal. Jangan menyajikan fitur roadmap sebagai
+  perilaku produksi.
+- Contoh perintah yang menghapus volume harus disertai peringatan bahwa data
+  persisten akan hilang.
 
-# Document Overview
+## Sumber kebenaran teknis
 
-| No | Document | Purpose |
-|----|----------|---------|
-|01|Product Requirements Document (PRD)|Defines product vision, goals, features, and requirements.|
-|02|Business Requirements Document (BRD)|Defines business objectives, scope, and stakeholder expectations.|
-|03|Software Requirements Specification (SRS)|Defines detailed functional and non-functional requirements.|
-|04|Use Case Specification|Defines actors, business flows, and user interactions.|
-|05|Entity Relationship Diagram (ERD)|Defines database entities, relationships, and data dictionary.|
-|06|Architecture Document|Defines system architecture, infrastructure, and deployment strategy.|
-|07|API Specification|Defines REST APIs, authentication, request/response contracts, and integration.|
-|08|UX Documentation|Defines user experience, personas, design system, accessibility, and user flow.|
-|09|Test Plan|Defines testing strategy, quality assurance, and acceptance criteria.|
-|10|DevOps Guide|Defines CI/CD, infrastructure, monitoring, backup, and deployment.|
+| Area                       | Sumber utama                                                                  |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| Route API dan permission   | Controller dan decorator di `apps/api/src/modules`                            |
+| Model dan status persisten | `apps/api/prisma/schema.prisma` serta migration                               |
+| RBAC UI                    | `apps/web/src/features/auth/services/permission.service.ts` dan `Sidebar.tsx` |
+| Actor/parameter platform   | `packages/engine-contracts/src/actor.ts`                                      |
+| Platform yang aktif        | Environment Engine Registry                                                   |
+| Pipeline scheduler         | `scheduler.service.ts` dan `scheduler-job.processor.ts`                       |
+| Filter relevansi           | `scheduler-query.ts` dan engine result normalizer                             |
+| Filter engagement          | `scheduler-display-filter.ts`                                                 |
+| Seleksi komentar           | `report.service.ts` dan `comment-selection.ts`                                |
+| Queue dan retry engine     | `engine-queue.service.ts` dan `engine-job.processor.ts`                       |
+| Deployment                 | `compose.yml`, `compose.dokploy.yml`, dan `infrastructure/*.yml`              |
 
----
+## Validasi dokumentasi
 
-# Recommended Reading Order
+Sesudah mengubah dokumentasi:
 
-For new team members:
-
-```
-README
-
-↓
-
-01_PRD
-
-↓
-
-02_BRD
-
-↓
-
-03_SRS
-
-↓
-
-04_USE_CASE
-
-↓
-
-05_ERD
-
-↓
-
-06_ARCHITECTURE
-
-↓
-
-07_API_SPEC
-
-↓
-
-08_UX
-
-↓
-
-09_TEST_PLAN
-
-↓
-
-10_DEVOPS
+```powershell
+git diff --check
+git diff --name-only
+pnpm exec prettier --check README.md "docs/**/*.md"
 ```
 
----
-
-# Development Workflow
-
-```
-Business Idea
-
-↓
-
-PRD
-
-↓
-
-BRD
-
-↓
-
-SRS
-
-↓
-
-Use Cases
-
-↓
-
-ERD
-
-↓
-
-Architecture
-
-↓
-
-API Specification
-
-↓
-
-UX Design
-
-↓
-
-Implementation
-
-↓
-
-Testing
-
-↓
-
-Deployment
-
-↓
-
-Production
-```
-
----
-
-# Technology Stack
-
-## Frontend
-
-- Next.js 16
-- React 19
-- Tailwind CSS v4
-- TypeScript
-
-## Backend
-
-- NestJS
-- Prisma ORM
-
-## Database
-
-- PostgreSQL
-
-## Cache
-
-- Redis
-
-## Queue
-
-- RabbitMQ
-
-## Storage
-
-- S3 Compatible Storage
-
-## Infrastructure
-
-- Docker
-- Kubernetes
-- Terraform
-
-## DevOps
-
-- GitHub Actions
-- Prometheus
-- Grafana
-- Loki / ELK
-
----
-
-# Documentation Standards
-
-Every document should include:
-
-- Purpose
-- Scope
-- Version
-- Revision History
-- Functional Requirements
-- Non-Functional Requirements (where applicable)
-- Acceptance Criteria
-- References
-- Cross References
-
----
-
-# Requirement ID Convention
-
-```
-PRD-001
-
-BR-001
-
-FR-001
-
-NFR-001
-
-UC-001
-
-ERD-001
-
-API-001
-
-UX-001
-
-TC-001
-
-DEVOPS-001
-```
-
----
-
-# Priority Levels
-
-| Priority | Description |
-|----------|-------------|
-|Critical|Must be implemented|
-|High|Important|
-|Medium|Recommended|
-|Low|Optional|
-
----
-
-# Quality Attributes
-
-The SIOS platform shall comply with:
-
-- Scalability
-- Availability
-- Reliability
-- Maintainability
-- Security
-- Performance
-- Accessibility (WCAG AA)
-- Observability
-- Testability
-
----
-
-# Development Principles
-
-- API First
-- Domain Driven Design
-- Modular Architecture
-- Event Driven
-- Security by Design
-- Cloud Native
-- Infrastructure as Code
-- Automation First
-
----
-
-# Documentation Rules
-
-- Every requirement must be uniquely identified.
-- Every requirement must be testable.
-- Every document shall be version controlled.
-- Every architectural decision shall be documented.
-- Every API must be documented before implementation.
-- Every feature must be traceable from business requirement to implementation.
-
----
-
-# Traceability
-
-```
-Business Goal
-
-↓
-
-Business Requirement
-
-↓
-
-Product Requirement
-
-↓
-
-Software Requirement
-
-↓
-
-Use Case
-
-↓
-
-Database Design
-
-↓
-
-Architecture
-
-↓
-
-API
-
-↓
-
-Frontend
-
-↓
-
-Backend
-
-↓
-
-Testing
-
-↓
-
-Deployment
-```
-
----
-
-# Repository Structure
-
-```
-apps/
-packages/
-docs/
-infra/
-scripts/
-```
-
----
-
-# Revision History
-
-| Version | Date | Description |
-|---------|------|-------------|
-|1.0|2026-07-22|Initial enterprise documentation structure|
-
----
-
-# License
-
-Internal Project Documentation
-
-Confidential – SIOS Project
-
----
-
-# Maintainers
-
-- Product Owner
-- Solution Architect
-- Technical Lead
-- UI/UX Lead
-- QA Lead
-- DevOps Engineer
+Pastikan daftar file yang berubah hanya berisi dokumentasi apabila pekerjaan
+memang dibatasi pada dokumentasi.

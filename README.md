@@ -268,7 +268,7 @@ message broker, cache, dan scraping engines tetap berada di jaringan lokal.
 `cloudflared` dipasang sebagai Windows Service dengan startup otomatis.
 
 Contoh konfigurasi, langkah instalasi, pemeriksaan, dan catatan keamanan tersedia
-di [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md).
+di [Panduan Deploy Cloudflare Windows](docs/PANDUAN_DEPLOY_CLOUDFLARE_WINDOWS.md).
 
 ## Deploy ke VPS Tanpa Ngrok
 
@@ -414,6 +414,8 @@ Biasanya karena:
 
 ## Dokumentasi Teknis Tambahan
 
+- [Handbook Maintenance](docs/MAINTENANCE_HANDBOOK.md)
+- [Arsitektur Scheduler Aktif](docs/architecture/023-scheduler-architecture.md)
 - [Engine Integration Architecture](docs/ENGINE_INTEGRATION_ARCHITECTURE.md)
 - [Scraping Guide](docs/SCRAPING_GUIDE.md)
 - [Core API Docs](docs/api/README.md)

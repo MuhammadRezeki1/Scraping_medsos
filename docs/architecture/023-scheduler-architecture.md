@@ -1,674 +1,280 @@
-# Scheduler Architecture
+# Arsitektur Scheduler O.M.E.G.A
+
+Status: **implemented**
 
-Version: 1.0.0
+Versi dokumentasi: **2.0**
+
+Terakhir diverifikasi: **21 September 2026**
 
-Status: Draft
+## Tujuan
 
-Author: SIOS Architecture Team
+Scheduler mengorkestrasi pengumpulan posting, adaptive recovery, seleksi dataset,
+pengambilan komentar, dan analisis AI. Scheduler tidak mengimplementasikan
+scraper; pekerjaan platform dikirim melalui Engine service dan Engine
+Orchestrator.
 
----
+## Komponen
 
-# Purpose
+```text
+SchedulerController
+  -> SchedulerService
+     -> SchedulerRepository (PostgreSQL)
+     -> QueueInfrastructureService (RabbitMQ)
+        -> SchedulerJobProcessor
+           -> EngineService
+              -> engine queue
+              -> Engine Orchestrator
+              -> platform engine
+           -> Dataset ingestion / Dataset Center
+           -> ReportService (comments)
+           -> ReportAiService
+```
 
-This document defines the Scheduler domain architecture of SIOS.
+State eksekusi disimpan pada PostgreSQL. RabbitMQ adalah transport pekerjaan,
+bukan sumber kebenaran tunggal. Redis dipakai untuk cache dan execution lock.
 
-The Scheduler module is responsible for planning, triggering, monitoring, retrying, and managing all automated operations within the platform.
+## Model persisten
 
-Scheduler is the orchestration layer between Investigation, Runtime, Browser, and Engine.
+### Scheduler
 
----
+Menyimpan workspace, investigation, nama unik dalam workspace, trigger type,
+cron/interval, priority, status, retry policy, konfigurasi, dan waktu run.
 
-# Objectives
+Status scheduler:
 
-The Scheduler module must provide:
+- `CREATED`
+- `SCHEDULED`
+- `QUEUED`
+- `RUNNING`
+- `PAUSED`
+- `FAILED`
+- `COMPLETED`
+- `CANCELLED`
 
-- Job Scheduling
-- Job Queue
-- Cron Scheduling
-- Retry Management
-- Job Dispatching
-- Queue Monitoring
-- Execution History
-- Failure Recovery
+### SchedulerExecution
 
----
+Menyimpan satu pelaksanaan konkret: status job, attempt, waktu, error,
+correlation ID, validation status, planned target, dan `progressState`.
 
-# High Level Architecture
+### SchedulerQueue
 
-                    Frontend
-                        │
-                        ▼
-                 Core API (NestJS)
-                        │
-                 Scheduler Module
-                        │
-        ┌───────────────┼───────────────┐
-        ▼               ▼               ▼
-  Scheduler Queue   Cron Service   Retry Service
-        │               │               │
-        └───────────────┼───────────────┘
-                        ▼
-               Job Dispatcher
-                        │
-                        ▼
-              Engine Orchestrator
-                        │
-        ┌───────────────┼───────────────┐
-        ▼               ▼               ▼
-     Runtime        Browser        Engine
+Menyimpan payload dispatch, priority, lock owner/time, `availableAt`, dan
+status queue.
 
----
+### SchedulerHistory
 
-# Responsibilities
+Menyimpan event timeline yang ditampilkan pada riwayat schedule.
 
-Frontend
+## API
 
-- Create Scheduler
-- Update Scheduler
-- Pause Scheduler
-- Resume Scheduler
-- Delete Scheduler
-- Monitor Queue
+Semua path di bawah memakai prefix `/api/v1`, Bearer JWT, workspace context,
+dan permission yang sesuai.
 
-Core API
+| Method | Path                                                             | Fungsi                                      |
+| ------ | ---------------------------------------------------------------- | ------------------------------------------- |
+| GET    | `/schedulers`                                                    | Daftar schedule                             |
+| POST   | `/schedulers`                                                    | Membuat schedule                            |
+| GET    | `/schedulers/:id`                                                | Detail, termasuk schedule yang soft-deleted |
+| PUT    | `/schedulers/:id`                                                | Memperbarui konfigurasi                     |
+| DELETE | `/schedulers/:id`                                                | Menghapus schedule                          |
+| POST   | `/schedulers/:id/pause`                                          | Menjeda trigger berikutnya                  |
+| POST   | `/schedulers/:id/resume`                                         | Melanjutkan schedule                        |
+| POST   | `/schedulers/:id/run`                                            | Menjalankan sekarang                        |
+| POST   | `/schedulers/:id/refresh`                                        | Membuat refresh manual                      |
+| POST   | `/schedulers/:id/stop`                                           | Menghentikan execution aktif                |
+| GET    | `/schedulers/:id/history`                                        | Timeline                                    |
+| GET    | `/schedulers/:id/executions`                                     | Daftar execution                            |
+| GET    | `/schedulers/:id/executions/:executionId`                        | Detail execution                            |
+| GET    | `/schedulers/:id/executions/:executionId/status`                 | Status ringkas                              |
+| DELETE | `/schedulers/:id/executions/:executionId`                        | Hapus execution sesuai policy               |
+| POST   | `/schedulers/:id/executions/:executionId/reanalyze`              | Analisis ulang sinkron/legacy               |
+| POST   | `/schedulers/:id/executions/:executionId/reanalysis-jobs`        | Mulai job analisis ulang                    |
+| GET    | `/schedulers/:id/executions/:executionId/reanalysis-jobs/:jobId` | Status reanalysis                           |
+| GET    | `/schedulers/:id/queue`                                          | Queue schedule                              |
+| GET    | `/schedulers/:id/metrics`                                        | Metrik schedule                             |
 
-- Validate scheduler
-- Execute schedule
-- Manage queue
-- Dispatch jobs
-- Record execution history
+Create/Update memvalidasi trigger. Interval minimum adalah 30 detik; retry
+delay 1–3600 detik; max retry 0–10.
 
-Scheduler
+## Pipeline execution
 
-- Trigger jobs
-- Retry failed jobs
-- Execute cron
-- Dispatch engine jobs
+### 1. Claim dan progress plan
 
----
+Processor hanya mengambil execution berstatus queued/running. Execution queued
+ditandai running secara atomik. Platform plan, target, comment plan, dan window
+tanggal dipublikasikan sebelum preflight agar UI tidak menampilkan placeholder
+yang keliru.
 
-# Scheduler Lifecycle
+### 2. Dataset preflight
 
-Created
+Dataset Center menyediakan:
 
-↓
+- candidate cache;
+- exclusion ID untuk deduplikasi;
+- coverage per keyword/platform;
+- sumber yang sudah pernah dinormalisasi.
 
-Scheduled
+Cache tidak membatalkan fixed primary acquisition. Tujuannya memperkaya dan
+mencegah pengulangan, bukan mengganti pengambilan data baru.
 
-↓
+### 3. Primary acquisition
 
-Queued
+Keyword adalah unit kerja. Frasa dengan spasi tetap satu logical query; hanya
+input yang memang dipisah menjadi beberapa keyword menjadi grup terpisah.
 
-↓
+Per keyword:
 
-Running
+1. wave 1 menjalankan Instagram dan News paralel;
+2. wave 2 menjalankan TikTok dan Twitter paralel;
+3. masing-masing lane platform tetap mengikuti rate limiter;
+4. mode `separate` memberi cooldown acak 60–120 detik secara default sebelum
+   keyword berikutnya.
 
-↓
+Search/discovery Instagram dan TikTok serial pada scope platformnya.
 
-Completed
+### 4. Adaptive recovery
 
-Alternative
+Recovery budget:
 
-Running
+- keyword baru: dua ronde;
+- keyword yang sudah ada di Dataset Center: satu ronde.
 
-↓
+Recovery tetap dilakukan per platform sesuai shortfall dan health. Scheduler
+berhenti bila target tercapai, sumber habis, ronde tidak menambah kandidat unik,
+provider cooldown, atau budget waktu habis.
 
-Retry
+| Platform  | Strategi recovery                                                   |
+| --------- | ------------------------------------------------------------------- |
+| Instagram | Rotasi keyword/hashtag recent dan variasi hashtag terkendali        |
+| TikTok    | `keyword_search`, query levels, recovery Top page human-scroll      |
+| Twitter   | Query variants serta produk Latest/Media/Top                        |
+| News      | Variasi editorial terbatas; berhenti setelah tidak ada artikel unik |
 
-↓
+TikTok menonaktifkan inline scheduler retry agar timeout transport tidak
+berlipat sebelum recovery. Cursor TikTok disimpan per `query + mode`.
 
-Completed
+### 5. Normalisasi, relevansi, dan deduplikasi
 
-Alternative
+Logical query tetap dipertahankan walaupun retrieval memakai alias. Hasil hanya
+dapat diatribusikan ke keyword bila matcher konsep wajib lolos.
 
-Running
+- `single`: pencarian/frasa tunggal yang lebih longgar.
+- `all_terms`: semua kelompok istilah wajib cocok.
+- `separate`: setiap input keyword diproses dan dihitung sendiri.
+- `strict`: context lengkap wajib.
+- `broad`: acquisition boleh luas, tetapi hasil final tetap divalidasi.
 
-↓
+Deduplikasi memakai identitas platform, external ID, dan URL kanonis. Satu URL
+yang relevan pada dua keyword dapat mengisi coverage kedua keyword, tetapi card
+final tetap hanya satu.
 
-Failed
+### 6. Filter display
 
-Alternative
+Filter tanggal, engagement, dan target final diterapkan di Core API/Dataset
+Center, bukan dimasukkan ke request search engine.
 
-Scheduled
+```text
+minLikes OR minComments OR minViews OR minShares
+```
 
-↓
+Hanya threshold yang diisi yang berpartisipasi. Bila tidak ada threshold,
+engagement filter otomatis lolos.
 
-Paused
+### 7. Snapshot final dan komentar
 
-↓
+Snapshot final digunakan bersama oleh card UI dan denominator komentar. Ini
+mencegah posting yang masuk belakangan ke Dataset Center mengubah jumlah target
+di tengah execution.
 
-Resumed
+Komentar hanya untuk Instagram, TikTok, dan Twitter, serta hanya untuk posting
+yang memiliki indikasi komentar. Target dikelompokkan per platform. Queue
+creation diberi gap kecil dan cooldown per batch; engine tetap menerapkan
+session gap dan concurrency sendiri.
 
-↓
+Kondisi komentar:
 
-Scheduled
+- satu session gagal: engine mencoba lane/session sehat lain;
+- semua lane tidak tersedia: circuit breaker platform dibuka dan platform lain
+  dilanjutkan;
+- false-empty/timeout retryable: retry terminal terbatas sesuai environment;
+- deadline tercapai: pending job dibatalkan dan hasil sukses dipakai;
+- kegagalan parsial: laporan tetap dibuat dan execution ditandai partial bila
+  coverage tidak lengkap.
 
----
+## Seleksi komentar
 
-# Scheduler Status
+Kandidat maksimal 100 per post. Validasi membuang:
 
-CREATED
+- teks kosong atau kurang dari tiga karakter alfanumerik;
+- pola spam;
+- duplikat berdasarkan comment ID atau fallback author/text/time.
 
-SCHEDULED
+Data valid disimpan. Top Comment hanya memakai komentar dengan like positif.
+Tie-breaker: like, reply, waktu, lalu external ID. Scheduler memilih
+`top_engagement` kecuali `latest_activity` diminta.
 
-QUEUED
+## Analisis AI
 
-RUNNING
+Tahapan progress:
 
-PAUSED
+- `preparing_analysis`
+- `comment_stance`
+- `platform_analysis`
+- `cross_platform_synthesis`
+- `executive_analysis`
+- `report_generation`
 
-FAILED
+Retry analisis dan timeout dibatasi environment. Degraded/fallback bukan alasan
+untuk menghentikan execution secara manual. Produk akhir memakai snapshot sumber
+execution agar provenance tetap stabil.
 
-COMPLETED
+## Status selesai
 
-CANCELLED
+- **Completed**: target dan coverage wajib terpenuhi.
+- **Partial success**: ada hasil berguna, tetapi validation, platform, posting,
+  atau komentar tidak lengkap.
+- **Failed**: pipeline tidak dapat menghasilkan hasil yang dapat dipakai.
+- **Cancelled**: operator atau lifecycle membatalkan execution.
 
----
+Schedule recurring kembali ke status scheduled setelah execution sukses.
 
-# Scheduler Flow
+## Observability
 
-User
+Gunakan:
 
-↓
+- `progressState.currentTask` dan worker;
+- `scrapedDatasets` untuk coverage engine;
+- `datasets` untuk hasil final;
+- `selectionFunnel` untuk penyebab penyusutan;
+- `dedupeDiagnostics`;
+- `commentCoverage` dan `commentProgress`;
+- `ScrapingTrace` dengan correlation/execution ID;
+- EngineJob beserta external job ID.
 
-Create Schedule
+Status UI bukan satu-satunya bukti. Cocokkan dengan database dan upstream status
+sebelum memutuskan job macet.
 
-↓
+## Invariant keamanan
 
-Validation
+- Seluruh operasi workspace-isolated.
+- Permission backend tetap otoritatif.
+- Display threshold tidak boleh masuk ke request engine.
+- Search TikTok/Instagram tidak boleh dinaikkan concurrency tanpa menilai risiko
+  session.
+- Rate limit/provider cooldown bukan kegagalan untuk retry cepat.
+- Cookie, API key, dan session payload tidak boleh berada di progress state,
+  trace detail, atau log.
 
-↓
+## Test yang relevan
 
-Workspace Validation
+- `scheduler.service.spec.ts`
+- `scheduler-job.processor.spec.ts`
+- `scheduler-query.spec.ts`
+- `scheduler-time-spacing.spec.ts`
+- `comment-selection.spec.ts`
+- `engine-session-lifecycle.spec.ts`
+- `engine-terminal-ingestion.spec.ts`
+- test classifier/search TikTok di source engine
 
-↓
-
-Permission Validation
-
-↓
-
-Cron Validation
-
-↓
-
-Save Scheduler
-
-↓
-
-Queue
-
-↓
-
-Dispatcher
-
-↓
-
-Engine Orchestrator
-
-↓
-
-Engine
-
-↓
-
-Result
-
-↓
-
-History
-
----
-
-# Queue Flow
-
-Scheduler
-
-↓
-
-Queue
-
-↓
-
-Priority
-
-↓
-
-Dispatcher
-
-↓
-
-Runtime
-
-↓
-
-Browser
-
-↓
-
-Engine
-
-↓
-
-Completed
-
----
-
-# Retry Policy
-
-If Engine fails
-
-↓
-
-Retry
-
-Maximum Retry
-
-3
-
-Retry Delay
-
-30 seconds
-
-Exponential Backoff
-
-Enabled
-
----
-
-# Supported Trigger Types
-
-Cron
-
-Interval
-
-Manual
-
-Webhook
-
-API
-
-Event
-
-Immediate
-
----
-
-# Cron Examples
-
-Every Minute
-
-* * * * *
-
-Every Hour
-
-0 * * * *
-
-Every Day
-
-0 8 * * *
-
-Every Monday
-
-0 8 * * 1
-
----
-
-# Execution History
-
-Every execution stores
-
-Execution Id
-
-Scheduler Id
-
-Investigation Id
-
-Runtime Id
-
-Browser Id
-
-Engine Id
-
-Started At
-
-Finished At
-
-Duration
-
-Status
-
-Error Message
-
----
-
-# Queue Priority
-
-Highest
-
-High
-
-Normal
-
-Low
-
-Lowest
-
-Dispatcher always prioritizes higher priority jobs.
-
----
-
-# Scheduler Metrics
-
-Collect
-
-Queued Jobs
-
-Running Jobs
-
-Completed Jobs
-
-Failed Jobs
-
-Average Duration
-
-Retry Count
-
-Success Rate
-
-Failure Rate
-
----
-
-# Database Models
-
-Scheduler
-
-SchedulerExecution
-
-SchedulerHistory
-
-SchedulerQueue
-
-SchedulerRetry
-
-SchedulerLog
-
----
-
-# API Endpoints
-
-GET
-
-/api/v1/schedulers
-
-GET
-
-/api/v1/schedulers/{id}
-
-POST
-
-/api/v1/schedulers
-
-PUT
-
-/api/v1/schedulers/{id}
-
-DELETE
-
-/api/v1/schedulers/{id}
-
-POST
-
-/api/v1/schedulers/{id}/pause
-
-POST
-
-/api/v1/schedulers/{id}/resume
-
-POST
-
-/api/v1/schedulers/{id}/run
-
-GET
-
-/api/v1/schedulers/{id}/history
-
-GET
-
-/api/v1/schedulers/{id}/queue
-
-GET
-
-/api/v1/schedulers/{id}/metrics
-
----
-
-# Frontend Responsibilities
-
-Scheduler Dashboard
-
-Display
-
-- Status
-- Queue
-- Priority
-- Cron
-- Next Run
-- Last Run
-- Retry Count
-- Success Rate
-
-Actions
-
-- Create
-- Edit
-- Pause
-- Resume
-- Execute Now
-- Delete
-
----
-
-# Workspace Isolation
-
-Every Scheduler belongs to one Workspace.
-
-Every execution belongs to one Workspace.
-
-Every queue item belongs to one Workspace.
-
-Cross-workspace execution is forbidden.
-
----
-
-# RBAC
-
-Owner
-
-View
-
-Administrator
-
-Full Access
-
-Operator
-
-Create
-
-Edit
-
-Execute
-
-Pause
-
-Resume
-
-Analyst
-
-View
-
-Viewer
-
-Read Only
-
----
-
-# Security
-
-Every Scheduler endpoint requires
-
-JWT Authentication
-
-Workspace Validation
-
-Permission Validation
-
-Audit Logging
-
-Cron expressions must be validated before execution.
-
----
-
-# Audit Logging
-
-Record
-
-Scheduler Created
-
-Scheduler Updated
-
-Scheduler Deleted
-
-Scheduler Started
-
-Scheduler Paused
-
-Scheduler Resumed
-
-Scheduler Executed
-
-Scheduler Failed
-
-Scheduler Retried
-
-Scheduler Cancelled
-
----
-
-# Error Handling
-
-Invalid Cron
-
-400 Bad Request
-
-Scheduler Not Found
-
-404 Not Found
-
-Permission Denied
-
-403 Forbidden
-
-Workspace Mismatch
-
-403 Forbidden
-
-Engine Offline
-
-503 Service Unavailable
-
-Runtime Busy
-
-409 Conflict
-
-Queue Full
-
-429 Too Many Requests
-
----
-
-# Future Extensions
-
-Distributed Scheduler
-
-Cluster Scheduler
-
-Priority Queue
-
-Workflow Builder
-
-Calendar Scheduler
-
-Conditional Scheduler
-
-AI Scheduling
-
-Job Dependencies
-
-Dynamic Queue Balancing
-
-RabbitMQ Integration
-
-Redis Queue
-
-Kubernetes CronJob
-
----
-
-# Design Principles
-
-Scheduler is the central automation engine of SIOS.
-
-Scheduler never executes crawling directly.
-
-Scheduler only orchestrates jobs.
-
-Execution flow
-
-Scheduler
-
-↓
-
-Queue
-
-↓
-
-Dispatcher
-
-↓
-
-Engine Orchestrator
-
-↓
-
-Runtime
-
-↓
-
-Browser
-
-↓
-
-Engine
-
-↓
-
-Investigation
-
-↓
-
-Evidence
-
-↓
-
-Report
-
-Scheduler must remain stateless.
-
-Execution state is stored in the database.
-
-Queue processing should support horizontal scaling.
-
-RabbitMQ should be used as the message broker.
-
-Redis should be used for queue state and distributed locking.
+Perubahan pipeline harus menambah atau memperbarui test terdekat, bukan hanya
+mengandalkan satu schedule manual.
