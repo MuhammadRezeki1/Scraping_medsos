@@ -117,7 +117,7 @@ describe("scheduler query semantics", () => {
     const query = "KKB Papua";
     expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([
       ["kkb", "kelompok kriminal bersenjata", "kelompok separatis bersenjata"],
-      ["papua"],
+      ["papua", "nduga", "yahukimo", "puncak"],
     ]);
     expect(
       matchesSchedulerQuery(
@@ -130,6 +130,19 @@ describe("scheduler query semantics", () => {
       matchesSchedulerQuery("Kelompok separatis bersenjata di wilayah Papua", query, "all_terms"),
     ).toBe(true);
     expect(matchesSchedulerQuery("Peristiwa keamanan di Papua", query, "all_terms")).toBe(false);
+  });
+
+  it("keeps flood and Demak mandatory while accepting curated subregions", () => {
+    const query = "BANJIR DEMAK";
+    expect(schedulerRequiredTermGroups(query, "all_terms")).toEqual([
+      ["banjir", "banjir rob"],
+      ["demak", "sayung", "karanganyar", "mranggen"],
+    ]);
+    expect(matchesSchedulerQuery("Banjir meluas di Kecamatan Sayung", query, "all_terms")).toBe(
+      true,
+    );
+    expect(matchesSchedulerQuery("Banjir meluas di Semarang", query, "all_terms")).toBe(false);
+    expect(matchesSchedulerQuery("Cuaca Demak cerah", query, "all_terms")).toBe(false);
   });
 
   it("keeps RUU mandatory while accepting validated perampas root variations", () => {

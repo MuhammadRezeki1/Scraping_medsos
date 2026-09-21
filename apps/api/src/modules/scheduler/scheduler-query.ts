@@ -4,6 +4,7 @@ const SCHEDULER_CONCEPT_ALIASES = new Map<string, string[]>([
   ["prabowo", ["prabowo", "presiden prabowo", "prabowo subianto"]],
   ["mbg", ["mbg", "makan bergizi gratis"]],
   ["kkb", ["kkb", "kelompok kriminal bersenjata", "kelompok separatis bersenjata"]],
+  ["banjir", ["banjir", "banjir rob"]],
   ["demonstrasi", ["demonstrasi", "demo"]],
   ["demo", ["demo", "demonstrasi"]],
   [
@@ -21,11 +22,16 @@ const SCHEDULER_ENTITY_PHRASE_ALIASES = new Map<string, string[]>([
 ]);
 
 const SCHEDULER_LOCATION_ALIASES = new Map<string, string[]>([
+  ["demak", ["demak", "sayung", "karanganyar", "mranggen"]],
+  ["papua", ["papua", "nduga", "yahukimo", "puncak"]],
   [
     "riau",
     ["riau", "pekanbaru", "dumai", "bengkalis", "kampar", "pelalawan", "siak", "rokan hilir"],
   ],
 ]);
+
+const SCHEDULER_ISSUE_TERMS = new Set(["banjir", "kkb", "karhutla", "mbg", "megathrust"]);
+const SCHEDULER_LOCATION_TERMS = new Set(SCHEDULER_LOCATION_ALIASES.keys());
 
 const RUU_ASSET_SEIZURE_TERMS = new Set(["ruu", "perampasan", "aset"]);
 
@@ -56,12 +62,16 @@ export function schedulerRequiredTermGroups(query: string, mode: SchedulerQueryM
   const entityAliases = SCHEDULER_ENTITY_PHRASE_ALIASES.get(normalizedQuery);
   if (entityAliases) return [entityAliases];
   // Recognized issue + location queries are validated as two mandatory
-  // concepts in strict/all-terms and Separate mode. Keep legacy Single mode
-  // as one literal phrase because it intentionally performs a broad harvest.
-  if (mode !== "single" && terms.includes("karhutla") && terms.includes("riau")) {
+  // concepts in strict/all-terms and Separate mode. This is data-driven so a
+  // newly curated pair such as "banjir Demak" does not need bespoke code.
+  // Keep legacy Single mode as one literal phrase because it intentionally
+  // performs a broad harvest.
+  const issue = terms.find((term) => SCHEDULER_ISSUE_TERMS.has(term));
+  const location = terms.find((term) => SCHEDULER_LOCATION_TERMS.has(term));
+  if (mode !== "single" && issue && location) {
     return [
-      SCHEDULER_CONCEPT_ALIASES.get("karhutla") ?? ["karhutla"],
-      SCHEDULER_LOCATION_ALIASES.get("riau") ?? ["riau"],
+      SCHEDULER_CONCEPT_ALIASES.get(issue) ?? [issue],
+      SCHEDULER_LOCATION_ALIASES.get(location) ?? [location],
     ];
   }
   if (mode !== "all_terms" && !/\sAND\s/i.test(query)) return [[terms.join(" ")]];

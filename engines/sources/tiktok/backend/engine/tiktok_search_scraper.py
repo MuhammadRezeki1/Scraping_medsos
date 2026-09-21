@@ -187,6 +187,15 @@ SEARCH_ENTITY_PROFILES = {
 }
 
 SEARCH_ISSUE_PROFILES = {
+    "banjir": [
+        "banjir di",
+        "banjir Kabupaten",
+        "banjir rob",
+    ],
+    "kkb": [
+        "kelompok kriminal bersenjata",
+        "kelompok separatis bersenjata",
+    ],
     "karhutla": [
         "kebakaran hutan dan lahan",
         "kebakaran hutan",
@@ -201,6 +210,11 @@ SEARCH_ISSUE_PROFILES = {
 # Sub-regions retain their parent location in generated queries so an issue +
 # location request never degrades into a location-free issue search.
 SEARCH_LOCATION_PROFILES = {
+    "demak": [
+        "Sayung",
+        "Karanganyar",
+        "Mranggen",
+    ],
     "riau": [
         "Pekanbaru",
         "Dumai",
@@ -211,11 +225,18 @@ SEARCH_LOCATION_PROFILES = {
         "Rokan Hilir",
     ],
     "indonesia": [],
-    "papua": [],
+    "papua": [
+        "Nduga",
+        "Yahukimo",
+        "Puncak",
+    ],
     "jakarta": [],
 }
 
-TIERED_QUERY_LEVEL_LIMIT = 6
+# A scheduler run may reach all three levels. Keep each level deliberately
+# small so contextual expansion improves recall without creating a request
+# burst against one TikTok session.
+TIERED_QUERY_LEVEL_LIMIT = 3
 
 
 def _canonical_media_account(username: object) -> str:
@@ -1524,17 +1545,20 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             ),
             "",
         )
-        original_tokens = re.findall(r"[A-Za-z0-9]+", keyword)
-        looks_like_named_entity = (
-            len(original_tokens) >= 2
-            and all(token[:1].isupper() for token in original_tokens if token)
-        )
         if issue and location:
             kind = "issue_location"
         elif issue and entity:
             kind = "issue_entity"
-        elif entity or looks_like_named_entity:
+        elif entity:
             kind = "entity"
+        elif issue:
+            kind = "special_phrase"
+        elif 2 <= len(normalized.split()) <= 4:
+            # Capitalization is intentionally not evidence of identity. An
+            # unknown multi-word phrase may be a person, organization, issue,
+            # or location, so it receives the conservative fallback class and
+            # never gets speculative aliases or contexts.
+            kind = "possible_entity"
         else:
             kind = "special_phrase"
         return {
@@ -1543,7 +1567,7 @@ class TikTokSearchScraper(TikTokWarmupMixin):
             "normalized": normalized,
             "issue": issue,
             "location": location,
-            "entity": entity or (normalized if kind == "entity" else ""),
+            "entity": entity,
         }
 
     @classmethod
@@ -1600,13 +1624,16 @@ class TikTokSearchScraper(TikTokWarmupMixin):
                 (f"{phrase} {context}", "Latest")
                 for context in entity_profile.get("contexts", [])
             )
-        else:
+        elif kind == "special_phrase":
             terms = [token for token in normalized.split() if token != "and"]
             for index, term in enumerate(terms):
                 for alias in SEARCH_CONCEPT_ALIASES.get(term, []):
                     expanded = list(terms)
                     expanded[index] = alias
                     levels[2].append((" ".join(expanded), "Latest"))
+
+        # possible_entity intentionally uses only the original phrase in
+        # Latest after the conservative Level-1 forms. No alias is invented.
 
         seen = set()
         normalized_levels: Dict[int, List[Dict[str, object]]] = {1: [], 2: [], 3: []}

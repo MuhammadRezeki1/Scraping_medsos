@@ -157,6 +157,14 @@ class TikTokSearchScraperTests(unittest.TestCase):
     def test_keyword_classifier_distinguishes_all_supported_kinds(self) -> None:
         self.assertEqual(self.scraper._classify_keyword("Haji Isam")["kind"], "entity")
         self.assertEqual(
+            self.scraper._classify_keyword("KKB PAPUA")["kind"],
+            "issue_location",
+        )
+        self.assertEqual(
+            self.scraper._classify_keyword("BANJIR DEMAK")["kind"],
+            "issue_location",
+        )
+        self.assertEqual(
             self.scraper._classify_keyword("karhutla riau")["kind"],
             "issue_location",
         )
@@ -165,9 +173,69 @@ class TikTokSearchScraperTests(unittest.TestCase):
             "issue_entity",
         )
         self.assertEqual(
-            self.scraper._classify_keyword("gempa megathrust")["kind"],
-            "special_phrase",
+            self.scraper._classify_keyword("BUDI SANTOSO")["kind"],
+            "possible_entity",
         )
+
+    def test_kkb_papua_has_bounded_context_preserving_recovery(self) -> None:
+        plans = [
+            self.scraper._keyword_query_plan(
+                "KKB PAPUA",
+                False,
+                [],
+                300,
+                require_all_terms=True,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=round_index,
+            )[1]
+            for round_index in range(3)
+        ]
+        self.assertEqual([item["query"] for item in plans[0]], [
+            "KKB PAPUA",
+            "kkbpapua",
+            "#kkbpapua",
+        ])
+        self.assertEqual([item["query"] for item in plans[1]], [
+            "KKB PAPUA",
+            "kelompok kriminal bersenjata papua",
+            "kelompok separatis bersenjata papua",
+        ])
+        self.assertEqual([item["query"] for item in plans[2]], [
+            "kkb Nduga papua",
+            "kkb Yahukimo papua",
+            "kkb Puncak papua",
+        ])
+        self.assertTrue(all(len(plan) <= 3 for plan in plans))
+
+    def test_banjir_demak_builds_dynamic_bounded_variants(self) -> None:
+        plans = [
+            self.scraper._keyword_query_plan(
+                "banjir Demak",
+                False,
+                [],
+                300,
+                require_all_terms=True,
+                tiered_keyword_variants=True,
+                tiered_keyword_variant_round=round_index,
+            )[1]
+            for round_index in range(3)
+        ]
+        self.assertEqual([item["query"] for item in plans[0]], [
+            "banjir Demak",
+            "banjirdemak",
+            "#banjirdemak",
+        ])
+        self.assertEqual([item["query"] for item in plans[1]], [
+            "banjir Demak",
+            "banjir di demak",
+            "banjir Kabupaten demak",
+        ])
+        self.assertEqual([item["query"] for item in plans[2]], [
+            "banjir Sayung demak",
+            "banjir Karanganyar demak",
+            "banjir Mranggen demak",
+        ])
+        self.assertTrue(all(len(plan) <= 3 for plan in plans))
 
     def test_karhutla_riau_never_drops_issue_or_location(self) -> None:
         plans = [
@@ -191,8 +259,6 @@ class TikTokSearchScraperTests(unittest.TestCase):
             "karhutla riau",
             "kebakaran hutan dan lahan riau",
             "kebakaran hutan riau",
-            "kebakaran lahan riau",
-            "titik api riau",
         ])
         self.assertTrue(
             all(
