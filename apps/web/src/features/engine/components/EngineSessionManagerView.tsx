@@ -210,7 +210,6 @@ export function EngineSessionManagerView() {
   const canSubmit =
     sessionManageable &&
     session?.required !== false &&
-    !sessionCapacityReached &&
     (kind === "account-db" ? Boolean(twitterDbBase64) : Boolean(sessionText.trim()));
 
   const resetInput = () => {
@@ -232,11 +231,6 @@ export function EngineSessionManagerView() {
   const requestSave = () => {
     setLocalError("");
     try {
-      if (sessionCapacityReached) {
-        throw new Error(
-          `Semua ${sessionSlotLimit} slot sudah terisi. Hapus satu slot sebelum menambahkan session baru.`,
-        );
-      }
       if (sessionText.length > MAX_SESSION_JSON_CHARACTERS) {
         throw new Error("Session JSON terlalu besar. Batas maksimum adalah 1 MB teks.");
       }
@@ -715,7 +709,7 @@ export function EngineSessionManagerView() {
                   {updateSession.isPending
                     ? "Menyimpan..."
                     : sessionCapacityReached
-                      ? `Slot Penuh (${sessionSlotLimit}/${sessionSlotLimit})`
+                      ? "Perbarui Session"
                       : "Tambah Session"}
                 </Button>
               ) : null}

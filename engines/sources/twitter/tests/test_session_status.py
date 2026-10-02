@@ -14,7 +14,12 @@ SOURCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, SOURCE_DIR)
 
 from app.core.config import settings  # noqa: E402
-from app.routers.session import _status, clear_session, save_session  # noqa: E402
+from app.routers.session import (  # noqa: E402
+    _status,
+    clear_session,
+    save_session,
+    verify_next_due_twitter_session,
+)
 
 
 class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
@@ -76,7 +81,7 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
 
     @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
     @patch("app.routers.session.account_pool_summary", new_callable=AsyncMock)
-    async def test_unchecked_session_is_reverified_after_retry_interval(
+    async def test_status_read_does_not_trigger_live_session_verification(
         self,
         pool_summary: AsyncMock,
         verify: AsyncMock,
@@ -125,11 +130,62 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
             try:
                 result = await _status([])
                 session = result["data"]["sessions"][0]
-                self.assertEqual(session["verification_status"], "verified")
+                self.assertEqual(session["verification_status"], "unchecked")
                 self.assertEqual(session["search_status"], "ready")
-                self.assertEqual(result["data"]["healthy_session_count"], 1)
-                self.assertEqual(result["data"]["search_healthy_session_count"], 1)
-                verify.assert_awaited_once_with("sios-tw-retry")
+                self.assertEqual(result["data"]["healthy_session_count"], 0)
+                verify.assert_not_awaited()
+            finally:
+                if original_session_file is None:
+                    os.environ.pop("TWITTER_SESSION_FILE", None)
+                else:
+                    os.environ["TWITTER_SESSION_FILE"] = original_session_file
+
+    @patch("app.routers.session._verify_twitter_account", new_callable=AsyncMock)
+    async def test_background_maintenance_verifies_only_one_due_session(
+        self,
+        verify: AsyncMock,
+    ) -> None:
+        verify.return_value = {
+            "verification_status": "verified",
+            "verified_at": "2026-09-18T13:00:00+00:00",
+            "verification_message": "Session verified by maintenance.",
+            "status": "ready",
+        }
+        original_session_file = os.environ.get("TWITTER_SESSION_FILE")
+        with tempfile.TemporaryDirectory(prefix="omega-twitter-maintenance-") as directory:
+            session_file = Path(directory) / "twitter_session.json"
+            os.environ["TWITTER_SESSION_FILE"] = str(session_file)
+            pool_path = session_file.with_suffix(".pool.json")
+            pool_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": [
+                            {
+                                "id": "tw-oldest",
+                                "account": "sios-tw-oldest",
+                                "status": "ready",
+                                "verification_status": "unchecked",
+                                "verified_at": "2020-01-01T00:00:00+00:00",
+                            },
+                            {
+                                "id": "tw-newer",
+                                "account": "sios-tw-newer",
+                                "status": "ready",
+                                "verification_status": "unchecked",
+                                "verified_at": "2021-01-01T00:00:00+00:00",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            try:
+                self.assertTrue(await verify_next_due_twitter_session())
+                verify.assert_awaited_once_with("sios-tw-oldest")
+                stored = json.loads(pool_path.read_text(encoding="utf-8"))
+                self.assertEqual(stored["sessions"][0]["verification_status"], "verified")
+                self.assertEqual(stored["sessions"][1]["verification_status"], "unchecked")
             finally:
                 if original_session_file is None:
                     os.environ.pop("TWITTER_SESSION_FILE", None)
@@ -221,6 +277,7 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(cleared["data"]["account_pool_active"], 1)
                 self.assertEqual(len(cleared["data"]["sessions"]), 1)
+                self.assertEqual(verify.await_count, 2)
             finally:
                 settings.TWITTER_DB_PATH = original_database
                 if original_session_file is None:
@@ -228,7 +285,7 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     os.environ["TWITTER_SESSION_FILE"] = original_session_file
 
-    async def test_sixth_distinct_cookie_session_is_rejected(self) -> None:
+    async def test_eleventh_distinct_cookie_session_is_rejected(self) -> None:
         original_session_file = os.environ.get("TWITTER_SESSION_FILE")
         with tempfile.TemporaryDirectory(prefix="omega-twitter-capacity-") as directory:
             session_file = Path(directory) / "twitter_session.json"
@@ -239,7 +296,7 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                         "version": 1,
                         "sessions": [
                             {"id": f"tw-existing-{index}", "cookies": []}
-                            for index in range(5)
+                            for index in range(10)
                         ],
                     }
                 ),
@@ -252,10 +309,10 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                             "cookies": [
                                 {
                                     "name": "auth_token",
-                                    "value": "sixth-token",
+                                    "value": "eleventh-token",
                                     "domain": ".x.com",
                                 },
-                                {"name": "ct0", "value": "sixth-csrf", "domain": ".x.com"},
+                                {"name": "ct0", "value": "eleventh-csrf", "domain": ".x.com"},
                             ]
                         },
                         x_api_key=settings.PUBLIC_API_KEY,

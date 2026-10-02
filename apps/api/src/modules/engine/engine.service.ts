@@ -416,7 +416,6 @@ export class EngineService {
     input: UpsertEngineSessionDto,
   ) {
     await this.detail(workspaceId, platform);
-    await this.assertSessionSlotAvailable(platform);
     const status = await this.orchestrator.updateSession(platform, {
       ...(input.kind ? { kind: input.kind } : {}),
       payload: input.payload,
@@ -441,20 +440,6 @@ export class EngineService {
     );
     if (!reportsVerification) return sessions.every((session) => session.status === "ready");
     return sessions.every((session) => session.verificationStatus === "verified");
-  }
-
-  private async assertSessionSlotAvailable(platform: string): Promise<void> {
-    if (!LIMITED_SESSION_PLATFORMS.has(platform)) return;
-    const metadata = await this.repository.sessionMetadata(platform);
-    const value = jsonRecord(metadata?.value);
-    const sessions = Array.isArray(value?.sessions) ? value.sessions : [];
-    const total =
-      typeof value?.totalSessionCount === "number" ? value.totalSessionCount : sessions.length;
-    if (total >= ENGINE_SESSION_SLOT_LIMIT) {
-      throw new ConflictException(
-        `Maksimal ${ENGINE_SESSION_SLOT_LIMIT} session ${platform}. Hapus satu slot sebelum menambahkan session baru.`,
-      );
-    }
   }
 
   private notifySessionProblem(workspaceId: string, platform: string, status: EngineSessionStatus) {

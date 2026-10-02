@@ -19,6 +19,7 @@ from ig_fast_config import (
     likers_page_delay,
 )
 from scraper_checkpoint import CheckpointMixin
+from request_governor import instagram_request_slot
 
 from dotenv import load_dotenv
 from colorama import Fore, init
@@ -188,6 +189,35 @@ class InstagramScraperV16(CheckpointMixin):
     def _note_comment_fetch(self, strategy: str, outcome: str) -> None:
         """Record only bounded status labels; never retain response bodies or cookies."""
         self._comment_fetch_diagnostics[strategy] = outcome[:80]
+
+    def _raise_for_comment_security_diagnostic(self, strategy: str) -> None:
+        """Stop fallback fan-out when Instagram is rejecting or challenging the lane."""
+        outcome = str(self._comment_fetch_diagnostics.get(strategy) or "").lower()
+        self._raise_for_access_outcome(strategy, outcome)
+
+    @staticmethod
+    def _raise_for_access_outcome(strategy: str, outcome: str) -> None:
+        """Convert provider security responses into a lane-level stop signal."""
+        security_outcomes = {"http_401", "http_403", "http_429", "non_json", "provider_fail"}
+        if outcome in security_outcomes:
+            raise RuntimeError(
+                f"Instagram access blocked [{strategy}:{outcome}]"
+            )
+
+    def _assert_safe_page_url(self) -> None:
+        """Fail closed when Instagram redirects a lane to an account-security page."""
+        page = self._require_page()
+        normalized = str(page.url or "").lower()
+        markers = {
+            "/accounts/login": "Redirect login - session expired",
+            "/challenge": "Instagram challenge detected",
+            "/checkpoint": "Instagram checkpoint detected",
+            "/accounts/scraping_warning": "Instagram scraping_warning detected",
+            "/accounts/update_risky_contactpoint": "Instagram risky_contactpoint detected",
+        }
+        for marker, message in markers.items():
+            if marker in normalized:
+                raise RuntimeError(message)
 
     # ── BROWSER SETUP ──────────────────────────────────────────
 
@@ -438,10 +468,13 @@ class InstagramScraperV16(CheckpointMixin):
         url = f"https://www.instagram.com/api/v1/media/{media_id}/info/"
         try:
             sess = self._require_session()
-            resp = sess.get(url, timeout=15)
+            with instagram_request_slot("media_info_rest", "/api/v1/media/:id/info/"):
+                resp = sess.get(url, timeout=15)
             if resp.status_code != 200:
+                self._raise_for_access_outcome("media_info_rest", f"http_{resp.status_code}")
                 return {}
             if 'json' not in resp.headers.get('content-type', ''):
+                self._raise_for_access_outcome("media_info_rest", "non_json")
                 return {}
 
             data = resp.json()
@@ -494,6 +527,8 @@ class InstagramScraperV16(CheckpointMixin):
             return metrics
 
         except Exception as e:
+            if str(e).startswith("Instagram access blocked"):
+                raise
             if self.session:
                 print(Fore.YELLOW + f"   ⚠️  REST media info error: {e}")
             return {}
@@ -501,7 +536,10 @@ class InstagramScraperV16(CheckpointMixin):
     def _fetch_media_info_cdp(self, media_id: str) -> Dict:
         page = self._require_page()
         try:
-            result = page.evaluate(r"""async (mediaId) => {
+            with instagram_request_slot("media_info_cdp", "/api/v1/media/:id/info/"):
+                result = page.evaluate(r"""async (mediaId) => {
+                let responseStatus = 0;
+                let contentType = '';
                 try {
                     const resp = await fetch(`/api/v1/media/${mediaId}/info/`, {
                         method: 'GET',
@@ -513,14 +551,30 @@ class InstagramScraperV16(CheckpointMixin):
                             'Accept': '*/*',
                         }
                     });
+                    responseStatus = resp.status;
+                    contentType = resp.headers.get('content-type') || '';
                     const data = await resp.json();
-                    return {ok: true, data: data};
+                    return {ok: true, data: data, status: responseStatus,
+                            content_type: contentType};
                 } catch(e) {
-                    return {ok: false, error: e.toString()};
+                    return {ok: false, error: e.toString(), status: responseStatus,
+                            content_type: contentType};
                 }
-            }""", media_id)
+                }""", media_id)
 
             if not result.get("ok"):
+                status = int(result.get("status") or 0)
+                outcome = (
+                    f"http_{status}" if status and status != 200 else
+                    "non_json" if "json" not in str(result.get("content_type") or "") else
+                    "fetch_error"
+                )
+                self._raise_for_access_outcome("media_info_cdp", outcome)
+                return {}
+
+            status = int(result.get("status") or 0)
+            if status and status != 200:
+                self._raise_for_access_outcome("media_info_cdp", f"http_{status}")
                 return {}
 
             data = result["data"]
@@ -572,6 +626,8 @@ class InstagramScraperV16(CheckpointMixin):
             return metrics
 
         except Exception as e:
+            if str(e).startswith("Instagram access blocked"):
+                raise
             print(Fore.YELLOW + f"   ⚠️  CDP media info error: {e}")
             return {}
 
@@ -672,18 +728,17 @@ class InstagramScraperV16(CheckpointMixin):
                 variables["after"] = end_cursor
 
             try:
-                resp = sess.get(
-                    "https://www.instagram.com/graphql/query/",
-                    params={"query_hash": GRAPHQL_QUERY_HASH, "variables": json.dumps(variables)},
-                    timeout=20,
-                )
+                with instagram_request_slot("comments_graphql", "/graphql/query/"):
+                    resp = sess.get(
+                        "https://www.instagram.com/graphql/query/",
+                        params={"query_hash": GRAPHQL_QUERY_HASH, "variables": json.dumps(variables)},
+                        timeout=20,
+                    )
 
                 if resp.status_code == 429:
                     self._note_comment_fetch("graphql", "http_429")
-                    wait = 90 if is_unlimited else 60
-                    print(Fore.YELLOW + f"   ⚠️  429 Rate limit, tunggu {wait}s")
-                    time.sleep(wait)
-                    continue
+                    print(Fore.YELLOW + "   ⚠️  429 Rate limit; hentikan lane")
+                    break
                 if resp.status_code != 200:
                     self._note_comment_fetch("graphql", f"http_{resp.status_code}")
                     print(Fore.YELLOW + f"   ⚠️  GraphQL status {resp.status_code}")
@@ -770,7 +825,8 @@ class InstagramScraperV16(CheckpointMixin):
             page_num += 1
 
             try:
-                result = page.evaluate(r"""(params) => {
+                with instagram_request_slot("comments_cdp", "/api/v1/media/:id/comments/"):
+                    result = page.evaluate(r"""(params) => {
                      const { mediaId, minId } = params;
                      return (async () => {
                          let responseStatus = 0;
@@ -798,7 +854,7 @@ class InstagramScraperV16(CheckpointMixin):
                                      content_type: contentType};
                         }
                     })();
-                }""", {"mediaId": media_id, "minId": next_min_id})
+                    }""", {"mediaId": media_id, "minId": next_min_id})
 
                 if not result.get("ok"):
                     status = int(result.get("status") or 0)
@@ -889,14 +945,13 @@ class InstagramScraperV16(CheckpointMixin):
                 params["min_id"] = next_min_id
 
             try:
-                resp = sess.get(url, params=params, timeout=15)
+                with instagram_request_slot("comments_rest", "/api/v1/media/:id/comments/"):
+                    resp = sess.get(url, params=params, timeout=15)
 
                 if resp.status_code == 429:
                     self._note_comment_fetch("rest", "http_429")
-                    wait = 90 if is_unlimited else 60
-                    print(Fore.YELLOW + f"   ⚠️  429, tunggu {wait}s")
-                    time.sleep(wait)
-                    continue
+                    print(Fore.YELLOW + "   ⚠️  429; hentikan lane")
+                    break
                 if resp.status_code != 200:
                     self._note_comment_fetch("rest", f"http_{resp.status_code}")
                     break
@@ -980,9 +1035,14 @@ class InstagramScraperV16(CheckpointMixin):
         while len(all_replies) < max_replies and page_num < max_pages:
             page_num += 1
             try:
-                result = page.evaluate(r"""(params) => {
+                with instagram_request_slot(
+                    "replies_cdp", "/api/v1/media/:id/comments/:comment/child_comments/"
+                ):
+                    result = page.evaluate(r"""(params) => {
                     const { mediaId, parentPk, maxId } = params;
                     return (async () => {
+                        let responseStatus = 0;
+                        let contentType = '';
                         try {
                             let url = `/api/v1/media/${mediaId}/comments/${parentPk}/child_comments/`;
                             if (maxId) url += `?max_id=${encodeURIComponent(maxId)}`;
@@ -996,17 +1056,32 @@ class InstagramScraperV16(CheckpointMixin):
                                     'Accept': '*/*',
                                 }
                             });
+                            responseStatus = resp.status;
+                            contentType = resp.headers.get('content-type') || '';
                             const data = await resp.json();
-                            return {ok: true, status: resp.status, data: data};
+                            return {ok: true, status: responseStatus, data: data,
+                                    content_type: contentType};
                         } catch(e) {
-                            return {ok: false, error: e.toString()};
+                            return {ok: false, error: e.toString(), status: responseStatus,
+                                    content_type: contentType};
                         }
                     })();
-                }""", {"mediaId": media_id, "parentPk": parent_pk, "maxId": next_max_id})
+                    }""", {"mediaId": media_id, "parentPk": parent_pk, "maxId": next_max_id})
 
                 if not result.get("ok"):
+                    status = int(result.get("status") or 0)
+                    outcome = (
+                        f"http_{status}" if status and status != 200 else
+                        "non_json" if "json" not in str(result.get("content_type") or "") else
+                        "fetch_error"
+                    )
+                    self._note_comment_fetch("replies_cdp", outcome)
+                    self._raise_for_access_outcome("replies_cdp", outcome)
                     break
                 if result.get("status") and result["status"] != 200:
+                    outcome = f"http_{int(result['status'])}"
+                    self._note_comment_fetch("replies_cdp", outcome)
+                    self._raise_for_access_outcome("replies_cdp", outcome)
                     break
 
                 data = result.get("data") or {}
@@ -1029,6 +1104,8 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(random.uniform(0.5, 1.2))
 
             except Exception as e:
+                if str(e).startswith("Instagram access blocked"):
+                    raise
                 print(Fore.YELLOW + f"      ⚠️  Reply CDP error: {e}")
                 break
 
@@ -1049,13 +1126,21 @@ class InstagramScraperV16(CheckpointMixin):
                 params["max_id"] = next_max_id
 
             try:
-                resp = sess.get(url, params=params, timeout=15)
+                with instagram_request_slot(
+                    "replies_rest", "/api/v1/media/:id/comments/:comment/child_comments/"
+                ):
+                    resp = sess.get(url, params=params, timeout=15)
                 if resp.status_code == 429:
-                    time.sleep(45)
-                    continue
+                    self._note_comment_fetch("replies_rest", "http_429")
+                    self._raise_for_access_outcome("replies_rest", "http_429")
                 if resp.status_code != 200:
+                    outcome = f"http_{resp.status_code}"
+                    self._note_comment_fetch("replies_rest", outcome)
+                    self._raise_for_access_outcome("replies_rest", outcome)
                     break
                 if 'json' not in resp.headers.get('content-type', ''):
+                    self._note_comment_fetch("replies_rest", "non_json")
+                    self._raise_for_access_outcome("replies_rest", "non_json")
                     break
 
                 data = resp.json()
@@ -1078,6 +1163,8 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(random.uniform(0.5, 1.2))
 
             except Exception as e:
+                if str(e).startswith("Instagram access blocked"):
+                    raise
                 print(Fore.YELLOW + f"      ⚠️  Reply REST error: {e}")
                 break
 
@@ -1091,10 +1178,11 @@ class InstagramScraperV16(CheckpointMixin):
             if replies:
                 return replies
         except Exception:
-            pass
+            self._raise_for_comment_security_diagnostic("replies_cdp")
         try:
             return self._fetch_replies_via_rest(media_id, parent_pk, max_replies)
         except Exception:
+            self._raise_for_comment_security_diagnostic("replies_rest")
             return []
 
     # ============================================================
@@ -1129,18 +1217,26 @@ class InstagramScraperV16(CheckpointMixin):
         print(Fore.CYAN + f"\n👍 [Likers REST] {url}")
 
         try:
-            resp = sess.get(url, timeout=20)
+            with instagram_request_slot("likers_rest", "/api/v1/media/:id/likers/"):
+                resp = sess.get(url, timeout=20)
 
             if resp.status_code == 404:
                 print(Fore.YELLOW + "   ⚠️  Likers tidak tersedia (privat/404)")
                 return {"likers": [], "total_fetched": 0, "method": "rest", "error": "not_found"}
             if resp.status_code == 429:
+                self._note_comment_fetch("likers_rest", "http_429")
+                self._raise_for_access_outcome("likers_rest", "http_429")
                 print(Fore.YELLOW + "   ⚠️  Rate limit (429)")
                 return {"likers": [], "total_fetched": 0, "method": "rest", "error": "rate_limit"}
             if resp.status_code != 200:
+                outcome = f"http_{resp.status_code}"
+                self._note_comment_fetch("likers_rest", outcome)
+                self._raise_for_access_outcome("likers_rest", outcome)
                 print(Fore.YELLOW + f"   ⚠️  Status {resp.status_code}")
                 return {"likers": [], "total_fetched": 0, "method": "rest", "error": f"http_{resp.status_code}"}
             if 'json' not in resp.headers.get('content-type', ''):
+                self._note_comment_fetch("likers_rest", "non_json")
+                self._raise_for_access_outcome("likers_rest", "non_json")
                 return {"likers": [], "total_fetched": 0, "method": "rest", "error": "not_json"}
 
             data = resp.json()
@@ -1174,6 +1270,8 @@ class InstagramScraperV16(CheckpointMixin):
             return {"likers": all_likers, "total_fetched": len(all_likers), "method": "rest", "error": None}
 
         except Exception as e:
+            if str(e).startswith("Instagram access blocked"):
+                raise
             print(Fore.RED + f"   ❌ REST likers error: {e}")
             return {"likers": [], "total_fetched": 0, "method": "rest", "error": str(e)}
 
@@ -1213,22 +1311,26 @@ class InstagramScraperV16(CheckpointMixin):
                 variables["after"] = end_cursor
 
             try:
-                resp = sess.get(
-                    "https://www.instagram.com/graphql/query/",
-                    params={"query_hash": LIKED_BY_HASH, "variables": json.dumps(variables)},
-                    timeout=20,
-                )
+                with instagram_request_slot("likers_graphql", "/graphql/query/"):
+                    resp = sess.get(
+                        "https://www.instagram.com/graphql/query/",
+                        params={"query_hash": LIKED_BY_HASH, "variables": json.dumps(variables)},
+                        timeout=20,
+                    )
 
                 if resp.status_code == 429:
-                    delay = random.randint(20, 40) if aggressive else random.randint(checkpoint_delay_min * 2, checkpoint_delay_max * 3)
-                    print(Fore.YELLOW + f"   ⚠️  429 rate limit, tunggu {delay}s...")
-                    time.sleep(delay)
-                    continue
+                    self._note_comment_fetch("likers_graphql", "http_429")
+                    self._raise_for_access_outcome("likers_graphql", "http_429")
 
                 if resp.status_code != 200:
+                    outcome = f"http_{resp.status_code}"
+                    self._note_comment_fetch("likers_graphql", outcome)
+                    self._raise_for_access_outcome("likers_graphql", outcome)
                     print(Fore.YELLOW + f"   ⚠️  GraphQL status {resp.status_code}")
                     break
                 if 'json' not in resp.headers.get('content-type', ''):
+                    self._note_comment_fetch("likers_graphql", "non_json")
+                    self._raise_for_access_outcome("likers_graphql", "non_json")
                     break
 
                 data = resp.json()
@@ -1285,6 +1387,8 @@ class InstagramScraperV16(CheckpointMixin):
                 time.sleep(random.uniform(_page_delay_min, _page_delay_max))
 
             except Exception as e:
+                if str(e).startswith("Instagram access blocked"):
+                    raise
                 print(Fore.RED + f"   ❌ GraphQL likers error: {e}")
                 break
 
@@ -1316,6 +1420,7 @@ class InstagramScraperV16(CheckpointMixin):
         checkpoint_delay_max: int = LIKERS_CHECKPOINT_DELAY_MAX,
         page_delay_min: float = LIKERS_PAGE_DELAY_MIN,
         page_delay_max: float = LIKERS_PAGE_DELAY_MAX,
+        fetch_engagement_metrics: bool = True,
     ) -> Dict:
         effective_limit, is_unlimited = _resolve_max_comments(max_comments)
 
@@ -1377,10 +1482,12 @@ class InstagramScraperV16(CheckpointMixin):
             clean = clean_match.group(1) if clean_match else post_url.split("?")[0].rstrip("/")
 
             print(Fore.YELLOW + f"\n🌍 Buka halaman: {clean}")
-            page.goto(clean, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
+            with instagram_request_slot("post_navigation", "/p-or-reel/:shortcode"):
+                page.goto(clean, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
             time.sleep(after_nav_sleep())
             self._close_popups()
 
+            self._assert_safe_page_url()
             if "login" in page.url:
                 raise Exception("Redirect login — session expired")
             if "challenge" in page.url:
@@ -1442,7 +1549,21 @@ class InstagramScraperV16(CheckpointMixin):
 
             self.session = self._build_requests_session()
 
-            engagement = self._get_engagement_metrics(media_id or "")
+            # Dedicated comment jobs already collect the caption, declared comment
+            # count, owner, and media ID from the page above.  Fetching the private
+            # media-info endpoint here is unnecessary and, when Instagram answers
+            # with a login/challenge HTML document, used to abort the job before
+            # the GraphQL -> CDP -> REST comment fallbacks could even start.
+            engagement = (
+                self._get_engagement_metrics(media_id or "")
+                if fetch_engagement_metrics
+                else {}
+            )
+            if not fetch_engagement_metrics:
+                print(
+                    Fore.CYAN
+                    + "Comment-only mode: engagement media-info request skipped"
+                )
             result["media_type"]        = engagement.get("media_type", "UNKNOWN")
             result["product_type"]      = engagement.get("product_type", "")
             result["video_views"]       = engagement.get("video_views", 0)
@@ -1494,6 +1615,7 @@ class InstagramScraperV16(CheckpointMixin):
                     print(Fore.GREEN + f"✅ GraphQL: {len(raw_comments)} komentar")
             except Exception as e:
                 print(Fore.YELLOW + f"   ⚠️  GraphQL gagal: {e}")
+            self._raise_for_comment_security_diagnostic("graphql")
 
             if not raw_comments and media_id:
                 print(Fore.CYAN + f"\n📡 [Strategy 2] CDP Fetch...")
@@ -1504,6 +1626,7 @@ class InstagramScraperV16(CheckpointMixin):
                         print(Fore.GREEN + f"✅ CDP: {len(raw_comments)} komentar")
                 except Exception as e:
                     print(Fore.YELLOW + f"   ⚠️  CDP gagal: {e}")
+                self._raise_for_comment_security_diagnostic("cdp")
 
             if not raw_comments and media_id:
                 print(Fore.CYAN + f"\n📡 [Strategy 3] REST API...")
@@ -1514,6 +1637,7 @@ class InstagramScraperV16(CheckpointMixin):
                         print(Fore.GREEN + f"✅ REST: {len(raw_comments)} komentar")
                 except Exception as e:
                     print(Fore.YELLOW + f"   ⚠️  REST gagal: {e}")
+                self._raise_for_comment_security_diagnostic("rest")
 
             result["method"] = method_used
             result["comment_fetch_diagnostics"] = dict(self._comment_fetch_diagnostics)
@@ -1705,6 +1829,7 @@ class InstagramScraperV16(CheckpointMixin):
             include_replies=include_replies,
             max_replies_per_comment=max_replies_per_comment,
             scrape_likers=False,
+            fetch_engagement_metrics=False,
         )
 
     # ============================================================
@@ -1754,10 +1879,12 @@ class InstagramScraperV16(CheckpointMixin):
             clean = clean_match.group(1) if clean_match else post_url.split("?")[0].rstrip("/")
 
             print(Fore.YELLOW + f"\n🌍 Buka: {clean}")
-            page.goto(clean, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
+            with instagram_request_slot("likers_navigation", "/p-or-reel/:shortcode"):
+                page.goto(clean, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
             time.sleep(after_nav_sleep())
             self._close_popups()
 
+            self._assert_safe_page_url()
             if "login" in page.url:
                 raise Exception("Redirect login — session expired")
 

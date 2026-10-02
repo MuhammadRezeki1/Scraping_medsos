@@ -44,6 +44,7 @@ from ig_fast_config import (
     profile_nav_sleep,
 )
 from profile_scraper import InstagramProfileScraper
+from request_governor import instagram_request_slot
 from instagram_intelligence import (
     SourceRegistry,
     keyword_expansion,
@@ -410,7 +411,8 @@ class InstagramSearchScraper:
     def _cdp_get(self, path: str) -> Tuple[Optional[dict], int]:
         page = self._require_page()
         try:
-            result = page.evaluate(r"""async (path) => {
+            with instagram_request_slot("search_cdp_get", path):
+                result = page.evaluate(r"""async (path) => {
                 try {
                     const csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
                     const resp = await fetch(path, {
@@ -436,7 +438,7 @@ class InstagramSearchScraper:
                 } catch (e) {
                     return { ok: false, status: 0, error: e.toString() };
                 }
-            }""", path)
+                }""", path)
             if not result:
                 return None, 0
             self._detect_session_block(
@@ -452,7 +454,8 @@ class InstagramSearchScraper:
     def _cdp_post_form(self, path: str, form: dict) -> Tuple[Optional[dict], int]:
         page = self._require_page()
         try:
-            result = page.evaluate(r"""async (args) => {
+            with instagram_request_slot("search_cdp_post", path):
+                result = page.evaluate(r"""async (args) => {
                 const { path, form } = args;
                 try {
                     const csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
@@ -482,7 +485,7 @@ class InstagramSearchScraper:
                 } catch (e) {
                     return { ok: false, status: 0, error: e.toString() };
                 }
-            }""", {"path": path, "form": {k: str(v) for k, v in form.items()}})
+                }""", {"path": path, "form": {k: str(v) for k, v in form.items()}})
             if not result:
                 return None, 0
             self._detect_session_block(
@@ -497,12 +500,13 @@ class InstagramSearchScraper:
 
     def _sess_get(self, url: str, params: Optional[dict] = None) -> Tuple[Optional[dict], int]:
         try:
-            resp = self._require_session().get(
-                url,
-                params=params,
-                timeout=20,
-                allow_redirects=False,
-            )
+            with instagram_request_slot("search_rest_get", url.split("?", 1)[0]):
+                resp = self._require_session().get(
+                    url,
+                    params=params,
+                    timeout=20,
+                    allow_redirects=False,
+                )
             payload = None
             if "json" in resp.headers.get("content-type", ""):
                 payload = resp.json()
@@ -522,12 +526,13 @@ class InstagramSearchScraper:
 
     def _sess_post(self, url: str, data: Optional[dict] = None) -> Tuple[Optional[dict], int]:
         try:
-            resp = self._require_session().post(
-                url,
-                data=data,
-                timeout=20,
-                allow_redirects=False,
-            )
+            with instagram_request_slot("search_rest_post", url.split("?", 1)[0]):
+                resp = self._require_session().post(
+                    url,
+                    data=data,
+                    timeout=20,
+                    allow_redirects=False,
+                )
             payload = None
             if "json" in resp.headers.get("content-type", ""):
                 payload = resp.json()
@@ -561,6 +566,10 @@ class InstagramSearchScraper:
         elif (
             "auth_platform" in url
             or "recaptcha" in url
+            or "scraping_warning" in url
+            or "update_risky_contactpoint" in url
+            or "/challenge" in url
+            or "/checkpoint" in url
             or feedback_required
             or message in {"feedback_required", "challenge_required", "checkpoint_required"}
         ):
@@ -807,7 +816,8 @@ class InstagramSearchScraper:
         print(Fore.CYAN + f"   📡 [CDP Direct] #{tag} max_posts={max_posts}")
 
         def _fetch_page(tab: str, max_id: Optional[str], page_num: int):
-            return page.evaluate(r"""async (params) => {
+            with instagram_request_slot("hashtag_cdp", "/api/v1/tags/:tag/sections/"):
+                return page.evaluate(r"""async (params) => {
                 const { tag, maxId, pageNum, tab } = params;
                 try {
                     const csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
@@ -844,7 +854,7 @@ class InstagramSearchScraper:
                 } catch (e) {
                     return { ok: false, error: e.toString() };
                 }
-            }""", {"tag": tag, "maxId": max_id, "pageNum": page_num, "tab": tab})
+                }""", {"tag": tag, "maxId": max_id, "pageNum": page_num, "tab": tab})
 
         def _ingest(sec: dict) -> int:
             added = 0
@@ -1044,9 +1054,13 @@ class InstagramSearchScraper:
             + quote(f"#{tag}", safe="")
         )
         try:
-            page.goto(url, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
+            with instagram_request_slot("search_grid_navigation", "/explore/search/keyword/"):
+                page.goto(url, wait_until=goto_wait_until(), timeout=goto_timeout_ms())
             time.sleep(max(1.0, after_nav_sleep()))
             self._close_popups()
+            self._detect_session_block(200, None, page.url)
+            if self.session_blocked_reason:
+                return []
             cards: List[Dict] = []
             scroll_rounds = max(1, min(8, recent_pages))
             for round_index in range(scroll_rounds):

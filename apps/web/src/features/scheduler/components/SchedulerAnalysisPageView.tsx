@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BrainCircuit,
   CheckCircle2,
+  ChevronDown,
   Clock3,
   Copy,
   Database,
@@ -114,6 +115,7 @@ export function SchedulerAnalysisPageView({
 
   const history = detail.data.analysisHistory ?? [];
   const report = history.find((entry) => entry.id === selectedReportId) ?? detail.data.dailyReport;
+  const deepAnalysisOptionalOffset = report?.proContra.overview ? 1 : 0;
   const isAnalyzing = reanalysis.isPending || resumedReanalysis;
   const runReanalysis = () => {
     setConfirmReanalysis(false);
@@ -376,16 +378,29 @@ export function SchedulerAnalysisPageView({
                   value={report.executiveSummary}
                   prominent
                   sourceLinksAtBottom
+                  accordionNumber={1}
                   fallbackSources={report.sources.map((source, index) => ({
                     label: `SOURCE ${index + 1}`,
                     url: source.url,
                   }))}
                 />
                 <div className="grid min-w-0 gap-5 lg:grid-cols-2">
-                  <AnalysisText title="Gambaran Situasi" value={report.situationOverview} />
-                  <AnalysisText title="Penilaian Dampak" value={report.impactAssessment} />
-                  <AnalysisText title="Ancaman dan Risiko" value={report.threatAssessment} />
-                  <AnalysisText title="Proyeksi" value={report.outlook} />
+                  <AnalysisText
+                    title="Gambaran Situasi"
+                    value={report.situationOverview}
+                    accordionNumber={2}
+                  />
+                  <AnalysisText
+                    title="Penilaian Dampak"
+                    value={report.impactAssessment}
+                    accordionNumber={3}
+                  />
+                  <AnalysisText
+                    title="Ancaman dan Risiko"
+                    value={report.threatAssessment}
+                    accordionNumber={4}
+                  />
+                  <AnalysisText title="Proyeksi" value={report.outlook} accordionNumber={5} />
                 </div>
               </div>
               <aside className="min-w-0 space-y-5 xl:sticky xl:top-36">
@@ -393,11 +408,13 @@ export function SchedulerAnalysisPageView({
                   title="Penilaian Kunci"
                   items={report.keyJudgments}
                   icon={<Target className="h-4 w-4" />}
+                  accordionNumber={6}
                 />
                 <AnalysisList
                   title="Tindakan Prioritas"
                   items={report.priorityActions}
                   icon={<ListChecks className="h-4 w-4" />}
+                  accordionNumber={7}
                 />
               </aside>
             </section>
@@ -406,50 +423,66 @@ export function SchedulerAnalysisPageView({
           {activeSection === "deep-analysis" ? (
             <section className="min-w-0 space-y-5">
               <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(16rem,0.7fr)_minmax(0,1.3fr)]">
-                <AnalysisText title="Konteks Analisis" value={report.context} />
-                <AnalysisText title="Gambaran Umum" value={report.summary} prominent />
+                <AnalysisText title="Konteks Analisis" value={report.context} accordionNumber={1} />
+                <AnalysisText
+                  title="Gambaran Umum"
+                  value={report.summary}
+                  prominent
+                  accordionNumber={2}
+                />
               </div>
 
               {report.proContra.overview ? (
-                <div className="space-y-4 rounded-xl border border-border bg-card p-5 shadow-sm">
-                  <div>
-                    <h2 className="text-base font-bold text-foreground">Pemetaan Pro dan Kontra</h2>
+                <AnalysisAccordion number={3} title="Pemetaan Pro dan Kontra">
+                  <div className="space-y-4">
                     <p className="mt-1 max-w-5xl text-sm leading-6 text-muted-foreground">
                       {report.proContra.overview}
                     </p>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <StanceMetric label="Pro" value={report.proContra.proCount} tone="positive" />
+                      <StanceMetric
+                        label="Kontra"
+                        value={report.proContra.kontraCount}
+                        tone="negative"
+                      />
+                      <StanceMetric
+                        label="Netral"
+                        value={report.proContra.neutralCount}
+                        tone="neutral"
+                      />
+                    </div>
+                    <div className="grid min-w-0 gap-4 xl:grid-cols-3">
+                      <AnalysisText title="Analisis Pro" value={report.proContra.proAnalysis} />
+                      <AnalysisText
+                        title="Analisis Kontra"
+                        value={report.proContra.kontraAnalysis}
+                      />
+                      <AnalysisText
+                        title="Analisis Netral"
+                        value={report.proContra.neutralAnalysis}
+                      />
+                    </div>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <StanceMetric label="Pro" value={report.proContra.proCount} tone="positive" />
-                    <StanceMetric
-                      label="Kontra"
-                      value={report.proContra.kontraCount}
-                      tone="negative"
-                    />
-                    <StanceMetric
-                      label="Netral"
-                      value={report.proContra.neutralCount}
-                      tone="neutral"
-                    />
-                  </div>
-                  <div className="grid min-w-0 gap-4 xl:grid-cols-3">
-                    <AnalysisText title="Analisis Pro" value={report.proContra.proAnalysis} />
-                    <AnalysisText title="Analisis Kontra" value={report.proContra.kontraAnalysis} />
-                    <AnalysisText
-                      title="Analisis Netral"
-                      value={report.proContra.neutralAnalysis}
-                    />
-                  </div>
-                </div>
+                </AnalysisAccordion>
               ) : null}
 
               <div className="grid min-w-0 gap-5 lg:grid-cols-2">
-                <AnalysisList title="Isu Utama" items={report.issues} />
-                <AnalysisList title="Temuan" items={report.findings} />
+                <AnalysisList
+                  title="Isu Utama"
+                  items={report.issues}
+                  accordionNumber={3 + deepAnalysisOptionalOffset}
+                />
+                <AnalysisList
+                  title="Temuan"
+                  items={report.findings}
+                  accordionNumber={4 + deepAnalysisOptionalOffset}
+                />
                 <div className="lg:col-span-2">
                   <AnalysisList
                     title="Kebutuhan Analisis Lanjutan"
                     items={report.recommendations}
                     icon={<BrainCircuit className="h-4 w-4" />}
+                    accordionNumber={5 + deepAnalysisOptionalOffset}
                   />
                 </div>
               </div>
@@ -459,11 +492,13 @@ export function SchedulerAnalysisPageView({
                   title="Indikator yang Perlu Dipantau"
                   items={report.indicators}
                   icon={<TrendingUp className="h-4 w-4" />}
+                  accordionNumber={6 + deepAnalysisOptionalOffset}
                 />
                 <AnalysisList
                   title="Kesenjangan Informasi"
                   items={report.intelligenceGaps}
                   icon={<ShieldAlert className="h-4 w-4" />}
+                  accordionNumber={7 + deepAnalysisOptionalOffset}
                 />
               </div>
             </section>
@@ -678,29 +713,53 @@ function StanceMetric({
   );
 }
 
+function AnalysisAccordion({
+  number,
+  title,
+  children,
+}: {
+  number: number;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className="group min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+      <summary className="flex cursor-pointer list-none items-center gap-3 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-primary/10 font-mono text-xs font-bold text-primary">
+          {number}
+        </span>
+        <h3 className="min-w-0 flex-1 text-xs font-bold uppercase tracking-wider text-primary">
+          {title}
+        </h3>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="border-t border-border p-5">{children}</div>
+    </details>
+  );
+}
+
 function AnalysisText({
   title,
   value,
   prominent = false,
   sourceLinksAtBottom = false,
   fallbackSources = [],
+  accordionNumber,
 }: {
   title: string;
   value: string;
   prominent?: boolean;
   sourceLinksAtBottom?: boolean;
   fallbackSources?: Array<{ label: string; url: string }>;
+  accordionNumber?: number;
 }) {
   const separated = sourceLinksAtBottom ? separateSourceLinks(value) : null;
   const supportingSources =
     separated && separated.sources.length > 0
       ? separated.sources
       : deduplicateSources(fallbackSources);
-  return (
-    <div
-      className={`min-w-0 overflow-hidden rounded-xl border border-border ${prominent ? "bg-primary/5" : "bg-card"} p-5 shadow-sm`}
-    >
-      <h3 className="text-xs font-bold uppercase tracking-wider text-primary">{title}</h3>
+  const content = (
+    <>
       <p className="mt-3 max-w-[90ch] whitespace-pre-line break-words text-sm leading-7 text-foreground [overflow-wrap:anywhere]">
         {separated?.text || value || "Belum ada analisis."}
       </p>
@@ -725,6 +784,34 @@ function AnalysisText({
           </div>
         </details>
       ) : null}
+    </>
+  );
+
+  if (typeof accordionNumber === "number") {
+    return (
+      <details
+        className={`group min-w-0 overflow-hidden rounded-xl border border-border ${prominent ? "bg-primary/5" : "bg-card"} shadow-sm`}
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-3 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-primary/10 font-mono text-xs font-bold text-primary">
+            {accordionNumber}
+          </span>
+          <h3 className="min-w-0 flex-1 text-xs font-bold uppercase tracking-wider text-primary">
+            {title}
+          </h3>
+          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="border-t border-border px-5 pb-5">{content}</div>
+      </details>
+    );
+  }
+
+  return (
+    <div
+      className={`min-w-0 overflow-hidden rounded-xl border border-border ${prominent ? "bg-primary/5" : "bg-card"} p-5 shadow-sm`}
+    >
+      <h3 className="text-xs font-bold uppercase tracking-wider text-primary">{title}</h3>
+      {content}
     </div>
   );
 }
@@ -768,29 +855,52 @@ function AnalysisList({
   title,
   items,
   icon,
+  accordionNumber,
 }: {
   title: string;
   items: string[];
   icon?: ReactNode;
+  accordionNumber?: number;
 }) {
+  const content =
+    items.length > 0 ? (
+      <ul className="mt-4 space-y-3 text-sm leading-6 text-foreground">
+        {items.map((item) => (
+          <li key={item} className="flex min-w-0 gap-2">
+            <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item}</span>
+          </li>
+        ))}
+      </ul>
+    ) : (
+      <p className="mt-2 text-sm text-muted-foreground">Belum ada data.</p>
+    );
+
+  if (typeof accordionNumber === "number") {
+    return (
+      <details className="group min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+        <summary className="flex cursor-pointer list-none items-center gap-3 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-primary/10 font-mono text-xs font-bold text-primary">
+            {accordionNumber}
+          </span>
+          <h3 className="flex min-w-0 flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+            {icon}
+            {title}
+          </h3>
+          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="border-t border-border px-5 pb-5">{content}</div>
+      </details>
+    );
+  }
+
   return (
     <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-card p-5 shadow-sm">
       <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
         {icon}
         {title}
       </h3>
-      {items.length > 0 ? (
-        <ul className="mt-4 space-y-3 text-sm leading-6 text-foreground">
-          {items.map((item) => (
-            <li key={item} className="flex min-w-0 gap-2">
-              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{item}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-2 text-sm text-muted-foreground">Belum ada data.</p>
-      )}
+      {content}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { JobNotFoundError } from "../application/job-service.js";
 import { isReadySession } from "../infrastructure/tiktok-bridge-runner.js";
 
-const SESSION_SLOT_LIMIT = 5;
+const SESSION_SLOT_LIMIT = 10;
 
 function authorized(request) {
   const expected = process.env.ENGINE_API_KEY ?? "";
@@ -105,13 +105,17 @@ export function registerRoutes(app, service, runner) {
   app.post("/session", async (request, reply) => {
     const authError = authorized(request);
     if (authError) return reply.code(authError.status).send({ error: authError.message });
-    const current = sessionResponse(await runner.sessionStatus());
-    if (current.totalSessionCount >= current.slotLimit) {
-      return reply.code(409).send({
-        error: `Maksimal ${current.slotLimit} session TikTok. Hapus satu slot sebelum menambahkan session baru.`,
-      });
+    try {
+      await runner.saveSession(request.body);
+    } catch (error) {
+      const statusCode = Number(error?.statusCode);
+      if (statusCode >= 400 && statusCode < 500) {
+        return reply.code(statusCode).send({
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      throw error;
     }
-    await runner.saveSession(request.body);
     return reply.send(sessionResponse(await runner.sessionStatus()));
   });
 

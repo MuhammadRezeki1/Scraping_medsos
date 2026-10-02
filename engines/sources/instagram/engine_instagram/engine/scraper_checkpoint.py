@@ -30,6 +30,7 @@ from typing import List, Dict, Optional, Tuple
 from colorama import Fore
 from datetime import datetime
 from adaptive_comments import comment_key, evaluate, load_snapshot, save_snapshot
+from request_governor import instagram_request_slot
 
 # HARUS sama dengan GRAPHQL_QUERY_HASH di scraper_post.py
 CHECKPOINT_GRAPHQL_QUERY_HASH = "97b41c52301f77ce508f55e66d17620e"
@@ -59,26 +60,30 @@ class CheckpointMixin:
                 variables["after"] = end_cursor
 
             try:
-                resp = sess.get(
-                    "https://www.instagram.com/graphql/query/",
-                    params={
-                        "query_hash": CHECKPOINT_GRAPHQL_QUERY_HASH,
-                        "variables": json.dumps(variables),
-                    },
-                    timeout=20,
-                )
+                with instagram_request_slot("adaptive_comments_graphql", "/graphql/query/"):
+                    resp = sess.get(
+                        "https://www.instagram.com/graphql/query/",
+                        params={
+                            "query_hash": CHECKPOINT_GRAPHQL_QUERY_HASH,
+                            "variables": json.dumps(variables),
+                        },
+                        timeout=20,
+                    )
                 if resp.status_code == 429:
-                    print(Fore.YELLOW + "   ⚠️  429 rate limit, tunggu 60s")
-                    time.sleep(60)
-                    continue
+                    self._note_comment_fetch("graphql", "http_429")
+                    print(Fore.YELLOW + "   ⚠️  429 rate limit; hentikan lane")
+                    break
                 if resp.status_code != 200:
+                    self._note_comment_fetch("graphql", f"http_{resp.status_code}")
                     print(Fore.YELLOW + f"   ⚠️  GraphQL status {resp.status_code}")
                     break
                 if "json" not in resp.headers.get("content-type", ""):
+                    self._note_comment_fetch("graphql", "non_json")
                     break
 
                 data = resp.json()
                 if data.get("status") == "fail":
+                    self._note_comment_fetch("graphql", "provider_fail")
                     print(Fore.YELLOW + f"   ⚠️  GraphQL fail: {data.get('message','')}")
                     break
 
@@ -117,8 +122,12 @@ class CheckpointMixin:
 
             except Exception as e:
                 print(Fore.RED + f"   ❌ GraphQL batch error: {e}")
+                self._raise_for_comment_security_diagnostic("graphql")
                 break
 
+            self._raise_for_comment_security_diagnostic("graphql")
+
+        self._raise_for_comment_security_diagnostic("graphql")
         return all_comments, end_cursor, has_more
 
     def _fetch_batch_cdp(
@@ -133,9 +142,14 @@ class CheckpointMixin:
         while len(all_comments) < batch_size:
             page_num += 1
             try:
-                result = page.evaluate(r"""(params) => {
+                with instagram_request_slot(
+                    "adaptive_comments_cdp", "/api/v1/media/:id/comments/"
+                ):
+                    result = page.evaluate(r"""(params) => {
                     const { mediaId, minId, count } = params;
                     return (async () => {
+                        let responseStatus = 0;
+                        let contentType = '';
                         try {
                             let url = `/api/v1/media/${mediaId}/comments/?can_support_threading=true&count=${count}`;
                             if (minId) url += `&min_id=${encodeURIComponent(minId)}`;
@@ -148,17 +162,34 @@ class CheckpointMixin:
                                     'Accept': '*/*',
                                 }
                             });
+                            responseStatus = resp.status;
+                            contentType = resp.headers.get('content-type') || '';
                             const data = await resp.json();
-                            return {ok: true, data: data};
-                        } catch(e) { return {ok: false, error: e.toString()}; }
+                            return {ok: true, data: data, status: responseStatus,
+                                    content_type: contentType};
+                        } catch(e) {
+                            return {ok: false, error: e.toString(), status: responseStatus,
+                                    content_type: contentType};
+                        }
                     })();
-                }""", {
-                    "mediaId": media_id,
-                    "minId": next_min_id,
-                    "count": min(50, max(1, batch_size - len(all_comments))),
-                })
+                    }""", {
+                        "mediaId": media_id,
+                        "minId": next_min_id,
+                        "count": min(50, max(1, batch_size - len(all_comments))),
+                    })
 
                 if not result.get("ok"):
+                    status = int(result.get("status") or 0)
+                    self._note_comment_fetch(
+                        "cdp",
+                        f"http_{status}" if status and status != 200 else
+                        "non_json" if "json" not in str(result.get("content_type") or "") else
+                        "fetch_error",
+                    )
+                    break
+                status = int(result.get("status") or 0)
+                if status and status != 200:
+                    self._note_comment_fetch("cdp", f"http_{status}")
                     break
                 data = result["data"]
                 raw = data.get("comments", [])
@@ -191,8 +222,12 @@ class CheckpointMixin:
 
             except Exception as e:
                 print(Fore.RED + f"   ❌ CDP batch error: {e}")
+                self._raise_for_comment_security_diagnostic("cdp")
                 break
 
+            self._raise_for_comment_security_diagnostic("cdp")
+
+        self._raise_for_comment_security_diagnostic("cdp")
         return all_comments, next_min_id, has_more
 
     def _fetch_batch_rest(
@@ -214,14 +249,19 @@ class CheckpointMixin:
             if next_min_id:
                 params["min_id"] = next_min_id
             try:
-                resp = sess.get(url, params=params, timeout=15)
+                with instagram_request_slot(
+                    "adaptive_comments_rest", "/api/v1/media/:id/comments/"
+                ):
+                    resp = sess.get(url, params=params, timeout=15)
                 if resp.status_code == 429:
-                    print(Fore.YELLOW + "   ⚠️  429, tunggu 60s")
-                    time.sleep(60)
-                    continue
+                    self._note_comment_fetch("rest", "http_429")
+                    print(Fore.YELLOW + "   ⚠️  429; hentikan lane")
+                    break
                 if resp.status_code != 200:
+                    self._note_comment_fetch("rest", f"http_{resp.status_code}")
                     break
                 if "json" not in resp.headers.get("content-type", ""):
+                    self._note_comment_fetch("rest", "non_json")
                     break
                 data = resp.json()
                 raw = data.get("comments", [])
@@ -249,8 +289,12 @@ class CheckpointMixin:
                 time.sleep(random.uniform(2.0, 3.5))
             except Exception as e:
                 print(Fore.RED + f"   ❌ REST batch error: {e}")
+                self._raise_for_comment_security_diagnostic("rest")
                 break
 
+            self._raise_for_comment_security_diagnostic("rest")
+
+        self._raise_for_comment_security_diagnostic("rest")
         return all_comments, next_min_id, has_more
 
     def _fetch_one_batch(
@@ -320,9 +364,11 @@ class CheckpointMixin:
             clean = cm.group(1) if cm else post_url.split("?")[0].rstrip("/")
 
             print(Fore.YELLOW + f"\n🌍 [Checkpoint] Buka: {clean}")
-            page.goto(clean)
+            with instagram_request_slot("checkpoint_navigation", "/p-or-reel/:shortcode"):
+                page.goto(clean)
             time.sleep(5)
             self._close_popups()
+            self._assert_safe_page_url()
 
             if "login" in page.url:
                 raise Exception("Redirect login — session expired")
@@ -505,9 +551,11 @@ class CheckpointMixin:
                 r"(https://www\.instagram\.com/(p|reel|tv)/[A-Za-z0-9_-]+)", post_url
             )
             clean = clean_match.group(1) if clean_match else post_url.split("?")[0].rstrip("/")
-            page.goto(clean, wait_until="domcontentloaded", timeout=45_000)
+            with instagram_request_slot("adaptive_navigation", "/p-or-reel/:shortcode"):
+                page.goto(clean, wait_until="domcontentloaded", timeout=45_000)
             time.sleep(random.uniform(2.5, 3.8))
             self._close_popups()
+            self._assert_safe_page_url()
             if "login" in page.url:
                 raise RuntimeError("Redirect login - session expired")
             if "challenge" in page.url:

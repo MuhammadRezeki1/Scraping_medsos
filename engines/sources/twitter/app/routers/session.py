@@ -14,7 +14,7 @@ router = APIRouter(tags=["session"])
 
 REQUIRED_COOKIES = {"auth_token", "ct0"}
 SESSION_ACCOUNT = "sios-cookie-session"
-MAX_SESSION_SLOTS = 5
+MAX_SESSION_SLOTS = 10
 VERIFICATION_RETRY_SECONDS = 60
 TWITTER_VERIFY_URLS = (
     "https://x.com/i/api/1.1/account/personalization/twitter_interests.json",
@@ -250,25 +250,24 @@ def _verification_retry_due(entry: dict[str, Any]) -> bool:
         return False
 
 
-async def _retry_due_twitter_verifications(pool: dict[str, Any]) -> bool:
-    changed = False
-    for entry in pool.get("sessions", []):
-        if not isinstance(entry, dict) or not _verification_retry_due(entry):
-            continue
-        account_name = str(entry.get("account") or "")
-        if not account_name:
-            continue
-        try:
-            result = await _verify_twitter_account(account_name)
-        except Exception:
-            # Session status must remain readable while the account database is
-            # recovering. A later poll will retry the unchecked entry.
-            continue
-        entry.update(result)
-        if result.get("status") != "cooldown":
-            entry.pop("cooldown_until", None)
-        changed = True
-    return changed
+async def verify_next_due_twitter_session() -> bool:
+    """Verify at most one due session so pool maintenance never bursts."""
+    pool = _read_pool()
+    candidates = [
+        entry
+        for entry in pool.get("sessions", [])
+        if isinstance(entry, dict)
+        and _verification_retry_due(entry)
+        and str(entry.get("account") or "")
+    ]
+    candidates.sort(key=lambda entry: str(entry.get("verified_at") or ""))
+    if not candidates:
+        return False
+    entry = candidates[0]
+    session_id = str(entry.get("id") or "")
+    await _verify_twitter_session(pool, session_id)
+    _write_pool(pool)
+    return True
 
 
 async def _verify_all_twitter_sessions(pool: dict[str, Any]) -> None:
@@ -292,14 +291,54 @@ async def _verify_all_twitter_sessions(pool: dict[str, Any]) -> None:
             entry.pop("cooldown_until", None)
 
 
+async def _verify_twitter_session(pool: dict[str, Any], session_id: str) -> None:
+    """Verify one upserted account while preserving known-good reserve sessions."""
+    entries = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+    entry = next((item for item in entries if item.get("id") == session_id), None)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Session Twitter tidak ditemukan")
+    account_name = str(entry.get("account") or "")
+    print(
+        json.dumps(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event": "twitter_session_verification_started",
+                "sessionId": session_id,
+                "totalAccounts": len(entries),
+                "verificationTrigger": "session_upsert",
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+    result = await _verify_twitter_account(account_name)
+    entry.update(result)
+    if result.get("status") != "cooldown":
+        entry.pop("cooldown_until", None)
+    print(
+        json.dumps(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event": "twitter_session_verification_completed",
+                "sessionId": session_id,
+                "totalAccounts": len(entries),
+                "verificationTrigger": "session_upsert",
+                "status": entry.get("status"),
+                "verificationStatus": entry.get("verification_status"),
+                "diagnostic": str(entry.get("verification_message") or "")[:500] or None,
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+
+
 async def _status(cookies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     cookies = cookies or []
     names = sorted({str(item.get("name", "")) for item in cookies if item.get("name")})
     missing = sorted(REQUIRED_COOKIES.difference(names))
     cookie_valid = bool(cookies) and not missing
     session_pool = _read_pool()
-    if await _retry_due_twitter_verifications(session_pool):
-        _write_pool(session_pool)
     pool_active = 0
     pool_logged_in = 0
     pool_total = 0
@@ -600,7 +639,7 @@ async def save_session(
         }
     )
     pool["sessions"] = sessions
-    await _verify_all_twitter_sessions(pool)
+    await _verify_twitter_session(pool, session_id)
     _write_pool(pool)
     return await _status(cookies)
 

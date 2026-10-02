@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,7 +13,7 @@ from app.core.config import get_settings
 
 REQUIRED_COOKIES = {"sessionid", "ds_user_id", "csrftoken"}
 VERIFY_URL = "https://www.instagram.com/accounts/edit/"
-MAX_SESSION_SLOTS = 5
+MAX_SESSION_SLOTS = 10
 SESSION_REJECTION_THRESHOLD = 3
 SESSION_REJECTION_COOLDOWN_MINUTES = 15
 
@@ -303,11 +304,24 @@ class CookieSessionService:
 
         pool = self._load_pool()
         session_id = self._session_id(cookies)
-        existing_session = any(
-            isinstance(item, dict) and item.get("id") == session_id
-            for item in pool.get("sessions", [])
+        existing_entry = next(
+            (
+                item
+                for item in pool.get("sessions", [])
+                if isinstance(item, dict)
+                and (
+                    item.get("id") == session_id
+                    or (user_id and str(item.get("user_id") or "") == user_id)
+                )
+            ),
+            None,
         )
-        if not existing_session and len(pool.get("sessions", [])) >= MAX_SESSION_SLOTS:
+        if existing_entry is not None:
+            # ds_user_id is stable when Instagram rotates the sessionid cookie.
+            # Keep the existing slot id so refreshing cookies does not consume a
+            # new slot or break UI labels and LRU history.
+            session_id = str(existing_entry.get("id") or session_id)
+        if existing_entry is None and len(pool.get("sessions", [])) >= MAX_SESSION_SLOTS:
             raise SessionCapacityError(
                 f"Maksimal {MAX_SESSION_SLOTS} session Instagram. "
                 "Hapus satu slot sebelum menambahkan session baru."
@@ -321,17 +335,21 @@ class CookieSessionService:
             str(payload.get("label") or "").strip()
             if isinstance(payload, dict)
             else ""
-        ) or supplied_username or user_id or f"Instagram {len(pool['sessions']) + 1}"
+        ) or supplied_username or str(
+            existing_entry.get("label") if existing_entry else ""
+        ) or user_id or f"Instagram {len(pool['sessions']) + 1}"
         session_payload = {
             "id": session_id,
             "label": label,
             "saved_at": datetime.now().isoformat(),
             "user_id": user_id,
-            "username": supplied_username,
+            "username": supplied_username or str(
+                existing_entry.get("username") if existing_entry else ""
+            ),
             "cookies": cookies,
             "status": "invalid" if expired else "ready",
             "failure_count": 0,
-            "last_used_at": None,
+            "last_used_at": existing_entry.get("last_used_at") if existing_entry else None,
             "cooldown_until": None,
             "verification_status": "unchecked",
             "verified_at": None,
@@ -460,9 +478,67 @@ class CookieSessionService:
         pool = self._load_pool()
         sessions = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
         for index, entry in enumerate(sessions):
+            self._log_session_event(
+                "instagram_session_verification_started",
+                sessionId=str(entry.get("id") or ""),
+                accountIndex=index + 1,
+                totalAccounts=len(sessions),
+                priorStatus=entry.get("status"),
+                priorVerificationStatus=entry.get("verification_status"),
+            )
             self._verify_entry(entry)
+            self._log_session_event(
+                "instagram_session_verification_completed",
+                sessionId=str(entry.get("id") or ""),
+                accountIndex=index + 1,
+                totalAccounts=len(sessions),
+                status=entry.get("status"),
+                verificationStatus=entry.get("verification_status"),
+                diagnostic=str(entry.get("verification_message") or "")[:500] or None,
+            )
             if index + 1 < len(sessions):
-                time.sleep(1)
+                try:
+                    stagger = float(os.getenv("INSTAGRAM_SESSION_VERIFY_STAGGER_SECONDS", "5"))
+                except (TypeError, ValueError):
+                    stagger = 5.0
+                time.sleep(max(0.0, min(stagger, 30.0)))
+
+        return self._finish_verification(pool, sessions, trigger="manual_full_pool")
+
+    def verify_session(self, session_id: str) -> dict[str, Any]:
+        """Verify only the newly added or explicitly updated session."""
+        pool = self._load_pool()
+        sessions = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+        entry = next((item for item in sessions if item.get("id") == session_id), None)
+        if entry is None:
+            raise ValueError("Session Instagram yang akan diverifikasi tidak ditemukan.")
+        self._log_session_event(
+            "instagram_session_verification_started",
+            sessionId=session_id,
+            totalAccounts=len(sessions),
+            verificationTrigger="session_upsert",
+            priorStatus=entry.get("status"),
+            priorVerificationStatus=entry.get("verification_status"),
+        )
+        self._verify_entry(entry)
+        self._log_session_event(
+            "instagram_session_verification_completed",
+            sessionId=session_id,
+            totalAccounts=len(sessions),
+            verificationTrigger="session_upsert",
+            status=entry.get("status"),
+            verificationStatus=entry.get("verification_status"),
+            diagnostic=str(entry.get("verification_message") or "")[:500] or None,
+        )
+        return self._finish_verification(pool, sessions, trigger="session_upsert")
+
+    def _finish_verification(
+        self,
+        pool: dict[str, Any],
+        sessions: list[dict[str, Any]],
+        *,
+        trigger: str,
+    ) -> dict[str, Any]:
 
         verified = [
             entry for entry in sessions if entry.get("verification_status") == "verified"
@@ -491,7 +567,32 @@ class CookieSessionService:
             else "configured"
         )
         result["session_active"] = bool(verified)
+        self._log_session_event(
+            "instagram_session_pool_verification_completed",
+            totalAccounts=len(sessions),
+            healthyAccounts=len(verified),
+            failedAccounts=sum(
+                1 for entry in sessions if entry.get("verification_status") == "failed"
+            ),
+            status=result["status"],
+            verificationTrigger=trigger,
+        )
         return result
+
+    @staticmethod
+    def _log_session_event(event: str, **fields: Any) -> None:
+        print(
+            json.dumps(
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "event": event,
+                    **fields,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
+            flush=True,
+        )
 
     def _verify_entry(self, entry: dict[str, Any]) -> None:
         cookies = entry.get("cookies")
@@ -550,7 +651,18 @@ class CookieSessionService:
             return
         if response.status_code in {401, 403} or any(
             marker in f"{location} {body}"
-            for marker in ("/accounts/login", "challenge_required", "checkpoint_required", "login_required")
+            for marker in (
+                "/accounts/login",
+                "/challenge",
+                "/checkpoint",
+                "/accounts/scraping_warning",
+                "/accounts/update_risky_contactpoint",
+                "challenge_required",
+                "checkpoint_required",
+                "login_required",
+                "scraping_warning",
+                "risky_contactpoint",
+            )
         ):
             self._apply_session_rejection(entry, "Session Instagram ditolak.")
             return
@@ -600,7 +712,6 @@ class CookieSessionService:
     ) -> list[dict[str, str]]:
         with self._pool_lock:
             pool = self._load_pool()
-            active_id = pool.get("active_session_id")
             predicate = self._entry_search_ready if search_only else self._entry_ready
             sessions = [
                 entry
@@ -609,12 +720,12 @@ class CookieSessionService:
             ]
             sessions.sort(
                 key=lambda entry: (
-                    0 if entry.get("id") == active_id else 1,
                     str(entry.get("last_used_at") or ""),
+                    str(entry.get("saved_at") or ""),
+                    str(entry.get("id") or ""),
                 )
             )
             prepared: list[dict[str, str]] = []
-            used_at = datetime.now().isoformat()
             selected = sessions if limit is None else sessions[: max(1, int(limit))]
             for entry in selected:
                 session_id = str(entry.get("id"))
@@ -638,10 +749,22 @@ class CookieSessionService:
                     ),
                     encoding="utf-8",
                 )
-                entry["last_used_at"] = used_at
                 prepared.append({"id": session_id, "path": str(lane_file)})
             self._save_pool(pool)
             return prepared
+
+    def mark_session_used(self, session_id: str | None) -> bool:
+        """Update LRU metadata only after the engine actually leases a lane."""
+        if not session_id:
+            return False
+        with self._pool_lock:
+            pool = self._load_pool()
+            for entry in pool.get("sessions", []):
+                if isinstance(entry, dict) and str(entry.get("id")) == str(session_id):
+                    entry["last_used_at"] = datetime.now(timezone.utc).isoformat()
+                    self._save_pool(pool)
+                    return True
+        return False
 
     def clear_health(self) -> None:
         path = self.health_path()

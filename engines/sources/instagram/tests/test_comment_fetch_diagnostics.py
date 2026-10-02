@@ -49,6 +49,49 @@ class InstagramCommentFetchDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.scraper._fetch_via_rest("media-id", 50), [])
         self.assertEqual(self.scraper._comment_fetch_diagnostics, {"rest": "non_json"})
 
+    def test_security_diagnostic_stops_fallback_chain(self) -> None:
+        for outcome in ("http_401", "http_403", "http_429", "non_json", "provider_fail"):
+            with self.subTest(outcome=outcome):
+                self.scraper._comment_fetch_diagnostics = {"graphql": outcome}
+                with self.assertRaisesRegex(RuntimeError, rf"graphql:{outcome}"):
+                    self.scraper._raise_for_comment_security_diagnostic("graphql")
+
+    def test_empty_result_still_allows_next_fallback(self) -> None:
+        self.scraper._comment_fetch_diagnostics = {"graphql": "empty_edges"}
+        self.scraper._raise_for_comment_security_diagnostic("graphql")
+
+    def test_reply_security_failure_does_not_fan_out_to_rest(self) -> None:
+        def blocked_cdp(*_args):
+            self.scraper._note_comment_fetch("replies_cdp", "http_403")
+            raise RuntimeError("Instagram access blocked [replies_cdp:http_403]")
+
+        self.scraper._fetch_replies_via_cdp = Mock(side_effect=blocked_cdp)
+        self.scraper._fetch_replies_via_rest = Mock(return_value=[])
+
+        with self.assertRaisesRegex(RuntimeError, "replies_cdp:http_403"):
+            self.scraper._fetch_replies("media-id", "comment-id", 10)
+        self.scraper._fetch_replies_via_rest.assert_not_called()
+
+    def test_comment_only_skips_engagement_media_info_request(self) -> None:
+        self.scraper.scrape_post_unified = Mock(return_value={"success": True})
+
+        result = self.scraper.scrape_post_comments(
+            "https://www.instagram.com/p/example/",
+            max_comments=50,
+            include_replies=False,
+            max_replies_per_comment=0,
+        )
+
+        self.assertEqual(result, {"success": True})
+        self.scraper.scrape_post_unified.assert_called_once_with(
+            post_url="https://www.instagram.com/p/example/",
+            max_comments=50,
+            include_replies=False,
+            max_replies_per_comment=0,
+            scrape_likers=False,
+            fetch_engagement_metrics=False,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

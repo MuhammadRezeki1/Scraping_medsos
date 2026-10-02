@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI, Response, status
@@ -6,7 +8,7 @@ from app.api.v1.public.actors import router as public_actor_router
 from app.api.v1.public.jobs import router as public_job_router
 from app.core.database import database_health, execute, initialize_runtime_database
 from app.jobs.job_runner import TwitterJobRunner
-from app.routers.session import _read, _status
+from app.routers.session import _read, _status, verify_next_due_twitter_session
 from app.routers.session import router as session_router
 from app.routers.twitter import router as twitter_router
 
@@ -22,6 +24,22 @@ app.include_router(public_actor_router)
 app.include_router(public_job_router)
 
 MINIMUM_TWSCRAPE_VERSION = (0, 20, 0)
+SESSION_MAINTENANCE_INTERVAL_SECONDS = 60
+_session_maintenance_task: asyncio.Task[None] | None = None
+
+
+async def _session_maintenance_loop() -> None:
+    while True:
+        await asyncio.sleep(SESSION_MAINTENANCE_INTERVAL_SECONDS)
+        try:
+            await verify_next_due_twitter_session()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(
+                f'twitter_session_maintenance_failed errorType={type(exc).__name__}',
+                flush=True,
+            )
 
 
 def twscrape_runtime() -> dict[str, object]:
@@ -42,12 +60,23 @@ def twscrape_runtime() -> dict[str, object]:
 
 @app.on_event("startup")
 async def startup():
+    global _session_maintenance_task
     initialize_runtime_database()
     fail_interrupted_jobs()
+    _session_maintenance_task = asyncio.create_task(
+        _session_maintenance_loop(),
+        name="twitter-session-maintenance",
+    )
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    global _session_maintenance_task
+    if _session_maintenance_task is not None:
+        _session_maintenance_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await _session_maintenance_task
+        _session_maintenance_task = None
     await TwitterJobRunner.shutdown_all()
 
 

@@ -1,6 +1,6 @@
 import type { SourcePlatform } from "./platform";
 
-export const ENGINE_SESSION_SLOT_LIMIT = 5;
+export const ENGINE_SESSION_SLOT_LIMIT = 10;
 
 export type EngineSessionKind =
   "cookies" | "session-json" | "account-db" | "not-required" | "unsupported";

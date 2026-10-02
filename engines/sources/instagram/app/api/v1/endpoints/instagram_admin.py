@@ -111,8 +111,9 @@ async def retry_webhook_delivery(delivery_uid: str, db: AsyncSession = Depends(g
 @router.post("/session/cookies")
 async def inject_session_cookies(payload: Any = Body(...)) -> dict:
     try:
-        cookie_session_service.save_raw_cookies(payload)
-        status_data = await asyncio.to_thread(cookie_session_service.verify_all_sessions)
+        saved = cookie_session_service.save_raw_cookies(payload)
+        session_id = str(saved.get("active_session_id") or "")
+        status_data = await asyncio.to_thread(cookie_session_service.verify_session, session_id)
     except SessionCapacityError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Gauge,
   Hand,
   Hash,
   Layers,
@@ -60,6 +61,8 @@ type PositionedNode = NetworkNode & {
 const VIEWBOX_WIDTH = 1400;
 const VIEWBOX_HEIGHT = 820;
 const MIN_GRAPH_HEIGHT = 700;
+const LARGE_GRAPH_NODE_THRESHOLD = 250;
+const LARGE_GRAPH_EDGE_THRESHOLD = 600;
 const NODE_STYLE = {
   person: { label: "Person", color: "#ff3d71", icon: User },
   issue: { label: "Issue", color: "#3b82f6", icon: AlertTriangle },
@@ -191,6 +194,7 @@ function NetworkNodeCapsule({
   focused,
   dimmed,
   hideLabel,
+  lightweight,
   selected,
   onSelect,
   onExpand,
@@ -201,6 +205,7 @@ function NetworkNodeCapsule({
   focused: boolean;
   dimmed: boolean;
   hideLabel: boolean;
+  lightweight: boolean;
   selected: boolean;
   onSelect: () => void;
   onExpand: () => void;
@@ -212,6 +217,47 @@ function NetworkNodeCapsule({
   const engagementScale = Math.min(28, Math.log10(node.weight + 1) * 9);
   const width = Math.min(214, Math.max(118, 92 + node.label.length * 5 + engagementScale));
   const height = 58 + Math.min(12, engagementScale * 0.35);
+
+  if (lightweight) {
+    const radius = Math.min(16, Math.max(7, node.radius * 0.34));
+    return (
+      <g
+        transform={`translate(${node.vx} ${node.vy})`}
+        opacity={dimmed ? 0.16 : 1}
+        onMouseEnter={onHover}
+        onMouseLeave={onLeave}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect();
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          onExpand();
+        }}
+      >
+        <circle
+          r={selected || focused ? radius + 3 : radius}
+          fill={style.color}
+          fillOpacity={selected || focused ? 0.95 : 0.72}
+          stroke={selected ? "#ffffff" : `${style.color}cc`}
+          strokeWidth={selected ? 2.5 : 1}
+        />
+        {!hideLabel && (focused || selected) ? (
+          <text
+            x={radius + 7}
+            y={4}
+            fill="var(--text-primary-token)"
+            stroke="rgba(2,6,23,.9)"
+            strokeWidth="3"
+            paintOrder="stroke"
+            className="pointer-events-none select-none text-[11px] font-bold"
+          >
+            {node.label.length > 24 ? `${node.label.slice(0, 23)}...` : node.label}
+          </text>
+        ) : null}
+      </g>
+    );
+  }
 
   return (
     <g
@@ -251,7 +297,7 @@ function NetworkNodeCapsule({
         fill="rgba(8, 12, 27, 0.92)"
         stroke={selected ? style.color : `${style.color}88`}
         strokeWidth={selected ? 2.2 : 1.2}
-        filter={`url(#glow-${node.visualKind})`}
+        filter={focused || selected ? `url(#glow-${node.visualKind})` : undefined}
       />
       <rect
         x={8}
@@ -318,14 +364,27 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
   const [layoutLocked, setLayoutLocked] = useState(false);
   const [expandedCluster, setExpandedCluster] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [fullDetailMode, setFullDetailMode] = useState(false);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const isDragging = useRef(false);
   const dragStart = useRef({ x: 0, y: 0 });
+  const panFrame = useRef<number | null>(null);
+  const pendingPanOffset = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
+    },
+    [],
+  );
 
   const { nodes = [], links = [] } = data;
   const graphHeight = Math.max(height, MIN_GRAPH_HEIGHT);
+  const largeGraph =
+    nodes.length > LARGE_GRAPH_NODE_THRESHOLD || links.length > LARGE_GRAPH_EDGE_THRESHOLD;
+  const lightweightMode = largeGraph && !fullDetailMode;
   const positionedNodes = useMemo(() => buildLayout(nodes), [nodes]);
   const nodeById = useMemo(
     () => new Map(positionedNodes.map((node) => [node.id, node])),
@@ -333,6 +392,18 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
   );
   const activeFocus = hoveredNode || selectedNode;
   const normalizedSearch = searchTerm.trim().toLowerCase();
+  const adjacency = useMemo(() => {
+    const index = new Map<string, Set<string>>();
+    for (const link of links) {
+      const sourceNeighbors = index.get(link.source) ?? new Set<string>();
+      sourceNeighbors.add(link.target);
+      index.set(link.source, sourceNeighbors);
+      const targetNeighbors = index.get(link.target) ?? new Set<string>();
+      targetNeighbors.add(link.source);
+      index.set(link.target, targetNeighbors);
+    }
+    return index;
+  }, [links]);
 
   const connectedNodeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -343,13 +414,12 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
         return normalizedSearch ? node.label.toLowerCase().includes(normalizedSearch) : false;
       })
       .map((node) => node.id);
-    for (const id of focusIds) ids.add(id);
-    for (const link of links) {
-      if (focusIds.includes(link.source)) ids.add(link.target);
-      if (focusIds.includes(link.target)) ids.add(link.source);
+    for (const id of focusIds) {
+      ids.add(id);
+      for (const neighbor of adjacency.get(id) ?? []) ids.add(neighbor);
     }
     return ids;
-  }, [activeFocus, links, normalizedSearch, positionedNodes]);
+  }, [activeFocus, adjacency, normalizedSearch, positionedNodes]);
 
   const visibleNodes = useMemo(() => {
     let filtered = positionedNodes;
@@ -363,9 +433,8 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
         .map((node) => node.id);
       if (platformIds.length > 0) {
         const allowed = new Set(platformIds);
-        for (const link of links) {
-          if (platformIds.includes(link.source)) allowed.add(link.target);
-          if (platformIds.includes(link.target)) allowed.add(link.source);
+        for (const platformId of platformIds) {
+          for (const neighbor of adjacency.get(platformId) ?? []) allowed.add(neighbor);
         }
         filtered = filtered.filter((node) => allowed.has(node.id));
       }
@@ -375,40 +444,47 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
     }
     if (expandedCluster && selectedNode) {
       const cluster = new Set([selectedNode.id]);
-      for (const link of links) {
-        if (link.source === selectedNode.id) cluster.add(link.target);
-        if (link.target === selectedNode.id) cluster.add(link.source);
-      }
+      for (const neighbor of adjacency.get(selectedNode.id) ?? []) cluster.add(neighbor);
       filtered = filtered.filter((node) => cluster.has(node.id));
     }
     return filtered;
-  }, [expandedCluster, kindFilter, links, platformFilter, positionedNodes, selectedNode]);
+  }, [adjacency, expandedCluster, kindFilter, platformFilter, positionedNodes, selectedNode]);
 
   const visibleNodeIds = useMemo(
     () => new Set(visibleNodes.map((node) => node.id)),
     [visibleNodes],
   );
-  const selectedConnectedNodes = selectedNode
-    ? nodes.filter(
-        (node) =>
-          node.id !== selectedNode.id &&
-          links.some(
-            (link) =>
-              (link.source === selectedNode.id && link.target === node.id) ||
-              (link.target === selectedNode.id && link.source === node.id),
-          ),
-      )
-    : [];
+  const visibleLinks = useMemo(
+    () =>
+      links.filter((link) => visibleNodeIds.has(link.source) && visibleNodeIds.has(link.target)),
+    [links, visibleNodeIds],
+  );
+  const selectedConnectedNodes = useMemo(() => {
+    if (!selectedNode) return [];
+    const connected = adjacency.get(selectedNode.id) ?? new Set<string>();
+    return nodes.filter((node) => connected.has(node.id));
+  }, [adjacency, nodes, selectedNode]);
 
-  const topConnected = [...positionedNodes].sort((a, b) => b.connections - a.connections)[0];
-  const topKeyword = positionedNodes.find((node) => node.visualKind === "keyword");
-  const topMedia = positionedNodes.find((node) => node.visualKind === "media") ?? topConnected;
-  const avgConfidence = positionedNodes.length
-    ? Math.round(
-        positionedNodes.reduce((sum, node) => sum + (node.confidence ?? 88), 0) /
-          positionedNodes.length,
-      )
-    : 0;
+  const { topConnected, topKeyword, topMedia, avgConfidence } = useMemo(() => {
+    let mostConnected: PositionedNode | undefined;
+    let firstKeyword: PositionedNode | undefined;
+    let firstMedia: PositionedNode | undefined;
+    let confidenceTotal = 0;
+    for (const node of positionedNodes) {
+      if (!mostConnected || node.connections > mostConnected.connections) mostConnected = node;
+      if (!firstKeyword && node.visualKind === "keyword") firstKeyword = node;
+      if (!firstMedia && node.visualKind === "media") firstMedia = node;
+      confidenceTotal += node.confidence ?? 88;
+    }
+    return {
+      topConnected: mostConnected,
+      topKeyword: firstKeyword,
+      topMedia: firstMedia ?? mostConnected,
+      avgConfidence: positionedNodes.length
+        ? Math.round(confidenceTotal / positionedNodes.length)
+        : 0,
+    };
+  }, [positionedNodes]);
   const totalRelations = links.length;
   const threatLevel =
     links.some((link) => link.relationType === "threat") || avgConfidence < 70
@@ -426,6 +502,7 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
     setKindFilter("all");
     setPlatformFilter("all");
     setExpandedCluster(false);
+    setFullDetailMode(false);
   };
   const handleFullscreen = () => frameRef.current?.requestFullscreen?.();
 
@@ -468,9 +545,15 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
   };
   const handleMouseMove = (event: React.MouseEvent) => {
     if (!isDragging.current) return;
-    setPanOffset({
+    pendingPanOffset.current = {
       x: event.clientX - dragStart.current.x,
       y: event.clientY - dragStart.current.y,
+    };
+    if (panFrame.current !== null) return;
+    panFrame.current = requestAnimationFrame(() => {
+      if (pendingPanOffset.current) setPanOffset(pendingPanOffset.current);
+      pendingPanOffset.current = null;
+      panFrame.current = null;
     });
   };
   const handleMouseUp = () => {
@@ -499,6 +582,11 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
               <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
                 Entity Linking {avgConfidence}%
               </span>
+              {largeGraph ? (
+                <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+                  {lightweightMode ? "Light Renderer" : "Full Detail Renderer"}
+                </span>
+              ) : null}
             </div>
             <p className="mt-1 text-muted-foreground">
               Actor, media, keyword, issue, and platform relationships from the active dataset.
@@ -549,6 +637,14 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
               <option value="twitter">Twitter/X</option>
               <option value="news">News</option>
             </select>
+            {largeGraph ? (
+              <GraphButton
+                icon={Gauge}
+                label={lightweightMode ? "Light Mode" : "Full Detail"}
+                active={lightweightMode}
+                onClick={() => setFullDetailMode((value) => !value)}
+              />
+            ) : null}
             <GraphButton icon={Download} label="Export PNG" onClick={handleExport} />
             <GraphButton icon={Maximize2} label="Fullscreen" onClick={handleFullscreen} />
             <GraphButton icon={RotateCcw} label="Reset Layout" onClick={handleReset} />
@@ -733,16 +829,18 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
           </defs>
 
           <rect width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} fill="url(#radar-grid)" />
-          <motion.circle
-            cx={VIEWBOX_WIDTH / 2}
-            cy={VIEWBOX_HEIGHT / 2}
-            r="120"
-            fill="none"
-            stroke="rgba(34,211,238,.22)"
-            strokeWidth="1"
-            animate={{ r: [120, 430], opacity: [0.38, 0] }}
-            transition={{ duration: 5.5, repeat: Infinity, ease: "linear" }}
-          />
+          {!lightweightMode ? (
+            <motion.circle
+              cx={VIEWBOX_WIDTH / 2}
+              cy={VIEWBOX_HEIGHT / 2}
+              r="120"
+              fill="none"
+              stroke="rgba(34,211,238,.22)"
+              strokeWidth="1"
+              animate={{ r: [120, 430], opacity: [0.38, 0] }}
+              transition={{ duration: 5.5, repeat: Infinity, ease: "linear" }}
+            />
+          ) : null}
           <line
             x1={VIEWBOX_WIDTH / 2}
             y1="0"
@@ -764,23 +862,39 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
               panOffset.y + (VIEWBOX_HEIGHT * (1 - zoomLevel)) / 2
             }) scale(${zoomLevel})`}
           >
-            {links.map((link, index) => {
+            {visibleLinks.map((link, index) => {
               const source = nodeById.get(link.source);
               const target = nodeById.get(link.target);
               if (!source || !target) return null;
-              if (!visibleNodeIds.has(source.id) || !visibleNodeIds.has(target.id)) return null;
+              const hasExplicitFocus = Boolean(activeFocus || normalizedSearch);
               const focused =
-                !activeFocus && !normalizedSearch
-                  ? true
-                  : connectedNodeIds.has(source.id) && connectedNodeIds.has(target.id);
+                hasExplicitFocus &&
+                connectedNodeIds.has(source.id) &&
+                connectedNodeIds.has(target.id);
               const visual = edgeVisual(link);
-              const path = relationPath(source, target, (index % 5) * 9 - 18);
               const opacity =
-                focusMode && !focused
+                hasExplicitFocus && (focusMode || normalizedSearch) && !focused
                   ? 0.05
                   : focused
                     ? Math.min(0.9, 0.28 + (link.strength || 1) * 0.24)
-                    : 0.13;
+                    : Math.min(0.46, 0.16 + (link.strength || 1) * 0.1);
+
+              if (lightweightMode) {
+                return (
+                  <line
+                    key={`${link.source}-${link.target}-${index}`}
+                    x1={source.vx}
+                    y1={source.vy}
+                    x2={target.vx}
+                    y2={target.vy}
+                    stroke={visual.color}
+                    strokeWidth={focused ? 1.8 : 0.8}
+                    opacity={opacity}
+                  />
+                );
+              }
+
+              const path = relationPath(source, target, (index % 5) * 9 - 18);
               const marker =
                 Object.entries(EDGE_STYLE).find(([, item]) => item.color === visual.color)?.[0] ??
                 "unknown";
@@ -842,6 +956,7 @@ export function NetworkGraph({ data, height = MIN_GRAPH_HEIGHT }: NetworkGraphPr
                 <NetworkNodeCapsule
                   key={node.id}
                   node={node}
+                  lightweight={lightweightMode}
                   focused={focused}
                   selected={selectedNode?.id === node.id}
                   dimmed={dimmed}

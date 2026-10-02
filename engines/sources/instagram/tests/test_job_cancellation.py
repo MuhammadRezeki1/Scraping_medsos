@@ -32,6 +32,10 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             "INSTAGRAM_COMMENT_SESSION_GAP_MAX_SECONDS": "0",
             "INSTAGRAM_SESSION_GAP_MIN_SECONDS": "0",
             "INSTAGRAM_SESSION_GAP_MAX_SECONDS": "0",
+            "INSTAGRAM_ACCOUNT_FAILOVER_MIN_SECONDS": "0",
+            "INSTAGRAM_ACCOUNT_FAILOVER_MAX_SECONDS": "0",
+            "INSTAGRAM_REQUEST_GAP_MIN_SECONDS": "0",
+            "INSTAGRAM_REQUEST_GAP_MAX_SECONDS": "0",
         })
         self.environment.start()
 
@@ -149,7 +153,8 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             await asyncio.gather(*jobs)
 
-        self.assertEqual(set(observed_sessions), {"ig-1", "ig-2", "ig-3"})
+        self.assertEqual(len(observed_sessions), 3)
+        self.assertTrue(set(observed_sessions).issubset({"ig-1", "ig-2", "ig-3"}))
 
     async def test_comment_job_runs_with_only_one_usable_session(self) -> None:
         engine = InstagramScrapingEngine()
@@ -193,7 +198,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["id"], "ig-1")
         self.assertGreaterEqual(elapsed, 0.03)
 
-    async def test_repeated_access_failures_quarantine_session_and_pause_provider(self) -> None:
+    async def test_repeated_access_failures_quarantine_only_the_failed_session(self) -> None:
         engine = InstagramScrapingEngine()
         sessions = [
             {"id": f"ig-{index}", "path": f"session-{index}.json"}
@@ -207,8 +212,22 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("ig-1", engine._comment_session_quarantine_until)
             await engine._record_comment_session_access_failure("ig-1")
             self.assertGreater(engine._comment_session_quarantine_until["ig-1"], time.monotonic())
-            with self.assertRaisesRegex(RuntimeError, "provider_cooldown"):
-                await engine._acquire_comment_session()
+            selected = await engine._acquire_comment_session()
+            self.assertEqual(selected["id"], "ig-2")
+            await engine._release_comment_session(selected["id"])
+
+    async def test_two_distinct_security_failures_pause_provider(self) -> None:
+        engine = InstagramScrapingEngine()
+        await engine._record_comment_session_access_failure(
+            "ig-1", immediate=True, reason="access_denied", security_signal=True,
+        )
+        self.assertEqual(engine._provider_state, "amber")
+        await engine._record_comment_session_access_failure(
+            "ig-2", immediate=True, reason="access_denied", security_signal=True,
+        )
+        self.assertEqual(engine._provider_state, "red")
+        with self.assertRaisesRegex(RuntimeError, "provider_cooldown"):
+            engine._raise_if_provider_cooling_down()
 
     async def test_all_quarantined_comment_sessions_stop_without_rapid_retries(self) -> None:
         engine = InstagramScrapingEngine()
@@ -218,8 +237,42 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             return_value=sessions,
         ):
             await engine._record_comment_session_access_failure("ig-1", immediate=True)
-            with self.assertRaisesRegex(RuntimeError, "provider_cooldown"):
+            with self.assertRaisesRegex(RuntimeError, "dikarantina"):
                 await engine._acquire_comment_session()
+
+    async def test_comment_job_fails_over_once_to_a_healthy_session(self) -> None:
+        engine = InstagramScrapingEngine()
+        engine._run_persistent_comment_process = AsyncMock(
+            side_effect=[
+                RuntimeError("Redirect login - session expired"),
+                {"success": True, "comments": [{"text": "ok"}], "method": "graphql"},
+            ]
+        )
+        sessions = [
+            {"id": "ig-1", "path": "session-1.json"},
+            {"id": "ig-2", "path": "session-2.json"},
+            {"id": "ig-3", "path": "session-3.json"},
+        ]
+        with patch(
+            "app.application.instagram.session_cookies.cookie_session_service.prepare_parallel_sessions",
+            return_value=sessions,
+        ), patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_session_blocked"
+        ) as blocked, patch(
+            "app.application.instagram.session_cookies.cookie_session_service.mark_session_verified"
+        ) as verified:
+            result = await engine._run_comment_with_session(
+                "post_comments_only", {"post_url": "https://instagram.com/p/test/"}, job_uid="failover"
+            )
+
+        self.assertEqual(result["method"], "graphql")
+        self.assertEqual(engine._run_persistent_comment_process.await_count, 2)
+        self.assertEqual(
+            [call.args[0]["id"] for call in engine._run_persistent_comment_process.await_args_list],
+            ["ig-1", "ig-2"],
+        )
+        blocked.assert_called_once()
+        verified.assert_called_once_with("ig-2", "Lane komentar Instagram berhasil.")
 
     async def test_comment_failure_code_separates_access_and_unverified_empty(self) -> None:
         self.assertEqual(
@@ -231,6 +284,10 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             InstagramScrapingEngine._comment_failure_code("[diagnostic=cdp:non_json]"),
             "malformed_response",
+        )
+        self.assertEqual(
+            InstagramScrapingEngine._comment_failure_code("[graphql:provider_fail]"),
+            "access_denied",
         )
         self.assertEqual(
             InstagramScrapingEngine._comment_failure_code("hasil parsial tidak diterima"),
@@ -274,7 +331,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
         allow_finish = asyncio.Event()
         session = {"id": "ig-1", "path": "session-1.json"}
 
-        async def acquire_session():
+        async def acquire_session(_excluded_session_ids=None):
             await allow_session.wait()
             return session
 
@@ -302,7 +359,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(scraping_started.wait(), timeout=1)
             self.assertEqual(
                 engine.comment_job_state("job-stage"),
-                {"execution_stage": "scraping", "session_id": "ig-1"},
+                {"execution_stage": "scraping", "session_id": "ig-1", "attempt": "1"},
             )
             allow_finish.set()
             await task
@@ -369,7 +426,7 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await asyncio.gather(*jobs)
 
-    async def test_search_caps_active_sessions_at_two(self) -> None:
+    async def test_search_caps_active_sessions_at_one(self) -> None:
         engine = InstagramScrapingEngine()
         engine._run_process = AsyncMock(return_value={"posts": [{"id": "post-1"}]})
         sessions = [
@@ -392,16 +449,16 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
                 use_all_sessions=True,
             )
 
-        self.assertEqual(engine._run_process.await_count, 2)
-        self.assertEqual(result["session_parallel"]["requested_lanes"], 2)
-        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 2)
+        self.assertEqual(engine._run_process.await_count, 1)
+        self.assertEqual(result["session_parallel"]["requested_lanes"], 1)
+        self.assertEqual(result["session_parallel"]["max_concurrent_lanes"], 1)
         self.assertEqual(result["session_parallel"]["aggregate_candidate_limit"], 60)
-        self.assertEqual(result["session_parallel"]["per_session_limits"], [30, 30])
+        self.assertEqual(result["session_parallel"]["per_session_limits"], [60])
         self.assertEqual(
             [call.args[1]["max_posts"] for call in engine._run_process.await_args_list],
-            [30, 30],
+            [60],
         )
-        self.assertEqual(verified.call_count, 2)
+        self.assertEqual(verified.call_count, 1)
 
     async def test_comment_and_post_sessions_share_same_reuse_gap(self) -> None:
         engine = InstagramScrapingEngine()
@@ -498,13 +555,13 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
                 concurrency=2,
             )
 
-        self.assertEqual(engine._run_process.await_count, 3)
+        self.assertEqual(engine._run_process.await_count, 2)
         blocked.assert_called_once_with("ig-1", "Session Instagram ditolak.")
-        self.assertEqual(verified.call_count, 2)
-        self.assertEqual(result["session_parallel"]["successful_lanes"], 2)
+        self.assertEqual(verified.call_count, 1)
+        self.assertEqual(result["session_parallel"]["successful_lanes"], 1)
         self.assertEqual(
-            engine._run_process.await_args_list[2].args[1]["_session_lane"],
-            "ig-3",
+            engine._run_process.await_args_list[1].args[1]["_session_lane"],
+            "ig-2",
         )
 
     async def test_search_fails_over_serially_after_session_rejection(self) -> None:

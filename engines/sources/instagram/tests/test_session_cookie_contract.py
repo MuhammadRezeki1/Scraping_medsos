@@ -221,12 +221,55 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
                 1,
             )
 
-    def test_cookie_pool_rejects_a_sixth_distinct_session(self) -> None:
+    def test_parallel_pool_uses_least_recently_used_session(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-lru-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            for index in range(3):
+                user_id = str(710000 + index)
+                cookies = [dict(cookie) for cookie in exported_cookies()]
+                for cookie in cookies:
+                    if cookie["name"] == "sessionid":
+                        cookie["value"] = f"{user_id}%3Alru-{index}"
+                    if cookie["name"] == "ds_user_id":
+                        cookie["value"] = user_id
+                service.save_raw_cookies({"cookies": cookies, "label": f"LRU {index + 1}"})
+
+            first = service.prepare_parallel_sessions(limit=1)[0]
+            service.mark_session_used(first["id"])
+            second = service.prepare_parallel_sessions(limit=1)[0]
+
+            self.assertNotEqual(first["id"], second["id"])
+            status = service.status()
+            used = next(item for item in status["sessions"] if item["id"] == first["id"])
+            self.assertIsNotNone(used["last_used_at"])
+
+    def test_live_verification_rejects_scraping_warning_redirect(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-warning-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            service.save_raw_cookies({"cookies": exported_cookies(), "label": "IG warning"})
+            warning = MagicMock(
+                status_code=302,
+                ok=False,
+                text="",
+                headers={"location": "/accounts/scraping_warning/"},
+            )
+            with patch(
+                "app.application.instagram.session_cookies.requests.head",
+                return_value=warning,
+            ):
+                status = service.verify_all_sessions()
+
+            self.assertEqual(status["status"], "invalid")
+            self.assertEqual(status["sessions"][0]["verification_status"], "failed")
+
+    def test_cookie_pool_accepts_ten_and_rejects_an_eleventh_distinct_session(self) -> None:
         service = CookieSessionService()
         with tempfile.TemporaryDirectory(prefix="omega-instagram-capacity-") as directory:
             service.session_path = lambda: Path(directory) / "ig_session.json"
             saved_payload = None
-            for index in range(5):
+            for index in range(10):
                 user_id = str(800000 + index)
                 cookies = [dict(cookie) for cookie in exported_cookies()]
                 for cookie in cookies:
@@ -237,17 +280,59 @@ class InstagramSessionCookieContractTests(unittest.TestCase):
                 saved_payload = {"cookies": cookies, "label": f"IG {index + 1}"}
                 service.save_raw_cookies(saved_payload)
 
-            # Updating one of the five existing identities remains allowed.
-            service.save_raw_cookies(saved_payload)
-
-            sixth = [dict(cookie) for cookie in exported_cookies()]
-            for cookie in sixth:
+            # Refreshing a sessionid for the same ds_user_id keeps its slot.
+            refreshed_payload = {
+                "cookies": [dict(cookie) for cookie in saved_payload["cookies"]],
+                "label": saved_payload["label"],
+            }
+            for cookie in refreshed_payload["cookies"]:
                 if cookie["name"] == "sessionid":
-                    cookie["value"] = "900000%3Asixth-session"
+                    cookie["value"] = "800009%3Arefreshed-session"
+            refreshed = service.save_raw_cookies(refreshed_payload)
+            self.assertEqual(len(refreshed["sessions"]), 10)
+
+            eleventh = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in eleventh:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "900000%3Aeleventh-session"
                 if cookie["name"] == "ds_user_id":
                     cookie["value"] = "900000"
             with self.assertRaises(SessionCapacityError):
-                service.save_raw_cookies({"cookies": sixth, "label": "IG enam"})
+                service.save_raw_cookies({"cookies": eleventh, "label": "IG sebelas"})
+
+    def test_upsert_verification_does_not_recheck_healthy_reserve_sessions(self) -> None:
+        service = CookieSessionService()
+        with tempfile.TemporaryDirectory(prefix="omega-instagram-incremental-") as directory:
+            service.session_path = lambda: Path(directory) / "ig_session.json"
+            accepted = MagicMock(status_code=200, ok=True, text="", headers={})
+            first = service.save_raw_cookies({"cookies": exported_cookies(), "label": "IG satu"})
+            first_id = first["active_session_id"]
+            with patch(
+                "app.application.instagram.session_cookies.requests.head",
+                return_value=accepted,
+            ) as verify:
+                service.verify_session(first_id)
+                self.assertEqual(verify.call_count, 1)
+
+            second_cookies = [dict(cookie) for cookie in exported_cookies()]
+            for cookie in second_cookies:
+                if cookie["name"] == "sessionid":
+                    cookie["value"] = "654321%3Asecond-session"
+                if cookie["name"] == "ds_user_id":
+                    cookie["value"] = "654321"
+            second = service.save_raw_cookies({"cookies": second_cookies, "label": "IG dua"})
+            with patch(
+                "app.application.instagram.session_cookies.requests.head",
+                return_value=accepted,
+            ) as verify:
+                status = service.verify_session(second["active_session_id"])
+
+            self.assertEqual(verify.call_count, 1)
+            self.assertEqual(status["healthy_session_count"], 2)
+            self.assertEqual(
+                [entry["verification_status"] for entry in status["sessions"]],
+                ["verified", "verified"],
+            )
 
     def test_live_verification_reports_degraded_when_one_session_is_rejected(self) -> None:
         service = CookieSessionService()

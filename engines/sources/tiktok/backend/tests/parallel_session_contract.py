@@ -8,13 +8,16 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from fastapi import HTTPException
 
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, BACKEND_DIR)
 
 import tiktok_search_endpoints as search  # noqa: E402
+import main as bridge  # noqa: E402
 
 
 def session(session_id: str) -> dict:
@@ -32,7 +35,49 @@ def session(session_id: str) -> dict:
     }
 
 
+def cookie_payload(index: int) -> list[dict[str, str]]:
+    return [
+        {"name": "sessionid", "value": f"session-{index}", "domain": ".tiktok.com"},
+        {"name": "sessionid_ss", "value": f"session-ss-{index}", "domain": ".tiktok.com"},
+        {"name": "ttwid", "value": f"ttwid-{index}", "domain": ".tiktok.com"},
+    ]
+
+
 class TikTokSessionRollingTests(unittest.TestCase):
+    def test_pool_accepts_ten_rejects_eleventh_and_verifies_incrementally(self) -> None:
+        response = MagicMock(status_code=200, ok=True, text="")
+        response.json.return_value = {"data": {"user_id": "verified-user"}}
+        with tempfile.TemporaryDirectory(prefix="omega-tiktok-capacity-") as directory, patch.object(
+            bridge, "SESSION_DIR", directory
+        ), patch.object(
+            bridge, "SESSION_FILE", os.path.join(directory, "tt_session.json")
+        ), patch.object(
+            bridge, "SESSION_POOL_FILE", os.path.join(directory, "tt_session.pool.json")
+        ), patch(
+            "main.requests.get", return_value=response
+        ) as verify:
+            first_request = None
+            for index in range(10):
+                request = bridge.CookieSaveRequest(
+                    cookies_json=json.dumps(cookie_payload(index))
+                )
+                first_request = first_request or request
+                saved = bridge.save_cookies(request)
+                self.assertEqual(saved["data"]["total_session_count"], index + 1)
+
+            self.assertEqual(verify.call_count, 10)
+
+            # The platform engine, not a stale API cache, owns upsert detection.
+            bridge.save_cookies(first_request)
+            self.assertEqual(verify.call_count, 11)
+
+            with self.assertRaises(HTTPException) as raised:
+                bridge.save_cookies(
+                    bridge.CookieSaveRequest(cookies_json=json.dumps(cookie_payload(11)))
+                )
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertEqual(verify.call_count, 11)
+
     def test_zero_result_has_explicit_empty_outcome_and_shortfall(self) -> None:
         result = search._merge_parallel_results(
             [

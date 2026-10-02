@@ -437,6 +437,7 @@ export class TikTokBridgeRunner {
         const payload = await response.json().catch(() => ({}));
         if (response.ok) return payload;
         const failure = new Error(errorMessage(payload, `TikTok bridge HTTP ${response.status}`));
+        failure.statusCode = response.status;
         if (response.status < 500 || attempt === attempts) throw failure;
         lastError = failure;
       } catch (error) {

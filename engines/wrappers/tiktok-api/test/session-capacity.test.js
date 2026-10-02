@@ -3,23 +3,19 @@ import test from "node:test";
 import Fastify from "fastify";
 import { registerRoutes } from "../src/api/routes.js";
 
-test("TikTok session API rejects a sixth session", async () => {
+test("TikTok session API forwards the native eleventh-session capacity error", async () => {
   const previousKey = process.env.ENGINE_API_KEY;
   process.env.ENGINE_API_KEY = "test-engine-key";
   const app = Fastify();
   let saveCalls = 0;
   const runner = {
-    sessionStatus: async () => ({
-      data: {
-        exists: true,
-        sessions: Array.from({ length: 5 }, (_, index) => ({
-          id: `tt-${index + 1}`,
-          verification_status: "verified",
-        })),
-      },
-    }),
     saveSession: async () => {
       saveCalls += 1;
+      const error = new Error(
+        "Maksimal 10 session TikTok. Hapus satu slot sebelum menambahkan session baru.",
+      );
+      error.statusCode = 409;
+      throw error;
     },
   };
   registerRoutes(app, {}, runner);
@@ -33,8 +29,50 @@ test("TikTok session API rejects a sixth session", async () => {
     });
 
     assert.equal(response.statusCode, 409);
-    assert.match(response.json().error, /Maksimal 5 session TikTok/);
-    assert.equal(saveCalls, 0);
+    assert.match(response.json().error, /Maksimal 10 session TikTok/);
+    assert.equal(saveCalls, 1);
+  } finally {
+    await app.close();
+    if (previousKey === undefined) delete process.env.ENGINE_API_KEY;
+    else process.env.ENGINE_API_KEY = previousKey;
+  }
+});
+
+test("TikTok session API lets the native engine update an existing session at capacity", async () => {
+  const previousKey = process.env.ENGINE_API_KEY;
+  process.env.ENGINE_API_KEY = "test-engine-key";
+  const app = Fastify();
+  let saveCalls = 0;
+  const runner = {
+    saveSession: async () => {
+      saveCalls += 1;
+    },
+    sessionStatus: async () => ({
+      data: {
+        exists: true,
+        valid: true,
+        slot_limit: 10,
+        sessions: Array.from({ length: 10 }, (_, index) => ({
+          id: `tt-${index + 1}`,
+          status: "ready",
+          verification_status: "verified",
+        })),
+      },
+    }),
+  };
+  registerRoutes(app, {}, runner);
+
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/session",
+      headers: { authorization: "Bearer test-engine-key" },
+      payload: { cookies: [] },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().slotLimit, 10);
+    assert.equal(saveCalls, 1);
   } finally {
     await app.close();
     if (previousKey === undefined) delete process.env.ENGINE_API_KEY;

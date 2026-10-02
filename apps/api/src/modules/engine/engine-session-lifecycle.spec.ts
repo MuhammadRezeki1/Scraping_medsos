@@ -1,4 +1,3 @@
-import { ConflictException } from "@nestjs/common";
 import type { EngineSessionStatus } from "@sios/engine-contracts";
 import { EngineService } from "./engine.service";
 
@@ -15,18 +14,19 @@ function createService(status: EngineSessionStatus, previousValue?: Record<strin
     notifyEngineRecovery: jest.fn(async () => undefined),
     notifyEngineAction: jest.fn(async () => undefined),
   };
+  const orchestrator = {
+    updateSession: jest.fn(async () => status),
+    sessionStatus: jest.fn(async () => status),
+  };
   const service = new EngineService(
     repository as never,
     { record: jest.fn(async () => undefined) } as never,
-    {
-      updateSession: jest.fn(async () => status),
-      sessionStatus: jest.fn(async () => status),
-    } as never,
+    orchestrator as never,
     {} as never,
     alerts as never,
     { automationEnabled: jest.fn(() => false) } as never,
   );
-  return { service, repository, alerts };
+  return { service, repository, alerts, orchestrator };
 }
 
 describe("EngineService session verification lifecycle", () => {
@@ -153,7 +153,7 @@ describe("EngineService session verification lifecycle", () => {
     expect(alerts.notifyEngineRecovery).not.toHaveBeenCalled();
   });
 
-  it("rejects a sixth managed-platform session from the API", async () => {
+  it("lets the platform engine distinguish an update from an eleventh session", async () => {
     const status: EngineSessionStatus = {
       platform: "instagram",
       supported: true,
@@ -162,9 +162,9 @@ describe("EngineService session verification lifecycle", () => {
       configured: true,
       status: "ready",
       message: "verified",
-      healthySessionCount: 5,
-      totalSessionCount: 5,
-      sessions: Array.from({ length: 5 }, (_, index) => ({
+      healthySessionCount: 10,
+      totalSessionCount: 10,
+      sessions: Array.from({ length: 10 }, (_, index) => ({
         id: `session-${index + 1}`,
         username: `session-${index + 1}`,
         status: "ready" as const,
@@ -172,17 +172,17 @@ describe("EngineService session verification lifecycle", () => {
         verificationStatus: "verified" as const,
       })),
     };
-    const { service } = createService(status, {
+    const { service, orchestrator } = createService(status, {
       configured: true,
-      totalSessionCount: 5,
+      totalSessionCount: 10,
       sessions: status.sessions,
     });
 
-    await expect(
-      service.updateSession("workspace-1", "user-1", "instagram", {
-        kind: "cookies",
-        payload: { cookies: [] },
-      }),
-    ).rejects.toBeInstanceOf(ConflictException);
+    await service.updateSession("workspace-1", "user-1", "instagram", {
+      kind: "cookies",
+      payload: { cookies: [] },
+    });
+
+    expect(orchestrator.updateSession).toHaveBeenCalledTimes(1);
   });
 });

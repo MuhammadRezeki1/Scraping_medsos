@@ -1356,7 +1356,7 @@ SESSION_POOL_FILE = os.path.join(SESSION_DIR, "tt_session.pool.json")
 # reject it moments later.
 REQUIRED_COOKIES = {"sessionid", "sessionid_ss", "ttwid"}
 SESSION_VERIFY_URL = "https://www.tiktok.com/passport/web/account/info/"
-MAX_SESSION_SLOTS = 5
+MAX_SESSION_SLOTS = 10
 
 
 def _tiktok_session_id(cookies: list[dict]) -> str:
@@ -1588,6 +1588,49 @@ def _verify_all_tiktok_sessions(pool: dict) -> dict:
     return pool
 
 
+def _verify_tiktok_session(pool: dict, session_id: str) -> dict:
+    """Verify one upserted session without touching the healthy reserve pool."""
+    sessions = [entry for entry in pool.get("sessions", []) if isinstance(entry, dict)]
+    entry = next((item for item in sessions if item.get("id") == session_id), None)
+    if entry is None:
+        raise HTTPException(404, "Session TikTok yang akan diverifikasi tidak ditemukan.")
+    print(json.dumps({
+        "timestamp": datetime.now().astimezone().isoformat(),
+        "event": "tiktok_session_verification_started",
+        "sessionId": session_id,
+        "totalAccounts": len(sessions),
+        "verificationTrigger": "session_upsert",
+    }, ensure_ascii=False), flush=True)
+    _verify_tiktok_entry(entry)
+    verified = [
+        item
+        for item in sessions
+        if item.get("verification_status") == "verified" and _tiktok_entry_ready(item)
+    ]
+    if entry in verified:
+        _activate_tiktok_session(pool, session_id)
+    elif not any(item.get("id") == pool.get("active_session_id") for item in verified):
+        if verified:
+            _activate_tiktok_session(pool, str(verified[0].get("id") or ""))
+        else:
+            pool["active_session_id"] = None
+            if os.path.isfile(SESSION_FILE):
+                os.remove(SESSION_FILE)
+    _write_tiktok_pool(pool)
+    print(json.dumps({
+        "timestamp": datetime.now().astimezone().isoformat(),
+        "event": "tiktok_session_verification_completed",
+        "sessionId": session_id,
+        "totalAccounts": len(sessions),
+        "healthyAccounts": len(verified),
+        "verificationTrigger": "session_upsert",
+        "status": entry.get("status"),
+        "verificationStatus": entry.get("verification_status"),
+        "diagnostic": str(entry.get("verification_message") or "")[:500] or None,
+    }, ensure_ascii=False), flush=True)
+    return pool
+
+
 def _activate_tiktok_session(pool: dict, session_id: str) -> bool:
     entry = next(
         (
@@ -1742,8 +1785,7 @@ def save_cookies(req: CookieSaveRequest):
         item for item in pool.get("sessions", [])
         if isinstance(item, dict) and item.get("id") != session_id
     ] + [entry]
-    _activate_tiktok_session(pool, session_id)
-    pool = _verify_all_tiktok_sessions(pool)
+    pool = _verify_tiktok_session(pool, session_id)
 
     public_sessions = _public_tiktok_sessions(pool)
     healthy_count = sum(
