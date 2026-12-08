@@ -104,8 +104,8 @@ def instagram_request_slot(operation: str, target: str) -> Iterator[None]:
     state_path = lock_path.with_suffix(f"{lock_path.suffix}.state.json")
     request_id = f"igreq-{uuid.uuid4().hex[:12]}"
     queued_at = time.monotonic()
-    minimum = _bounded_float("INSTAGRAM_REQUEST_GAP_MIN_SECONDS", 4.0, 0.0, 60.0)
-    maximum = _bounded_float("INSTAGRAM_REQUEST_GAP_MAX_SECONDS", 7.0, 0.0, 60.0)
+    minimum = _bounded_float("INSTAGRAM_REQUEST_GAP_MIN_SECONDS", 8.0, 0.0, 60.0)
+    maximum = _bounded_float("INSTAGRAM_REQUEST_GAP_MAX_SECONDS", 15.0, 0.0, 60.0)
     lower, upper = sorted((minimum, maximum))
     required_gap = random.uniform(lower, upper)
 

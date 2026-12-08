@@ -317,8 +317,8 @@ class InstagramScrapingEngine:
                         )
                         continue
                     self._next_comment_lane_start_at = now + self._random_seconds(
-                        "INSTAGRAM_COMMENT_START_STAGGER_MIN_SECONDS", 15.0,
-                        "INSTAGRAM_COMMENT_START_STAGGER_MAX_SECONDS", 25.0,
+                        "INSTAGRAM_COMMENT_START_STAGGER_MIN_SECONDS", 20.0,
+                        "INSTAGRAM_COMMENT_START_STAGGER_MAX_SECONDS", 40.0,
                     )
                     self._leased_comment_sessions.add(session_id)
                     self._comment_session_cursor = 0
@@ -815,22 +815,22 @@ class InstagramScrapingEngine:
 
     @staticmethod
     def _session_reuse_gap_seconds() -> float:
-        legacy_minimum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MIN_SECONDS", "60")
-        legacy_maximum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MAX_SECONDS", "90")
+        legacy_minimum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MIN_SECONDS", "90")
+        legacy_maximum = os.getenv("INSTAGRAM_COMMENT_SESSION_GAP_MAX_SECONDS", "180")
         try:
             minimum = max(
                 0.0,
                 float(os.getenv("INSTAGRAM_SESSION_GAP_MIN_SECONDS", legacy_minimum)),
             )
         except (TypeError, ValueError):
-            minimum = 60.0
+            minimum = 90.0
         try:
             maximum = max(
                 0.0,
                 float(os.getenv("INSTAGRAM_SESSION_GAP_MAX_SECONDS", legacy_maximum)),
             )
         except (TypeError, ValueError):
-            maximum = 90.0
+            maximum = 180.0
         lower, upper = sorted((minimum, maximum))
         return random.uniform(lower, upper)
 

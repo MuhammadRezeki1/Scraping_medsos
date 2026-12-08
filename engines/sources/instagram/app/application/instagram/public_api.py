@@ -37,6 +37,7 @@ class PublicApiService:
         # after a successful Instagram request.
         self._execution_condition = asyncio.Condition()
         self._exclusive_execution = False
+        self._waiting_exclusive_executions = 0
         self._active_comment_executions = 0
         self._comment_concurrency = 2
         self._background_tasks: dict[str, asyncio.Task[None]] = {}
@@ -48,6 +49,7 @@ class PublicApiService:
             if is_comment:
                 await self._execution_condition.wait_for(
                     lambda: not self._exclusive_execution
+                    and self._waiting_exclusive_executions == 0
                     and self._active_comment_executions < min(
                         self._comment_concurrency,
                         max(1, cookie_session_service.available_session_count()),
@@ -55,10 +57,20 @@ class PublicApiService:
                 )
                 self._active_comment_executions += 1
             else:
-                await self._execution_condition.wait_for(
-                    lambda: not self._exclusive_execution
-                    and self._active_comment_executions == 0
-                )
+                # Give an exclusive search/profile job priority as soon as it
+                # queues: stop admitting new comments, let active comments
+                # drain naturally, then run the exclusive job.
+                self._waiting_exclusive_executions += 1
+                try:
+                    await self._execution_condition.wait_for(
+                        lambda: not self._exclusive_execution
+                        and self._active_comment_executions == 0
+                    )
+                finally:
+                    self._waiting_exclusive_executions = max(
+                        0, self._waiting_exclusive_executions - 1
+                    )
+                    self._execution_condition.notify_all()
                 self._exclusive_execution = True
         try:
             yield

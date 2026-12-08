@@ -400,6 +400,51 @@ class InstagramJobCancellationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*comments, search)
             self.assertTrue(search_started)
 
+    async def test_waiting_search_stops_new_comments_until_search_finishes(self) -> None:
+        service = PublicApiService()
+        release_active_comment = asyncio.Event()
+        active_comment_started = asyncio.Event()
+        search_started = asyncio.Event()
+        release_search = asyncio.Event()
+        queued_comment_started = asyncio.Event()
+
+        async def active_comment_slot() -> None:
+            async with service._execution_slot("post_comments_only"):
+                active_comment_started.set()
+                await release_active_comment.wait()
+
+        async def search_slot() -> None:
+            async with service._execution_slot("keyword_search"):
+                search_started.set()
+                await release_search.wait()
+
+        async def queued_comment_slot() -> None:
+            async with service._execution_slot("post_comments_only"):
+                queued_comment_started.set()
+
+        with patch(
+            "app.application.instagram.public_api.cookie_session_service.available_session_count",
+            return_value=2,
+        ):
+            active_comment = asyncio.create_task(active_comment_slot())
+            await asyncio.wait_for(active_comment_started.wait(), timeout=1)
+
+            search = asyncio.create_task(search_slot())
+            await asyncio.sleep(0)
+            self.assertEqual(service._waiting_exclusive_executions, 1)
+
+            queued_comment = asyncio.create_task(queued_comment_slot())
+            await asyncio.sleep(0)
+            self.assertFalse(queued_comment_started.is_set())
+
+            release_active_comment.set()
+            await asyncio.wait_for(search_started.wait(), timeout=1)
+            self.assertFalse(queued_comment_started.is_set())
+
+            release_search.set()
+            await asyncio.gather(active_comment, search, queued_comment)
+            self.assertTrue(queued_comment_started.is_set())
+
     async def test_public_api_comment_capacity_tracks_one_or_two_sessions(self) -> None:
         for session_count in (1, 2):
             service = PublicApiService()
